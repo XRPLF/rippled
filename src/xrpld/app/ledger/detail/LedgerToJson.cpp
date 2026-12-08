@@ -56,6 +56,26 @@ isBinary(LedgerFill const& fill)
     return (fill.options & static_cast<int>(LedgerFill::Options::Binary)) != 0;
 }
 
+// Copies all the keys and values from one object into another.
+void
+copyFrom(json::Value& to, json::Value const& from)
+{
+    if (!to)
+    {
+        // Short circuit this very common case.
+        to = from;
+    }
+    else
+    {
+        // TODO: figure out if there is a way to remove this clause
+        // or check that it does/needs to do a deep copy
+        XRPL_ASSERT(from.isObjectOrNull(), "copyFrom : invalid input type");
+        auto const members = from.getMemberNames();
+        for (auto const& m : members)
+            to[m] = from[m];
+    }
+}
+
 void
 fillJson(json::Value& json, bool closed, LedgerHeader const& info, bool bFull, unsigned apiVersion)
 {
@@ -371,24 +391,6 @@ getJson(LedgerFill const& fill)
     json::Value json;
     fillJson(json, fill);
     return json;
-}
-
-void
-copyFrom(json::Value& to, json::Value const& from)
-{
-    if (!to)
-    {  // Short circuit this very common case.
-        to = from;
-    }
-    else
-    {
-        // TODO: figure out if there is a way to remove this clause
-        // or check that it does/needs to do a deep copy
-        XRPL_ASSERT(from.isObjectOrNull(), "copyFrom : invalid input type");
-        auto const members = from.getMemberNames();
-        for (auto const& m : members)
-            to[m] = from[m];
-    }
 }
 
 }  // namespace xrpl

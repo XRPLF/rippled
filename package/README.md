@@ -9,6 +9,7 @@ a build configured with `-Dvalidator_keys=ON`.
 ```
 package/
   build_pkg.py        Staging and build script (called by the CMake `package` target and CI)
+  test_build_pkg.py   Tests for `build_pkg.py`
   sign_rpm.py         Signs the built RPMs (called by CI when publishing)
   images/
     packaging/
@@ -32,17 +33,24 @@ package/
 Packaging is declared on the build configs themselves, in
 [`.github/scripts/strategy-matrix/linux.json`](../.github/scripts/strategy-matrix/linux.json):
 a config that is also packaged carries a `package` map, so its binaries and its
-packaging job cannot drift apart. Today only `linux/amd64` is emitted. The map
-pins the full container image in `image` — edit that field to move to a new
-image and both CI and local builds pick it up — and names the format that image
-builds in `type`, which CI passes to `build_pkg.py` as `--package-type`; the two
-have to stay in step. An optional `variant` names a flavour of the package (see
-[Package variants](#package-variants)), and CI passes it as `--variant`.
+packaging job cannot drift apart. Today only `linux/amd64` is emitted. The
+top-level `image.package` pins the full container image — edit that field to
+move to a new image and both CI and local builds pick it up — and the config's
+distro picks the format that image builds, which CI passes to `build_pkg.py` as
+`--package-type`: DEB for `debian`, RPM for `rhel`. An optional `variant`
+names a flavour of the package (see
+[Package variants](#package-variants)), and CI passes it as `--variant`. A
+config with a sanitizer has no `variant`: the generator names it after the
+compiler, the build type and the sanitizer of the build. The generator fails
+when two configs build the same package name in one format, since the jobs
+that install and publish the packages download them all into one directory.
+An optional `"publish": false` keeps a package out of the repositories: its
+publish job is a dry run on every event, and its config cannot list `tag`.
 
-| Package type | Image (`configs.<distro>[].package.image` in `linux.json`) | Tools required                                                 |
-| ------------ | ---------------------------------------------------------- | -------------------------------------------------------------- |
-| RPM          | `ghcr.io/xrplf/xrpld/packaging-rhel:sha-<sha>`             | `rpmbuild`, `rpmsign`                                          |
-| DEB          | `ghcr.io/xrplf/xrpld/packaging-debian:sha-<sha>`           | `dpkg-buildpackage`, debhelper with compat level 13, `lintian` |
+| Package type | Image (`image.package` in `linux.json`)          | Tools required                                                 |
+| ------------ | ------------------------------------------------ | -------------------------------------------------------------- |
+| RPM          | `ghcr.io/xrplf/xrpld/packaging-rhel:sha-<sha>`   | `rpmbuild`, `rpmsign`                                          |
+| DEB          | `ghcr.io/xrplf/xrpld/packaging-debian:sha-<sha>` | `dpkg-buildpackage`, debhelper with compat level 13, `lintian` |
 
 To print the full packaging matrix (artifact names, images and package names)
 for the current `linux.json`:
@@ -73,9 +81,32 @@ apt-get install xrpld-assert # apt removes the plain package itself
 dnf swap xrpld xrpld-VARIANT # 'dnf install' alone stops at the conflict
 ```
 
-Only the DEB packages carry a variant today — `xrpld-assert` comes from the
-`debian` config alone, there being no call for an assert build on RHEL-based
-distributions — but the RPM side works the same way if one is added.
+Only the DEB packages carry a variant today, each from a `debian` config:
+`xrpld-assert` from the `-Dassert=ON` build, and `xrpld-clang-release-asan`,
+`xrpld-clang-release-ubsan` and `xrpld-clang-release-tsan` from the clang
+Release builds with one sanitizer each and asserts on. A sanitizer variant
+names the compiler, the build type and the sanitizer of its build, because a
+different compiler or build type reports different findings. There is no call
+for them on RHEL-based distributions, but the RPM side works the same way if
+one is added. The ASan and UBSan packages are built wherever the plain packages
+are, except on a tag: in the merge queue, on a push, for a pull request labeled
+"Ready to merge" or "Merge CI", nightly and on a manual run of the Trigger
+workflow. The TSan package, the slowest CI job by far, is built only on the
+Trigger workflow's weekday schedule and on a manual run of it.
+
+No sanitizer package is published yet. Each sets `"publish": false`, so CI
+builds it, installs it on every Debian and Ubuntu image and lists the upload it
+would make. A sanitizer package does not ship the runtime options and the
+suppressions that CI runs its tests with, so an installed service would run
+with the sanitizer's defaults. The packages are to be published once they
+carry those options.
+
+`docs/build/sanitizers.md` describes what the binaries report and how to read
+it. A TSan binary re-executes itself with ASLR disabled when the kernel's address
+layout does not suit TSan, so a sandbox that blocks `personality()`, such as
+Docker's default seccomp profile, stops it with `FATAL: ThreadSanitizer:
+encountered an incompatible memory layout`. Run such a container with
+`--security-opt seccomp=unconfined`.
 
 A switch is a removal plus an installation rather than an upgrade, so unlike a
 version upgrade it stops the service: Debian's scriptlets start it again, while
@@ -91,15 +122,16 @@ deliberate `systemctl disable` is not carried across an RPM switch.
 The alternative is an `xrpld-common` package owning the unit, the sysusers and
 tmpfiles snippets and the configuration, required by both flavours at an exact
 version: nothing is erased mid-swap, so no scriptlet has to detect one. It is
-not worth it for a single variant — it moves files out of the production
+not worth it for a few variants, since it moves files out of the production
 package, and a sanitizer flavour would likely need its own unit anyway, putting
 the lifecycle back where it is now.
 
 Adding a variant is the flavour in `VARIANTS` in `build_pkg.py`, which is the
 list `--variant` accepts, plus a config in `linux.json` with the CMake arguments
-and a `package` map naming it, for one format or for both: `generate.py
---packaging` emits the package names per format, and the `test-install-deb` and
-`test-install-rpm` jobs install what their own format produced.
+and a `package` map, which names the variant unless the config has a sanitizer,
+for one format or for both: `generate.py --packaging` emits the package names
+per format, and the `test-install-deb` and `test-install-rpm` jobs install what
+their own format produced.
 
 Operators switch between the flavours as described in
 [`docs/install.md`](../docs/install.md#optional-the-assert-enabled-build).
@@ -112,7 +144,7 @@ Caller workflows (`on-pr.yml`, `on-tag.yml`, `on-trigger.yml`) call
 `reusable-package.yml`, which runs in these stages:
 
 1. `package` fans out one job per config carrying a `package` map, building and
-   signing in that config's container, and uploading `<config>-pkg` alongside
+   signing in its packaging image, and uploading `<config>-pkg` alongside
    `<config>-pkg-debug` for the much larger debug symbols.
 2. `test-install-deb` and `test-install-rpm` call
    [`reusable-package-test-install.yml`](../.github/workflows/reusable-package-test-install.yml)
@@ -146,10 +178,9 @@ With `xrpld` and `validator-keys` binaries already built at `build/xrpld` and
 The image tag is derived from `linux.json` so you don't need to hardcode a SHA.
 
 ```bash
-# From the repo root. Each distro's container image is the `package.image` field
-# of its config in linux.json. Example for the rpm-producing image (use
-# .configs.debian[0].package.image and --package-type deb for the other one):
-IMAGE=$(jq -r '.configs.rhel[0].package.image' .github/scripts/strategy-matrix/linux.json)
+# From the repo root. Example for the rpm-producing image (use debian and
+# --package-type deb for the other one):
+IMAGE=$(jq -r '.image.package | split("{distro}") | join("rhel")' .github/scripts/strategy-matrix/linux.json)
 
 PKG_RELEASE=1
 
@@ -166,8 +197,9 @@ docker run --rm \
 #   build/rpmbuild/RPMS/x86_64/*.rpm
 ```
 
-Add `--variant assert` to package binaries built with `-Dassert=ON`; the package
-is then named `xrpld-assert`.
+Add `--variant assert` to package binaries built with `-Dassert=ON`, or a
+sanitizer variant such as `--variant clang-release-asan` for a Release build
+with that sanitizer. The package is then named `xrpld-<variant>`.
 
 ### Via CMake (host-side target)
 
@@ -198,8 +230,16 @@ The package version is not a CMake input on this path: `build_pkg.py` derives it
 from the just-built `xrpld` binary's `xrpld --version` output. The package
 release defaults to 1 and is overridable with `-Dpkg_release=N`.
 
-`-Dassert=ON` passes `--variant assert`, so such a build packages as
-`xrpld-assert` without anything else being asked for.
+A Release build with one sanitizer passes its compiler, build type and
+sanitizer as the variant, such as `--variant clang-release-asan`, and otherwise
+`-Dassert=ON` passes `--variant assert`, so such a build packages under its own
+name without anything else being asked for. A Debug build with a sanitizer, or
+a build with two sanitizers, has no variant, so it gets no `package` target. A sanitizer variant
+drops the build metadata that the sanitizer adds to the version its binary
+reports, since its name already carries the sanitizer and the stable channel
+would reject the metadata. The metadata of a tag stays. `build_pkg.py` fails
+when the sanitizer at the end of that version is not the one the variant names,
+or when a plain or `assert` package gets a sanitizer binary.
 
 ## Publishing packages
 
@@ -246,7 +286,9 @@ Publishing is its own job, gated behind the install tests, uploading from the sa
 image that built the packages with the `publish_pkg.py` shipped in it — the
 same copy other repositories run. Without `publish: true` the job is a
 `--dry-run`, listing the uploads it would make without needing credentials, so
-any run that builds packages also exercises the upload routing. `on-trigger.yml`
+any run that builds packages also exercises the upload routing. It is a dry run
+on every event for a config whose `package` map sets `"publish": false`.
+`on-trigger.yml`
 passes `publish: true` for develop pushes in `XRPLF/rippled` and `on-tag.yml`
 for tags in any `XRPLF` repository, both authenticating with the
 `NEXUS_REMOTE_USERNAME` / `NEXUS_REMOTE_PASSWORD` secrets already used for the
@@ -308,7 +350,7 @@ packaging fails because RPM forbids `-` in `Version`, and Debian uses `-` as
 the upstream/revision separator.
 
 > [!NOTE]
-> Debug and sanitizer builds are not packaged yet.
+> Debug builds are not packaged yet.
 
 `pkg_version` is the normalized package metadata version derived inside
 `build_pkg.py` from the binary-reported `xrpld` version (`-` pre-release
