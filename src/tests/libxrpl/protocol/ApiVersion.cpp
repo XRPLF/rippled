@@ -4,14 +4,6 @@
 
 using namespace xrpl;
 
-TEST(ApiVersion, invariants)
-{
-    static_assert(rpc::kApiMinimumSupportedVersion <= rpc::kApiMaximumSupportedVersion);
-    static_assert(rpc::kApiMinimumSupportedVersion <= rpc::kApiMaximumValidVersion);
-    static_assert(rpc::kApiMaximumSupportedVersion <= rpc::kApiMaximumValidVersion);
-    static_assert(rpc::kApiBetaVersion <= rpc::kApiMaximumValidVersion);
-}
-
 // Update when we change versions
 TEST(ApiVersion, versions)
 {

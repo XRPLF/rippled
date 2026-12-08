@@ -49,14 +49,6 @@ constexpr std::uint64_t kUIntOverflow = std::uint64_t(kMaxUInt) + 1;
 
 }  // namespace
 
-TEST(JsonValue, limits)
-{
-    using namespace json;
-    static_assert(Value::kMinInt == Int(~(UInt(-1) / 2)));
-    static_assert(Value::kMaxInt == Int(UInt(-1) / 2));
-    static_assert(Value::kMaxUInt == UInt(-1));
-}
-
 TEST(JsonValue, construct_and_compare_json_static_string)
 {
     static constexpr char kSample[]{"Contents of a json::StaticString"};

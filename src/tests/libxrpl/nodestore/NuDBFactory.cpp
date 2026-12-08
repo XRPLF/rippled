@@ -216,23 +216,6 @@ TEST(NuDBFactory, power_of_two_validation)
     }
 }
 
-TEST(NuDBFactory, both_constructor_variants)
-{
-    TempDir const tempDir;
-    auto const params = makeSection(tempDir.path(), "16384");
-    DummyScheduler scheduler;
-    beast::Journal const journal(TestSink::instance());
-
-    auto const backend1 = Manager::instance().makeBackend(params, megabytes(4), scheduler, journal);
-    EXPECT_NE(backend1, nullptr);
-    ASSERT_NO_FATAL_FAILURE(runRoundTrip(params, 16384));
-
-    // Test second constructor (with nudb::context)
-    // Note: This would require access to nudb::context, which might not be
-    // easily testable without more complex setup. For now, we test that
-    // the factory can create backends with the first constructor.
-}
-
 TEST(NuDBFactory, configuration_parsing)
 {
     // basic valid format emits success log

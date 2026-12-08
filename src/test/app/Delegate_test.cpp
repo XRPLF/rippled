@@ -2029,7 +2029,6 @@ class Delegate_test : public beast::unit_test::Suite
                 env(fclear(alice, flag), delegate::As(bob), Ter(terNO_DELEGATE_PERMISSION));
             };
 
-            // testSetClearFlag(asfNoFreeze);
             testSetClearFlag(asfRequireAuth);
             testSetClearFlag(asfAllowTrustLineClawback);
 
