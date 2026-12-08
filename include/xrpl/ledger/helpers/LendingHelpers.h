@@ -431,6 +431,17 @@ isPaymentLate(ReadView const& view, SLE::ConstRef loanSle);
 [[nodiscard]] bool
 keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle);
 
+/**
+ * Whether a loan payment rounds in the vault's favour: late interest is charged once per overdue
+ * second, and the payment's amounts round towards the vault and the broker.
+ *
+ * @param view The ledger view, checked for fixLendingProtocolV1_2 and read for the broker's Vault.
+ * @param brokerSle The loan's LoanBroker.
+ * @return true only on a FixedPrecision Vault under fixLendingProtocolV1_2.
+ */
+[[nodiscard]] bool
+vaultFavourRounding(ReadView const& view, SLE::ConstRef brokerSle);
+
 // Deltas applied to Vault.AssetsTotal and LoanBroker.DebtTotal at a single
 // accounting touch point (origination, payment, impair/unimpair/default).
 struct AccountingDeltas

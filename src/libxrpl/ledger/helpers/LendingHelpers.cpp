@@ -390,6 +390,17 @@ keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle)
         getVaultVersion(vaultSle) == VaultVersion::FixedPrecision;
 }
 
+[[nodiscard]] bool
+vaultFavourRounding(ReadView const& view, SLE::ConstRef brokerSle)
+{
+    if (!view.rules().enabled(fixLendingProtocolV1_2))
+        return false;
+
+    auto const vaultSle = view.read(keylet::vault(brokerSle->at(sfVaultID)));
+    XRPL_ASSERT(vaultSle, "xrpl::vaultFavourRounding : vault exists");
+    return vaultSle && getVaultVersion(vaultSle) == VaultVersion::FixedPrecision;
+}
+
 namespace instant_recognition {
 
 AccountingDeltas
