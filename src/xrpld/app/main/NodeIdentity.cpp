@@ -6,6 +6,7 @@
 
 #include <xrpl/basics/contract.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/server/Wallet.h>
@@ -47,10 +48,14 @@ getNodeIdentity(Application& app, boost::program_options::variables_map const& c
     if (!keyType)
         Throw<std::runtime_error>(keyType.error());
 
+    // A node signs a handshake for each peer connection, and a stateless SHRINCS signature takes
+    // about 0.1 to 0.5 seconds, so a SHRINCS validator keeps a secp256k1 node identity.
+    auto const nodeKeyType = *keyType == KeyType::Shrincs ? KeyType::Secp256k1 : *keyType;
+
     if (seed)
     {
-        auto const secretKey = generateSecretKey(*keyType, *seed);
-        auto const publicKey = derivePublicKey(*keyType, secretKey);
+        auto const secretKey = generateSecretKey(nodeKeyType, *seed);
+        auto const publicKey = derivePublicKey(nodeKeyType, secretKey);
 
         return {publicKey, secretKey};
     }
@@ -60,7 +65,7 @@ getNodeIdentity(Application& app, boost::program_options::variables_map const& c
     if (cmdline.contains("newnodeid"))
         clearNodeIdentity(*db);
 
-    return getNodeIdentity(*db, *keyType);
+    return getNodeIdentity(*db, nodeKeyType);
 }
 
 }  // namespace xrpl

@@ -37,13 +37,14 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing five systems are supported:
+ * As of this writing six systems are supported:
  *
  *     secp256k1
  *     ed25519
  *     dilithium
  *     uov
  *     falcon
+ *     shrincs
  *
  * secp256k1 public keys consist of a 33 byte
  * compressed public key, with the lead byte equal
@@ -64,6 +65,11 @@ namespace xrpl {
  * A falcon (Falcon-512) public key has kFalconSize bytes: the Falcon header
  * byte 0x09, followed by the encoded polynomial h. It is held on the heap
  * and shared by every copy, as a dilithium key is.
+ *
+ * A shrincs (SHRINCS, draft BIP SHRINCS/shrincs-bip f6ec72b) public key has
+ * kShrincsSize bytes: the header byte 0xF7, followed by the 48-byte SHRINCS
+ * public key pk_seed, sl_root and sf_root. It is held on the heap and shared
+ * by every copy, as a falcon key is.
  */
 class PublicKey
 {
@@ -82,6 +88,9 @@ protected:
     // Whether the heap block of dilithium_ holds the kFalconSize bytes of a Falcon key. A Falcon
     // key uses the same heap block so that a PublicKey keeps one pointer.
     bool falcon_ = false;
+    // Whether the heap block of dilithium_ holds the kShrincsSize bytes of a SHRINCS key, as a
+    // Falcon key does.
+    bool shrincs_ = false;
 
 public:
     using const_iterator = std::uint8_t const*;
@@ -105,6 +114,26 @@ public:
      * Size in bytes of every Falcon-512 signature xrpld accepts: the padded form.
      */
     static constexpr std::size_t kFalconSignatureSize = 666;
+
+    /**
+     * Size in bytes of every SHRINCS public key: the header byte and the 48-byte SHRINCS key.
+     */
+    static constexpr std::size_t kShrincsSize = 49;
+
+    /**
+     * Size in bytes of the shortest SHRINCS signature: a stateful signature at the first counter.
+     */
+    static constexpr std::size_t kShrincsMinSignatureSize = 548;
+
+    /**
+     * Size in bytes of the longest stateful SHRINCS signature.
+     */
+    static constexpr std::size_t kShrincsMaxStatefulSignatureSize = 4619;
+
+    /**
+     * Size in bytes of every stateless SHRINCS signature, the longest; xrpld signs only these.
+     */
+    static constexpr std::size_t kShrincsStatelessSignatureSize = 5777;
 
 public:
     PublicKey() = delete;
@@ -134,6 +163,8 @@ public:
     {
         if (falcon_)
             return kFalconSize;
+        if (shrincs_)
+            return kShrincsSize;
         return dilithium_ ? kDilithiumSize : size_;
     }
 
@@ -296,6 +327,7 @@ ecdsaCanonicality(Slice const& sig);
  * PublicKey::kDilithiumSize bytes is dilithium. The 46,593-byte uov key form
  * is not a PublicKey; pq::inlineKeyType reads its type. PublicKey::kFalconSize
  * bytes with the first byte 0x09 is falcon.
+ * PublicKey::kShrincsSize bytes with the first byte 0xF7 is shrincs.
  *
  * @return std::nullopt If the public key does not
  *         represent a known type.
@@ -322,6 +354,8 @@ class Rules;
  *
  * A falcon key is accepted while featureQuantumFalcon is enabled.
  *
+ * A shrincs key is accepted while featureQuantumShrincs is enabled.
+ *
  * @param slice The key.
  * @param rules The rules in force.
  * @return The key type, or nullopt when the rules do not accept the key.
@@ -336,6 +370,8 @@ enabledPublicKeyType(Slice const& slice, Rules const& rules);
  * no amendment check.
  *
  * nullopt for a falcon key too.
+ *
+ * nullopt for a shrincs key too.
  */
 [[nodiscard]] std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice);
@@ -356,11 +392,13 @@ validatorMasterKeyEnabled(Slice const& slice, bool quantumEnabled, bool uovEnabl
 /**
  * Whether `slice` is a validator master key: a falcon key while QuantumFalcon
  * is enabled, or a key the overload without `falconEnabled` accepts.
+ * A shrincs key while QuantumShrincs is enabled.
  *
  * @param slice The key.
  * @param quantumEnabled Whether Quantum is enabled.
  * @param uovEnabled Whether QuantumUOV is enabled.
  * @param falconEnabled Whether QuantumFalcon is enabled.
+ * @param shrincsEnabled Whether QuantumShrincs is enabled.
  * @return true when `slice` is such a key.
  */
 [[nodiscard]] bool
@@ -368,12 +406,14 @@ validatorMasterKeyEnabled(
     Slice const& slice,
     bool quantumEnabled,
     bool uovEnabled,
-    bool falconEnabled);
+    bool falconEnabled,
+    bool shrincsEnabled = false);
 
 /**
  * Whether `slice` is a validator master key under `rules`, as the overload
  * that takes the two amendments.
  * A falcon key needs QuantumFalcon.
+ * A shrincs key needs QuantumShrincs.
  *
  * @param slice The key.
  * @param rules The rules in force.
@@ -387,6 +427,10 @@ validatorMasterKeyEnabled(Slice const& slice, Rules const& rules);
  *
  * A Falcon signature is checked on the 32 digest bytes as the message, and
  * must be exactly PublicKey::kFalconSignatureSize bytes.
+ *
+ * A SHRINCS signature too, of either path: a stateful signature of
+ * PublicKey::kShrincsMinSignatureSize to kShrincsMaxStatefulSignatureSize bytes, or a stateless
+ * signature of exactly PublicKey::kShrincsStatelessSignatureSize bytes.
  */
 [[nodiscard]] bool
 verifyDigest(
@@ -402,6 +446,7 @@ verifyDigest(
  * A uov reference verifies nothing: pq::verify verifies with the key form
  * the reference resolves to.
  * A Falcon signature must be exactly PublicKey::kFalconSignatureSize bytes.
+ * A SHRINCS signature is checked on the SHA512-Half of the data, as verifyDigest checks it.
  */
 [[nodiscard]] bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;

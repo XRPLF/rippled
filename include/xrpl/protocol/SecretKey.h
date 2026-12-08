@@ -32,6 +32,9 @@ public:
     static constexpr std::size_t kDilithiumSize = 2560;
     // Falcon-512 secret keys are 1281 bytes: the header byte 0x59, f, g and F.
     static constexpr std::size_t kFalconSize = 1281;
+    // SHRINCS secret keys are 82 bytes: sk_seed, sk_prf, pk_seed, sl_root, the two structure bytes
+    // of the stateful tree and sf_root.
+    static constexpr std::size_t kShrincsSize = 82;
 
 private:
     // Erases the kDilithiumSize bytes of a Dilithium key, then frees them.
@@ -52,11 +55,22 @@ private:
 
     using FalconBytes = std::unique_ptr<std::uint8_t[], FalconSecureDelete>;
 
+    // Erases the kShrincsSize bytes of a SHRINCS key, then frees them.
+    struct ShrincsSecureDelete
+    {
+        void
+        operator()(std::uint8_t* p) const noexcept;
+    };
+
+    using ShrincsBytes = std::unique_ptr<std::uint8_t[], ShrincsSecureDelete>;
+
     // The bytes of a Dilithium key, owned by this key alone, or null for a 32-byte key. They are
     // on the heap so that a SecretKey stays small on the stack.
     DilithiumBytes dilithium_;
     // The bytes of a Falcon key, owned by this key alone, or null for every other key.
     FalconBytes falcon_;
+    // The bytes of a SHRINCS key, owned by this key alone, or null for every other key.
+    ShrincsBytes shrincs_;
     // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key and after a move.
     std::uint8_t buf_[kSize]{};
 
@@ -111,6 +125,8 @@ public:
     [[nodiscard]] std::uint8_t const*
     data() const
     {
+        if (shrincs_)
+            return shrincs_.get();
         if (falcon_)
             return falcon_.get();
         return dilithium_ ? dilithium_.get() : buf_;
@@ -119,6 +135,8 @@ public:
     [[nodiscard]] std::size_t
     size() const
     {
+        if (shrincs_)
+            return kShrincsSize;
         if (falcon_)
             return kFalconSize;
         return dilithium_ ? kDilithiumSize : kSize;
@@ -165,11 +183,16 @@ private:
     // Copies kFalconSize bytes into a new heap block.
     static FalconBytes
     makeFalcon(std::uint8_t const* bytes);
+
+    // Copies kShrincsSize bytes into a new heap block.
+    static ShrincsBytes
+    makeShrincs(std::uint8_t const* bytes);
 };
 
 // A SecretKey of any type is a pointer and 32 bytes.
 // The pointer of a Falcon key is a second pointer.
-static_assert(sizeof(SecretKey) <= 48, "SecretKey must stay small");
+// The pointer of a SHRINCS key is a third.
+static_assert(sizeof(SecretKey) <= 56, "SecretKey must stay small");
 
 bool
 operator==(SecretKey const& lhs, SecretKey const& rhs) = delete;
@@ -216,6 +239,11 @@ randomSecretKey(KeyType type);
  * domain "XRPL Falcon-512 key" and the 16 seed bytes, so it has at most 128
  * bits of seed entropy.
  *
+ * A SHRINCS key is an account key: its SHRINCS seed is the first 48 bytes of SHA-512 of the ASCII
+ * role tag "XRPL SHRINCS account" and the 16 seed bytes, and its stateful tree is unbalanced with
+ * depth 31 (structure bytes 0x00 0x1F). A key from randomSecretKey(KeyType::Shrincs) draws the
+ * SHRINCS seed at random and has the same tree.
+ *
  * @param type the type of key to generate
  * @param seed the seed the key is derived from
  * @return the secret key
@@ -224,12 +252,40 @@ SecretKey
 generateSecretKey(KeyType type, Seed const& seed);
 
 /**
+ * Generate the secret key of a validator signing key deterministically.
+ *
+ * The key is generateSecretKey(type, seed), except for a SHRINCS key: its SHRINCS seed is the
+ * first 48 bytes of SHA-512 of the ASCII role tag "XRPL SHRINCS validator signing" and the 16
+ * seed bytes, and its tree is the one of shrincsValidatorSecretKey.
+ *
+ * @param type the type of key to generate
+ * @param seed the seed the key is derived from
+ * @return the secret key
+ */
+SecretKey
+generateValidatorSecretKey(KeyType type, Seed const& seed);
+
+/**
+ * Generate the SHRINCS secret key of a validator signing key from its SHRINCS seed.
+ *
+ * The stateful tree has depth 0 (structure bytes 0x00 0x00), which allows no stateful signature,
+ * so the key signs only on the stateless path.
+ *
+ * @param shrincsSeed the 48-byte SHRINCS seed, as a validator token holds it
+ * @return the secret key, or std::nullopt when `shrincsSeed` is not 48 bytes
+ */
+std::optional<SecretKey>
+shrincsValidatorSecretKey(Slice const& shrincsSeed);
+
+/**
  * Derive the public key from a secret key.
  *
  * @throws std::invalid_argument for a Dilithium secret key that is not 2560 bytes, or whose tr
  *     is not H(pk, 64).
  * @throws std::invalid_argument for a Falcon secret key that is not 1281 bytes or is not a
  *     Falcon-512 secret key.
+ * @throws std::invalid_argument for a SHRINCS secret key that is not 82 bytes, or whose roots do
+ *     not match its first 48 bytes and structure bytes.
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
@@ -278,6 +334,10 @@ randomKeyPair(KeyType type);
  * A Falcon key signs the 32 digest bytes as its message.
  *
  * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
+ *
+ * A SHRINCS key signs the 32 digest bytes as its message too, on the stateless path.
+ *
+ * @throws std::invalid_argument for a SHRINCS key with a secret key that is not 82 bytes.
  */
 /** @{ */
 Buffer
@@ -301,6 +361,11 @@ signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
  * A Falcon signature is the padded form, PublicKey::kFalconSignatureSize bytes.
  *
  * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
+ *
+ * A SHRINCS signature is the PublicKey::kShrincsStatelessSignatureSize-byte stateless signature
+ * of the SHA512-Half of the data.
+ *
+ * @throws std::invalid_argument for a SHRINCS key with a secret key that is not 82 bytes.
  */
 /** @{ */
 Buffer

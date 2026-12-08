@@ -14,6 +14,7 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/detail/falcon.h>
 #include <xrpl/protocol/detail/secp256k1.h>
+#include <xrpl/protocol/detail/shrincs.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 
@@ -153,6 +154,21 @@ SecretKey::makeFalcon(std::uint8_t const* bytes)
     return result;
 }
 
+void
+SecretKey::ShrincsSecureDelete::operator()(std::uint8_t* p) const noexcept
+{
+    secureErase(p, kShrincsSize);
+    delete[] p;
+}
+
+SecretKey::ShrincsBytes
+SecretKey::makeShrincs(std::uint8_t const* bytes)
+{
+    ShrincsBytes result(new std::uint8_t[kShrincsSize]);
+    std::memcpy(result.get(), bytes, kShrincsSize);
+    return result;
+}
+
 SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
 {
     std::memcpy(buf_, key.data(), key.size());
@@ -177,6 +193,10 @@ SecretKey::SecretKey(Slice const& slice)
     {
         falcon_ = makeFalcon(slice.data());
     }
+    else if (slice.size() == kShrincsSize)
+    {
+        shrincs_ = makeShrincs(slice.data());
+    }
     else
     {
         logicError("SecretKey::SecretKey: invalid size");
@@ -193,6 +213,8 @@ SecretKey::SecretKey(SecretKey const& other)
 {
     if (other.falcon_)
         falcon_ = makeFalcon(other.falcon_.get());
+    if (other.shrincs_)
+        shrincs_ = makeShrincs(other.shrincs_.get());
     std::memcpy(buf_, other.buf_, kSize);
 }
 
@@ -208,6 +230,7 @@ SecretKey::operator=(SecretKey const& other)
 SecretKey::SecretKey(SecretKey&& other) noexcept : dilithium_(std::move(other.dilithium_))
 {
     falcon_ = std::move(other.falcon_);
+    shrincs_ = std::move(other.shrincs_);
     std::memcpy(buf_, other.buf_, kSize);
     secureErase(other.buf_, kSize);
 }
@@ -222,6 +245,7 @@ SecretKey::operator=(SecretKey&& other) noexcept
     // other.dilithium_ null.
     dilithium_ = std::move(other.dilithium_);
     falcon_ = std::move(other.falcon_);
+    shrincs_ = std::move(other.shrincs_);
     secureErase(buf_, kSize);
     std::memcpy(buf_, other.buf_, kSize);
     secureErase(other.buf_, kSize);
@@ -233,6 +257,7 @@ SecretKey::swap(SecretKey& other) noexcept
 {
     dilithium_.swap(other.dilithium_);
     falcon_.swap(other.falcon_);
+    shrincs_.swap(other.shrincs_);
     std::swap_ranges(std::begin(buf_), std::end(buf_), std::begin(other.buf_));
 }
 
@@ -420,6 +445,9 @@ signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
     if (publicKeyType(pk.slice()) == KeyType::Falcon)
         return signFalcon(sk, Slice{digest.data(), digest.size()});
 
+    if (publicKeyType(pk.slice()) == KeyType::Shrincs)
+        return detail::shrincsSign(sk, Slice{digest.data(), digest.size()});
+
     if (publicKeyType(pk.slice()) == KeyType::Dilithium)
     {
         if (sk.size() != SecretKey::kDilithiumSize)
@@ -532,6 +560,11 @@ sign(PublicKey const& pk, SecretKey const& sk, Slice const& m)
         }
         case KeyType::Falcon:
             return signFalcon(sk, m);
+        // A SHRINCS key signs a message as its SHA512-Half, as a secp256k1 key does.
+        case KeyType::Shrincs: {
+            auto const digest = sha512Half(m);
+            return detail::shrincsSign(sk, Slice{digest.data(), digest.size()});
+        }
         default:
             logicError("sign: invalid type");
     }
@@ -550,6 +583,16 @@ randomSecretKey()
 SecretKey
 randomSecretKey(KeyType type)
 {
+    if (type == KeyType::Shrincs)
+    {
+        std::array<std::uint8_t, detail::kShrincsSeedSize> seed{};
+        beast::rngfill(seed.data(), seed.size(), cryptoPrng());
+        auto sk = detail::shrincsSecretKey(
+            Slice{seed.data(), seed.size()}, detail::kShrincsAccountStructure);
+        secureErase(seed.data(), seed.size());
+        return sk;
+    }
+
     if (type == KeyType::Falcon)
     {
         std::uint8_t pk[PublicKey::kFalconSize];
@@ -663,6 +706,10 @@ namespace {
 // Domain of a seeded Falcon key: absorbed by SHAKE256 before the seed bytes.
 constexpr std::string_view kFalconSeedDomain = "XRPL Falcon-512 key";
 
+// Role tags of a seeded SHRINCS key: hashed by SHA-512 before the seed bytes.
+constexpr std::string_view kShrincsAccountTag = "XRPL SHRINCS account";
+constexpr std::string_view kShrincsValidatorTag = "XRPL SHRINCS validator signing";
+
 // Size in bytes of a Seed.
 constexpr std::size_t kSeedBytes = 16;
 
@@ -719,7 +766,31 @@ generateSecretKey(KeyType type, Seed const& seed)
         return sk;
     }
 
+    if (type == KeyType::Shrincs)
+        return detail::shrincsSecretKey(kShrincsAccountTag, seed, detail::kShrincsAccountStructure);
+
     logicError("generateSecretKey: unknown key type");
+}
+
+SecretKey
+generateValidatorSecretKey(KeyType type, Seed const& seed)
+{
+    if (type == KeyType::Shrincs)
+    {
+        return detail::shrincsSecretKey(
+            kShrincsValidatorTag, seed, detail::kShrincsValidatorStructure);
+    }
+
+    return generateSecretKey(type, seed);
+}
+
+std::optional<SecretKey>
+shrincsValidatorSecretKey(Slice const& shrincsSeed)
+{
+    if (shrincsSeed.size() != detail::kShrincsSeedSize)
+        return std::nullopt;
+
+    return detail::shrincsSecretKey(shrincsSeed, detail::kShrincsValidatorStructure);
 }
 
 PublicKey
@@ -779,6 +850,8 @@ derivePublicKey(KeyType type, SecretKey const& sk)
             }
             return PublicKey{Slice{pk, sizeof(pk)}};
         }
+        case KeyType::Shrincs:
+            return detail::shrincsPublicKey(sk);
         default:
             logicError("derivePublicKey: bad key type");
     };
@@ -791,6 +864,9 @@ tryDerivePublicKey(KeyType type, SecretKey const& sk)
     // scalar (zero, or not below the group order), so refuse that secret first.
     // A Falcon secret is refused for any other key type, which would read only its first bytes.
     if (type != KeyType::Falcon && sk.size() == SecretKey::kFalconSize)
+        return std::nullopt;
+    // So is a SHRINCS secret.
+    if (type != KeyType::Shrincs && sk.size() == SecretKey::kShrincsSize)
         return std::nullopt;
     if (type == KeyType::Secp256k1 &&
         secp256k1_ec_seckey_verify(
@@ -850,6 +926,12 @@ parseBase58(TokenType type, std::string const& s)
     if (result.empty())
         return std::nullopt;
     if (result.size() == SecretKey::kFalconSize)
+    {
+        SecretKey sk(makeSlice(result));
+        secureErase(result.data(), result.size());
+        return sk;
+    }
+    if (result.size() == SecretKey::kShrincsSize)
     {
         SecretKey sk(makeSlice(result));
         secureErase(result.data(), result.size());

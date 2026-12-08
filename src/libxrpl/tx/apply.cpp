@@ -156,6 +156,10 @@ checkValidity(
     if (falconGatesSignature(tx, rules))
         return {Validity::SigBad, "Invalid signature."};
 
+    // The same for a SHRINCS key while featureQuantumShrincs is disabled.
+    if (shrincsGatesSignature(tx, rules))
+        return {Validity::SigBad, "Invalid signature."};
+
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix
     // is disabled, uses the separate slot. Every other transaction, and every
@@ -256,6 +260,8 @@ sigBadIsFinal(STTx const& tx, Rules const& rules)
         return false;
     if (falconGatesSignature(tx, rules))
         return false;
+    if (shrincsGatesSignature(tx, rules))
+        return false;
     return (pq::isEnabled(rules) || tx.pqKeyReferences().empty()) &&
         !quantumGatesSignature(tx, rules);
 }
@@ -330,6 +336,12 @@ falconGatesSignature(STTx const& tx, Rules const& rules)
         }
     }
     return false;
+}
+
+bool
+shrincsGatesSignature(STTx const& tx, Rules const& rules)
+{
+    return !rules.enabled(featureQuantumShrincs) && pq::signsWithShrincs(tx);
 }
 
 void

@@ -30,6 +30,7 @@ namespace xrpl {
 //   secret_key: <signing_secret_key>
 //   key_type: optional; ed25519, secp256k1, or dilithium (default to secp256k1)
 //             or falcon
+//             or shrincs
 //   channel_id: 256-bit channel id
 //   drops: 64-bit uint (as string)
 // }

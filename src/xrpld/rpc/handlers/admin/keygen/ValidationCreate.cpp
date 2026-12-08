@@ -31,6 +31,7 @@ validationSeed(json::Value const& params)
 //   secret:   <string>  // optional
 //   key_type: <string>  // optional: "secp256k1" (default), "dilithium" or "uov"
 //                       // or "falcon"
+//                       // or "shrincs"
 // }
 //
 // This command requires Role::ADMIN access because it makes
@@ -55,7 +56,7 @@ doValidationCreate(rpc::JsonContext const& context)
             return rpc::expectedFieldError(jss::key_type, "string");
         auto const parsed = keyTypeFromString(context.params[jss::key_type].asString());
         if (parsed != KeyType::Secp256k1 && parsed != KeyType::Dilithium &&
-            parsed != KeyType::UOV && parsed != KeyType::Falcon)
+            parsed != KeyType::UOV && parsed != KeyType::Falcon && parsed != KeyType::Shrincs)
             return rpcError(RpcBadKeyType);
         keyType = *parsed;
     }
@@ -84,7 +85,8 @@ doValidationCreate(rpc::JsonContext const& context)
         return obj;
     }
 
-    auto const privateKey = generateSecretKey(keyType, *seed);
+    // A SHRINCS key is a validator signing key, whose stateful tree has depth 0.
+    auto const privateKey = generateValidatorSecretKey(keyType, *seed);
 
     obj[jss::validation_public_key] =
         toBase58(TokenType::NodePublic, derivePublicKey(keyType, privateKey));

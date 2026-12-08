@@ -26,6 +26,8 @@ class Config;
  * secp256k1 or dilithium (an Ed25519 key cannot sign validations, proposals or handshakes), or
  * names two types that differ (the validators file's section is appended to the main file's).
  * The type falcon is valid too.
+ * The type shrincs is valid too; the node identity is then secp256k1, and a [validation_seed]
+ * gives a validator signing key (generateValidatorSecretKey).
  *
  * @param config The server's configuration.
  * @return The key type, or the error message that says why the section is invalid.

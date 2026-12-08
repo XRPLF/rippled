@@ -597,4 +597,9 @@ constexpr std::uint8_t kEcCompressedPrefixOddY = 0x03;
  */
 constexpr std::uint8_t kFalconPublicKeyHeader = 0x09;
 
+/**
+ * First byte of a SHRINCS public key, before the 48-byte SHRINCS public key
+ */
+constexpr std::uint8_t kShrincsPublicKeyHeader = 0xF7;
+
 }  // namespace xrpl

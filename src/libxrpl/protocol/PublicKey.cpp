@@ -12,6 +12,7 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
+#include <xrpl/protocol/detail/shrincs.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 
@@ -251,6 +252,16 @@ PublicKey::PublicKey(Slice const& slice)
         return;
     }
 
+    // A SHRINCS key is held in the same heap block, marked by shrincs_.
+    if (slice.size() == kShrincsSize)
+    {
+        auto bytes = std::make_shared<std::uint8_t[]>(kShrincsSize);
+        std::memcpy(bytes.get(), slice.data(), kShrincsSize);
+        dilithium_ = std::move(bytes);
+        shrincs_ = true;
+        return;
+    }
+
     // publicKeyType accepts only 33 or kDilithiumSize bytes, or 21 for a uov account reference.
     if (slice.size() == kDilithiumSize)
     {
@@ -293,6 +304,9 @@ publicKeyType(Slice const& slice)
     if (slice.size() == PublicKey::kFalconSize && slice[0] == kFalconPublicKeyHeader)
         return KeyType::Falcon;
 
+    if (slice.size() == PublicKey::kShrincsSize && slice[0] == kShrincsPublicKeyHeader)
+        return KeyType::Shrincs;
+
     return std::nullopt;
 }
 
@@ -304,6 +318,8 @@ enabledPublicKeyType(Slice const& slice, Rules const& rules)
         return std::nullopt;
     if (type == KeyType::Falcon && !rules.enabled(featureQuantumFalcon))
         return std::nullopt;
+    if (type == KeyType::Shrincs && !rules.enabled(featureQuantumShrincs))
+        return std::nullopt;
     return type;
 }
 
@@ -314,6 +330,8 @@ enabledPublicKeyType(Slice const& slice)
     if (type == KeyType::UOV || type == KeyType::Dilithium)
         return std::nullopt;
     if (type == KeyType::Falcon)
+        return std::nullopt;
+    if (type == KeyType::Shrincs)
         return std::nullopt;
     return type;
 }
@@ -332,8 +350,11 @@ validatorMasterKeyEnabled(
     Slice const& slice,
     bool quantumEnabled,
     bool uovEnabled,
-    bool falconEnabled)
+    bool falconEnabled,
+    bool shrincsEnabled)
 {
+    if (publicKeyType(slice) == KeyType::Shrincs)
+        return shrincsEnabled;
     if (publicKeyType(slice) == KeyType::Falcon)
         return falconEnabled;
     return validatorMasterKeyEnabled(slice, quantumEnabled, uovEnabled);
@@ -342,6 +363,8 @@ validatorMasterKeyEnabled(
 bool
 validatorMasterKeyEnabled(Slice const& slice, Rules const& rules)
 {
+    if (publicKeyType(slice) == KeyType::Shrincs)
+        return rules.enabled(featureQuantumShrincs);
     if (publicKeyType(slice) == KeyType::Falcon)
         return rules.enabled(featureQuantumFalcon);
     return validatorMasterKeyEnabled(slice, rules.enabled(featureQuantum), pq::isEnabled(rules));
@@ -385,6 +408,8 @@ verifyDigest(
     }
     if (type == KeyType::Falcon)
         return verifyFalcon(publicKey, Slice{digest.data(), digest.size()}, sig);
+    if (type == KeyType::Shrincs)
+        return detail::shrincsVerify(publicKey, Slice{digest.data(), digest.size()}, sig);
     if (type != KeyType::Secp256k1)
         return false;
 
@@ -455,6 +480,9 @@ verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
         }
         if (*type == KeyType::Falcon)
             return verifyFalcon(publicKey, m, sig);
+        // A SHRINCS key signs a message as its SHA512-Half, as a secp256k1 key does.
+        if (*type == KeyType::Shrincs)
+            return verifyDigest(publicKey, sha512Half(m), sig);
     }
     return false;
 }

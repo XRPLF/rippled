@@ -2454,7 +2454,8 @@ NetworkOPsImp::beginConsensus(
         prevLedger->rules().enabled(featureQuantum),
         // List trust follows QuantumUOV in the last validated ledger, as list fetches do.
         pq::isEnabled(ledgerMaster_.getValidatedRules()),
-        prevLedger->rules().enabled(featureQuantumFalcon));
+        prevLedger->rules().enabled(featureQuantumFalcon),
+        prevLedger->rules().enabled(featureQuantumShrincs));
 
     if (!changes.added.empty() || !changes.removed.empty())
     {
