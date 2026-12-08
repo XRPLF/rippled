@@ -53,6 +53,11 @@ public:
 public:
     PublicKey() = delete;
 
+    // A copy shares the bytes of a long key, so a move is a copy.
+    PublicKey(PublicKey const&) noexcept = default;
+    PublicKey&
+    operator=(PublicKey const&) noexcept = default;
+
     /**
      * Create a public key.
      *

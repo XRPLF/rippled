@@ -494,12 +494,13 @@ TEST(Base58Test, key_token_caps_are_the_sizes_of_the_key_algorithm_table)
 
     // No key is larger than the fast codec takes, so the reference codec takes over no token.
     auto const tooLarge = TokenCodecErrc::InputTooLarge;
-    for (auto const type :
-         {TokenType::NodePublic,
-          TokenType::AccountPublic,
-          TokenType::NodePrivate,
-          TokenType::AccountSecret,
-          TokenType::FamilySeed})
+    for (auto const type : {
+             TokenType::NodePublic,
+             TokenType::AccountPublic,
+             TokenType::NodePrivate,
+             TokenType::AccountSecret,
+             TokenType::FamilySeed,
+         })
     {
         SCOPED_TRACE(static_cast<int>(type));
         EXPECT_FALSE(decodeFallbackAllowed(type, tooLarge, maxTokenChars(type)));
