@@ -1,3 +1,4 @@
+# cspell:words multiconfig
 #[===================================================================[
    Linux packaging support: 'package' target.
 
