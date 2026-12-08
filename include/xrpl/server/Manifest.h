@@ -997,8 +997,9 @@ public:
      * When the ledger is read and the manifest at keylet::manifest() of the
      * master key of `m` has that master key, other bytes than `m` and a
      * sequence that is not below that of `m`, the ledger's manifest goes
-     * through applyManifest() before `m`. When the result is `Accepted`, `m`
-     * is not applied. When it is `Stale`, the cache holds a manifest with a
+     * through applyManifest() before `m`. When the cache stores it (the result
+     * is `Accepted`, `AcceptedProbation` or `UntrustedThrottled`), `m` is not
+     * applied. When the result is `Stale`, the cache holds a manifest with a
      * sequence that is not below that of `m`, so applyManifest() gives `Stale`
      * for `m` too. So a revocation or a rotation that the ledger holds is not
      * replaced by an older manifest from a peer. In each other case `m` goes

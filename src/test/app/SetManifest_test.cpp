@@ -5016,6 +5016,22 @@ class SetManifest_test : public beast::unit_test::Suite
                 BEAST_EXPECT(got.cache->revoked(master.pk()));
             }
 
+            // The cache holds an older manifest of the key in probation, and
+            // the ledger holds a newer manifest than the peer sent. The cache
+            // stores the ledger's manifest as an update that it does not
+            // relay.
+            {
+                auto const got = receive(
+                    entry(master, makeManifest(master, eph7, 7), eph7.pk()),
+                    gossip,
+                    ManifestRateLimitCapPolicy::Capped,
+                    makeManifest(master, eph3, 3));
+                BEAST_EXPECTS(
+                    got.disposition == ManifestDisposition::Stale, to_string(got.disposition));
+                BEAST_EXPECTS(got.reads == 1, std::to_string(got.reads));
+                BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 7u, sequenceOf(got));
+            }
+
             // The signing key of the ledger's newer manifest is the signing
             // key of the manifest that the cache holds for `other`, so the
             // cache refuses the ledger's manifest. The manifest from the peer

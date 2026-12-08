@@ -587,6 +587,16 @@ ManifestCache::getRawManifest(PublicKey const& pk) const
 
 namespace {
 
+// Whether the cache stored the manifest that applyManifest() gave `disposition`
+// for.
+bool
+stored(ManifestDisposition disposition)
+{
+    return disposition == ManifestDisposition::Accepted ||
+        disposition == ManifestDisposition::AcceptedProbation ||
+        disposition == ManifestDisposition::UntrustedThrottled;
+}
+
 // The manifest that the fields of a ltMANIFEST entry make, or nullopt when
 // they do not make one. The caller verifies it.
 std::optional<Manifest>
@@ -668,14 +678,11 @@ ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> 
         }
 
         // An `Uncapped` update takes the key out of the untrusted tiers, so
-        // a key that the caller did not give stays `Capped`. The cache stores
-        // a `Capped` update with each of these three results.
+        // a key that the caller did not give stays `Capped`.
         auto const disposition = applyManifest(
             std::move(*mo),
             given ? ManifestRateLimitCapPolicy::Uncapped : ManifestRateLimitCapPolicy::Capped);
-        if (disposition == ManifestDisposition::Accepted ||
-            disposition == ManifestDisposition::AcceptedProbation ||
-            disposition == ManifestDisposition::UntrustedThrottled)
+        if (stored(disposition))
         {
             ++found.accepted;
         }
@@ -719,7 +726,7 @@ ManifestCache::applyGossip(
                 onLedger->masterKey == m.masterKey && onLedger->serialized != m.serialized &&
                 onLedger->sequence >= m.sequence)
             {
-                if (applyManifest(std::move(*onLedger), policy) == ManifestDisposition::Accepted)
+                if (stored(applyManifest(std::move(*onLedger), policy)))
                     return ManifestDisposition::Stale;
             }
         }
