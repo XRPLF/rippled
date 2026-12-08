@@ -468,6 +468,7 @@ struct TransactionProposalCreate_test : public beast::unit_test::Suite
             std::function<json::Value()> payload;
             std::function<json::Value&(json::Value&)> at;
             bool checksSignatureContent;
+            bool rejectsEmptyInnerKey;
         };
 
         std::vector<Place> const places{
@@ -475,6 +476,7 @@ struct TransactionProposalCreate_test : public beast::unit_test::Suite
                 .payload = payment,
                 .at = [](json::Value& tx) -> json::Value& { return tx; },
                 .checksSignatureContent = true,
+                .rejectsEmptyInnerKey = false,
             },
             {
                 .payload = loanSet,
@@ -484,6 +486,7 @@ struct TransactionProposalCreate_test : public beast::unit_test::Suite
                     return o;
                 },
                 .checksSignatureContent = true,
+                .rejectsEmptyInnerKey = true,
             },
             {
                 .payload = sponsoredPayment,
@@ -493,6 +496,7 @@ struct TransactionProposalCreate_test : public beast::unit_test::Suite
                     return o;
                 },
                 .checksSignatureContent = false,
+                .rejectsEmptyInnerKey = true,
             },
             // A BatchSigners entry names the account it speaks for; the other
             // two co-signatures are fixed by the transaction they belong to and
@@ -505,6 +509,7 @@ struct TransactionProposalCreate_test : public beast::unit_test::Suite
                     return o;
                 },
                 .checksSignatureContent = false,
+                .rejectsEmptyInnerKey = false,
             },
         };
 
@@ -513,8 +518,22 @@ struct TransactionProposalCreate_test : public beast::unit_test::Suite
             for (auto const& fill : fills)
             {
                 json::Value tx = place.payload();
-                fill.apply(place.at(tx));
-                reject(tx, place.checksSignatureContent && fill.signs ? temINVALID : temBAD_SIGNER);
+                auto& obj = place.at(tx);
+                fill.apply(obj);
+                bool const emptyInnerKey = place.rejectsEmptyInnerKey &&
+                    obj.isMember(jss::SigningPubKey) &&
+                    obj[jss::SigningPubKey].asString().empty() &&
+                    obj.isMember(sfSigners.getJsonName());
+                if (emptyInnerKey && features[fixCleanup3_5_0])
+                {
+                    reject(tx, temBAD_SIGNATURE);
+                }
+                else
+                {
+                    reject(
+                        tx,
+                        place.checksSignatureContent && fill.signs ? temINVALID : temBAD_SIGNER);
+                }
             }
         }
 
@@ -1759,6 +1778,7 @@ struct TransactionProposalCreate_test : public beast::unit_test::Suite
         testDisabled(all);
         testRejectedPayload(all);
         testRejectedSignatureFields(all);
+        testRejectedSignatureFields(all - fixCleanup3_5_0);
 
         // Preclaim
         testPreclaim(all);

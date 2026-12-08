@@ -119,11 +119,8 @@ processed we can intelligently request only the additional data that we need
 to fill in the ledger. This reduces network traffic and minimizes the load
 on peers supplying the data.
 
-If we receive data for a ledger that is not currently under construction,
-we don't just throw the data away. In particular the AccountStateNodes
-may be useful, since they can be re-used across ledgers. This data is
-stashed in memory (not the database) where the acquire process can find
-it.
+Data received for a ledger that is not currently under construction is
+discarded.
 
 Peers deliver ledger data in the order in which the data can be validated.
 Data arrives in the following order:

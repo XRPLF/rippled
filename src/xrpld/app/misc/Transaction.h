@@ -120,8 +120,8 @@ public:
     setStatus(
         TransStatus status,
         std::uint32_t ledgerSeq,
-        std::optional<uint32_t> transactionSeq = std::nullopt,
-        std::optional<uint32_t> networkID = std::nullopt);
+        std::optional<std::uint32_t> transactionSeq = std::nullopt,
+        std::optional<std::uint32_t> networkID = std::nullopt);
 
     void
     setStatus(TransStatus status)
@@ -229,7 +229,7 @@ public:
     }
 
     /**
-     * @brief setQueued Set this flag once was put into held-txns queue
+     * @brief setQueued Set this flag once the transaction is in the transaction queue
      */
     void
     setQueued()
@@ -247,7 +247,8 @@ public:
     }
 
     /**
-     * @brief setKept Set this flag once was put to localtxns queue
+     * @brief setKept Set this flag once the transaction is kept for a later attempt: queued, held
+     *        or in the local transactions
      */
     void
     setKept()
