@@ -943,6 +943,69 @@ loanLatePaymentInterest(
     return principalOutstanding * rate;
 }
 
+/* Calculates penalty interest for a late payment so that, over a catch-up of
+ * several overdue instalments, each overdue second is charged once on the
+ * principal outstanding at that second.
+ *
+ * The principal left after this payment is charged for at most one payment
+ * interval; the next late payment, whose due date is one interval later,
+ * charges it from there. The principal this payment repays is charged for
+ * every overdue second:
+ *
+ *   late = rate x [P x min(now - d, I) + dP x max(0, now - d - I)]
+ *
+ * Returns 0 if the payment is not late.
+ */
+Number
+loanLatePaymentInterest(
+    Number const& principalOutstanding,
+    Number const& principalRepaid,
+    TenthBips32 lateInterestRate,
+    NetClock::time_point parentCloseTime,
+    std::uint32_t nextPaymentDueDate,
+    std::uint32_t paymentInterval)
+{
+    XRPL_ASSERT(
+        principalRepaid >= beast::kZero && principalRepaid <= principalOutstanding,
+        "xrpl::detail::loanLatePaymentInterest : valid principal repaid");
+
+    if (principalOutstanding == beast::kZero)
+        return kNumZero;
+
+    if (lateInterestRate == TenthBips32{0})
+        return kNumZero;
+
+    // Signed 64-bit, so that the due date plus the interval cannot wrap and
+    // a payment less than one interval late gives a negative excess.
+    std::int64_t const now = parentCloseTime.time_since_epoch().count();
+    std::int64_t const dueDate = nextPaymentDueDate;
+    std::int64_t const interval = paymentInterval;
+
+    if (now <= dueDate)
+        return kNumZero;
+
+    std::int64_t const secondsOverdue = now - dueDate;
+    std::int64_t const secondsOnOutstanding = std::min(secondsOverdue, interval);
+    std::int64_t const secondsOnRepaid = std::max<std::int64_t>(0, secondsOverdue - interval);
+
+    // Both durations are at most now - dueDate, which fits in 32 bits.
+    Number lateInterest = principalOutstanding *
+        loanPeriodicRate(lateInterestRate, static_cast<std::uint32_t>(secondsOnOutstanding));
+    if (secondsOnRepaid > 0)
+    {
+        lateInterest += principalRepaid *
+            loanPeriodicRate(lateInterestRate, static_cast<std::uint32_t>(secondsOnRepaid));
+    }
+
+    // The payment is late, and both the rate and the principal outstanding are
+    // above zero (the early returns above), so P x min(now - d, I) > 0.
+    XRPL_ASSERT(
+        lateInterest > beast::kZero,
+        "xrpl::detail::loanLatePaymentInterest : positive late interest");
+
+    return lateInterest;
+}
+
 /* Calculates interest accrued since the last payment based on time elapsed.
  * Returns 0 if loan is paid ahead of schedule.
  *
@@ -1506,6 +1569,7 @@ computeLatePayment(
     ExtendedPaymentComponents const& periodic,
     STAmount const& amount,
     TenthBips16 managementFeeRate,
+    bool favourVault,
     beast::Journal j)
 {
     std::int32_t const nextDueDate = loan->at(sfNextPaymentDueDate);
@@ -1520,11 +1584,25 @@ computeLatePayment(
         return std::unexpected(tecTOO_SOON);
 
     // Calculate the penalty interest based on how long the payment is overdue.
-    auto const latePaymentInterest = loanLatePaymentInterest(
-        loan->at(sfPrincipalOutstanding),
-        TenthBips32{loan->at(sfLateInterestRate)},
-        view.parentCloseTime(),
-        nextDueDate);
+    auto const latePaymentInterest = [&] {
+        if (!favourVault)
+        {
+            return loanLatePaymentInterest(
+                loan->at(sfPrincipalOutstanding),
+                TenthBips32{loan->at(sfLateInterestRate)},
+                view.parentCloseTime(),
+                nextDueDate);
+        }
+        // Charge each overdue second once over a catch-up of several late
+        // instalments.
+        return loanLatePaymentInterest(
+            loan->at(sfPrincipalOutstanding),
+            periodic.trackedPrincipalDelta,
+            TenthBips32{loan->at(sfLateInterestRate)},
+            view.parentCloseTime(),
+            loan->at(sfNextPaymentDueDate),
+            loan->at(sfPaymentInterval));
+    }();
 
     // Round the late interest and split it between the vault (net interest)
     // and the broker (management fee portion).
@@ -2220,8 +2298,15 @@ makeLatePayment(
         "xrpl::detail::makeLatePayment",
         "regular payment valid principal");
 
-    auto const latePaymentComponents =
-        computeLatePayment(asset, view, loan, periodic, amount, managementFeeRate, j);
+    auto const latePaymentComponents = computeLatePayment(
+        asset,
+        view,
+        loan,
+        periodic,
+        amount,
+        managementFeeRate,
+        vaultFavourRounding(view, brokerSle),
+        j);
 
     // computeLatePayment only ever fails with a genuine error TER (never
     // tesSUCCESS), so there is no separate "no-op" outcome to handle here.

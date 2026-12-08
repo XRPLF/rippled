@@ -29,6 +29,7 @@
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -39,6 +40,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -2026,6 +2028,393 @@ private:
         }
     }
 
+    // A vault version, and whether fixLendingProtocolV1_2 is on for the loan. Only a
+    // FixedPrecision vault with the fix charges each overdue second once (newFormula); every other
+    // case charges the whole principal from each due date, as before.
+    struct LateInterestCase
+    {
+        char const* name;
+        FeatureBitset features;
+        bool enableFix = false;
+        bool newFormula = false;
+    };
+
+    [[nodiscard]] std::vector<LateInterestCase>
+    lateInterestCases() const
+    {
+        auto const versions = versionCases();
+        FeatureBitset const& legacy = versions[0].features;
+        FeatureBitset const& cashBasis = versions[1].features;
+        FeatureBitset const& fixedPrecision = versions[2].features;
+        return {
+            {.name = "Legacy without the fix", .features = legacy},
+            {.name = "Legacy with the fix", .features = legacy, .enableFix = true},
+            {.name = "CashBasis without the fix", .features = cashBasis},
+            {.name = "CashBasis with the fix", .features = cashBasis, .enableFix = true},
+            {
+                .name = "FixedPrecision without the fix",
+                .features = fixedPrecisionAsIn350(fixedPrecision),
+            },
+            {.name = "FixedPrecision with the fix", .features = fixedPrecision, .newFormula = true},
+        };
+    }
+
+    // The late interest the next late payment of the loan should charge at the open ledger's
+    // parent close time, rounded to the loan's scale. principalRepaid is the principal the
+    // payment repays. newFormula charges the principal left after the payment for at most one
+    // interval; otherwise the whole principal is charged for every overdue second.
+    static Number
+    expectedLateInterest(
+        jtx::Env& env,
+        Asset const& asset,
+        std::shared_ptr<SLE const> const& loan,
+        Number const& principalRepaid,
+        bool newFormula)
+    {
+        std::int64_t const now = env.current()->parentCloseTime().time_since_epoch().count();
+        std::int64_t const dueDate = loan->at(sfNextPaymentDueDate);
+        std::int64_t const interval = loan->at(sfPaymentInterval);
+        TenthBips32 const rate{loan->at(sfLateInterestRate)};
+        Number const principal = loan->at(sfPrincipalOutstanding);
+        if (now <= dueDate)
+            return Number{0};
+        auto const charge = [&](Number const& amount, std::int64_t seconds) {
+            if (seconds <= 0)
+                return Number{0};
+            return amount * loanPeriodicRate(rate, static_cast<std::uint32_t>(seconds));
+        };
+        if (!newFormula)
+            return roundToAsset(asset, charge(principal, now - dueDate), loan->at(sfLoanScale));
+        Number const raw = charge(principal, std::min(now - dueDate, interval)) +
+            charge(principalRepaid, now - dueDate - interval);
+        return roundToAsset(asset, raw, loan->at(sfLoanScale));
+    }
+
+    struct LatePayment
+    {
+        TER ter = tesSUCCESS;
+        // What the vault got beyond the principal repaid. The loans here carry no interest and the
+        // broker no management fee, so this is the late interest.
+        Number lateInterest{};
+        // What the formula of the case charges, and what charging the whole principal for every
+        // overdue second charges.
+        Number expected{};
+        Number wholePrincipal{};
+        Number principalBefore{};
+        Number principalRepaid{};
+        std::int64_t now = 0;
+        std::int64_t dueDate = 0;
+    };
+
+    // Submits one late payment of amount in the open ledger, without closing it, and measures the
+    // late interest it charged.
+    LatePayment
+    payLate(jtx::Env& env, LoanContext const& c, Number const& amount, bool newFormula)
+    {
+        using namespace jtx;
+
+        LatePayment result;
+        auto const vaultBefore = env.le(c.broker.vaultKeylet());
+        auto const before = env.le(c.loanKeylet);
+        if (!BEAST_EXPECT(vaultBefore && before))
+            return result;
+        result.principalBefore = before->at(sfPrincipalOutstanding);
+        result.now = env.current()->parentCloseTime().time_since_epoch().count();
+        result.dueDate = before->at(sfNextPaymentDueDate);
+
+        env(loan::pay(
+                c.borrower, c.loanKeylet.key, STAmount{c.broker.asset, amount}, tfLoanLatePayment),
+            Ter(std::ignore));
+        result.ter = env.ter();
+
+        auto const vaultAfter = env.le(c.broker.vaultKeylet());
+        auto const after = env.le(c.loanKeylet);
+        if (!BEAST_EXPECT(vaultAfter && after))
+            return result;
+        result.principalRepaid = result.principalBefore - after->at(sfPrincipalOutstanding);
+        result.lateInterest = Number{vaultAfter->at(sfAssetsAvailable)} -
+            vaultBefore->at(sfAssetsAvailable) - result.principalRepaid;
+        result.expected = expectedLateInterest(
+            env, c.broker.asset.raw(), before, result.principalRepaid, newFormula);
+        result.wholePrincipal =
+            expectedLateInterest(env, c.broker.asset.raw(), before, result.principalRepaid, false);
+        return result;
+    }
+
+    // Several overdue instalments paid in one catch-up (FN-475). A loan of 1,200 at 0% in 12
+    // monthly instalments of 100, with a LateInterestRate of 12%. Each step closes the ledger the
+    // given number of seconds after the first due date and pays that many instalments late in
+    // the next ledger. Day 0 is the first due date:
+    // - Three paid on day 61. Charging the whole principal from each due date gave
+    //   1,200 x 61 days + 1,100 x 31 days + 1,000 x 1 day = 35.6. Once per overdue second it is
+    //   1,200 x 61 days = 24.07.
+    // - One paid on day 45, then two on day 61: 1,200 x 45 days + 1,100 x 16 days = 23.54.
+    // - Two paid on day 45, which brings the loan up to date, then the third on day 63, three
+    //   days after its due date: 1,200 x 45 days + 1,000 x 3 days = 18.74.
+    // Each payment charges exactly what its formula says. With the new formula the payments
+    // add up to the late interest on the principal outstanding at each overdue second, within one
+    // unit of the loan's scale per payment.
+    void
+    testLateInterestCatchUp()
+    {
+        std::uint32_t const day = 24 * 60 * 60;
+        struct Step
+        {
+            std::uint32_t secondsAfterFirstDue;
+            int payments;
+        };
+        struct Schedule
+        {
+            char const* name;
+            std::vector<Step> steps;
+        };
+        std::vector<Schedule> const schedules{
+            {
+                .name = "three on day 61",
+                .steps =
+                    {
+                        {.secondsAfterFirstDue = 61 * day, .payments = 3},
+                    },
+            },
+            {
+                .name = "one on day 45, two on day 61",
+                .steps =
+                    {
+                        {.secondsAfterFirstDue = 45 * day, .payments = 1},
+                        {.secondsAfterFirstDue = 61 * day, .payments = 2},
+                    },
+            },
+            {
+                .name = "two on day 45, one on day 63",
+                .steps =
+                    {
+                        {.secondsAfterFirstDue = 45 * day, .payments = 2},
+                        {.secondsAfterFirstDue = 63 * day, .payments = 1},
+                    },
+            },
+        };
+        LoanRow const row{
+            .name = "1,200 in 12 instalments",
+            .principal = Number{1'200},
+            .paymentTotal = 12,
+            .lateInterestRate = TenthBips32{12'000},
+        };
+
+        for (auto const& version : lateInterestCases())
+        {
+            for (auto const& schedule : schedules)
+            {
+                testcase << "Late interest of a catch-up, " << schedule.name << ": "
+                         << version.name;
+                withLoan(
+                    version.features,
+                    version.enableFix,
+                    row,
+                    0,
+                    [&](jtx::Env& env, LoanContext const& c) {
+                        std::uint32_t const firstDue =
+                            env.le(c.loanKeylet)->at(sfNextPaymentDueDate);
+                        TenthBips32 const rate{*row.lateInterestRate};
+                        Number total{0};
+                        // The late interest on the principal outstanding at each overdue second.
+                        Number exact{0};
+                        std::int64_t lastPayment = 0;
+                        int payments = 0;
+                        for (auto const& step : schedule.steps)
+                        {
+                            env.close(
+                                NetClock::time_point{
+                                    NetClock::duration{firstDue + step.secondsAfterFirstDue}});
+                            for (int n = 0; n < step.payments; ++n)
+                            {
+                                LatePayment const paid =
+                                    payLate(env, c, Number{200}, version.newFormula);
+                                ++payments;
+                                BEAST_EXPECTS(
+                                    paid.ter == tesSUCCESS,
+                                    "payment " + std::to_string(payments) + " returned " +
+                                        transToken(paid.ter));
+                                BEAST_EXPECT(paid.principalRepaid == Number{100});
+                                BEAST_EXPECTS(
+                                    paid.lateInterest == paid.expected,
+                                    "payment " + std::to_string(payments) + " charged " +
+                                        to_string(paid.lateInterest) + ", expected " +
+                                        to_string(paid.expected));
+                                total += paid.lateInterest;
+                                std::int64_t const overdueSince =
+                                    std::max(lastPayment, paid.dueDate);
+                                if (paid.now > overdueSince)
+                                {
+                                    exact +=
+                                        paid.principalBefore *
+                                        loanPeriodicRate(
+                                            rate,
+                                            static_cast<std::uint32_t>(paid.now - overdueSince));
+                                }
+                                lastPayment = paid.now;
+                            }
+                            env.close();
+                        }
+                        log << schedule.name << ", " << version.name << ": late interest " << total
+                            << ", once per overdue second " << exact << std::endl;
+                        if (!version.newFormula)
+                            return;
+                        auto const loan = env.le(c.loanKeylet);
+                        Number const tolerance =
+                            Number{payments} * Number{1, loan->at(sfLoanScale)};
+                        BEAST_EXPECTS(
+                            total >= exact - tolerance && total <= exact + tolerance,
+                            "late interest " + to_string(total) + ", once per overdue second " +
+                                to_string(exact));
+                    });
+            }
+        }
+    }
+
+    // Single late payments the new formula leaves as they were, and one it changes:
+    // - A loan with one instalment and a PaymentInterval of 25 years, paid a day late. The
+    //   payment is far less than one interval late: it pays a day of late interest on its whole
+    //   principal. (LendingHelpers' gtest checks a due date plus interval past 2^32.)
+    // - The final instalment of a loan, paid 75 days late: it repays the whole principal, so it
+    //   pays late interest on all of it for every overdue second.
+    // - An instalment that repays no principal, paid 2.5 intervals late: with the new formula it
+    //   pays late interest for one interval only, and the next late payment charges the rest.
+    void
+    testSingleLatePayments()
+    {
+        std::uint32_t const day = 24 * 60 * 60;
+        std::uint32_t const longInterval = 25 * 365 * day;
+        LoanRow const longRow{
+            .name = "one instalment, 25-year interval",
+            .principal = Number{1'000},
+            .paymentTotal = 1,
+            .paymentInterval = longInterval,
+            .lateInterestRate = TenthBips32{12'000},
+            .redemptionOffset = longInterval + (30 * day),
+        };
+        LoanRow const finalRow{
+            .name = "final instalment",
+            .principal = Number{1'000},
+            .paymentTotal = 2,
+            .lateInterestRate = TenthBips32{12'000},
+        };
+
+        for (auto const& version : lateInterestCases())
+        {
+            testcase << "Late interest of a one-instalment loan with a long interval: "
+                     << version.name;
+            withLoan(
+                version.features,
+                version.enableFix,
+                longRow,
+                0,
+                [&](jtx::Env& env, LoanContext const& c) {
+                    std::uint32_t const dueDate = env.le(c.loanKeylet)->at(sfNextPaymentDueDate);
+                    env.close(NetClock::time_point{NetClock::duration{dueDate + day}});
+                    LatePayment const paid = payLate(env, c, Number{1'100}, version.newFormula);
+                    BEAST_EXPECT(paid.ter == tesSUCCESS);
+                    BEAST_EXPECT(paid.principalRepaid == Number{1'000});
+                    // Whatever the formula, a day on the whole principal.
+                    BEAST_EXPECTS(
+                        paid.lateInterest == paid.wholePrincipal,
+                        "charged " + to_string(paid.lateInterest));
+                    BEAST_EXPECT(paid.lateInterest == paid.expected);
+                    BEAST_EXPECT(paid.lateInterest > beast::kZero);
+                });
+
+            testcase << "Late interest of a final instalment: " << version.name;
+            withLoan(
+                version.features,
+                version.enableFix,
+                finalRow,
+                0,
+                [&](jtx::Env& env, LoanContext const& c) {
+                    BEAST_EXPECT(payInstalment(env, c) == tesSUCCESS);
+                    std::uint32_t const dueDate = env.le(c.loanKeylet)->at(sfNextPaymentDueDate);
+                    env.close(NetClock::time_point{NetClock::duration{dueDate + (75 * day)}});
+                    LatePayment const paid = payLate(env, c, Number{1'000}, version.newFormula);
+                    BEAST_EXPECT(paid.ter == tesSUCCESS);
+                    BEAST_EXPECT(paid.principalRepaid == paid.principalBefore);
+                    BEAST_EXPECTS(
+                        paid.lateInterest == paid.expected,
+                        "charged " + to_string(paid.lateInterest) + ", expected " +
+                            to_string(paid.expected));
+                    BEAST_EXPECTS(
+                        paid.lateInterest == paid.wholePrincipal,
+                        "charged " + to_string(paid.lateInterest) + ", whole principal " +
+                            to_string(paid.wholePrincipal));
+                    env.close();
+                    expectPaidOff(env, c.loanKeylet);
+                });
+        }
+    }
+
+    // The first instalment of testFeeOnlyInstalment's loan is all management fee, so it repays no
+    // principal. The loan of 2 has a LateInterestRate of 100% and yearly instalments, and the
+    // instalment is paid 2.5 years late. The 10% management fee share of the late interest rounds
+    // down to 0 at LoanScale 0, so the vault gets all of it:
+    // - FixedPrecision with the fix: 2 x 100% x 1 year = 2.
+    // - Legacy and CashBasis with the fix: 2 x 100% x 2.5 years = 5.
+    void
+    testFeeOnlyInstalmentPaidLate()
+    {
+        LoanRow const row{
+            .name = "fee-only instalment",
+            .assetType = AssetType::MPT,
+            .principal = Number{2},
+            .interestRate = TenthBips32{45'500},
+            .paymentTotal = 12,
+            .paymentInterval = 365 * 24 * 60 * 60,
+            .managementFeeRate = TenthBips16{10'000},
+            .lateInterestRate = TenthBips32{100'000},
+            .mptAssetScale = 1,
+            .vaultDeposit = Number{1'000},
+            .borrowerFunds = Number{1'000},
+        };
+
+        for (auto const& version : lateInterestCases())
+        {
+            if (!version.enableFix && !version.newFormula)
+                continue;
+            testcase << "Late interest of a fee-only instalment: " << version.name;
+            withLoan(
+                version.features,
+                version.enableFix,
+                row,
+                0,
+                [&](jtx::Env& env, LoanContext const& c) {
+                    auto const before = env.le(c.loanKeylet);
+                    Number const available = env.le(c.broker.vaultKeylet())->at(sfAssetsAvailable);
+                    std::uint32_t const dueDate = before->at(sfNextPaymentDueDate);
+                    std::uint32_t const interval = before->at(sfPaymentInterval);
+                    env.close(
+                        NetClock::time_point{
+                            NetClock::duration{dueDate + (2 * interval) + (interval / 2)}});
+                    env(jtx::loan::pay(
+                            c.borrower,
+                            c.loanKeylet.key,
+                            STAmount{c.broker.asset, Number{10}},
+                            tfLoanLatePayment),
+                        jtx::Ter(tesSUCCESS));
+                    env.close();
+
+                    auto const after = env.le(c.loanKeylet);
+                    // The instalment is all management fee: no principal, one unit of fee.
+                    BEAST_EXPECT(
+                        after->at(sfPrincipalOutstanding) == before->at(sfPrincipalOutstanding));
+                    BEAST_EXPECT(
+                        before->at(sfManagementFeeOutstanding) -
+                            after->at(sfManagementFeeOutstanding) ==
+                        1);
+                    Number const credit =
+                        Number{env.le(c.broker.vaultKeylet())->at(sfAssetsAvailable)} - available;
+                    BEAST_EXPECTS(
+                        credit == (version.newFormula ? Number{2} : Number{5}),
+                        "the vault got " + to_string(credit));
+                });
+        }
+    }
+
     // The amount by which a payment lowered TotalValueOutstanding, and the
     // floor and the ceiling of the PeriodicPayment it was made under.
     struct ValueDrop
@@ -2961,6 +3350,9 @@ private:
         testWithoutAmendment();
         testUpgrade();
         testFeeOnlyInstalment();
+        testLateInterestCatchUp();
+        testSingleLatePayments();
+        testFeeOnlyInstalmentPaidLate();
         testLatePaymentsKeepSchedule();
         testLastPaymentExtraUnit();
         testFactorUpgrade();

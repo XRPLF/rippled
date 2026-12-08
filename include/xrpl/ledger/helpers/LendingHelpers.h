@@ -725,6 +725,18 @@ loanLatePaymentInterest(
     NetClock::time_point parentCloseTime,
     std::uint32_t nextPaymentDueDate);
 
+// Late interest charged once per overdue second over a catch-up of several late
+// instalments: principalOutstanding for at most one paymentInterval, and
+// principalRepaid (the principal this payment repays) for the rest.
+Number
+loanLatePaymentInterest(
+    Number const& principalOutstanding,
+    Number const& principalRepaid,
+    TenthBips32 lateInterestRate,
+    NetClock::time_point parentCloseTime,
+    std::uint32_t nextPaymentDueDate,
+    std::uint32_t paymentInterval);
+
 Number
 loanAccruedInterest(
     Number const& principalOutstanding,

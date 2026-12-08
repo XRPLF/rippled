@@ -2623,20 +2623,30 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
 
     // A loan with a LateInterestRate of 100% and a LatePaymentFee of 3 is three instalments
     // behind and the borrower pays one. On top of the 200 of principal the vault receives the
-    // late interest: 7.928082 of an IOU, 8 of an MPT or XRP. The fee is the broker owner's.
+    // late interest. The fee is the broker owner's. The payment is 250,020 seconds (2.5 intervals
+    // of 100,000 plus two ledger closes) past its due date; a year is 31,536,000 seconds.
     //
-    // Only the principal repaid comes off the paper loss, so it drops from 1,000 to 800.
+    // - With fixLendingProtocolV1_2 the 800 still owed after the payment is charged for one
+    //   interval and the 200 it repays for every overdue second; the next late payment charges
+    //   the 800 from there:
+    //   1,000 x 100,000 / 31,536,000 + 200 x 150,020 / 31,536,000 = 4.1223998, so 4.122400 of an
+    //   IOU, 4 of an MPT or XRP.
+    // - Without it the whole 1,000 is charged for every overdue second:
+    //   1,000 x 250,020 / 31,536,000 = 7.9280822, so 7.928082 of an IOU, 8 of an MPT or XRP.
+    //
+    // With the fix only the principal repaid comes off the paper loss, so it drops from 1,000 to
+    // 800.
     void
-    testLatePenaltyKeepsLossOfStillLateLoan(AssetKind kind)
+    testLatePenaltyKeepsLossOfStillLateLoan(AssetKind kind, bool fix)
     {
         using namespace test::jtx;
 
         testcase(
             "Lending: a late payment with a penalty lowers the paper loss by the principal "
             "it repays, " +
-            getAssetKindName(kind));
+            getAssetKindName(kind) + (fix ? "" : ", without fixLendingProtocolV1_2"));
 
-        Env env(*this, features());
+        Env env(*this, fix ? features() : fixedPrecisionAsIn350(features()));
         auto const impaired = setupImpairedLoan(
             env,
             {
@@ -2647,17 +2657,26 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
                 .lateInterestRate = lending::kMaxLateInterestRate,
                 .latePaymentFee = Number{3},
             });
-        Number const lateInterest = kind == AssetKind::Iou ? Number(7'928'082, -6) : Number{8};
+        Number const lateInterest = [&] {
+            if (fix)
+                return kind == AssetKind::Iou ? Number(4'122'400, -6) : Number{4};
+            return kind == AssetKind::Iou ? Number(7'928'082, -6) : Number{8};
+        }();
 
         payLateInstalments(env, impaired);
 
         auto const state = readLoanLossState(env, impaired);
-        BEAST_EXPECT(state.loanImpaired);
         BEAST_EXPECT(state.paymentRemaining == 4);
         BEAST_EXPECT(state.loanPrincipal == Number{800});
-        BEAST_EXPECT(state.vaultLoss == Number{800});
         BEAST_EXPECT(state.vaultAssetsDeployed == Number{800});
-        BEAST_EXPECT(state.vaultAssetsTotal == Number{10'000} + lateInterest);
+        BEAST_EXPECTS(
+            state.vaultAssetsTotal == Number{10'000} + lateInterest,
+            "AssetsTotal " + to_string(state.vaultAssetsTotal));
+        if (fix)
+        {
+            BEAST_EXPECT(state.loanImpaired);
+            BEAST_EXPECT(state.vaultLoss == Number{800});
+        }
         checkVaultLoanSums(env, impaired.fixture, {impaired.loanKeylet});
     }
 
@@ -4769,7 +4788,8 @@ public:
             testLatePaymentKeepsLossOfInterestLoan(kind, TenthBips16(10'000));
             testLatePaymentUnimpairsInterestLoanBroughtUpToDate(kind);
             testLastLateInstalmentUnimpairsInterestLoan(kind);
-            testLatePenaltyKeepsLossOfStillLateLoan(kind);
+            testLatePenaltyKeepsLossOfStillLateLoan(kind, true);
+            testLatePenaltyKeepsLossOfStillLateLoan(kind, false);
         }
         testScaleZeroFullPaymentPastOpenLimit();
         testCoarsenedVaultLateInstallmentBelowGrid();
