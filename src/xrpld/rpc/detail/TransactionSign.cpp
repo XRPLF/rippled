@@ -684,7 +684,7 @@ transactionPreProcessImpl(
     }
 
     std::string reason;
-    if (!passesLocalChecks(*stTx, reason))
+    if (!passesLocalChecks(*stTx, reason, rules))
         return rpc::makeError(RpcInvalidParams, reason);
 
     // If multisign then return multiSignature, else set TxnSignature field.
@@ -896,7 +896,7 @@ getTxFee(Application const& app, Config const& config, json::Value tx)
     {
         STTx const& stTx = STTx(std::move(parsed.object.value()));
         std::string reason;
-        if (!passesLocalChecks(stTx, reason))
+        if (!passesLocalChecks(stTx, reason, ledger->rules()))
             return config.fees.referenceFee;
 
         // This fee is only a suggestion returned to the caller, so fall back to
@@ -1390,7 +1390,7 @@ transactionSubmitMultiSigned(
                 RpcInternal, "Exception while serializing transaction: " + reason);
         }
         std::string reason;
-        if (!passesLocalChecks(*stTx, reason))
+        if (!passesLocalChecks(*stTx, reason, ledger->rules()))
             return rpc::makeError(RpcInvalidParams, reason);
     }
 

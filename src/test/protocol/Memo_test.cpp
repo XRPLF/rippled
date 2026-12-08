@@ -9,6 +9,7 @@
 
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/SField.h>
 
 #include <string_view>
@@ -26,7 +27,9 @@ public:
         using namespace test::jtx;
         Account const alice{"alice"};
 
-        Env env(*this);
+        // The size cases below are the 1,024-byte limit, which holds while QuantumKEM is
+        // disabled; KEMKeySet_test checks the 4,096-byte limit under QuantumKEM.
+        Env env(*this, testableAmendments() - featureQuantumKEM);
         env.fund(XRP(10000), alice);
         env.close();
 

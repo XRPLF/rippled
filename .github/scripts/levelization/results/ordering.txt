@@ -235,6 +235,7 @@ xrpl.peerfinder > xrpl.protocol
 xrpl.protocol > xrpl.basics
 xrpl.protocol > xrpl.crypto
 xrpl.protocol > xrpl.json
+xrpl.protocol_autogen > xrpl.basics
 xrpl.protocol_autogen > xrpl.json
 xrpl.protocol_autogen > xrpl.protocol
 xrpl.rdb > xrpl.basics

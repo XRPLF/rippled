@@ -1,5 +1,8 @@
 #pragma once
 
+#include <xrpl/basics/base_uint.h>
+#include <xrpl/beast/hash/uhash.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAccount.h>
 #include <xrpl/protocol/STArray.h>
@@ -11,6 +14,7 @@
 
 #include <optional>
 #include <string>
+#include <unordered_set>
 
 namespace xrpl::transactions {
 
@@ -54,7 +58,10 @@ public:
         {
             return true;
         }
-        return passesLocalChecks(*tx_, reason);
+        // validate has no ledger, so it checks with no amendment enabled: the memo limit
+        // stays 1,024 bytes, also for a transaction a QuantumKEM ledger accepts.
+        return passesLocalChecks(
+            *tx_, reason, Rules{std::unordered_set<UInt256, beast::Uhash<>>{}});
     }
 
     /**

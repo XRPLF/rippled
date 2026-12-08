@@ -243,7 +243,7 @@ checkValidity(
 
     // Do the local checks
     std::string reason;
-    if (!passesLocalChecks(tx, reason))
+    if (!passesLocalChecks(tx, reason, rules))
     {
         router.setFlags(id, kSfLocalbad);
         return {Validity::SigGoodOnly, reason};

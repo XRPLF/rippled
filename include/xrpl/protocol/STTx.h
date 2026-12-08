@@ -339,7 +339,7 @@ private:
 };
 
 bool
-passesLocalChecks(STTx const& tx, std::string&);
+passesLocalChecks(STTx const& tx, std::string&, Rules const& rules);
 
 /**
  * Sterilize a transaction.

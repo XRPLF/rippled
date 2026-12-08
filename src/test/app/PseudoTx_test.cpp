@@ -2,6 +2,7 @@
 #include <test/jtx/Env.h>
 
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
@@ -16,6 +17,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace xrpl::test {
@@ -75,7 +77,7 @@ struct PseudoTx_test : public beast::unit_test::Suite
         {
             std::string reason;
             BEAST_EXPECT(isPseudoTx(stx));
-            BEAST_EXPECT(!passesLocalChecks(stx, reason));
+            BEAST_EXPECT(!passesLocalChecks(stx, reason, env.current()->rules()));
             BEAST_EXPECT(reason == "Cannot submit pseudo transactions.");
             env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal j) {
                 auto const result = xrpl::apply(env.app(), view, stx, TapNone, j);
@@ -88,11 +90,12 @@ struct PseudoTx_test : public beast::unit_test::Suite
     void
     testAllowed()
     {
+        Rules const rules{std::unordered_set<UInt256, beast::Uhash<>>{}};
         for (auto const& stx : getRealTxs())
         {
             std::string reason;
             BEAST_EXPECT(!isPseudoTx(stx));
-            BEAST_EXPECT(passesLocalChecks(stx, reason));
+            BEAST_EXPECT(passesLocalChecks(stx, reason, rules));
         }
     }
 

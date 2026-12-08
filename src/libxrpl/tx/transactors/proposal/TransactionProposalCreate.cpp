@@ -63,7 +63,7 @@ TransactionProposalCreate::preflight(PreflightContext const& ctx)
                                 << transHuman(inner.ter);
             return inner.ter;
         }
-        if (std::string reason; !passesLocalChecks(stx, reason))
+        if (std::string reason; !passesLocalChecks(stx, reason, ctx.rules))
         {
             JLOG(ctx.j.debug()) << "TransactionProposalCreate: proposed txn "
                                    "fails local checks: "

@@ -4722,7 +4722,7 @@ class Batch_test : public beast::unit_test::Suite
 
         std::string reason;
         BEAST_EXPECT(isPseudoTx(stx));
-        BEAST_EXPECT(!passesLocalChecks(stx, reason));
+        BEAST_EXPECT(!passesLocalChecks(stx, reason, env.current()->rules()));
         BEAST_EXPECT(reason == "Cannot submit pseudo transactions.");
         env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal j) {
             auto const result = xrpl::apply(env.app(), view, stx, TapNone, j);

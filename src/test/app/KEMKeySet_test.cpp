@@ -16,9 +16,11 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/jss.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -229,6 +231,64 @@ class KEMKeySet_test : public beast::unit_test::Suite
         }
     }
 
+    /**
+     * A Payment from alice with one memo: MemoType "ml-kem-1024/aes-256-gcm" (23 bytes) and
+     * MemoData of `dataBytes` bytes. The serialized Memos array is dataBytes + 30 bytes:
+     * the Memo header (1), MemoType's header and length (2) and its 23 bytes, MemoData's
+     * header and 2-byte length (3), and the object end (1).
+     */
+    static json::Value
+    paymentWithMemo(jtx::Account const& alice, jtx::Account const& bob, std::size_t dataBytes)
+    {
+        json::Value jv = jtx::pay(alice, bob, jtx::XRP(1));
+        json::Value memo;
+        memo[sfMemo.jsonName][sfMemoType.jsonName] = strHex(std::string{"ml-kem-1024/aes-256-gcm"});
+        memo[sfMemo.jsonName][sfMemoData.jsonName] = strHex(std::string(dataBytes, 'A'));
+        jv[sfMemos.jsonName].append(memo);
+        return jv;
+    }
+
+    void
+    testMemoLimit()
+    {
+        using namespace jtx;
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+
+        // Decision 11's memo: ciphertext 1,568, nonce 12, tag 16 and 2,048 bytes of text.
+        std::size_t const encryptedMemo = 1'568 + 12 + 16 + 2'048;
+
+        for (bool const withKEM : {true, false})
+        {
+            testcase << "Memo limit " << (withKEM ? "with" : "without") << " QuantumKEM";
+            Env env{
+                *this, withKEM ? testableAmendments() : testableAmendments() - featureQuantumKEM};
+            env.fund(XRP(10'000), alice, bob);
+            env.close();
+            auto const rules = env.current()->rules();
+
+            auto const check = [&](std::size_t dataBytes) {
+                auto const jt = env.jt(paymentWithMemo(alice, bob, dataBytes));
+                std::string reason;
+                return passesLocalChecks(*jt.stx, reason, rules);
+            };
+
+            // Memos arrays of 1,024, 1,025, 3,674, 4,096 and 4,097 bytes.
+            BEAST_EXPECT(check(1'024 - 30));
+            BEAST_EXPECT(check(1'025 - 30) == withKEM);
+            BEAST_EXPECT(check(encryptedMemo) == withKEM);
+            BEAST_EXPECT(check(4'096 - 30) == withKEM);
+            BEAST_EXPECT(!check(4'097 - 30));
+
+            if (withKEM)
+            {
+                env(paymentWithMemo(alice, bob, encryptedMemo));
+                env.close();
+                BEAST_EXPECTS(env.balance(bob) == XRP(10'001), env.balance(bob).value().getText());
+            }
+        }
+    }
+
 public:
     void
     run() override
@@ -239,6 +299,7 @@ public:
         testReserve();
         testAccountDelete();
         testRPC();
+        testMemoLimit();
     }
 };
 

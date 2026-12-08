@@ -12,6 +12,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Batch.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/MPTIssue.h>
@@ -935,8 +936,16 @@ STTx::getFeePayerID() const
 
 //------------------------------------------------------------------------------
 
+/**
+ * Bytes the serialized Memos array may hold: kMaxMemosBytesQuantumKEM when QuantumKEM is
+ * enabled, so that one memo carries an ML-KEM-1024 ciphertext (1,568), an AES-256-GCM nonce
+ * and tag (28) and 2,048 bytes of text; else kMaxMemosBytes.
+ */
+constexpr std::size_t kMaxMemosBytes = 1024;
+constexpr std::size_t kMaxMemosBytesQuantumKEM = 4096;
+
 static bool
-isMemoOkay(STObject const& st, std::string& reason)
+isMemoOkay(STObject const& st, std::string& reason, Rules const& rules)
 {
     if (!st.isFieldPresent(sfMemos))
         return true;
@@ -949,7 +958,9 @@ isMemoOkay(STObject const& st, std::string& reason)
     memos.add(s);
 
     // FIXME move the memo limit into a config tunable
-    if (s.getDataLength() > 1024)
+    auto const maxBytes =
+        rules.enabled(featureQuantumKEM) ? kMaxMemosBytesQuantumKEM : kMaxMemosBytes;
+    if (s.getDataLength() > maxBytes)
     {
         reason = "The memo exceeds the maximum allowed size.";
         return false;
@@ -1067,7 +1078,7 @@ invalidMPTAmountInTx(STObject const& tx)
 }
 
 static bool
-isBatchRawTransactionOkay(STTx const& tx, std::string& reason)
+isBatchRawTransactionOkay(STTx const& tx, std::string& reason, Rules const& rules)
 {
     XRPL_ASSERT(
         tx.getTxnType() == ttBATCH || !tx.isFieldPresent(sfRawTransactions),
@@ -1095,16 +1106,16 @@ isBatchRawTransactionOkay(STTx const& tx, std::string& reason)
     // batch STTx is constructed; here we only run each inner's local checks.
     for (auto const& inner : tx.getBatchTransactions())
     {
-        if (!passesLocalChecks(*inner, reason))
+        if (!passesLocalChecks(*inner, reason, rules))
             return false;
     }
     return true;
 }
 
 bool
-passesLocalChecks(STTx const& tx, std::string& reason)
+passesLocalChecks(STTx const& tx, std::string& reason, Rules const& rules)
 {
-    if (!isMemoOkay(tx, reason))
+    if (!isMemoOkay(tx, reason, rules))
         return false;
 
     if (!isAccountFieldOkay(tx))
@@ -1125,7 +1136,7 @@ passesLocalChecks(STTx const& tx, std::string& reason)
         return false;
     }
 
-    if (!isBatchRawTransactionOkay(tx, reason))
+    if (!isBatchRawTransactionOkay(tx, reason, rules))
         return false;
 
     return true;
