@@ -45,6 +45,7 @@
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
 
@@ -598,10 +599,17 @@ class PQKeySet_test : public beast::unit_test::Suite
         env(jt, Ter(terNO_PQ_KEY));
         env.close();
         BEAST_EXPECTS(env.seq(alice) == seq, std::to_string(env.seq(alice)));
+        // A held transaction is checked again before each replay; its reference names no key yet.
+        BEAST_EXPECT(
+            Transactor::checkSignerAuthorization(*env.current(), *jt.stx, env.journal) ==
+            terNO_PQ_KEY);
 
         // Published by another account, so alice's sequence stays where the held payment needs it.
         env(pqkey::set(bob, pqkey::keyForm(alice)), pqkey::KeySig(alice), pqkey::setFee(env));
         env.close();
+        BEAST_EXPECT(
+            Transactor::checkSignerAuthorization(*env.current(), *jt.stx, env.journal) ==
+            tesSUCCESS);
         // The server retries a held terNO_PQ_KEY transaction after each close; when it has
         // not, the same signed transaction is submitted again.
         if (env.seq(alice) == seq)

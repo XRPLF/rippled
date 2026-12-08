@@ -5269,7 +5269,14 @@ class Batch_test : public beast::unit_test::Suite
         // applied inner batch transactions are sampled at the outer batch's
         // fee level when computing the median fee level
         {
-            Env env{*this, makeSmallQueueConfig(), features, nullptr, beast::Severity::Error};
+            // WitnessSeparation strips the Batch leaf, which leaves it and its inners out of the
+            // median, so this runs without it.
+            Env env{
+                *this,
+                makeSmallQueueConfig(),
+                features - featureWitnessSeparation,
+                nullptr,
+                beast::Severity::Error};
 
             auto const alice = Account("alice");
             auto const bob = Account("bob");

@@ -1193,6 +1193,10 @@ Transactor::checkSign(PreclaimContext const& ctx)
 NotTEC
 Transactor::checkSignerAuthorization(ReadView const& view, STTx const& tx, beast::Journal j)
 {
+    // checkValidity verified no signature whose account reference the view cannot resolve.
+    if (pq::isEnabled(view.rules()) && hasUnresolvedPQKeyReference(tx, view))
+        return terNO_PQ_KEY;
+
     // `checkSign` asserts a signing key unless the transaction is multi-signed.
     if (tx.getFieldVL(sfSigningPubKey).empty() && !tx.isFieldPresent(sfSigners))
         return tefBAD_AUTH;

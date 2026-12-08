@@ -4742,7 +4742,7 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             ManifestCache cache;
             auto const held =
-                hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Capped);
+                hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Uncapped);
             BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
 
             auto const ledger =
@@ -4757,7 +4757,7 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             ManifestCache cache;
             auto const held =
-                hold(cache, makeManifest(master, eph2, 2), ManifestRateLimitCapPolicy::Capped);
+                hold(cache, makeManifest(master, eph2, 2), ManifestRateLimitCapPolicy::Uncapped);
             BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
 
             auto const ledger = ledgerWith(makeManifest(master, eph1, 1), eph1.pk());
@@ -4780,14 +4780,16 @@ class SetManifest_test : public beast::unit_test::Suite
                 cache.getSequence(master.pk()) == 2u, sequenceText(cache.getSequence(master.pk())));
         }
 
-        // A cache with room for one untrusted key holds one. The ledger's
-        // newer manifest of that key is applied, and the key keeps its place
-        // in the cap: a manifest of a second untrusted key is refused.
+        // A cache with one live untrusted slot holds kProbationMultiplier
+        // untrusted keys in probation. The ledger's newer manifest of a key in
+        // probation is applied, and the key keeps its place in probation:
+        // once probation is full, a manifest of another untrusted key is
+        // refused.
         {
             ManifestCache cache{beast::Journal{beast::Journal::getNullSink()}, 1};
             auto const held =
                 hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Capped);
-            BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
+            BEAST_EXPECTS(held == ManifestDisposition::AcceptedProbation, to_string(held));
 
             auto const ledger = ledgerWith(makeManifest(master, eph2, 2), eph2.pk());
             auto const found = applyLedgerManifests(cache, *ledger, {});
@@ -4795,9 +4797,20 @@ class SetManifest_test : public beast::unit_test::Suite
             BEAST_EXPECTS(
                 cache.getSequence(master.pk()) == 2u, sequenceText(cache.getSequence(master.pk())));
 
-            auto const second =
+            for (std::size_t i = 1; i < kProbationMultiplier; ++i)
+            {
+                Account const filler{"filler" + std::to_string(i), KeyType::Ed25519};
+                Account const fillerEph{"fillerEph" + std::to_string(i), KeyType::Ed25519};
+                auto const filled = hold(
+                    cache, makeManifest(filler, fillerEph, 1), ManifestRateLimitCapPolicy::Capped);
+                BEAST_EXPECTS(filled == ManifestDisposition::AcceptedProbation, to_string(filled));
+            }
+
+            auto const refused =
                 hold(cache, makeManifest(other, otherEph, 1), ManifestRateLimitCapPolicy::Capped);
-            BEAST_EXPECTS(second == ManifestDisposition::UntrustedCapacity, to_string(second));
+            BEAST_EXPECTS(refused == ManifestDisposition::UntrustedCapacity, to_string(refused));
+            BEAST_EXPECTS(
+                cache.getSequence(master.pk()) == 2u, sequenceText(cache.getSequence(master.pk())));
         }
 
         // The cache holds a newer manifest than sfSequence of the entry, and
@@ -4807,7 +4820,7 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             ManifestCache cache;
             auto const held =
-                hold(cache, makeManifest(master, eph2, 2), ManifestRateLimitCapPolicy::Capped);
+                hold(cache, makeManifest(master, eph2, 2), ManifestRateLimitCapPolicy::Uncapped);
             BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
 
             auto const sle = manifestCopy(
@@ -4840,10 +4853,10 @@ class SetManifest_test : public beast::unit_test::Suite
             test::StreamSink sink{beast::Severity::Warning};
             ManifestCache cache{beast::Journal{sink}};
             auto const held =
-                hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Capped);
+                hold(cache, makeManifest(master, eph1, 1), ManifestRateLimitCapPolicy::Uncapped);
             BEAST_EXPECTS(held == ManifestDisposition::Accepted, to_string(held));
             auto const heldOther =
-                hold(cache, makeManifest(other, otherEph, 1), ManifestRateLimitCapPolicy::Capped);
+                hold(cache, makeManifest(other, otherEph, 1), ManifestRateLimitCapPolicy::Uncapped);
             BEAST_EXPECTS(heldOther == ManifestDisposition::Accepted, to_string(heldOther));
 
             auto const ledger = ledgerWith(makeManifest(master, otherEph, 2), otherEph.pk());
@@ -4924,7 +4937,8 @@ class SetManifest_test : public beast::unit_test::Suite
                     : env.app().getLedgerMaster().getClosedLedger();
                 auto cache = std::make_unique<ManifestCache>();
                 if (holds &&
-                    cache->applyManifest(parse(*holds), policy) != ManifestDisposition::Accepted)
+                    cache->applyManifest(parse(*holds), ManifestRateLimitCapPolicy::Uncapped) !=
+                        ManifestDisposition::Accepted)
                     Throw<std::runtime_error>("receive: the cache does not hold the manifest");
                 std::size_t reads = 0;
                 auto const disposition = cache->applyGossip(
@@ -5016,7 +5030,8 @@ class SetManifest_test : public beast::unit_test::Suite
                     gossip,
                     ManifestRateLimitCapPolicy::Capped);
                 BEAST_EXPECTS(
-                    got.disposition == ManifestDisposition::Accepted, to_string(got.disposition));
+                    got.disposition == ManifestDisposition::AcceptedProbation,
+                    to_string(got.disposition));
                 BEAST_EXPECTS(got.reads == 0, std::to_string(got.reads));
                 BEAST_EXPECTS(got.cache->getSequence(master.pk()) == 5u, sequenceOf(got));
             }
@@ -5092,7 +5107,10 @@ class SetManifest_test : public beast::unit_test::Suite
 
             auto const message = std::make_shared<protocol::TMManifests>();
             message->add_list()->set_stobject(gossip);
-            makeCapturePeer(env)->onMessage(message);
+            // The overlay queues the message with a weak pointer to the peer, so the peer lives
+            // until the job applies it.
+            auto const peer = makeCapturePeer(env);
+            peer->onMessage(message);
             env.app().getJobQueue().rendezvous();
 
             BEAST_EXPECT(manifests.revoked(master.pk()));

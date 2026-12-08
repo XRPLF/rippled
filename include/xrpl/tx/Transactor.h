@@ -247,7 +247,8 @@ public:
      *
      * Signatures are not verified; `STTx::checkSign` does that.
      *
-     * @return tesSUCCESS if the signer is authorized, otherwise why not.
+     * @return tesSUCCESS if the signer is authorized, otherwise why not: terNO_PQ_KEY while an
+     *     account reference of a signature names no PQPublicKey entry in @p view.
      */
     static NotTEC
     checkSignerAuthorization(ReadView const& view, STTx const& tx, beast::Journal j);

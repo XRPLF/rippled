@@ -763,6 +763,10 @@ class RCLValidations_test : public beast::unit_test::Suite
                 beast::Severity::Info};
             env.close();
 
+            // The validator is listed, but it is not trusted until the round of the next close.
+            // A validator that is not listed has no master key, so its validations are not kept.
+            BEAST_EXPECT(env.app().getValidators().load(std::nullopt, {key}, {}));
+
             auto const now = env.timeKeeper().now();
             auto const hash = env.closed()->header().hash;
             auto const seq = env.closed()->header().seq;

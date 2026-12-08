@@ -656,6 +656,7 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         // Before the manifest arrives the reference names no key: the proposal is dropped before
         // the suppression step, the validation after it, the peer is not charged, and neither is
         // relayed.
+        auto const early = signedValidation(env, signing, reference, 3);
         {
             auto const observer = createPeer(env);
             auto const peer = createPeer(env);
@@ -667,6 +668,7 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
             auto const validation = signedValidation(env, signing, reference, 4);
             peer->onMessage(validation.message);
             BEAST_EXPECT(suppressed(env, validation.suppression));
+            peer->onMessage(early.message);
 
             expectNoCharge(env, *peer);
             BEAST_EXPECT(sentPayloads(*observer, protocol::mtPROPOSE_LEDGER).empty());
@@ -680,6 +682,16 @@ class QuantumPeerGate_test : public beast::unit_test::Suite
         overlay.enqueueManifests(m, sender, m->SpaceUsedLong());
         env.app().getJobQueue().rendezvous();
         BEAST_EXPECT(manifests.getSigningKeyForm(*reference) == signing.first);
+
+        // A copy of a validation that came before the manifest is parsed again and relayed.
+        {
+            auto const observer = createPeer(env);
+            auto const peer = createPeer(env);
+            peer->onMessage(early.message);
+            expectNoCharge(env, *peer);
+            auto const validations = sentPayloads(*observer, protocol::mtVALIDATION);
+            BEAST_EXPECTS(validations.size() == 1, std::to_string(validations.size()));
+        }
 
         // Resolved, the same messages are relayed with the reference they came with.
         {

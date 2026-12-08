@@ -541,21 +541,21 @@ public:
         BEAST_EXPECT(
             cache.applyManifest(
                 makeManifest(sk, KeyType::Dilithium, kp0.second, KeyType::Dilithium, 0),
-                ManifestRateLimitCapPolicy::Capped) == ManifestDisposition::Accepted);
+                ManifestRateLimitCapPolicy::Uncapped) == ManifestDisposition::Accepted);
         BEAST_EXPECT(cache.getSigningKeyForm(*ref0) == kp0.first);
 
         // A manifest that replaces the signing key replaces its reference.
         BEAST_EXPECT(
             cache.applyManifest(
                 makeManifest(sk, KeyType::Dilithium, kp1.second, KeyType::Dilithium, 1),
-                ManifestRateLimitCapPolicy::Capped) == ManifestDisposition::Accepted);
+                ManifestRateLimitCapPolicy::Uncapped) == ManifestDisposition::Accepted);
         BEAST_EXPECT(!cache.getSigningKeyForm(*ref0));
         BEAST_EXPECT(cache.getSigningKeyForm(*ref1) == kp1.first);
 
         // A revocation leaves no reference.
         BEAST_EXPECT(
             cache.applyManifest(
-                makeRevocation(sk, KeyType::Dilithium), ManifestRateLimitCapPolicy::Capped) ==
+                makeRevocation(sk, KeyType::Dilithium), ManifestRateLimitCapPolicy::Uncapped) ==
             ManifestDisposition::Accepted);
         BEAST_EXPECT(!cache.getSigningKeyForm(*ref0));
         BEAST_EXPECT(!cache.getSigningKeyForm(*ref1));

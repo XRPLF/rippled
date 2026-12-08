@@ -3234,7 +3234,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& packet)
         auto const key = validationUniqueId(makeSlice(packet->validation()));
         auto const [added, relayed] = app_.getHashRouter().addSuppressionPeerWithStatus(key, id_);
 
-        if (!added)
+        // A copy of a validation whose reference named no key is parsed again: its manifest can
+        // have arrived since.
+        if (!added && !any(app_.getHashRouter().getFlags(key) & HashRouterFlags::UNRESOLVED))
         {
             onDuplicateValidation(*packet, key, relayed);
             return;
@@ -3247,6 +3249,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& packet)
         // dropped a validation whose validator reference names no signing key.
         if (!parsed)
             return;
+        app_.getHashRouter().clearFlags(key, HashRouterFlags::UNRESOLVED);
 
         auto const& val = parsed->validation;
         val->setSeen(closeTime);
@@ -3337,6 +3340,7 @@ PeerImp::deserializeValidation(protocol::TMValidation const& packet, UInt256 con
     {
         if (unresolved)
         {
+            app_.getHashRouter().setFlags(key, HashRouterFlags::UNRESOLVED);
             JLOG(pJournal_.debug()) << "Validation: no manifest for the validator reference";
             return std::nullopt;
         }

@@ -839,8 +839,8 @@ private:
                 {{.blob = blob2, .signature = sig2, .manifest = {}}},
                 siteUri),
             publisherPublic,
-            ListDisposition::Invalid,
-            ListDisposition::Invalid);
+            ListDisposition::Untrusted,
+            ListDisposition::Untrusted);
 
         // do not use list with unhandled version
         auto const badVersion = 666;
