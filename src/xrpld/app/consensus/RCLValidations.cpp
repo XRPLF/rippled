@@ -188,6 +188,16 @@ handleNewValidation(
     {
         std::ignore =
             applyLedgerSigningKey(app.getValidatorManifests(), app.getLedgerMaster(), signingKey);
+
+        // The cache applies the ledger's manifest as `Capped`, because the
+        // master key is not known before the read. That puts a master key
+        // that the cache did not hold in an untrusted tier, from which the
+        // cache can evict it. A listed key has no tier.
+        if (app.getValidators().listed(signingKey))
+        {
+            app.getValidatorManifests().promoteToTrusted(
+                app.getValidatorManifests().getMasterKey(signingKey));
+        }
     }
 
     // A validation arrives trusted only when this node signed it; a manifest

@@ -3068,6 +3068,72 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testValidationResolvesListedKey(FeatureBitset features)
+    {
+        testcase("A listed key that a validation resolves has no untrusted tier");
+        using namespace jtx;
+
+        // A validation is signed with a secp256k1 key only.
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Secp256k1};
+
+        // The probation tier holds 4 keys for each key of this count.
+        auto config = makeConfig();
+        config->maxUntrustedCount = 1;
+        Env env{*this, std::move(config), features};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
+        env.close();
+
+        // No round starts after this, so the key is listed and the cache
+        // holds no manifest of it.
+        trust(env, master.pk());
+
+        // A validation of the last closed ledger, as a peer sends it.
+        auto const validation = std::make_shared<STValidation>(
+            env.timeKeeper().now(),
+            ephemeral.pk(),
+            ephemeral.sk(),
+            calcNodeID(master.pk()),
+            [&](STValidation& v) {
+                v.setFieldH256(sfLedgerHash, env.closed()->header().hash);
+                v.setFieldU32(sfLedgerSequence, env.closed()->header().seq);
+                v.setFlag(kVfFullValidation);
+            });
+        validation->setUntrusted();
+
+        auto& cache = env.app().getValidatorManifests();
+        handleNewValidation(env.app(), validation, "test", env.journal);
+        {
+            auto const resolved = cache.getMasterKey(ephemeral.pk());
+            BEAST_EXPECTS(resolved == master.pk(), keyText(resolved));
+        }
+        BEAST_EXPECTS(cache.untrustedKeyCount() == 0, std::to_string(cache.untrustedKeyCount()));
+
+        // Five keys that are not listed enter the probation tier, which
+        // evicts its oldest key for the fifth.
+        for (int number = 0; number < 5; ++number)
+        {
+            Account const stranger{"stranger" + std::to_string(number), KeyType::Ed25519};
+            Account const strangerEphemeral{
+                "strangerEphemeral" + std::to_string(number), KeyType::Ed25519};
+            auto manifest = deserializeManifest(makeManifest(stranger, strangerEphemeral, 1));
+            if (BEAST_EXPECT(manifest); !manifest.has_value())
+                return;
+            auto const disposition =
+                cache.applyManifest(std::move(*manifest), ManifestRateLimitCapPolicy::Capped);
+            BEAST_EXPECTS(
+                disposition == ManifestDisposition::AcceptedProbation, to_string(disposition));
+        }
+        {
+            auto const resolved = cache.getMasterKey(ephemeral.pk());
+            BEAST_EXPECTS(resolved == master.pk(), keyText(resolved));
+        }
+    }
+
+    void
     testPeerRelayBeforeActivation(FeatureBitset features)
     {
         testcase("A relayed envelope before activation is not marked bad");
@@ -5143,6 +5209,7 @@ public:
         testPublishCannotPay(all);
         testPublishOnce(all);
         testValidationResolvesSigningKey(all);
+        testValidationResolvesListedKey(all);
         testPeerRelayBeforeActivation(all);
         testPeerRelayBlocked(all);
         testPeerRelayFeeMiss(all);
