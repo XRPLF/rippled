@@ -842,6 +842,26 @@ private:
             ListDisposition::Untrusted,
             ListDisposition::Untrusted);
 
+        // do not use list whose manifest master signature does not verify: a secret of the master
+        // key's type that is not the master key's signs it
+        auto const badSignatureManifest = base64Encode(makeManifestString(
+            randomMasterKey(),
+            randomSecretKey(untrustedType),
+            pubSigningKeys1.first,
+            pubSigningKeys1.second,
+            1));
+
+        checkResult(
+            trustedKeys->applyLists(
+                env.current()->rules(),
+                badSignatureManifest,
+                version,
+                {{.blob = blob2, .signature = sig2, .manifest = {}}},
+                siteUri),
+            publisherPublic,
+            ListDisposition::Invalid,
+            ListDisposition::Invalid);
+
         // do not use list with unhandled version
         auto const badVersion = 666;
         checkResult(
