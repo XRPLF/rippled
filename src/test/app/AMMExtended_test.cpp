@@ -1998,7 +1998,7 @@ private:
             env(pay(gw_, carol_, EUR(1)));
             env.close();
 
-            // This is multiplath, which generates limited # of offers
+            // This is multipath, which generates limited # of offers
             AMM const ammBobBtcUsd(env, bob_, BTC(50), USD(50));
             env(offer(bob_, BTC(60), EUR(50)));
             env(offer(carol_, BTC(1'000), EUR(1)));

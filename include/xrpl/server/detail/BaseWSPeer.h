@@ -187,6 +187,15 @@ BaseWSPeer<Handler, Impl>::run()
     if (!strand_.running_in_this_thread())
         return post(strand_, [self = impl().shared_from_this()] { self->run(); });
     impl().ws_.set_option(port().pmdOptions);
+    // Bound the message size at the transport, so the handler is never handed a
+    // message larger than it will accept. Set after pmdOptions above, because
+    // compression changes where Beast enforces this: for an uncompressed frame,
+    // Beast refuses one whose declared length would carry the message past the
+    // limit before reading its payload. A compressed frame's inflated size is not
+    // known ahead of time, so there the limit is checked as the frame inflates,
+    // and the read buffer can briefly hold more than the limit before the message
+    // is refused. Either way an assembled message never exceeds it.
+    impl().ws_.read_message_max(this->handler_.maxRequestSize());
     // Must manage the control callback memory outside of the `control_callback`
     // function
     controlCallback_ = [this](boost::beast::websocket::frame_type kind, std::string_view payload) {
