@@ -1,4 +1,3 @@
-// cspell:words fronumber
 #include <xrpl/basics/hardened_hash.h>
 
 #include <xrpl/beast/hash/hash_append.h>
@@ -106,7 +105,7 @@ public:
 
     template <class Int>
     static UnsignedInteger
-    fronumber(Int v)
+    fromNumber(Int v)
     {
         UnsignedInteger result;
         for (std::size_t i(1); i < kSize; ++i)
