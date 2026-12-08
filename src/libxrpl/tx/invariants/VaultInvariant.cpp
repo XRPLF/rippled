@@ -1367,30 +1367,20 @@ ValidVault::finalize(
                         auto const localPseudoDeltaAssets =
                             roundToAsset(vaultAsset, vaultPseudoDeltaAssets, localMinScale);
                         auto const rate = transferRate(view, vaultAsset);
-                        bool const feeAdjustedWithdrawal = fix350Enabled && distinctDestination &&
-                            !vaultAsset.native() && tx[sfAccount] != vaultAsset.getIssuer() &&
-                            rate != kParityRate;
+                        // Only fixCleanup3_5_0 charges the transfer fee. fixLendingProtocolV1_2
+                        // refuses a distinct, non-issuer destination in preclaim, so with it no
+                        // withdrawal pays the fee and the destination receives the full outflow.
+                        bool const feeAdjustedWithdrawal = fix350Enabled && !lendingFixEnabled &&
+                            distinctDestination && !vaultAsset.native() &&
+                            tx[sfAccount] != vaultAsset.getIssuer() && rate != kParityRate;
                         auto expectedDestinationDelta = localPseudoDeltaAssets * -1;
-                        // Without fixCleanup3_5_0 the transfer fee stays waived, whatever
-                        // fixLendingProtocolV1_2 says.
                         if (feeAdjustedWithdrawal)
                         {
-                            // fixLendingProtocolV1_2: subtract the fee from the exact vault
-                            // outflow, as VaultWithdraw does, and only then round to the
-                            // destination grid. The expected value must sit on the same grid as the
-                            // rounded destination delta; rounding before taking off the fee leaves
-                            // it off the grid, so the two can differ by more than one unit.
-                            expectedDestinationDelta = lendingFixEnabled
-                                ? roundToAsset(
-                                      vaultAsset,
-                                      subtractTransferFee(
-                                          STAmount{vaultAsset, -vaultDeltaAssets.delta}, rate)
-                                          .value(),
-                                      localMinScale)
-                                // 3.5.0: fee taken off the rounded outflow.
-                                : subtractTransferFee(
-                                      STAmount{vaultAsset, expectedDestinationDelta}, rate)
-                                      .value();
+                            // The fee is taken off the rounded outflow.
+                            expectedDestinationDelta =
+                                subtractTransferFee(
+                                    STAmount{vaultAsset, expectedDestinationDelta}, rate)
+                                    .value();
                         }
                         // For IOU assets near a precision boundary the destination's STAmount
                         // exponent can shift, making part of the sent value unrepresentable at
