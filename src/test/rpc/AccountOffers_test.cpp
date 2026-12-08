@@ -10,7 +10,6 @@
 
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
-#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/jss.h>
@@ -205,21 +204,7 @@ public:
 
         {
             // test account non-string
-            auto const testInvalidAccountParam = [&](auto const& param) {
-                json::Value params;
-                params[jss::account] = param;
-                auto jrr = env.rpc("json", "account_offers", to_string(params))[jss::result];
-                BEAST_EXPECT(jrr[jss::error] == "invalidParams");
-                BEAST_EXPECT(jrr[jss::error_code] == RpcInvalidParams);
-                BEAST_EXPECT(jrr[jss::error_message] == "Invalid field 'account'.");
-            };
-
-            testInvalidAccountParam(1);
-            testInvalidAccountParam(1.1);
-            testInvalidAccountParam(true);
-            testInvalidAccountParam(json::Value(json::ValueType::Null));
-            testInvalidAccountParam(json::Value(json::ValueType::Object));
-            testInvalidAccountParam(json::Value(json::ValueType::Array));
+            expectInvalidFieldTypes(env, "account_offers", jss::account);
         }
 
         {

@@ -1,5 +1,6 @@
 
 #include <test/jtx/Env.h>
+#include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/trust.h>
@@ -79,40 +80,12 @@ class AccountCurrencies_test : public beast::unit_test::Suite
 
         {
             // test account non-string
-            auto const testInvalidAccountParam = [&](auto const& param) {
-                json::Value params;
-                params[jss::account] = param;
-                auto jrr = env.rpc("json", "account_currencies", to_string(params))[jss::result];
-                BEAST_EXPECT(jrr[jss::error] == "invalidParams");
-                BEAST_EXPECT(jrr[jss::error_code] == RpcInvalidParams);
-                BEAST_EXPECT(jrr[jss::error_message] == "Invalid field 'account'.");
-            };
-
-            testInvalidAccountParam(1);
-            testInvalidAccountParam(1.1);
-            testInvalidAccountParam(true);
-            testInvalidAccountParam(json::Value(json::ValueType::Null));
-            testInvalidAccountParam(json::Value(json::ValueType::Object));
-            testInvalidAccountParam(json::Value(json::ValueType::Array));
+            expectInvalidFieldTypes(env, "account_currencies", jss::account);
         }
 
         {
             // test ident non-string
-            auto const testInvalidIdentParam = [&](auto const& param) {
-                json::Value params;
-                params[jss::ident] = param;
-                auto jrr = env.rpc("json", "account_currencies", to_string(params))[jss::result];
-                BEAST_EXPECT(jrr[jss::error] == "invalidParams");
-                BEAST_EXPECT(jrr[jss::error_code] == RpcInvalidParams);
-                BEAST_EXPECT(jrr[jss::error_message] == "Invalid field 'ident'.");
-            };
-
-            testInvalidIdentParam(1);
-            testInvalidIdentParam(1.1);
-            testInvalidIdentParam(true);
-            testInvalidIdentParam(json::Value(json::ValueType::Null));
-            testInvalidIdentParam(json::Value(json::ValueType::Object));
-            testInvalidIdentParam(json::Value(json::ValueType::Array));
+            expectInvalidFieldTypes(env, "account_currencies", jss::ident);
         }
 
         {
