@@ -30,15 +30,16 @@ buildVersionString()
     std::string version = kVersionString;
 
 #if defined(DEBUG) || defined(SANITIZERS)
-    // A version derived from git already names its commit in the metadata.
     bool const hasMetadata = version.contains('+');
     std::string metadata;
 
+    // A Release build keeps the version of its tag, so that a package can use it.
+#ifdef DEBUG
+    // A version derived from git already names its commit in the metadata.
     std::string const& commitHash = xrpl::git::getCommitHash();
     if (!hasMetadata && !commitHash.empty())
         metadata += commitHash + ".";
 
-#ifdef DEBUG
     metadata += "DEBUG";
 #endif
 

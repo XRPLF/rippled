@@ -9,6 +9,7 @@
 #include <xrpl/server/NetworkOPs.h>
 
 #include <chrono>
+#include <expected>
 #include <functional>
 #include <memory>
 
@@ -21,6 +22,14 @@ class Transaction;
 class TxQ;
 
 namespace rpc {
+
+/**
+ * The `deprecated` field of the `sign` and `sign_for` responses.
+ */
+inline constexpr char const* kSigningDeprecatedMessage =
+    "This command has been deprecated and will be "
+    "removed in a future version of the server. Please "
+    "migrate to a standalone signing tool.";
 
 json::Value
 getCurrentNetworkFee(
@@ -89,6 +98,15 @@ getProcessTxnFn(NetworkOPs& netOPs)
         netOPs.processTransaction(transaction, bUnlimited, bLocal, failType);
     };
 }
+
+/**
+ * Read the optional `fail_hard` request field.
+ *
+ * @return The requested FailHard mode, or an invalidParams error if
+ *         `fail_hard` is present but not a boolean.
+ */
+std::expected<NetworkOPs::FailHard, json::Value>
+getFailHard(json::Value const& params);
 
 /**
  * Returns a json::ValueType::Object.

@@ -45,7 +45,8 @@ work without `ca-certificates` being installed in the base image.
      expected tool is present and runnable.
    - compiles the C++ test programs in
      [`test_files/cpp/sources/`](./test_files/cpp/sources) with both `g++` and
-     `clang++`, and sanitizers, and
+     `clang++`, and sanitizers
+     (their runtimes linked statically), and
    - compiles the Rust test programs in
      [`test_files/rust/sources/`](./test_files/rust/sources) with `rustc`, and
      builds the [`test_files/rust/proc_macro/`](./test_files/rust/proc_macro)

@@ -506,40 +506,49 @@ public:
 /** @endcond */
 
 /** @cond INTERNAL */
-template <class T>
-[[nodiscard]] std::optional<T>
-checkedStepAddOpt(T const& lhs, T const& rhs)
+// Add two step amounts, returning std::nullopt if the sum is not representable.
+// XRP and MPT sums are always checked.
+[[nodiscard]] inline std::optional<XRPAmount>
+checkedStepAddOpt(XRPAmount const& lhs, XRPAmount const& rhs, bool)
 {
-    if constexpr (std::is_same_v<T, XRPAmount>)
+    if (auto const r = checkedAdd(lhs.drops(), rhs.drops()))
+        return XRPAmount{*r};
+    return std::nullopt;
+}
+
+[[nodiscard]] inline std::optional<MPTAmount>
+checkedStepAddOpt(MPTAmount const& lhs, MPTAmount const& rhs, bool)
+{
+    if (auto const r = checkedAdd(lhs.value(), rhs.value()))
+        return MPTAmount{*r};
+    return std::nullopt;
+}
+
+// IOU overflow is checked only under fixCleanup3_5_0; otherwise
+// std::overflow_error propagates as before.
+[[nodiscard]] inline std::optional<IOUAmount>
+checkedStepAddOpt(IOUAmount const& lhs, IOUAmount const& rhs, bool checkIOU)
+{
+    try
     {
-        if (auto const r = checkedAdd(lhs.drops(), rhs.drops()))
-            return XRPAmount{*r};
-        return std::nullopt;
-    }
-    else if constexpr (std::is_same_v<T, MPTAmount>)
-    {
-        if (auto const r = checkedAdd(lhs.value(), rhs.value()))
-            return MPTAmount{*r};
-        return std::nullopt;
-    }
-    else if constexpr (std::is_same_v<T, IOUAmount>)
-    {
-        // IOUAmount is Number-backed and throws on overflow.
         return lhs + rhs;
     }
-    else
+    catch (std::overflow_error const&)
     {
-        // A new amount type must decide explicitly how to add; do not fall back
-        // to an unchecked add.
-        static_assert(sizeof(T) == 0, "checkedStepAddOpt: unsupported amount type");
+        if (checkIOU)
+            return std::nullopt;
+        throw;
     }
 }
 
+// Add two step amounts. An overflow throws FlowException(tecPATH_DRY), which
+// fails the strand rather than reaching the per-offer overflow handling in
+// BookStep::forEachOffer().
 template <class T>
 [[nodiscard]] T
-checkedStepAdd(T const& lhs, T const& rhs)
+checkedStepAdd(T const& lhs, T const& rhs, bool checkIOU)
 {
-    if (auto const r = checkedStepAddOpt(lhs, rhs))
+    if (auto const r = checkedStepAddOpt(lhs, rhs, checkIOU))
         return *r;
     Throw<FlowException>(tecPATH_DRY);
 }
