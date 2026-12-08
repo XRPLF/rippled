@@ -5479,43 +5479,54 @@ public:
     {
         // The taker's own expired or unfunded offer is not live after the
         // reset, so a killed offer keeps its removal, with or without
-        // fixCleanup3_6_0.
+        // fixCleanup3_6_0. In the expired case the owner still holds the
+        // offer's funds, so only the expiry makes the offer dead.
         testcase("Persistent delete: taker's own dead offer");
         using namespace jtx;
 
-        Env env{*this, features};
-        Account const gw{"gw"};
-        Account const alice{"alice"};
-        Account const bob{"bob"};
-        auto const usd = gw["USD"];
-        auto const eur = gw["EUR"];
-        env.fund(XRP(10000), gw, alice, bob);
-        env.close();
-        env(trust(alice, usd(100)));
-        env(trust(alice, eur(100)));
-        env(trust(bob, eur(100)));
-        env(pay(gw, alice, usd(100)));
-        env(pay(gw, alice, eur(10)));
-        env(pay(gw, bob, eur(10)));
-        env.close();
+        for (bool const expired : {true, false})
+        {
+            Env env{*this, features};
+            Account const gw{"gw"};
+            Account const alice{"alice"};
+            Account const bob{"bob"};
+            auto const usd = gw["USD"];
+            auto const eur = gw["EUR"];
+            env.fund(XRP(10000), gw, alice, bob);
+            env.close();
+            env(trust(alice, usd(100)));
+            env(trust(alice, eur(100)));
+            env(trust(bob, eur(100)));
+            env(pay(gw, alice, usd(100)));
+            env(pay(gw, alice, eur(10)));
+            env(pay(gw, bob, eur(10)));
+            env.close();
 
-        // alice's expired offer sells EUR at the best quality.
-        auto const expiredOffer = keylet::offer(alice, SeqProxy::rawSequence(env.seq(alice)));
-        env(offer(alice, usd(1), eur(10)), Json(sfExpiration.fieldName, lastClose(env) + 1));
-        // alice's unfunded offer sells EUR at the next quality.
-        auto const unfundedOffer = keylet::offer(alice, SeqProxy::rawSequence(env.seq(alice)));
-        env(offer(alice, usd(2), eur(10)));
-        env(offer(bob, usd(10), eur(10)));
-        env.close();
-        env.close();
-        env(pay(alice, gw, eur(10)));
-        env.close();
+            // alice's dead offer sells EUR at the best quality.
+            auto const deadOffer = keylet::offer(alice, SeqProxy::rawSequence(env.seq(alice)));
+            if (expired)
+            {
+                env(offer(alice, usd(1), eur(10)),
+                    Json(sfExpiration.fieldName, lastClose(env) + 1));
+            }
+            else
+            {
+                env(offer(alice, usd(1), eur(10)));
+            }
+            env(offer(bob, usd(10), eur(10)));
+            env.close();
+            env.close();
+            if (!expired)
+            {
+                env(pay(alice, gw, eur(10)));
+                env.close();
+            }
 
-        // The new offer needs more EUR than bob sells, so it is killed.
-        env(offer(alice, eur(20), usd(20)), Txflags(tfFillOrKill), Ter(tecKILLED));
-        env.close();
-        BEAST_EXPECT(!env.le(expiredOffer));
-        BEAST_EXPECT(!env.le(unfundedOffer));
+            // The new offer needs more EUR than bob sells, so it is killed.
+            env(offer(alice, eur(20), usd(20)), Txflags(tfFillOrKill), Ter(tecKILLED));
+            env.close();
+            BEAST_EXPECT(!env.le(deadOffer));
+        }
     }
 
     void
@@ -5625,6 +5636,32 @@ public:
         BEAST_EXPECT(env.le(directOffer));
         BEAST_EXPECT(env.le(bridgedOffer));
         BEAST_EXPECT(static_cast<bool>(env.le(danOffer)) != fix360Enabled);
+
+        // frank's funded offer is behind bob's bridged offer, so the bridged
+        // strand steps over bob's offer and succeeds in the second iteration.
+        // The applied strand already erased bob's offer, which looked unfunded
+        // only after the first iteration, so it stays after the reset.
+        Account const frank{"frank"};
+        env.fund(XRP(10000), frank);
+        env.close();
+        env(trust(frank, eur(100)));
+        env(pay(gw, frank, eur(1)));
+        env(offer(frank, XRP(10), eur(1)));
+        env(offer(ed, usd(10), XRP(10)));
+        env.close();
+
+        auto const carolEur = env.balance(carol, eur);
+        env(pay(alice, carol, eur(20)),
+            Path(~eur),
+            Path(~XRP, ~eur),
+            Sendmax(usd(20)),
+            Txflags(tfPartialPayment),
+            DeliverMin(eur(15)),
+            Ter(tecPATH_PARTIAL));
+        env.close();
+        BEAST_EXPECT(env.balance(carol, eur) == carolEur);
+        BEAST_EXPECT(env.le(directOffer));
+        BEAST_EXPECT(env.le(bridgedOffer));
     }
 
     void
