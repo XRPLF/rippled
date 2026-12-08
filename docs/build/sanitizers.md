@@ -201,28 +201,20 @@ The `sanitizers` profile handles the rest:
 - It adds `-fsanitize-memory-track-origins=2`, so a report says where the uninitialized value came
   from.
 
-Build libc++ with MSan once, from the LLVM release of the Clang that builds xrpld. xrpld links the
-C++ library statically, so the static libc++ has to carry libc++abi as well:
+On Linux, the Nix dev shell `clang-msan` has such a libc++ and sets `MSAN_LIBCXX_DIR` to it (see
+[nix.md](./nix.md#choosing-a-different-compiler)). It is the libc++ of the nix CI images, built from
+the LLVM release of the shell's Clang. Install the dependencies in that shell:
 
 ```bash
-CLANG_VERSION="$(clang -dumpversion)"
-git clone --depth=1 --branch "llvmorg-${CLANG_VERSION}" https://github.com/llvm/llvm-project.git
-cmake -G Ninja -S llvm-project/runtimes -B libcxx-msan \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-    -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi;libunwind" \
-    -DLLVM_USE_SANITIZER=MemoryWithOrigins \
-    -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON \
-    -DCMAKE_INSTALL_PREFIX="${HOME}/libcxx-msan"
-cmake --build libcxx-msan --target install
-```
-
-Then install the dependencies with it:
-
-```bash
-MSAN_LIBCXX_DIR="${HOME}/libcxx-msan" SANITIZERS=memory conan install .. --output-folder . \
+nix develop .#clang-msan
+SANITIZERS=memory conan install .. --output-folder . \
     --build missing --settings build_type=Debug --profile:all sanitizers
 ```
+
+Without Nix, set `MSAN_LIBCXX_DIR` to the install prefix of a libc++ that you built from the LLVM
+release of your Clang, with `LLVM_USE_SANITIZER=MemoryWithOrigins`. xrpld links the C++ library
+statically, so the static libc++ has to carry libc++abi as well
+(`LIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON`).
 
 The profile fails if `MSAN_LIBCXX_DIR` is set but is not an absolute path, contains
 whitespace, or has no `include/c++/v1` or no `lib` directory.
@@ -241,12 +233,11 @@ More details [here](https://clang.llvm.org/docs/MemorySanitizer.html).
 > [!IMPORTANT]
 > The `ubuntu-clang-debug-amd64-msan` and `ubuntu-clang-release-amd64-msan` CI configs build where
 > the `debian-clang-release-amd64-asan` package builds, except on a tag, which builds only packaged
-> configs. They build against libstdc++ for now, because the nix CI images ship no MSan-instrumented
-> libc++. So a report from them can be false. To make them trustworthy:
+> configs. They build against libstdc++ for now, because the nix CI images that `linux.json` names
+> have no MSan-instrumented libc++. So a report from them can be false. To make them trustworthy:
 >
-> - Provide such a libc++ in the images.
-> - Set `MSAN_LIBCXX_DIR` in both jobs that install the dependencies:
->   `reusable-build-test-config.yml` and `upload-conan-deps.yml`.
+> - Move the image tag in `linux.json` to images that have the libc++. Those images set
+>   `MSAN_LIBCXX_DIR`, so the workflows need no change.
 > - Deal with the Rust crate, as the note below says.
 
 > [!NOTE]
