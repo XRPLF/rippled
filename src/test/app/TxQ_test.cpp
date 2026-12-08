@@ -6131,7 +6131,7 @@ public:
     // submits an incoming tx paying enough to evict it (a regular tx from
     // carol, or a Batch from alice when incomingIsBatch). A Batch never evicts,
     // and is refused with telCAN_NOT_QUEUE_FULL. A regular tx evicts the
-    // victim's tx, or, when the victim is a Batch, padder's last tx.
+    // victim's tx, or, when the victim is a Batch, dave's last tx.
     void
     testBatchQueueEvictionCase(bool victimIsBatch, bool incomingIsBatch)
     {
@@ -6150,7 +6150,7 @@ public:
         auto const bob = Account("bob");
         auto const carol = Account("carol");
         auto const victim = Account("victim");
-        auto const padder = Account("padder");
+        auto const dave = Account("dave");
         auto const filler = Account("filler");
 
         env.fund(XRP(10000), alice);
@@ -6161,7 +6161,7 @@ public:
         env.close();
         env.fund(XRP(10000), victim);
         env.close();
-        env.fund(XRP(10000), padder);
+        env.fund(XRP(10000), dave);
         env.close();
         env.fund(XRP(10000), filler);
         env.close();
@@ -6175,7 +6175,7 @@ public:
         auto const bobSeq = env.seq(bob);
         auto const carolSeq = env.seq(carol);
         auto const victimSeq = env.seq(victim);
-        auto const padderSeq = env.seq(padder);
+        auto const daveSeq = env.seq(dave);
 
         // The victim is the cheapest byFee_ entry, so it becomes the eviction
         // target. Both variants pay the minimum fee (fee level == kBaseLevel).
@@ -6191,19 +6191,19 @@ public:
             env(noop(victim), Seq(victimSeq), Fee(baseFee), Ter(terQUEUED));
         }
 
-        // Top the queue up with higher-fee padder txs (fee level above the
+        // Top the queue up with higher-fee txs from dave (fee level above the
         // victim's) until byFee_ is full. The victim stays the cheapest entry.
         auto const missing = static_cast<std::uint32_t>(
             6 - std::min<std::size_t>(6, txQ.getMetrics(*env.current()).txCount));
         for (std::uint32_t i = 0; i < missing; ++i)
-            env(noop(padder), Seq(padderSeq + i), Fee(baseFee * 2), Ter(terQUEUED));
+            env(noop(dave), Seq(daveSeq + i), Fee(baseFee * 2), Ter(terQUEUED));
         BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == 6);
 
         // The incoming tx pays more than the victim, but below the open-ledger
         // fee level.
         bool const evicts = !incomingIsBatch;
         TER const expected = evicts ? TER{terQUEUED} : TER{telCAN_NOT_QUEUE_FULL};
-        auto const prePadderQueue = txQ.getAccountTxs(padder.id()).size();
+        auto const preDaveQueue = txQ.getAccountTxs(dave.id()).size();
         if (incomingIsBatch)
         {
             env(batch::outer(alice, aliceSeq, batch::calcBatchFee(env, 1, 2) * 8, tfAllOrNothing),
@@ -6218,18 +6218,17 @@ public:
         }
 
         // The queue is still full. On eviction carol's tx took the slot of the
-        // victim, or of padder's last tx when the victim is a Batch (its outer
+        // victim, or of dave's last tx when the victim is a Batch (its outer
         // plus two inners stay intact). Otherwise nothing was queued for the
         // incoming tx.
         bool const victimEvicted = evicts && !victimIsBatch;
-        bool const padderEvicted = evicts && victimIsBatch;
+        bool const daveEvicted = evicts && victimIsBatch;
         BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == 6);
         BEAST_EXPECT(
             txQ.getAccountTxs(victim.id()).size() ==
             (victimEvicted ? 0u : (victimIsBatch ? 3u : 1u)));
         BEAST_EXPECT(
-            txQ.getAccountTxs(padder.id()).size() ==
-            (padderEvicted ? prePadderQueue - 1 : prePadderQueue));
+            txQ.getAccountTxs(dave.id()).size() == (daveEvicted ? preDaveQueue - 1 : preDaveQueue));
         BEAST_EXPECT(txQ.getAccountTxs(carol.id()).size() == (evicts ? 1u : 0u));
         BEAST_EXPECT(txQ.getAccountTxs(alice.id()).empty());
         BEAST_EXPECT(txQ.getAccountTxs(bob.id()).empty());
