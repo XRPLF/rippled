@@ -1,3 +1,4 @@
+// cspell:words expiredblob
 
 #include <test/jtx/Env.h>
 #include <test/jtx/envconfig.h>
@@ -171,6 +172,17 @@ private:
         for (auto const& pk : pks)
             res.insert(calcNodeID(pk));
         return res;
+    }
+
+    // Whether getQuorumKeys holds the quorum and exactly the NodeIDs of the trusted master keys
+    static bool
+    quorumKeysMatchTrusted(ValidatorList const& validators)
+    {
+        HashSet<NodeID> trusted;
+        for (auto const& key : validators.getTrustedMasterKeys())
+            trusted.insert(calcNodeID(key));
+        auto const [quorum, nodeIDs] = validators.getQuorumKeys();
+        return quorum == validators.quorum() && nodeIDs == trusted;
     }
 
     void
@@ -798,8 +810,8 @@ private:
                 {{.blob = blob2, .signature = sig2, .manifest = {}}},
                 siteUri),
             publisherPublic,
-            ListDisposition::Untrusted,
-            ListDisposition::Untrusted);
+            ListDisposition::Invalid,
+            ListDisposition::Invalid);
 
         // do not use list with unhandled version
         auto const badVersion = 666;
@@ -1183,6 +1195,7 @@ private:
             }
 
             BEAST_EXPECT(trustedKeysOuter->load({}, cfgKeys, cfgPublishersOuter));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
 
             // updateTrusted should make all configured validators trusted
             // even if they are not active/seen
@@ -1199,6 +1212,7 @@ private:
             BEAST_EXPECT(changes.added == activeValidatorsOuter);
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(trustedKeysOuter->quorum() == std::ceil(cfgKeys.size() * 0.8f));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
             for (auto const& val : cfgKeys)
             {
                 if (auto const valKey = parseBase58<PublicKey>(TokenType::NodePublic, val))
@@ -1221,6 +1235,7 @@ private:
             BEAST_EXPECT(changes.added.empty());
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(trustedKeysOuter->quorum() == std::ceil(cfgKeys.size() * 0.8f));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
         }
         {
             // update with manifests
@@ -1245,6 +1260,9 @@ private:
             BEAST_EXPECT(changes.added == asNodeIDs({masterPublic}));
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(trustedKeysOuter->quorum() == std::ceil((maxKeys + 1) * 0.8f));
+            BEAST_EXPECT(
+                trustedKeysOuter->getQuorumKeys().second.contains(calcNodeID(masterPublic)));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
             BEAST_EXPECT(trustedKeysOuter->listed(masterPublic));
             BEAST_EXPECT(trustedKeysOuter->trusted(masterPublic));
             BEAST_EXPECT(!trustedKeysOuter->listed(signingPublic1));
@@ -1255,9 +1273,10 @@ private:
                 masterPublic, masterPrivate, signingPublic1, signingKeys1.second, 1));
 
             BEAST_EXPECT(
-                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-                manifestsOuter.applyManifest(std::move(*m1), ManifestRateLimitCapPolicy::Capped) ==
-                ManifestDisposition::Accepted);
+                manifestsOuter.applyManifest(
+                    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                    std::move(*m1),
+                    ManifestRateLimitCapPolicy::Uncapped) == ManifestDisposition::Accepted);
             BEAST_EXPECT(trustedKeysOuter->listed(masterPublic));
             BEAST_EXPECT(trustedKeysOuter->trusted(masterPublic));
             BEAST_EXPECT(trustedKeysOuter->listed(signingPublic1));
@@ -1270,15 +1289,29 @@ private:
             auto m2 = deserializeManifest(makeManifestString(
                 masterPublic, masterPrivate, signingPublic2, signingKeys2.second, 2));
             BEAST_EXPECT(
-                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-                manifestsOuter.applyManifest(std::move(*m2), ManifestRateLimitCapPolicy::Capped) ==
-                ManifestDisposition::Accepted);
+                manifestsOuter.applyManifest(
+                    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                    std::move(*m2),
+                    ManifestRateLimitCapPolicy::Uncapped) == ManifestDisposition::Accepted);
             BEAST_EXPECT(trustedKeysOuter->listed(masterPublic));
             BEAST_EXPECT(trustedKeysOuter->trusted(masterPublic));
             BEAST_EXPECT(trustedKeysOuter->listed(signingPublic2));
             BEAST_EXPECT(trustedKeysOuter->trusted(signingPublic2));
             BEAST_EXPECT(!trustedKeysOuter->listed(signingPublic1));
             BEAST_EXPECT(!trustedKeysOuter->trusted(signingPublic1));
+
+            // A signing key rotation leaves the trusted set and its NodeIDs unchanged
+            changes = trustedKeysOuter->updateTrusted(
+                activeValidatorsOuter,
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter());
+            BEAST_EXPECT(changes.added.empty());
+            BEAST_EXPECT(changes.removed.empty());
+            BEAST_EXPECT(
+                trustedKeysOuter->getQuorumKeys().second.contains(calcNodeID(masterPublic)));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
 
             // Should not trust keys from revoked master public key
             auto const signingKeysMax = randomKeyPair(KeyType::Secp256k1);
@@ -1289,7 +1322,8 @@ private:
             // NOLINTBEGIN(bugprone-unchecked-optional-access)
             BEAST_EXPECT(max->revoked());
             BEAST_EXPECT(
-                manifestsOuter.applyManifest(std::move(*max), ManifestRateLimitCapPolicy::Capped) ==
+                manifestsOuter.applyManifest(
+                    std::move(*max), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
             // NOLINTEND(bugprone-unchecked-optional-access)
 
@@ -1309,6 +1343,9 @@ private:
             BEAST_EXPECT(changes.removed == asNodeIDs({masterPublic}));
             BEAST_EXPECT(changes.added.empty());
             BEAST_EXPECT(trustedKeysOuter->quorum() == std::ceil(maxKeys * 0.8f));
+            BEAST_EXPECT(
+                !trustedKeysOuter->getQuorumKeys().second.contains(calcNodeID(masterPublic)));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
             BEAST_EXPECT(trustedKeysOuter->listed(masterPublic));
             BEAST_EXPECT(!trustedKeysOuter->trusted(masterPublic));
             BEAST_EXPECT(!trustedKeysOuter->listed(signingPublicMax));
@@ -2050,6 +2087,7 @@ private:
                     trustedKeys->expires().value() == prep1.expirations.back());
                 BEAST_EXPECT(!changes.added.empty());
                 BEAST_EXPECT(changes.removed.empty());
+                BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeys));
             }
 
             // Advance past the first list's LAST validUntil, but it remains
@@ -2067,6 +2105,7 @@ private:
                     trustedKeys->expires().value() == prep1.expirations.back());
                 BEAST_EXPECT(changes.added.empty());
                 BEAST_EXPECT(changes.removed.empty());
+                BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeys));
             }
         }
     }
@@ -2348,10 +2387,11 @@ private:
             if (BEAST_EXPECT(header) &&
                 BEAST_EXPECT(header->messageType == protocol::mtVALIDATOR_LIST_COLLECTION))
             {
-                auto const msg = detail::parseMessageContent<protocol::TMValidatorListCollection>(
-                    *header, buffers.data());
-                BEAST_EXPECT(msg);
-                return msg;
+                auto const parsed =
+                    detail::parseMessageContent<protocol::TMValidatorListCollection>(
+                        *header, buffers.data());
+                BEAST_EXPECT(parsed && *parsed);
+                return parsed.value_or(nullptr);
             }
             return std::shared_ptr<protocol::TMValidatorListCollection>();
         };
@@ -2644,6 +2684,7 @@ private:
                 env.app().getHashRouter());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeys));
 
             HashSet<NodeID> added;
             added.insert(calcNodeID(self.masterPublic));
@@ -2665,6 +2706,7 @@ private:
                 env.app().getHashRouter());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeys));
 
             HashSet<NodeID> removed;
             BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));

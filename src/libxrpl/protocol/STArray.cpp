@@ -41,15 +41,19 @@ STArray::STArray(SField const& f, std::size_t n) : STBase(f)
     v_.reserve(n);
 }
 
-STArray::STArray(SerialIter& sit, SField const& f, int depth) : STBase(f)
+STArray::STArray(SerialIter& sit, SField const& f, std::size_t depth) : STBase(f)
 {
+    bool reachedEndOfArray = false;
     while (!sit.empty())
     {
         int type = 0, field = 0;
         sit.getFieldID(type, field);
 
         if ((type == STI_ARRAY) && (field == 1))
+        {
+            reachedEndOfArray = true;
             break;
+        }
 
         if ((type == STI_OBJECT) && (field == 1))
         {
@@ -75,6 +79,9 @@ STArray::STArray(SerialIter& sit, SField const& f, int depth) : STBase(f)
 
         v_.back().applyTemplateFromSField(fn);  // May throw
     }
+
+    if (depth > 0 && !reachedEndOfArray)
+        Throw<std::runtime_error>("Missing end-of-array marker");
 }
 
 STBase*

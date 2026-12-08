@@ -46,8 +46,12 @@ declare -A sanitize=(
 )
 
 for name in regular asan tsan ubsan; do
-    san_flag="${sanitize[${name}]}"
     for compiler in g++ clang++; do
+        san_flag="${sanitize[${name}]}"
+        # Link the sanitizer runtime statically, as xrpld does; clang does it by default.
+        if [ "${compiler}" = "g++" ] && [ -n "${san_flag}" ]; then
+            san_flag+=" -static-lib${name}"
+        fi
         compile "${compiler}" "${name}" "${san_flag}"
     done
 done

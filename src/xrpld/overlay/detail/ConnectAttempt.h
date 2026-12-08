@@ -36,6 +36,8 @@ private:
     using StreamType = boost::beast::ssl_stream<MiddleType>;
     using SharedContext = std::shared_ptr<boost::asio::ssl::context>;
 
+    static constexpr std::chrono::milliseconds kTimeout = std::chrono::seconds{15};
+
     Application& app_;
     std::uint32_t const id_;
     beast::WrappedSink sink_;
@@ -44,6 +46,7 @@ private:
     resource::Consumer usage_;
     boost::asio::strand<boost::asio::io_context::executor_type> strand_;
     boost::asio::basic_waitable_timer<std::chrono::steady_clock> timer_;
+    std::chrono::milliseconds const readTimeout_;
     std::unique_ptr<StreamType> streamPtr_;
     SocketType& socket_;
     StreamType& stream_;
@@ -62,7 +65,8 @@ public:
         Peer::ID id,
         std::shared_ptr<peer_finder::Slot> const& slot,
         beast::Journal journal,
-        OverlayImpl& overlay);
+        OverlayImpl& overlay,
+        std::chrono::milliseconds readTimeout = kTimeout);
 
     ~ConnectAttempt() override;
 
@@ -80,7 +84,7 @@ private:
     void
     fail(std::string const& name, ErrorCode ec);
     void
-    setTimer();
+    setTimer(std::chrono::milliseconds timeout = kTimeout);
     void
     cancelTimer();
     void
