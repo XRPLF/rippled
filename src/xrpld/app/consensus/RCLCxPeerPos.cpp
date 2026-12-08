@@ -29,13 +29,13 @@ RCLCxPeerPos::RCLCxPeerPos(
     , suppression_(suppression)
     , proposal_(proposal)
 {
-    // The maximum allowed size of a signature is a stateless SHRINCS signature's,
+    // The maximum allowed size of a signature is a SLH-DSA signature's,
     // the longest; we verify this elsewhere, but we want to be extra careful here:
     XRPL_ASSERT(
-        !signature.empty() && signature.size() <= PublicKey::kShrincsStatelessSignatureSize,
+        !signature.empty() && signature.size() <= PublicKey::kSphincsSignatureSize,
         "xrpl::RCLCxPeerPos::RCLCxPeerPos : valid signature size");
 
-    if (!signature.empty() && signature.size() <= PublicKey::kShrincsStatelessSignatureSize)
+    if (!signature.empty() && signature.size() <= PublicKey::kSphincsSignatureSize)
         signature_.assign(signature.begin(), signature.end());
 }
 
