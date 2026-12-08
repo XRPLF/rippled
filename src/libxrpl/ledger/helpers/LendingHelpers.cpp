@@ -396,6 +396,8 @@ vaultFavourRounding(ReadView const& view, SLE::ConstRef brokerSle)
     XRPL_ASSERT(
         brokerSle && brokerSle->getType() == ltLOAN_BROKER,
         "xrpl::vaultFavourRounding : valid broker");
+    if (!brokerSle)
+        return false;  // LCOV_EXCL_LINE
     // The same rule as keepsLateLoanImpaired. Checking the amendment first skips the vault read.
     if (!view.rules().enabled(fixLendingProtocolV1_2))
         return false;
