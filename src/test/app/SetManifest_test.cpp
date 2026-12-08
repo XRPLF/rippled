@@ -3006,6 +3006,72 @@ class SetManifest_test : public beast::unit_test::Suite
     }
 
     void
+    testPublishAfterRetry(FeatureBitset features)
+    {
+        testcase("A publication that got a retry result is submitted again");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph1{"eph1", KeyType::Ed25519};
+        Account const eph2{"eph2", KeyType::Ed25519};
+        Account const eph3{"eph3", KeyType::Ed25519};
+        env.fund(XRP(1000), master);
+        env.close();
+
+        trust(env, master.pk());
+        expectEngineResult(submit(env, makeManifest(master, eph1, 1)), "tesSUCCESS");
+        env.close();
+
+        // The open ledger holds manifest 2 of the account and the cache
+        // holds manifest 3. A ledger takes one SetManifest of an account, so
+        // this open ledger gives terRETRY for manifest 3.
+        expectEngineResult(submit(env, makeManifest(master, eph2, 2)), "tesSUCCESS");
+        auto const newerBytes = makeManifest(master, eph3, 3);
+        auto newer = deserializeManifest(newerBytes);
+        if (BEAST_EXPECT(newer); !newer.has_value())
+            return;
+        auto const disposition = env.app().getValidatorManifests().applyManifest(
+            std::move(*newer), ManifestRateLimitCapPolicy::Uncapped);
+        BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+
+        auto const tx = canonicalTx(env, newerBytes);
+        if (!BEAST_EXPECT(tx))
+            return;
+
+        // A round starts and no ledger closes, so the job applies the
+        // transaction to the open ledger that holds manifest 2.
+        BEAST_EXPECT(env.app().getOPs().beginConsensus(env.closed()->header().hash, {}));
+        env.app().getJobQueue().rendezvous();
+
+        // The transaction reached processTransaction, whose checkValidity
+        // stores a flag for the ID, and the open ledger did not take it.
+        auto const flags = env.app().getHashRouter().getFlags(tx->getTransactionID());
+        BEAST_EXPECTS(
+            flags != HashRouterFlags::UNDEFINED, std::to_string(std::to_underlying(flags)));
+        BEAST_EXPECT(!env.current()->txExists(tx->getTransactionID()));
+
+        // The round of the first close submits the same transaction again.
+        // Its job can apply it before or after the ledger of that close is
+        // built. Before, it gets terRETRY again and the round of the second
+        // close submits it. The third close puts it in a ledger in each
+        // order.
+        for (int round = 0; round < 3; ++round)
+        {
+            env.close();
+            env.app().getJobQueue().rendezvous();
+        }
+
+        if (auto const sle = env.le(keylet::manifest(master.pk())); BEAST_EXPECT(sle))
+        {
+            BEAST_EXPECTS(
+                sle->getFieldU32(sfSequence) == 3, std::to_string(sle->getFieldU32(sfSequence)));
+        }
+        BEAST_EXPECT(env.le(keylet::manifest(eph3.pk())));
+    }
+
+    void
     testValidationResolvesSigningKey(FeatureBitset features)
     {
         testcase("A validation resolves its signing key from the ledger");
@@ -4617,7 +4683,9 @@ class SetManifest_test : public beast::unit_test::Suite
 
             // A balance equal to the reserve is sufficient. The submit RPC
             // made the transaction local, so the server applies it again to
-            // each new open ledger (LocalTxs). It is not a held transaction.
+            // each new open ledger, until the ledger sequence is more than
+            // LocalTxs::kHoldLedgers above that of the submit. It is not a
+            // held transaction.
             // The open ledger that follows the payment takes it. The fee is
             // 10 * (100 + 10 * 208) = 21'800 drops.
             env(pay(env.master, master, drops(1)));
@@ -4651,7 +4719,8 @@ class SetManifest_test : public beast::unit_test::Suite
             expectOwned(env, master, {});
 
             // The server applies the local transaction again to the open
-            // ledger that follows the payment (LocalTxs).
+            // ledger that follows the payment, which is fewer than
+            // LocalTxs::kHoldLedgers ledgers after the submit.
             // The fee is 10 * (100 + 10 * 107) = 11'700 drops.
             env(pay(env.master, master, drops(1)));
             env.close();
@@ -5262,6 +5331,7 @@ public:
         testPublishNotOptedIn(all);
         testPublishCannotPay(all);
         testPublishOnce(all);
+        testPublishAfterRetry(all);
         testValidationResolvesSigningKey(all);
         testValidationResolvesListedKey(all);
         testPeerRelayBeforeActivation(all);

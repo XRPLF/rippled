@@ -1065,10 +1065,11 @@ private:
 
     ConsensusPhase lastConsensusPhase_{ConsensusPhase::Open};
 
-    // The ID of the SetManifest that publishNewerManifests last submitted for
-    // a master key. Only beginConsensus reads and writes it, and one round
-    // starts at a time.
-    HashMap<PublicKey, UInt256> publishedManifestTx_;
+    // The SetManifest that publishNewerManifests last submitted for a master
+    // key, as the transaction cache holds it. Only beginConsensus reads and
+    // writes the map, and one round starts at a time. The batch that applies
+    // the transaction writes its result.
+    HashMap<PublicKey, std::shared_ptr<Transaction>> publishedManifestTx_;
 
     LedgerMaster& ledgerMaster_;
 
@@ -1588,11 +1589,15 @@ NetworkOPsImp::publishNewerManifests(std::vector<PublicKey> const& heldNewer)
         auto const sequence = built->first;
         auto const stTx = std::make_shared<STTx const>(std::move(built->second));
 
-        // One submission for each transaction ID. A new manifest sequence, a
-        // new fee setting or a new account sequence gives a new ID.
+        // One submission for each transaction ID, unless the result of the
+        // last one is a `ter`. The ledger state that gave a `ter` can change,
+        // and this server does not hold or apply again a SetManifest that it
+        // submitted here. A new manifest sequence, a new fee setting or a new
+        // account sequence gives a new ID.
         auto const id = stTx->getTransactionID();
         if (auto const published = publishedManifestTx_.find(pk);
-            published != publishedManifestTx_.end() && published->second == id)
+            published != publishedManifestTx_.end() && published->second->getID() == id &&
+            !isTerRetry(published->second->getResult()))
             continue;
 
         // The transaction is charged in the open ledger, to the account of
@@ -1604,9 +1609,12 @@ NetworkOPsImp::publishNewerManifests(std::vector<PublicKey> const& heldNewer)
             continue;
 
         std::string reason;
-        auto const tx = std::make_shared<Transaction>(stTx, reason, registry_.get().getApp());
+        auto tx = std::make_shared<Transaction>(stTx, reason, registry_.get().getApp());
 
-        publishedManifestTx_[pk] = id;
+        // The transaction cache gives the object for this ID that
+        // processTransaction applies and writes the result to.
+        registry_.get().getMasterTransaction().canonicalize(&tx);
+        publishedManifestTx_[pk] = tx;
 
         JLOG(journal_.info()) << "publishNewerManifests: publishing manifest seq " << sequence
                               << " for " << toBase58(TokenType::NodePublic, pk);
