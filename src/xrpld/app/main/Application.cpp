@@ -1334,6 +1334,7 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
         if (!validatorManifests_->load(
                 getWalletDB(),
                 "ValidatorManifests",
+                getLedgerMaster().getValidatedRules(),
                 validatorKeys_.manifest,
                 config().section(Sections::kValidatorKeyRevocation).values()))
         {
@@ -1341,7 +1342,8 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
             return false;
         }
 
-        publisherManifests_->load(getWalletDB(), "PublisherManifests");
+        publisherManifests_->load(
+            getWalletDB(), "PublisherManifests", getLedgerMaster().getValidatedRules());
 
         // It is possible to have a valid ValidatorKeys object without
         // setting the signingKey or masterKey. This occurs if the
@@ -2027,6 +2029,17 @@ ApplicationImp::loadOldLedger(
                     return false;
                     // LCOV_EXCL_STOP
                 }
+            }
+
+            // The parent's rules applied the ledger's transactions. Under WitnessSeparation its
+            // leaves hold no signing fields, so a replay would apply other transactions.
+            if (loadLedger->rules().enabled(featureWitnessSeparation))
+            {
+                JLOG(journal_.fatal())
+                    << "Cannot replay ledger " << replayLedger->header().seq
+                    << ": WitnessSeparation is enabled in its parent, so its transactions are "
+                       "stored without their signatures";
+                return false;
             }
         }
         using namespace std::chrono_literals;

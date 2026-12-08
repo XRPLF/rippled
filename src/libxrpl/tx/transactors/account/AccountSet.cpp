@@ -10,6 +10,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -142,7 +143,7 @@ AccountSet::preflight(PreflightContext const& ctx)
 
     if (auto const mk = tx[~sfMessageKey]; mk && !mk->empty())
     {
-        if (!publicKeyType(*mk))
+        if (!publicKeyType(*mk, ctx.rules))
         {
             JLOG(j.trace()) << "Invalid message key specified.";
             return telBAD_PUBLIC_KEY;
@@ -249,18 +250,7 @@ AccountSet::doApply()
     bool const bClearDisallowXRP{tx.isFlag(tfAllowXRP) || (uClearFlag == asfDisallowXRP)};
 
     bool const sigWithMaster{
-        [&tx, &acct = accountID_] {
-            auto const spk = tx.getSigningPubKey();
-
-            if (publicKeyType(makeSlice(spk)))
-            {
-                PublicKey const signingPubKey(makeSlice(spk));
-
-                if (calcAccountID(signingPubKey) == acct)
-                    return true;
-            }
-            return false;
-        }(),
+        pq::signingKeyAccountID(makeSlice(tx.getSigningPubKey()), view().rules()) == accountID_,
     };
 
     //

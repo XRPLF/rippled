@@ -346,7 +346,9 @@ getNewestAccountTxsB(
  * @param session Session with database.
  * @param onUnsavedLedger Callback function to call on each found unsaved
  *        ledger within given range.
- * @param onTransaction Callback function to call on each found transaction.
+ * @param onTransaction Callback function to call on each found transaction,
+ *        with its ledger sequence, status, ID (the TransID column),
+ *        transaction blob and metadata blob.
  * @param options Struct AccountTxPageOptions which contain criteria to
  *        match: the account, minimum and maximum ledger numbers to search,
  *        marker of first returned entry, number of transactions to return,
@@ -361,7 +363,8 @@ std::pair<std::optional<RelationalDatabase::AccountTxMarker>, int>
 oldestAccountTxPage(
     soci::session& session,
     std::function<void(std::uint32_t)> const& onUnsavedLedger,
-    std::function<void(std::uint32_t, std::string const&, Blob&&, Blob&&)> const& onTransaction,
+    std::function<void(std::uint32_t, std::string const&, UInt256 const&, Blob&&, Blob&&)> const&
+        onTransaction,
     RelationalDatabase::AccountTxPageOptions const& options,
     std::uint32_t pageLength);
 
@@ -372,7 +375,9 @@ oldestAccountTxPage(
  * @param session Session with database.
  * @param onUnsavedLedger Callback function to call on each found unsaved
  *        ledger within given range.
- * @param onTransaction Callback function to call on each found transaction.
+ * @param onTransaction Callback function to call on each found transaction,
+ *        with its ledger sequence, status, ID (the TransID column),
+ *        transaction blob and metadata blob.
  * @param options Struct AccountTxPageOptions which contain criteria to
  *        match: the account, minimum and maximum ledger numbers to search,
  *        marker of first returned entry, number of transactions to return,
@@ -387,7 +392,8 @@ std::pair<std::optional<RelationalDatabase::AccountTxMarker>, int>
 newestAccountTxPage(
     soci::session& session,
     std::function<void(std::uint32_t)> const& onUnsavedLedger,
-    std::function<void(std::uint32_t, std::string const&, Blob&&, Blob&&)> const& onTransaction,
+    std::function<void(std::uint32_t, std::string const&, UInt256 const&, Blob&&, Blob&&)> const&
+        onTransaction,
     RelationalDatabase::AccountTxPageOptions const& options,
     std::uint32_t pageLength);
 

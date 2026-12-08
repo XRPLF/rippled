@@ -6,6 +6,7 @@
 
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/RPCErr.h>
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/rdb/RelationalDatabase.h>
 #include <xrpl/resource/Fees.h>
@@ -41,6 +42,8 @@ doTxHistory(rpc::JsonContext& context)
     {
         json::Value txJson = t->getJson(JsonOptions::Values::None);
         rpc::insertDeliverMax(txJson, t->getSTransaction()->getTxnType(), context.apiVersion);
+        if (signaturesOmitted(*t->getSTransaction()))
+            txJson[jss::signatures_omitted] = true;
         txs.append(txJson);
     }
 

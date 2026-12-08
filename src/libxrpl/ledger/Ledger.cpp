@@ -424,7 +424,7 @@ Ledger::deserializeTxPlusMeta(SHAMapItem const& item)
     SerialIter sit(item.slice());
     {
         SerialIter s(sit.getSlice(sit.getVLDataLength()));
-        result.first = std::make_shared<STTx const>(s);
+        result.first = std::make_shared<STTx const>(s, item.key());
     }
     {
         SerialIter s(sit.getSlice(sit.getVLDataLength()));
@@ -591,7 +591,18 @@ Ledger::rawTxInsert(
 
     // low-level - just add to table
     Serializer s(txn->getDataLength() + metaData->getDataLength() + 16);
-    s.addVL(txn->peekData());
+    if (rules_.enabled(featureWitnessSeparation))
+    {
+        // The leaf keeps the transaction without its top-level signing fields. The key stays the
+        // ID of the full transaction, so the tree still commits to the signatures.
+        Serializer stripped(txn->getDataLength());
+        STObject(SerialIter{txn->slice()}, sfTransaction).addWithoutSigningFields(stripped);
+        s.addVL(stripped.peekData());
+    }
+    else
+    {
+        s.addVL(txn->peekData());
+    }
     s.addVL(metaData->peekData());
     if (!txMap_.addGiveItem(SHAMapNodeType::TnTransactionMd, makeShamapitem(key, s.slice())))
         logicError("duplicate_tx: " + to_string(key));
@@ -720,7 +731,7 @@ Ledger::negativeUNL() const
             {
                 auto const d = n.getFieldVL(sfPublicKey);
                 auto const s = makeSlice(d);
-                if (!isKeyAllowed(s, KeyRole::ValidatorMaster, rules()))
+                if (!isKeyAllowed(s, KeyRole::ValidatorMaster, EnabledAlgorithms::compiled()))
                 {
                     continue;
                 }
@@ -739,7 +750,7 @@ Ledger::validatorToDisable() const
     {
         auto const d = sle->getFieldVL(sfValidatorToDisable);
         auto const s = makeSlice(d);
-        if (isKeyAllowed(s, KeyRole::ValidatorMaster, rules()))
+        if (isKeyAllowed(s, KeyRole::ValidatorMaster, EnabledAlgorithms::compiled()))
             return PublicKey(s);
     }
 
@@ -754,7 +765,7 @@ Ledger::validatorToReEnable() const
     {
         auto const d = sle->getFieldVL(sfValidatorToReEnable);
         auto const s = makeSlice(d);
-        if (isKeyAllowed(s, KeyRole::ValidatorMaster, rules()))
+        if (isKeyAllowed(s, KeyRole::ValidatorMaster, EnabledAlgorithms::compiled()))
             return PublicKey(s);
     }
 

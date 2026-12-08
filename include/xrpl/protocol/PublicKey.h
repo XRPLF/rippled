@@ -41,6 +41,10 @@ namespace xrpl {
  *
  * The size of a key, and its first byte when the row has header bytes,
  * select its row of key_algorithms.macro; no two rows accept one key.
+ *
+ * A PublicKey also holds a reference to a key form published in the ledger
+ * (see KeyForm.h): an account reference or a validator reference. A
+ * reference has no row and verifies no signature.
  */
 class PublicKey
 {
@@ -62,7 +66,8 @@ public:
      * Create a public key.
      *
      * Preconditions:
-     *     publicKeyType(slice) != std::nullopt
+     *     publicKeyType(slice) != std::nullopt, or the slice is an account
+     *     reference or a validator reference
      */
     explicit PublicKey(Slice const& slice);
 
@@ -175,8 +180,10 @@ parseBase58(TokenType type, std::string const& s);
 /**
  * Returns the type of public key.
  *
+ * Reads no amendment.
+ *
  * @return std::nullopt If the public key does not
- *         represent a known type.
+ *         represent a known type, or is a reference.
  */
 /** @{ */
 [[nodiscard]] std::optional<KeyType>
@@ -189,6 +196,20 @@ publicKeyType(PublicKey const& publicKey)
 }
 /** @} */
 
+class Rules;
+
+/**
+ * Returns the type of a public key that the rules of a ledger accept.
+ *
+ * @param slice The bytes of a public key.
+ * @param rules The rules of the ledger.
+ * @return std::nullopt if the public key does not represent a known type, if
+ *         its row needs an amendment that `rules` does not enable, or if it
+ *         is a reference.
+ */
+[[nodiscard]] std::optional<KeyType>
+publicKeyType(Slice const& slice, Rules const& rules);
+
 /**
  * Returns true if the Ed25519 key encoding is one of the known invalid
  * encodings rejected under the fixCleanup3_5_0 amendment.
@@ -200,15 +221,13 @@ isWeakEd25519Key(Slice const keyData);
 /**
  * Verify a signature on the digest of a message.
  *
- * The algorithm of the key must be able to verify a digest. If it cannot,
- * the program stops.
- *
  * @param publicKey The key of the signer.
  * @param digest The digest that was signed.
  * @param sig The signature.
  * @param mustBeFullyCanonical `true` to refuse a signature that is valid but
  *        not in the one form that the algorithm calls fully canonical.
- * @return `true` if `sig` is a signature of `digest` by the key.
+ * @return `true` if `sig` is a signature of `digest` by the key. `false` if
+ *         the key is a reference or its algorithm cannot verify a digest.
  */
 [[nodiscard]] bool
 verifyDigest(
@@ -235,8 +254,23 @@ verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;
 NodeID
 calcNodeID(PublicKey const&);
 
+/**
+ * The validator reference that names a signing key in proposals and
+ * validations: 0xF2 and SHA-512-half of the key form (makeKeyForm).
+ *
+ * @param signingKey A validator signing key.
+ * @return The validator reference of a key whose row has a key form;
+ *         std::nullopt for a key of any other row and for a reference.
+ */
+[[nodiscard]] std::optional<PublicKey>
+validatorReference(PublicKey const& signingKey);
+
 // VFALCO This belongs in AccountID.h but
 //        is here because of header issues
+/**
+ * Calculate the AccountID of a public key: RIPEMD-160 of SHA-256 of its
+ * bytes, or, for an account reference, the key id that it carries.
+ */
 AccountID
 calcAccountID(PublicKey const& pk);
 

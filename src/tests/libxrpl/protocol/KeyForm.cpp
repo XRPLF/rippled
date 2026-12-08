@@ -21,10 +21,10 @@ using namespace xrpl;
 
 namespace {
 
-// No row of kKeyAlgorithms has a key form, so the tests use two rows of their
-// own. A signed object can carry a key of row R itself, and the key id is the
-// hash of the key. A signed object carries a key of row F by reference only,
-// and the key id is the hash of the key form.
+// The tests use two rows of their own. Row R has the size and type byte of the
+// Dilithium row of kKeyAlgorithms. A signed object can carry a key of row R itself, and the key id
+// is the hash of the key. A signed object carries a key of row F by reference only, and the key id
+// is the hash of the key form.
 constexpr KeyAlgorithm kKeyFormRowR{
     .type = KeyType::Secp256k1,
     .publicKeySize = 1'312,
@@ -202,12 +202,16 @@ TEST(KeyForm, validator_reference_is_the_prefix_and_the_hash_of_the_key_form)
     EXPECT_FALSE(isValidatorReference(Slice{}));
 }
 
-TEST(KeyForm, no_row_of_the_table_has_a_key_form)
+TEST(KeyForm, the_dilithium_row_has_the_only_key_form)
 {
+    auto const* const dilithium = keyAlgorithm(KeyType::Dilithium);
+    ASSERT_NE(dilithium, nullptr);
     for (unsigned type = 0; type != 256; ++type)
     {
         SCOPED_TRACE("type byte " + std::to_string(type));
-        EXPECT_EQ(keyAlgorithmOfKeyFormType(static_cast<std::uint8_t>(type)), nullptr);
+        EXPECT_EQ(
+            keyAlgorithmOfKeyFormType(static_cast<std::uint8_t>(type)),
+            type == 0x02 ? dilithium : nullptr);
     }
 
     EXPECT_EQ(keyAlgorithmOfKeyForm(Slice{}), nullptr);
@@ -215,10 +219,14 @@ TEST(KeyForm, no_row_of_the_table_has_a_key_form)
     auto const pk = generateKeyPair(KeyType::Secp256k1, generateSeed("masterpassphrase")).first;
     EXPECT_EQ(keyAlgorithmOfKeyForm(pk.slice()), nullptr);
 
-    // A key form of a row that the table does not have.
+    // A key form with the size and type byte of the Dilithium row, and one of a row that the
+    // table does not have.
     auto const keyR = keyFormTestKey(kKeyFormRowR.publicKeySize);
     auto const formR = makeKeyForm(kKeyFormRowR, makeSlice(keyR));
-    EXPECT_EQ(keyAlgorithmOfKeyForm(makeSlice(formR)), nullptr);
+    EXPECT_EQ(keyAlgorithmOfKeyForm(makeSlice(formR)), dilithium);
+    auto const keyF = keyFormTestKey(kKeyFormRowF.publicKeySize);
+    auto const formF = makeKeyForm(kKeyFormRowF, makeSlice(keyF));
+    EXPECT_EQ(keyAlgorithmOfKeyForm(makeSlice(formF)), nullptr);
 
     // The prefix, the type byte 0 and a key of a row that has no key form.
     Blob zeroType{0xF0, 0x00};

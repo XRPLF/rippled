@@ -239,10 +239,12 @@ public:
     static json::Value
     bookChangesFor(jtx::Env& env, std::vector<std::pair<STAmount, STAmount>> const& crossings)
     {
+        // Rules keeps a reference to its presets, and rawTxInsert reads them.
+        static std::unordered_set<UInt256, beast::Uhash<>> const kPresets{featureMPTokensV2};
         auto const ledger = std::make_shared<Ledger>(
             2,
             NetClock::time_point{},
-            Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureMPTokensV2}},
+            Rules{kPresets},
             env.current()->fees(),
             env.app().getNodeFamily());
 

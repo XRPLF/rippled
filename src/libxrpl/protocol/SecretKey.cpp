@@ -12,6 +12,7 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/DilithiumAlgorithm.h>
 #include <xrpl/protocol/detail/SecretKeyBytes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
@@ -304,6 +305,20 @@ randomSecretKey()
 }
 
 SecretKey
+randomSecretKey(KeyType type)
+{
+    if (type != KeyType::Dilithium)
+        return randomSecretKey();
+
+    std::uint8_t pk[detail::kDilithiumPublicKeySize];
+    std::uint8_t buf[detail::kDilithiumSecretKeySize];
+    detail::dilithiumRandomKeypair(pk, buf);
+    SecretKey const sk(Slice{buf, detail::kDilithiumSecretKeySize});
+    secureErase(buf, sizeof(buf));
+    return sk;
+}
+
+SecretKey
 generateSecretKey(KeyType type, Seed const& seed)
 {
     if (type == KeyType::Ed25519)
@@ -322,6 +337,18 @@ generateSecretKey(KeyType type, Seed const& seed)
         return sk;
     }
 
+    if (type == KeyType::Dilithium)
+    {
+        std::uint8_t pk[detail::kDilithiumPublicKeySize];
+        std::uint8_t buf[detail::kDilithiumSecretKeySize];
+        auto key = sha512HalfS(Slice(seed.data(), seed.size()));
+        detail::dilithiumKeypairFromSeed(pk, buf, key.data());
+        SecretKey const sk{Slice{buf, detail::kDilithiumSecretKeySize}};
+        secureErase(buf, detail::kDilithiumSecretKeySize);
+        secureErase(key.data(), key.size());
+        return sk;
+    }
+
     logicError("generateSecretKey: unknown key type");
 }
 
@@ -333,6 +360,26 @@ derivePublicKey(KeyType type, SecretKey const& sk)
         logicError("derivePublicKey: bad key type");
 
     return algorithm->operations->derivePublic(sk);
+}
+
+std::optional<PublicKey>
+tryDerivePublicKey(KeyType type, SecretKey const& sk)
+{
+    // derivePublicKey calls logicError, which aborts, for a secp256k1 secret that is not a valid
+    // scalar (zero, or not below the group order), so refuse that secret first.
+    if (type == KeyType::Secp256k1 &&
+        secp256k1_ec_seckey_verify(
+            secp256k1Context(), reinterpret_cast<unsigned char const*>(sk.data())) != 1)
+        return std::nullopt;
+
+    try
+    {
+        return derivePublicKey(type, sk);
+    }
+    catch (std::invalid_argument const&)
+    {
+        return std::nullopt;
+    }
 }
 
 std::pair<PublicKey, SecretKey>
@@ -355,7 +402,7 @@ generateKeyPair(KeyType type, Seed const& seed)
 std::pair<PublicKey, SecretKey>
 randomKeyPair(KeyType type)
 {
-    auto const sk = randomSecretKey();
+    auto const sk = randomSecretKey(type);
     return {derivePublicKey(type, sk), sk};
 }
 
@@ -363,12 +410,14 @@ template <>
 std::optional<SecretKey>
 parseBase58(TokenType type, std::string const& s)
 {
-    auto const result = decodeBase58Token(s, type);
+    auto result = decodeBase58Token(s, type);
     if (result.empty())
         return std::nullopt;
-    if (result.size() != 32)
+    if (!isSecretKeySize(result.size()))
         return std::nullopt;
-    return SecretKey(makeSlice(result));
+    SecretKey sk(makeSlice(result));
+    secureErase(result.data(), result.size());
+    return sk;
 }
 
 }  // namespace xrpl

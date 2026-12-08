@@ -9,6 +9,7 @@
 #include <test/jtx/deposit.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/flags.h>
+#include <test/jtx/manifest.h>
 #include <test/jtx/mpt.h>
 #include <test/jtx/multisign.h>
 #include <test/jtx/offer.h>
@@ -21,6 +22,7 @@
 #include <test/jtx/txflags.h>
 
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -39,6 +41,7 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -47,8 +50,10 @@
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STVector256.h>
 #include <xrpl/protocol/SeqProxy.h>
+#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/protocol/tokens.h>
 
 #include <algorithm>
 #include <array>
@@ -76,6 +81,7 @@ enum class FieldType {
     FixedHashField,
     AssetField,
     ObjectField,
+    PublicKeyField,
     StringField,
     TwoAccountArrayField,
     UInt32Field,
@@ -95,6 +101,7 @@ std::vector<std::pair<json::StaticString, FieldType>> gMappings{
     {jss::issuer, FieldType::AccountField},
     {jss::oracle_document_id, FieldType::UInt32Field},
     {jss::owner, FieldType::AccountField},
+    {jss::public_key, FieldType::PublicKeyField},
     {jss::seq, FieldType::UInt32Field},
     {jss::sponsor, FieldType::AccountField},
     {jss::sponsee, FieldType::AccountField},
@@ -137,6 +144,8 @@ getTypeName(FieldType typeID)
             return "Asset";
         case FieldType::TwoAccountArrayField:
             return "length-2 array of Accounts";
+        case FieldType::PublicKeyField:
+            return "public key";
         case FieldType::UInt32Field:
         case FieldType::UInt64Field:
             return "number";
@@ -254,6 +263,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         static auto const& kBadUInt32Values = remove({2, 3});
         static auto const& kBadUInt64Values = remove({2, 3});
         static auto const& kBadIssueValues = remove({});
+        static auto const& kBadPublicKeyValues = remove({13});
 
         switch (fieldType)
         {
@@ -274,6 +284,8 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 return kBadFixedHashValues;
             case FieldType::AssetField:
                 return kBadIssueValues;
+            case FieldType::PublicKeyField:
+                return kBadPublicKeyValues;
             case FieldType::UInt32Field:
                 return kBadUInt32Values;
             case FieldType::UInt64Field:
@@ -320,6 +332,8 @@ class LedgerEntry_test : public beast::unit_test::Suite
                        "B01403D6D";
             case FieldType::TwoAccountArrayField:
                 return kTwoAccountArray;
+            case FieldType::PublicKeyField:
+                return "n9K2isxwTxcSHJKxMkJznDoWXAUs7NNy49H9Fknz1pC7oHAH3kH9";
             case FieldType::UInt32Field:
             case FieldType::UInt64Field:
                 return 1;
@@ -2345,6 +2359,155 @@ class LedgerEntry_test : public beast::unit_test::Suite
     }
 
     void
+    testManifest()
+    {
+        testcase("Manifest");
+        using namespace jtx;
+
+        // A network with an ID above 1024, so the envelope carries sfNetworkID.
+        Env env{*this, envconfig(networkID, kManifestTestNetworkID)};
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+        Account const unlisted{"unlisted", KeyType::Ed25519};
+        env.fund(XRP(10'000), master);
+        env.close();
+
+        auto const manifest = makeManifest(master, ephemeral, 1);
+        {
+            auto const submitted = submitManifest(env, manifest);
+            BEAST_EXPECTS(
+                submitted[jss::engine_result] == "tesSUCCESS", submitted.toStyledString());
+        }
+        env.close();
+
+        // The signatures that the keys made, which each copy holds.
+        SerialIter sit{makeSlice(manifest)};
+        STObject const signedFields{sit, sfGeneric};
+        auto const masterSignature = strHex(signedFields.at(sfMasterSignature));
+        auto const signature = strHex(signedFields.at(sfSignature));
+
+        std::string const ledgerHash{to_string(env.closed()->header().hash)};
+        auto const request = [&](json::Value const& field) {
+            json::Value jvParams;
+            jvParams[jss::manifest_entry] = field;
+            jvParams[jss::ledger_hash] = ledgerHash;
+            return env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+        };
+        auto const byKey = [&](std::string const& key) {
+            json::Value field;
+            field[jss::public_key] = key;
+            return request(field);
+        };
+
+        {
+            // The master key's copy, by its key in base58.
+            auto const jrr = byKey(toBase58(TokenType::NodePublic, master.pk()));
+            BEAST_EXPECTS(
+                jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Manifest, jrr.toStyledString());
+            BEAST_EXPECTS(
+                jrr[jss::index] == to_string(keylet::manifest(master.pk()).key),
+                jrr.toStyledString());
+            // The entry holds the signatures of the manifest.
+            BEAST_EXPECTS(
+                jrr[jss::node][sfMasterSignature.jsonName] == masterSignature,
+                jrr.toStyledString());
+            BEAST_EXPECTS(jrr[jss::node][sfSignature.jsonName] == signature, jrr.toStyledString());
+        }
+        {
+            // The ephemeral key's copy, by its key in hex.
+            auto const jrr = byKey(strHex(ephemeral.pk()));
+            BEAST_EXPECTS(
+                jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Manifest, jrr.toStyledString());
+            BEAST_EXPECTS(
+                jrr[jss::index] == to_string(keylet::manifest(ephemeral.pk()).key),
+                jrr.toStyledString());
+            BEAST_EXPECTS(
+                jrr[jss::node][sfMasterSignature.jsonName] == masterSignature,
+                jrr.toStyledString());
+            BEAST_EXPECTS(jrr[jss::node][sfSignature.jsonName] == signature, jrr.toStyledString());
+        }
+        {
+            // By object index.
+            auto const index = to_string(keylet::manifest(master.pk()).key);
+            auto const jrr = request(index);
+            BEAST_EXPECTS(
+                jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Manifest, jrr.toStyledString());
+            BEAST_EXPECTS(jrr[jss::index] == index, jrr.toStyledString());
+        }
+        {
+            // A valid key with no manifest in the ledger.
+            auto const jrr = byKey(toBase58(TokenType::NodePublic, unlisted.pk()));
+            checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
+        }
+        {
+            // The object form without public_key.
+            json::Value field = json::ValueType::Object;
+            field[jss::account] = master.human();
+            checkErrorValue(
+                request(field),
+                "malformedRequest",
+                RpcInvalidParams,
+                "Missing field 'public_key'.");
+        }
+        {
+            // Text that is neither a base58 node public key nor a hex key.
+            checkErrorValue(
+                byKey("not a key"),
+                "malformedRequest",
+                RpcInvalidParams,
+                "Invalid field 'public_key', not public key.");
+
+            // An account public key in base58 is not a node public key.
+            checkErrorValue(
+                byKey(toBase58(TokenType::AccountPublic, master.pk())),
+                "malformedRequest",
+                RpcInvalidParams,
+                "Invalid field 'public_key', not public key.");
+
+            // Not a string.
+            json::Value field;
+            field[jss::public_key] = 1;
+            checkErrorValue(
+                request(field),
+                "malformedRequest",
+                RpcInvalidParams,
+                "Invalid field 'public_key', not public key.");
+
+            // Present, but null.
+            field[jss::public_key] = json::ValueType::Null;
+            checkErrorValue(
+                request(field),
+                "malformedRequest",
+                RpcInvalidParams,
+                "Invalid field 'public_key', not public key.");
+        }
+        {
+            // Lookup by an index of the wrong entry type.
+            checkErrorValue(
+                request(to_string(keylet::account(master).key)),
+                "unexpectedLedgerType",
+                RpcUnexpectedLedgerType,
+                "Unexpected ledger type.");
+        }
+        {
+            // Every value that is not a public key, hex that is too short for
+            // a key included, is refused in the same way. public_key is not
+            // swept as a missing field: the case above asserts that.
+            runLedgerEntryTest(
+                env,
+                jss::manifest_entry,
+                {
+                    {
+                        .fieldName = jss::public_key,
+                        .malformedErrorMsg = "malformedRequest",
+                        .required = false,
+                    },
+                });
+        }
+    }
+
+    void
     testDID()
     {
         testcase("DID");
@@ -3131,6 +3294,7 @@ public:
         testSponsorship();
         testTicket();
         testTransactionProposal();
+        testManifest();
         testDID();
         testInvalidOracleLedgerEntry();
         testOracleLedgerEntry();

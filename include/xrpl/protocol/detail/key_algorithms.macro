@@ -75,3 +75,19 @@ KEY_ALGORITHM(
     KeyCarriage::Inline,
     KeyIdRule::RawKey,
     32)
+
+KEY_ALGORITHM(
+    Dilithium,
+    3,
+    "dilithium",
+    1312,
+    (),
+    2420,
+    2420,
+    KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::ValidatorSigning |
+        KeyRole::PublisherKey | KeyRole::NodeIdentity,
+    &featureQuantum,
+    0x02,
+    KeyCarriage::ReferenceAllowed,
+    KeyIdRule::RawKey,
+    2560)

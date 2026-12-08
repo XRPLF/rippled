@@ -1,6 +1,7 @@
 #include <xrpl/tx/apply.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -8,17 +9,30 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyForm.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/server/Manifest.h>
 #include <xrpl/tx/applySteps.h>
+#include <xrpl/tx/transactors/system/SetManifest.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <exception>
+#include <expected>
+#include <initializer_list>
 #include <string>
 #include <utility>
 
@@ -58,8 +72,37 @@ constexpr HashRouterFlags kSfSiggoodOldPrefix = HashRouterFlags::PRIVATE8;
 
 //------------------------------------------------------------------------------
 
+namespace {
+
+// The signature check of a manifest-authorized SetManifest.
+//
+// Structural nonsense must not buy manifest signature checks, so the envelope
+// shape is checked first. The Fee and the Sequence depend on ledger state,
+// which checkValidity does not have; ingress callers pin both first through
+// checkIngressValidity(), and the transactor pins them against the applying
+// view in checkFee() and checkSeqProxy().
+std::expected<void, std::string>
+checkManifestAuthority(STTx const& tx, std::uint32_t networkID)
+{
+    if (!hasCanonicalSetManifestShape(tx, networkID))
+        return std::unexpected("Manifest-authorized envelope is not canonical");
+
+    auto const manifest = deserializeManifest(tx.peekAtField(sfManifest).downcast<STObject>());
+    if (!manifest || !manifest->verify())
+        return std::unexpected("Manifest signature is bad");
+
+    return {};
+}
+
+}  // namespace
+
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
+checkValidity(
+    HashRouter& router,
+    STTx const& tx,
+    Rules const& rules,
+    std::uint32_t networkID,
+    ReadView const* pqKeyLedger)
 {
     auto const id = tx.getTransactionID();
     auto const flags = router.getFlags(id);
@@ -73,6 +116,20 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
         router.setFlags(id, kSfSigbad);
         return {Validity::SigBad, "Batch inner transactions are never considered validly signed."};
     }
+
+    // A transaction refused only because featureQuantum is disabled gets no cached verdict, so it
+    // is judged again once the amendment is enabled, and a good verdict reached with the amendment
+    // is not read without it. publicKeyType refuses its Dilithium key under those rules, so no
+    // signature is verified.
+    if (quantumGatesSignature(tx, rules))
+        return {Validity::SigBad, "Invalid signature."};
+
+    // A canonical SetManifest envelope cannot verify before OnChainManifests is
+    // enabled: it has no account signature. Its ID can verify once the
+    // amendment is enabled, so the verdict is not cached, in the same way as
+    // the era-scoped slots below. Any other SetManifest takes the ordinary path.
+    if (isSetManifestBeforeActivation(tx, rules, networkID))
+        return {Validity::SigBad, "OnChainManifests is not enabled."};
 
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix
@@ -100,15 +157,45 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
         return {Validity::SigBad, "Transaction has bad signature."};
     }
 
+    // A signature by an account reference is verified with the key of the
+    // entry that `pqKeyLedger` holds for its key id. A good verdict is kept
+    // only when every signature was verified; a reference with no entry is
+    // left to Transactor::checkSign at apply. A bad verdict is kept: a key id
+    // binds its key.
     if (!any(flags & siggoodFlag))
     {
-        auto const sigVerify = tx.checkSign(rules);
-        if (!sigVerify)
+        STTx::PqKeyLookup lookup;
+        if (pqKeyLedger != nullptr)
         {
-            router.setFlags(id, sigbadFlag);
-            return {Validity::SigBad, sigVerify.error()};
+            lookup = [pqKeyLedger](AccountID const& keyID) {
+                return pqKeyLedger->read(keylet::pqPublicKey(keyID));
+            };
         }
-        router.setFlags(id, siggoodFlag);
+
+        // A SetManifest with empty SigningPubKey and TxnSignature claims the
+        // manifest's own signatures as its authority, so the account
+        // signature check does not apply to it.
+        bool verified = true;
+        if (rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx))
+        {
+            if (auto const authority = checkManifestAuthority(tx, networkID); !authority)
+            {
+                router.setFlags(id, sigbadFlag);
+                return {Validity::SigBad, authority.error()};
+            }
+        }
+        else
+        {
+            auto const check = tx.checkSign(rules, lookup);
+            if (!check)
+            {
+                router.setFlags(id, sigbadFlag);
+                return {Validity::SigBad, check.error()};
+            }
+            verified = *check == STTx::SignatureCheck::Verified;
+        }
+        if (verified)
+            router.setFlags(id, siggoodFlag);
     }
 
     // Signature is now known good
@@ -135,6 +222,55 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
     }
     router.setFlags(id, kSfLocalgood);
     return {Validity::Valid, ""};
+}
+
+bool
+quantumGatesSignature(STTx const& tx, Rules const& rules)
+{
+    if (rules.enabled(featureQuantum))
+        return false;
+
+    // A reference names a key that only featureQuantum publishes.
+    auto const hasDilithiumKey = [](STObject const& sigObject) {
+        if (!sigObject.isFieldPresent(sfSigningPubKey))
+            return false;
+        auto const key = sigObject.getFieldVL(sfSigningPubKey);
+        return publicKeyType(makeSlice(key)) == KeyType::Dilithium ||
+            isAccountReference(makeSlice(key)) || isValidatorReference(makeSlice(key));
+    };
+    // A signature object signs with its own key or through its Signers.
+    auto const signsWithDilithium = [&hasDilithiumKey](STObject const& sigObject) {
+        if (hasDilithiumKey(sigObject))
+            return true;
+        return sigObject.isFieldPresent(sfSigners) &&
+            std::ranges::any_of(sigObject.getFieldArray(sfSigners), hasDilithiumKey);
+    };
+
+    if (signsWithDilithium(tx))
+        return true;
+    for (auto const* field : {&sfCounterpartySignature, &sfSponsorSignature})
+    {
+        if (tx.isFieldPresent(*field) && signsWithDilithium(tx.getFieldObject(*field)))
+            return true;
+    }
+    if (tx.isFieldPresent(sfBatchSigners))
+    {
+        for (auto const& batchSigner : tx.getFieldArray(sfBatchSigners))
+        {
+            if (signsWithDilithium(batchSigner))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool
+hasUnresolvedPQKeyReference(STTx const& tx, ReadView const& view)
+{
+    auto const ownKeyID = tx.publishedPqKeyID();
+    return std::ranges::any_of(tx.pqKeyReferences(), [&](AccountID const& keyID) {
+        return keyID != ownKeyID && !view.exists(keylet::pqPublicKey(keyID));
+    });
 }
 
 void

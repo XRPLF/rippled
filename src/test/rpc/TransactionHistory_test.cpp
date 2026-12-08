@@ -100,9 +100,12 @@ class TransactionHistory_test : public beast::unit_test::Suite
             if (!BEAST_EXPECT(result[jss::txs].isArray() && result[jss::txs].size() > 0))
                 return;
 
-            // search for a tx in history matching the last offer
+            // search for a tx in history matching the last offer: with WitnessSeparation, the
+            // ledger holds it without its signature and tx_history marks it so.
             bool const txFound = [&] {
-                auto const toFind = env.tx()->getJson(JsonOptions::Values::None);
+                auto toFind = env.tx()->getJson(JsonOptions::Values::None);
+                toFind.removeMember(jss::TxnSignature);
+                toFind[jss::signatures_omitted] = true;
                 for (auto tx : result[jss::txs])
                 {
                     tx.removeMember(jss::inLedger);

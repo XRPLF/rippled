@@ -295,12 +295,14 @@ Batch::preflight(PreflightContext const& ctx)
 
     if (ctx.tx.isFieldPresent(sfSponsorFlags))
     {
+        // LCOV_EXCL_START preflight1 refused a reserve sponsor on a Batch
         if (isReserveSponsored(ctx.tx))
         {
             JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]:"
                                 << "spfSponsorReserve is not allowed on outer Batch.";
             return temINVALID_FLAG;
         }
+        // LCOV_EXCL_STOP
     }
 
     auto const& rawTxns = ctx.tx.getFieldArray(sfRawTransactions);
@@ -382,6 +384,16 @@ Batch::preflight(PreflightContext const& ctx)
                 kDisabledTxTypes, [txType](auto const& disabled) { return txType == disabled; });
         if (rejectedPreV12)
             return temINVALID_INNER_BATCH;
+
+        // A SetManifest carries no account signature, so no Batch account can
+        // authorize it as an inner transaction.
+        if (ctx.rules.enabled(featureOnChainManifests) && txType == ttMANIFEST_SET)
+        {
+            JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]: "
+                                << "SetManifest cannot be an inner transaction. "
+                                << "txID: " << hash;
+            return temINVALID_INNER_BATCH;
+        }
 
         if (!stx.isFlag(tfInnerBatchTxn))
         {

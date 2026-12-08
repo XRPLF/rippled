@@ -6,6 +6,7 @@
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/FeeVote.h>
 #include <xrpld/app/misc/NegativeUNLVote.h>
+#include <xrpld/app/misc/ValidatorKeys.h>
 
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
@@ -40,7 +41,6 @@ namespace xrpl {
 class InboundTransactions;
 class LocalTxs;
 class LedgerMaster;
-class ValidatorKeys;
 
 /**
  * Manages the generic consensus algorithm for use by the RCL.
@@ -270,6 +270,17 @@ class RCLConsensus
          */
         void
         propose(RCLCxPeerPos::Proposal const& proposal);
+
+        /**
+         * The validator reference that this node's proposals and
+         * validations carry in place of its signing key.
+         *
+         * @param keys This node's validator keys
+         * @return validatorSigningReference() of the last validated ledger,
+         *         or std::nullopt when there is none
+         */
+        [[nodiscard]] std::optional<PublicKey>
+        signingKeyReference(ValidatorKeys::Keys const& keys) const;
 
         /**
          * Share the given tx set to peers.

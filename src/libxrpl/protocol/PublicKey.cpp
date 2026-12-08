@@ -5,6 +5,7 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/detail/KeyBytes.h>
@@ -36,6 +37,7 @@ parseBase58(TokenType type, std::string const& s)
 {
     auto const result = decodeBase58Token(s, type);
     auto const pks = makeSlice(result);
+    // A reference to a key in the ledger has no Base58 form.
     if (!publicKeyType(pks))
         return std::nullopt;
     return PublicKey(pks);
@@ -62,10 +64,14 @@ KeyBytes::KeyBytes(Slice const& bytes) : size_(bytes.size())
 
 }  // namespace detail
 
-// Refuse a slice that is not a public key before its bytes are copied.
+// Refuse a slice that is not a public key or a reference before its bytes are copied.
 static Slice
 checkedPublicKey(Slice const& slice)
 {
+    // A reference is shorter than the smallest key or has no row, so it is tested first.
+    if (isAccountReference(slice) || isValidatorReference(slice))
+        return slice;
+
     if (slice.size() < minPublicKeySize())
     {
         logicError(
@@ -128,6 +134,15 @@ publicKeyType(Slice const& slice)
     return std::nullopt;
 }
 
+std::optional<KeyType>
+publicKeyType(Slice const& slice, Rules const& rules)
+{
+    if (auto const* const algorithm = keyAlgorithmFor(slice, KeyRole::Account, rules))
+        return algorithm->type;
+
+    return std::nullopt;
+}
+
 bool
 verifyDigest(
     PublicKey const& publicKey,
@@ -137,7 +152,7 @@ verifyDigest(
 {
     auto const* const algorithm = keyAlgorithmOf(publicKey);
     if (algorithm == nullptr || algorithm->operations->verifyDigest == nullptr)
-        logicError("verifyDigest: the algorithm of this key cannot verify a digest");
+        return false;
 
     return algorithm->operations->verifyDigest(publicKey, digest, sig, mustBeFullyCanonical);
 }
@@ -160,6 +175,18 @@ calcNodeID(PublicKey const& pk)
     RipeshaHasher h;
     h(pk.data(), pk.size());
     return NodeID::fromRaw(static_cast<RipeshaHasher::result_type>(h));
+}
+
+std::optional<PublicKey>
+validatorReference(PublicKey const& signingKey)
+{
+    auto const* const algorithm = keyAlgorithmOf(signingKey);
+    if (algorithm == nullptr || algorithm->keyFormType == 0)
+        return std::nullopt;
+
+    auto const reference =
+        makeValidatorReference(makeSlice(makeKeyForm(*algorithm, signingKey.slice())));
+    return PublicKey{makeSlice(reference)};
 }
 
 }  // namespace xrpl

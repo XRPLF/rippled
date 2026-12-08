@@ -1,6 +1,7 @@
 #pragma once
 
 #include <xrpl/basics/Blob.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/core/PerfLog.h>
 #include <xrpl/rdb/RelationalDatabase.h>
 
@@ -16,6 +17,7 @@ convertBlobsToTxResult(
     RelationalDatabase::AccountTxs& to,
     std::uint32_t ledgerIndex,
     std::string const& status,
+    UInt256 const& transID,
     Blob const& rawTxn,
     Blob const& rawMeta,
     Application& app);

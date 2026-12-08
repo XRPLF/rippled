@@ -405,6 +405,11 @@ encodeBase58Token(TokenType type, void const* token, std::size_t size)
 std::string
 decodeBase58Token(std::string const& s, TokenType type)
 {
+    // The bounds of b58_fast, so a text decodes alike on every platform: a token of the four key
+    // types up to its longest key text, any other token up to the fast decoder's limit.
+    if (s.size() > std::max(detail::maxTokenChars(type), kMaxFastDecodeChars))
+        return {};
+
     std::string const ret = detail::decodeBase58(s);
 
     // Reject zero length tokens
