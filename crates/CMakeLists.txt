@@ -37,18 +37,38 @@ if(is_macos)
     )
 endif()
 
+# Corrosion imports only rs_xrpl, the one static library of the crates. Each
+# other crate is an rlib that rs_xrpl links: two Rust static libraries in one
+# binary each carry the Rust standard library and the cxx runtime, and the
+# linker refuses the duplicate symbols.
+#
+# `cc` picks its runtime flag from `crt-static` alone, so it compiles a crate's
+# C++ with `-MT`; Debug needs `-MTd` (to match cmake/XrplCompiler.cmake).
+if(is_msvc)
+    corrosion_set_env_vars(rs_xrpl "$<$<CONFIG:Debug>:CXXFLAGS=-MTd>")
+endif()
+
 function(add_xrpl_crate name)
     cmake_parse_arguments(ARG "" "CRATE" "FILES" ${ARGN})
-    # `cc` picks its runtime flag from `crt-static` alone, so it compiles a
-    # crate's C++ with `-MT`; Debug needs `-MTd` (to match cmake/XrplCompiler.cmake).
-    if(is_msvc)
-        corrosion_set_env_vars(${ARG_CRATE} "$<$<CONFIG:Debug>:CXXFLAGS=-MTd>")
-    endif()
+    # corrosion_add_cxxbridge reads the crate's directory from the target named
+    # by CRATE, and Corrosion makes no target for an rlib. Crate rs_<dir> is in
+    # crates/<dir>.
+    string(REGEX REPLACE "^rs_" "" directory ${ARG_CRATE})
+    add_library(${ARG_CRATE} INTERFACE)
+    set_target_properties(
+        ${ARG_CRATE}
+        PROPERTIES
+            INTERFACE_COR_PACKAGE_MANIFEST_PATH
+                "${CMAKE_CURRENT_SOURCE_DIR}/${directory}/Cargo.toml"
+    )
     corrosion_add_cxxbridge(
         ${name}_cxxbridge
         CRATE ${ARG_CRATE}
         FILES ${ARG_FILES}
     )
+    # The same link cycle that corrosion_add_cxxbridge makes for an imported crate.
+    target_link_libraries(${name}_cxxbridge PRIVATE rs_xrpl-static)
+    target_link_libraries(rs_xrpl-static INTERFACE ${name}_cxxbridge)
     # Generated cxxbridge headers don't exist at configure time; CMake 3.28+
     # validates INTERFACE_SOURCES on consuming targets. Clear it to skip the
     # existence check — build-time ordering is enforced by the custom commands.
@@ -63,3 +83,4 @@ function(add_xrpl_crate name)
 endfunction()
 
 add_xrpl_crate(rs_hello_world CRATE rs_hello_world FILES lib.rs)
+add_xrpl_crate(rs_shrincs CRATE rs_shrincs FILES lib.rs)

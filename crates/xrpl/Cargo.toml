@@ -1,0 +1,18 @@
+[package]
+name = "rs-xrpl"
+version = "0.1.0"
+edition.workspace = true
+
+# The one static library of the crates that the C++ targets link. Two Rust static
+# libraries in one binary each carry the Rust standard library and the cxx runtime,
+# and the linker refuses the duplicate symbols. So each crate is an rlib, and this
+# crate links them all.
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+rs-hello_world = { path = "../hello_world" }
+rs-shrincs = { path = "../shrincs" }
+
+[lints]
+workspace = true

@@ -71,6 +71,7 @@ target_link_libraries(
         falcon::falcon
         secp256k1::secp256k1
         NIH::dilithium2_ref
+        rs_shrincs_cxxbridge
         xrpl.libpb
         xxHash::xxhash
         $<$<BOOL:${voidstar}>:antithesis-sdk-cpp>

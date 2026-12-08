@@ -1,0 +1,23 @@
+[package]
+name = "rs-shrincs"
+version = "0.1.0"
+edition.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+cxx.workspace = true
+# SHRINCS as the draft BIP SHRINCS/shrincs-bip f6ec72b specifies it; this commit
+# reproduces every row of that draft's test vectors.
+shrincs = { git = "https://github.com/AppliedPQC/shrincs-rs", rev = "4bef57d3b98d6b7520a6de905f49062dc30741e8" }
+
+# sha2 uses the Armv8 SHA-256 instructions only with its `asm` feature; without
+# it every hash of SHRINCS runs in software, about four times slower. On x86 the
+# SHA extensions are used either way, and `asm` would only replace the software
+# fallback with sha2-asm, which does not build with MSVC.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+sha2 = { version = "0.10", default-features = false, features = ["asm"] }
+
+[lints]
+workspace = true
