@@ -35,6 +35,22 @@ struct TaggedCacheTestBase : public ::testing::Test
 
     beast::Journal const journal{TestSink::instance()};
     TestStopwatch clock;  ///< ManualClock starts at zero
+
+    /**
+     * Counts the partitions that the keys 0 to keyCount - 1 land in.
+     *
+     * The cache's map has one partition per hardware thread. It puts an
+     * integer key in partition key % partitions. So these keys fill the first
+     * min(keyCount, partitions) partitions, and the rest stay empty.
+     *
+     * @param keyCount How many keys the test inserts, counting up from 0.
+     * @return How many partitions hold at least one of those keys.
+     */
+    static std::size_t
+    nonEmptyPartitions(std::size_t keyCount)
+    {
+        return std::min<std::size_t>(keyCount, std::thread::hardware_concurrency());
+    }
 };
 
 struct TaggedCacheTest : public TaggedCacheTestBase
@@ -434,9 +450,8 @@ TEST_F(TaggedCacheTest, for_each_key_partition_visits_every_key_exactly_once)
         return true;
     }));
 
-    // The cache's map is built with one partition per hardware thread, and the
-    // callback runs once per partition.
-    EXPECT_EQ(calls, static_cast<std::size_t>(std::thread::hardware_concurrency()));
+    // The callback runs once for each partition that holds a key.
+    EXPECT_EQ(calls, nonEmptyPartitions(keyCount));
 
     auto expected = c.getKeys();
     std::ranges::sort(expected);
@@ -445,20 +460,42 @@ TEST_F(TaggedCacheTest, for_each_key_partition_visits_every_key_exactly_once)
     EXPECT_EQ(visited, expected);
 }
 
-TEST_F(TaggedCacheTest, for_each_key_partition_on_empty_cache_calls_back_with_empty_batches)
+TEST_F(TaggedCacheTest, for_each_key_partition_on_empty_cache_never_calls_back)
 {
     Cache const c("empty", 0, kExpiration, clock, journal);
+    ASSERT_EQ(c.getTrackSize(), 0);
 
+    // Nothing to visit is a finished walk, so the result is still true.
     std::size_t calls = 0;
-    std::size_t keysSeen = 0;
-    EXPECT_TRUE(c.forEachKeyPartition([&](std::vector<LedgerIndex> const& keys) {
+    EXPECT_TRUE(c.forEachKeyPartition([&](std::vector<LedgerIndex> const&) {
         ++calls;
-        keysSeen += keys.size();
         return true;
     }));
+    EXPECT_EQ(calls, 0u);
+}
 
-    EXPECT_EQ(calls, static_cast<std::size_t>(std::thread::hardware_concurrency()));
-    EXPECT_EQ(keysSeen, 0u);
+TEST_F(TaggedCacheTest, for_each_key_partition_skips_empty_partitions)
+{
+    // With one partition, no partition can be empty while the cache holds a key.
+    if (std::thread::hardware_concurrency() < 2)
+        GTEST_SKIP() << "needs at least two partitions";
+
+    Cache c("sparse", 0, kExpiration, clock, journal);
+    constexpr LedgerIndex onlyKey = 0;
+    c.insert(onlyKey, "v");
+    ASSERT_EQ(c.getTrackSize(), 1);
+
+    // The one key fills one partition. Every other partition is empty and is
+    // skipped, so the callback runs exactly once, with exactly that key.
+    std::size_t calls = 0;
+    std::vector<LedgerIndex> visited;
+    EXPECT_TRUE(c.forEachKeyPartition([&](std::vector<LedgerIndex> const& keys) {
+        ++calls;
+        visited.insert(visited.end(), keys.begin(), keys.end());
+        return true;
+    }));
+    EXPECT_EQ(calls, nonEmptyPartitions(1));
+    EXPECT_EQ(visited, std::vector<LedgerIndex>{onlyKey});
 }
 
 /**
@@ -547,7 +584,8 @@ TEST_F(TaggedCacheTest, for_each_key_partition_releases_the_mutex_while_the_call
         std::equal_to<>,
         HoldCountingMutex>;
     ProbedCache c("unlocked", 0, kExpiration, clock, journal);
-    for (LedgerIndex i = 0; i < 1'000; ++i)
+    constexpr LedgerIndex keyCount = 1'000;
+    for (LedgerIndex i = 0; i < keyCount; ++i)
         c.insert(i, "v");
     ASSERT_EQ(HoldCountingMutex::heldByThisThread(), 0);
 
@@ -561,13 +599,18 @@ TEST_F(TaggedCacheTest, for_each_key_partition_releases_the_mutex_while_the_call
     // pass without proving anything.
     ASSERT_GT(std::thread::hardware_concurrency(), 0u);
 
-    std::vector<int> holdsPerCallback;
+    // Two separate checks: the callback ran for every partition that holds a
+    // key, and no run of it saw a hold.
+    std::size_t calls = 0;
+    int holds = 0;
     EXPECT_TRUE(c.forEachKeyPartition([&](std::vector<LedgerIndex> const&) {
-        holdsPerCallback.push_back(HoldCountingMutex::heldByThisThread());
+        ++calls;
+        holds += HoldCountingMutex::heldByThisThread();
         return true;
     }));
 
-    EXPECT_EQ(holdsPerCallback, std::vector<int>(std::thread::hardware_concurrency(), 0));
+    EXPECT_EQ(calls, nonEmptyPartitions(keyCount));
+    EXPECT_EQ(holds, 0);
 }
 
 TEST_F(TaggedCacheTest, for_each_key_partition_tolerates_inserts_from_another_thread)
