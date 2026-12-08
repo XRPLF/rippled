@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <regex>
@@ -1837,6 +1838,8 @@ r.ripple.com:51235
     {
         testcase("invalid value names the section");
 
+        constexpr std::uint64_t kMaxDrops = std::numeric_limits<XRPAmount::value_type>::max();
+
         // A value that does not parse throws std::runtime_error, which names
         // the section and the text.
         auto const load = [this](std::string const& section, std::string const& value) {
@@ -1857,7 +1860,8 @@ r.ripple.com:51235
 
         // One site of each shape: a typed read, a typed read followed by a
         // range check, a read whose named values come first, and a read
-        // whose target type differs from the member.
+        // whose target type differs from the member. The last row is one
+        // more than the largest count of drops that an XRPAmount holds.
         struct InvalidCase
         {
             std::string section;
@@ -1868,6 +1872,7 @@ r.ripple.com:51235
             {.section = Sections::kWorkers, .value = "many"},
             {.section = Sections::kNetworkId, .value = "abc!"},
             {.section = Sections::kFeeDefault, .value = "ten"},
+            {.section = Sections::kFeeDefault, .value = std::to_string(kMaxDrops + 1)},
         });
         for (auto const& [section, value] : cases)
             load(section, value);
@@ -1941,6 +1946,12 @@ r.ripple.com:51235
         BEAST_EXPECT(single(Sections::kSigningSupport, "1").canSign());
         BEAST_EXPECT(!single(Sections::kSslVerify, "0").sslVerify);
         BEAST_EXPECT(single(Sections::kNetworkQuorum, "5").networkQuorum == 5);
+
+        // The largest count of drops that an XRPAmount holds is accepted.
+        constexpr auto kMaxDrops = std::numeric_limits<XRPAmount::value_type>::max();
+        BEAST_EXPECT(
+            single(Sections::kFeeDefault, std::to_string(kMaxDrops)).fees.referenceFee ==
+            XRPAmount{kMaxDrops});
 
         BEAST_EXPECT(single(Sections::kNodeSize, "3").nodeSize == 3);
         BEAST_EXPECT(single(Sections::kNodeSize, "9").nodeSize == Config::kMaxNodeSize);

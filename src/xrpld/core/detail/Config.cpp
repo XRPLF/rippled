@@ -5,6 +5,7 @@
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/core/LexicalCast.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -14,6 +15,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/SystemParameters.h>
+#include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/rdb/DBInit.h>
 #include <xrpl/rdb/DatabaseCon.h>
 
@@ -252,6 +254,20 @@ getSingleSection(
 }
 
 /**
+ * Report a config value that its section does not accept.
+ *
+ * @param strSection The section the value came from.
+ * @param strValue The rejected text.
+ * @throws std::runtime_error always, naming the value and the section.
+ */
+[[noreturn]] void
+throwInvalidSectionValue(std::string const& strSection, std::string const& strValue)
+{
+    Throw<std::runtime_error>(
+        std::format("Invalid value '{}' in [{}] section", strValue, strSection));
+}
+
+/**
  * Parse a config value, naming its section if the text does not parse.
  *
  * @param strSection The section the value came from, for the error message.
@@ -266,8 +282,7 @@ parseSectionValue(std::string const& strSection, std::string const& strValue)
     if (T out; beast::lexicalCastChecked(out, strValue))
         return out;
 
-    Throw<std::runtime_error>(
-        std::format("Invalid value '{}' in [{}] section", strValue, strSection));
+    throwInvalidSectionValue(strSection, strValue);
 }
 
 /**
@@ -775,7 +790,15 @@ Config::loadFromString(std::string const& fileContents)
      * things like offline transaction signing. Until that's completely
      * deprecated, allow it to override the [voting] section. */
     if (getSingleSection(secConfig, Sections::kFeeDefault, strTemp, j_))
-        fees.referenceFee = parseSectionValue<std::uint64_t>(Sections::kFeeDefault, strTemp);
+    {
+        // The unsigned parse rejects a negative fee. An XRPAmount holds a
+        // signed count of drops, so a larger value is rejected too.
+        auto const drops = parseSectionValue<std::uint64_t>(Sections::kFeeDefault, strTemp);
+        if (std::cmp_greater(drops, std::numeric_limits<XRPAmount::value_type>::max()))
+            throwInvalidSectionValue(Sections::kFeeDefault, strTemp);
+
+        fees.referenceFee = unsafeCast<XRPAmount::value_type>(drops);
+    }
 
     if (getSingleSection(secConfig, Sections::kLedgerHistory, strTemp, j_))
     {
