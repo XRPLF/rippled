@@ -156,13 +156,12 @@
           "merge_group",
           "push",
           "schedule",
+          "tag",
           "workflow_dispatch"
         ],
         "sanitizers": ["address", "undefinedbehavior"],
-        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
-        "package": {
-          "publish": false
-        }
+        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON -Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers",
+        "package": {}
       },
       {
         "compiler": ["clang"],
@@ -170,10 +169,8 @@
         "arch": ["amd64"],
         "events": ["schedule", "workflow_dispatch"],
         "sanitizers": ["thread"],
-        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
-        "package": {
-          "publish": false
-        }
+        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON -Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers",
+        "package": {}
       }
     ],
 

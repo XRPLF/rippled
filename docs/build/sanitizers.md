@@ -76,6 +76,28 @@ Proceed with the rest of the build instructions as mentioned in [BUILD.md](../..
 
 ## Running Tests with Sanitizers
 
+### Default options
+
+The `xrpld` binary, the test binaries and the benchmarks of a sanitizer build have the
+default options of each active sanitizer compiled in. The options are the lines of
+`sanitizers/suppressions/runtime-<sanitizer>-options.txt` at the time the build is
+configured, plus the path of the suppression file `<sanitizer>.supp`. A binary thus runs
+with them when no environment variable is set.
+
+- The directory of the suppression files is fixed when the build is configured. The
+  default is `sanitizers/suppressions` of the source tree. Set
+  `-Dsanitizer_suppressions_dir=<directory>` for a binary that runs somewhere else, as the
+  packaged builds do. The directory can contain a space, but not a single quote or a
+  semicolon.
+- A sanitizer stops the process at startup, with `failed to read suppressions file`, when
+  the file is not there.
+- An option in `ASAN_OPTIONS`, `LSAN_OPTIONS`, `TSAN_OPTIONS` or `UBSAN_OPTIONS` replaces
+  the one that is compiled in, and `suppressions=<file>` there replaces the file.
+
+The commands below set the same options through the environment. They are necessary for a
+binary that runs where the configured directory does not exist, and they show how to
+change an option.
+
 ### AddressSanitizer (ASAN)
 
 **IMPORTANT**: ASAN with Boost produces many false positives. Use these options:
