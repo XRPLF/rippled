@@ -5319,6 +5319,43 @@ public:
     }
 
     void
+    testPersistentDeleteFillOrKillOfferSequence(FeatureBitset features)
+    {
+        // A killed offer that cancels one of its own offers with OfferSequence
+        // keeps the removal of the unfunded offers that flow found, but not
+        // the explicit cancel.
+        testcase("Persistent delete: fill or kill with OfferSequence");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const gw{"gw"};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        auto const usd = gw["USD"];
+        auto const eur = gw["EUR"];
+        env.fund(XRP(10000), gw, alice, bob);
+        env(trust(alice, usd(100)));
+        env(pay(gw, alice, usd(100)));
+        env.close();
+
+        auto const aliceSeq = env.seq(alice);
+        auto const aliceOffer = keylet::offer(alice, SeqProxy::rawSequence(aliceSeq));
+        env(offer(alice, XRP(1), usd(1)));
+        env.close();
+        BEAST_EXPECT(env.le(aliceOffer));
+
+        auto const bobOffer = createUnfundedOffer(env, gw, bob, usd, eur);
+
+        auto jv = offer(alice, eur(10), usd(10));
+        jv[sfOfferSequence.jsonName] = aliceSeq;
+        env(jv, Txflags(tfFillOrKill), Ter(tecKILLED));
+        env.close();
+
+        BEAST_EXPECT(!env.le(bobOffer));
+        BEAST_EXPECT(env.le(aliceOffer));
+    }
+
+    void
     testPersistentDeleteSelfCross(FeatureBitset features)
     {
         // Offer crossing removes the taker's own crossed offer only because of
@@ -5403,9 +5440,8 @@ public:
         env(offer(alice, eur(20), usd(20)), Txflags(tfFillOrKill), Ter(tecKILLED));
         env.close();
         BEAST_EXPECT(env.le(directOffer));
-        // Before fixCleanup3_6_0, the tecKILLED replay removes the funded
-        // bridged offer.
-        BEAST_EXPECT(static_cast<bool>(env.le(bridgedOffer)) == features[fixCleanup3_6_0]);
+        // fixCleanup3_5_0 already keeps the funded bridged offer.
+        BEAST_EXPECT(env.le(bridgedOffer));
     }
 
     void
@@ -5881,6 +5917,7 @@ public:
         {
             testPersistentDeleteFillOrKill(features);
             testPersistentDeleteInsufficientReserve(features);
+            testPersistentDeleteFillOrKillOfferSequence(features);
             testPersistentDeleteSelfCross(features);
             testPersistentDeleteEarlierIteration(features);
             testPersistentDeleteSelfCrossKilled(features);
