@@ -26,7 +26,7 @@ This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-R
 
 ### Bugfixes
 
-- `account_nfts`: The `account` field is now returned on every page. It was previously left out of any response that included a `marker`, so only the last page of a paginated result named the account. ([#PR](https://github.com/XRPLF/rippled/pull/PR))
+- `account_nfts`: The `account` field is now returned on every page. It was previously left out of any response that included a `marker`, so only the last page of a paginated result named the account. ([#8862](https://github.com/XRPLF/rippled/pull/8862))
 
 ## XRP Ledger server version 3.6.0
 
