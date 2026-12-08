@@ -32,10 +32,11 @@ ValidManifestEntry::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRe
             return;
         if (after->at(sfSequence) == std::numeric_limits<std::uint32_t>::max())
             revocationDeleted_ = true;
-        deleted_.push_back(
-            {.account = after->at(sfAccount),
-             .key = after->key(),
-             .partner = after->at(~sfManifestID)});
+        deleted_.push_back({
+            .account = after->at(sfAccount),
+            .key = after->key(),
+            .partner = after->at(~sfManifestID),
+        });
         return;
     }
 

@@ -12,10 +12,10 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/json/json_value.h>
-#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
@@ -33,6 +33,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 
 namespace xrpl {
 
@@ -117,7 +118,7 @@ doSubmit(rpc::JsonContext& context)
             return rpcError(RpcInvalidParams);
 
         auto const manifest = deserializeManifest(makeSlice(*raw), context.j);
-        auto tx = [&]() -> std::optional<STTx> {
+        auto tx = [&] -> std::optional<STTx> {
             if (!manifest || !manifest->verify())
                 return std::nullopt;
 

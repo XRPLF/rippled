@@ -6534,8 +6534,8 @@ class Batch_test : public beast::unit_test::Suite
         };
 
         for (auto const& [counterpartySignature, expected] : {
-                 Case{signedFields, temBAD_SIGNATURE},
-                 Case{emptyFields, temINVALID_INNER_BATCH},
+                 Case{.counterpartySignature = signedFields, .expected = temBAD_SIGNATURE},
+                 Case{.counterpartySignature = emptyFields, .expected = temINVALID_INNER_BATCH},
              })
         {
             Env env{*this, features};

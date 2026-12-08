@@ -31,6 +31,7 @@
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/FileUtilities.h>
+#include <xrpl/basics/Number.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
@@ -415,7 +416,8 @@ class SetManifest_test : public beast::unit_test::Suite
         return {
             .ter = result.ter,
             .applied = result.applied,
-            .balance = root ? root->at(sfBalance).xrp() : XRPAmount{0}};
+            .balance = root ? root->at(sfBalance).xrp() : XRPAmount{0},
+        };
     }
 
     // The transaction that the server builds for `manifest` on the open
@@ -849,7 +851,7 @@ class SetManifest_test : public beast::unit_test::Suite
             test::StreamSink sink{beast::Severity::Warning};
             ManifestCache refusing{beast::Journal{sink}};
             auto heldManifest = deserializeManifest(makeManifest(held, shared, 1));
-            if (!BEAST_EXPECT(heldManifest))
+            if (BEAST_EXPECT(heldManifest); !heldManifest.has_value())
                 return;
             BEAST_EXPECT(
                 refusing.applyManifest(
@@ -879,7 +881,7 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             ManifestCache ahead;
             auto heldManifest = deserializeManifest(makeManifest(listed, shared, heldSequence));
-            if (!BEAST_EXPECT(heldManifest))
+            if (BEAST_EXPECT(heldManifest); !heldManifest.has_value())
                 return;
             BEAST_EXPECT(
                 ahead.applyManifest(
@@ -1324,7 +1326,7 @@ class SetManifest_test : public beast::unit_test::Suite
             if (!BEAST_EXPECT(jt.stx))
                 return;
             auto const [ter, logText] = applyDirectLog(env, jt.stx, [&](OpenView& view) {
-                auto replacement = rawCopy(view.read(keylet::manifest(master.pk())));
+                auto const replacement = rawCopy(view.read(keylet::manifest(master.pk())));
                 replacement->setFieldU64(sfOwnerNode, 7);
                 view.rawReplace(replacement);
             });
@@ -1602,22 +1604,31 @@ class SetManifest_test : public beast::unit_test::Suite
         // Transactor::preflight1, before SetManifest::preflight.
         for (auto const& [name, tweak, expected] :
              std::vector<std::tuple<char const*, std::function<void(STObject&)>, TER>>{
-                 {"Delegate",
-                  [&](STObject& obj) { obj.setAccountID(sfDelegate, other.id()); },
-                  temINVALID},
-                 {"Sponsor",
-                  [&](STObject& obj) { obj.setAccountID(sfSponsor, other.id()); },
-                  temINVALID_FLAG},
-                 {"SponsorFlags",
-                  [](STObject& obj) { obj.setFieldU32(sfSponsorFlags, 1); },
-                  temINVALID_FLAG},
-                 {"SponsorSignature",
-                  [](STObject& obj) {
-                      STObject sig{sfSponsorSignature};
-                      sig.setFieldVL(sfSigningPubKey, Blob{});
-                      obj.setFieldObject(sfSponsorSignature, sig);
-                  },
-                  temMALFORMED}})
+                 {
+                     "Delegate",
+                     [&](STObject& obj) { obj.setAccountID(sfDelegate, other.id()); },
+                     temINVALID,
+                 },
+                 {
+                     "Sponsor",
+                     [&](STObject& obj) { obj.setAccountID(sfSponsor, other.id()); },
+                     temINVALID_FLAG,
+                 },
+                 {
+                     "SponsorFlags",
+                     [](STObject& obj) { obj.setFieldU32(sfSponsorFlags, 1); },
+                     temINVALID_FLAG,
+                 },
+                 {
+                     "SponsorSignature",
+                     [](STObject& obj) {
+                         STObject sig{sfSponsorSignature};
+                         sig.setFieldVL(sfSigningPubKey, Blob{});
+                         obj.setFieldObject(sfSponsorSignature, sig);
+                     },
+                     temMALFORMED,
+                 },
+             })
         {
             auto const ter = applyDirect(env, envelope(env, good, master.id(), tweak));
             BEAST_EXPECTS(ter == expected, std::string(name) + ": " + transToken(ter));
@@ -1830,22 +1841,31 @@ class SetManifest_test : public beast::unit_test::Suite
         // testEnvelopeSequence covers the Sequence.
         for (auto const& [name, tweak] :
              std::vector<std::pair<char const*, std::function<void(STObject&)>>>{
-                 {"AccountTxnID",
-                  [](STObject& obj) { obj.setFieldH256(sfAccountTxnID, uint256{1}); }},
+                 {
+                     "AccountTxnID",
+                     [](STObject& obj) { obj.setFieldH256(sfAccountTxnID, uint256{1}); },
+                 },
                  {"TicketSequence", [](STObject& obj) { obj.setFieldU32(sfTicketSequence, 1); }},
-                 {"SigningPubKey",
-                  [&](STObject& obj) { obj.setFieldVL(sfSigningPubKey, master.pk().slice()); }},
-                 {"Memos",
-                  [](STObject& obj) {
-                      obj.setFieldArray(sfMemos, STArray(sfMemos, 1));
-                      STObject memo{sfMemo};
-                      memo.setFieldVL(sfMemoData, Blob{0x01});
-                      obj.peekFieldArray(sfMemos).emplaceBack(std::move(memo));
-                  }},
+                 {
+                     "SigningPubKey",
+                     [&](STObject& obj) { obj.setFieldVL(sfSigningPubKey, master.pk().slice()); },
+                 },
+                 {
+                     "Memos",
+                     [](STObject& obj) {
+                         obj.setFieldArray(sfMemos, STArray(sfMemos, 1));
+                         STObject memo{sfMemo};
+                         memo.setFieldVL(sfMemoData, Blob{0x01});
+                         obj.peekFieldArray(sfMemos).emplaceBack(std::move(memo));
+                     },
+                 },
                  {"SourceTag", [](STObject& obj) { obj.setFieldU32(sfSourceTag, 1); }},
-                 {"LastLedgerSequence",
-                  [](STObject& obj) { obj.setFieldU32(sfLastLedgerSequence, 1'000'000); }},
-                 {"NetworkID", [](STObject& obj) { obj.setFieldU32(sfNetworkID, 21338); }}})
+                 {
+                     "LastLedgerSequence",
+                     [](STObject& obj) { obj.setFieldU32(sfLastLedgerSequence, 1'000'000); },
+                 },
+                 {"NetworkID", [](STObject& obj) { obj.setFieldU32(sfNetworkID, 21338); }},
+             })
         {
             auto const variant = envelope(env, good, master.id(), tweak);
             // The generic network check runs first for a foreign NetworkID.
@@ -2240,7 +2260,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // erase pass is skipped and the keylet is found occupied.
         expectBadLedger(
             [&](OpenView& view) {
-                auto replacement = rawCopy(view.read(keylet::account(master.id())));
+                auto const replacement = rawCopy(view.read(keylet::account(master.id())));
                 replacement->makeFieldAbsent(sfManifestID);
                 view.rawReplace(replacement);
             },
@@ -2253,7 +2273,7 @@ class SetManifest_test : public beast::unit_test::Suite
             [&](OpenView& view) {
                 rawErase(view, keylet::manifest(master.pk()));
                 rawErase(view, keylet::manifest(eph1.pk()));
-                auto replacement = rawCopy(view.read(keylet::account(master.id())));
+                auto const replacement = rawCopy(view.read(keylet::account(master.id())));
                 replacement->setFieldH256(sfManifestID, keylet::manifest(other.pk()).key);
                 view.rawReplace(replacement);
             },
@@ -2263,7 +2283,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // The master copy points at the ephemeral copy of another account.
         expectBadLedger(
             [&](OpenView& view) {
-                auto replacement = rawCopy(view.read(keylet::manifest(master.pk())));
+                auto const replacement = rawCopy(view.read(keylet::manifest(master.pk())));
                 replacement->setFieldH256(sfManifestID, keylet::manifest(otherEph.pk()).key);
                 view.rawReplace(replacement);
             },
@@ -2273,7 +2293,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // The master copy points at itself.
         expectBadLedger(
             [&](OpenView& view) {
-                auto replacement = rawCopy(view.read(keylet::manifest(master.pk())));
+                auto const replacement = rawCopy(view.read(keylet::manifest(master.pk())));
                 replacement->setFieldH256(sfManifestID, keylet::manifest(master.pk()).key);
                 view.rawReplace(replacement);
             },
@@ -2289,7 +2309,7 @@ class SetManifest_test : public beast::unit_test::Suite
             bool oldEphemeralCopy = false;
             bool newEphemeralCopy = false;
             env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal j) {
-                auto replacement = rawCopy(view.read(keylet::manifest(master.pk())));
+                auto const replacement = rawCopy(view.read(keylet::manifest(master.pk())));
                 replacement->makeFieldAbsent(sfManifestID);
                 view.rawReplace(replacement);
 
@@ -2319,7 +2339,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // copy.
         expectBadLedger(
             [&](OpenView& view) {
-                auto replacement = rawCopy(view.read(keylet::ownerDir(master.id())));
+                auto const replacement = rawCopy(view.read(keylet::ownerDir(master.id())));
                 auto indexes = replacement->getFieldV256(sfIndexes);
                 indexes.erase(std::ranges::find(indexes, keylet::manifest(master.pk()).key));
                 replacement->setFieldV256(sfIndexes, indexes);
@@ -2381,6 +2401,7 @@ class SetManifest_test : public beast::unit_test::Suite
         Env env{*this, makeConfig(), features};
 
         std::vector<Account> masters;
+        masters.reserve(4);
         for (int i = 0; i < 4; ++i)
             masters.emplace_back("gm" + std::to_string(i), KeyType::Ed25519);
 
@@ -2393,6 +2414,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // Each master needs its own ephemeral key: preclaim rejects a key
         // already claimed by another account.
         std::vector<Account> ephs;
+        ephs.reserve(4);
         for (int i = 0; i < 4; ++i)
             ephs.emplace_back("ge" + std::to_string(i), KeyType::Ed25519);
 
@@ -2420,7 +2442,7 @@ class SetManifest_test : public beast::unit_test::Suite
         for (int i = 0; i < 4; ++i)
         {
             auto const raw = cache.getRawManifest(masters[i].pk());
-            if (!BEAST_EXPECT(raw))
+            if (BEAST_EXPECT(raw); !raw.has_value())
                 continue;
             BEAST_EXPECTS(raw->first == 1, std::to_string(raw->first));
             BEAST_EXPECTS(raw->second == manifests[i], strHex(raw->second));
@@ -2716,7 +2738,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // ledger before it, which holds no entry.
         env.close();
 
-        auto& cache = env.app().getValidatorManifests();
+        auto const& cache = env.app().getValidatorManifests();
         auto const keyText = [](PublicKey const& key) {
             return toBase58(TokenType::NodePublic, key);
         };
@@ -2773,7 +2795,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // The cache gets a newer manifest than the ledger holds, as from a
         // peer or a validator list.
         auto newer = deserializeManifest(makeManifest(master, eph2, 2));
-        if (!BEAST_EXPECT(newer))
+        if (BEAST_EXPECT(newer); !newer.has_value())
             return;
         auto const disposition = env.app().getValidatorManifests().applyManifest(
             std::move(*newer), ManifestRateLimitCapPolicy::Uncapped);
@@ -2802,7 +2824,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // so the server submits it too.
         Account const eph3{"eph3", KeyType::Ed25519};
         auto later = deserializeManifest(makeManifest(master, eph3, 3));
-        if (!BEAST_EXPECT(later))
+        if (BEAST_EXPECT(later); !later.has_value())
             return;
         auto const laterDisposition = env.app().getValidatorManifests().applyManifest(
             std::move(*later), ManifestRateLimitCapPolicy::Uncapped);
@@ -2839,7 +2861,7 @@ class SetManifest_test : public beast::unit_test::Suite
         env.close();
 
         auto manifest = deserializeManifest(makeManifest(master, eph1, 1));
-        if (!BEAST_EXPECT(manifest))
+        if (BEAST_EXPECT(manifest); !manifest.has_value())
             return;
         auto const disposition = env.app().getValidatorManifests().applyManifest(
             std::move(*manifest), ManifestRateLimitCapPolicy::Uncapped);
@@ -2880,7 +2902,7 @@ class SetManifest_test : public beast::unit_test::Suite
         env.require(Balance(master, drops(100)));
 
         auto newer = deserializeManifest(makeManifest(master, eph2, 2));
-        if (!BEAST_EXPECT(newer))
+        if (BEAST_EXPECT(newer); !newer.has_value())
             return;
         auto const disposition = env.app().getValidatorManifests().applyManifest(
             std::move(*newer), ManifestRateLimitCapPolicy::Uncapped);
@@ -2942,7 +2964,7 @@ class SetManifest_test : public beast::unit_test::Suite
             // round.
             auto const newerBytes = makeManifest(master, eph2, 2);
             auto newer = deserializeManifest(newerBytes);
-            if (!BEAST_EXPECT(newer))
+            if (BEAST_EXPECT(newer); !newer.has_value())
                 return;
             auto const disposition = env.app().getValidatorManifests().applyManifest(
                 std::move(*newer), ManifestRateLimitCapPolicy::Uncapped);
@@ -3020,7 +3042,7 @@ class SetManifest_test : public beast::unit_test::Suite
 
         expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
 
-        auto& cache = env.app().getValidatorManifests();
+        auto const& cache = env.app().getValidatorManifests();
 
         // The copy is in the open ledger only. Servers can differ on an open
         // ledger, so the handler does not read it.
@@ -3385,8 +3407,9 @@ class SetManifest_test : public beast::unit_test::Suite
         expectNotApplied([](Keylet const&) { return std::shared_ptr<SLE const>{}; }, "no entry");
 
         // The entry at the keylet is of another type.
-        std::shared_ptr<SLE const> const root = std::make_shared<SLE>(keylet::account(master.id()));
-        ManifestLedgerReader const rootReader = [&](Keylet const&) { return root; };
+        ManifestLedgerReader const rootReader = [&](Keylet const&) -> std::shared_ptr<SLE const> {
+            return std::make_shared<SLE>(keylet::account(master.id()));
+        };
         expectNotApplied(rootReader, "account root");
         BEAST_EXPECT(!cache.applyLedgerSigningKey(rootReader, 5, ephemeral.pk()));
 
@@ -3560,7 +3583,7 @@ class SetManifest_test : public beast::unit_test::Suite
             ledgerMaster.checkAccept(ledger);
             BEAST_EXPECT(ledgerMaster.getValidatedLedger() == ledger);
 
-            auto val = std::make_shared<STValidation>(
+            auto const val = std::make_shared<STValidation>(
                 env.timeKeeper().now(),
                 ephemeral.pk(),
                 ephemeral.sk(),
@@ -3617,7 +3640,7 @@ class SetManifest_test : public beast::unit_test::Suite
         BEAST_EXPECT(ledgerMaster.getClosedLedger() == ledger);
         BEAST_EXPECT(!ledgerMaster.getValidatedLedger());
 
-        auto val = std::make_shared<STValidation>(
+        auto const val = std::make_shared<STValidation>(
             env.timeKeeper().now(),
             ephemeral.pk(),
             ephemeral.sk(),
@@ -3652,7 +3675,7 @@ class SetManifest_test : public beast::unit_test::Suite
         env.close();
 
         auto held = deserializeManifest(makeManifest(validator, newerEphemeral, 2));
-        if (!BEAST_EXPECT(held))
+        if (BEAST_EXPECT(held); !held.has_value())
             return;
         auto const disposition = env.app().getValidatorManifests().applyManifest(
             std::move(*held), ManifestRateLimitCapPolicy::Uncapped);
@@ -3734,7 +3757,7 @@ class SetManifest_test : public beast::unit_test::Suite
             env.close();
 
             auto newer = deserializeManifest(makeManifest(master, eph2, 2));
-            if (!BEAST_EXPECT(newer))
+            if (BEAST_EXPECT(newer); !newer.has_value())
                 return;
             auto const disposition = env.app().getValidatorManifests().applyManifest(
                 std::move(*newer), ManifestRateLimitCapPolicy::Uncapped);
@@ -3785,7 +3808,7 @@ class SetManifest_test : public beast::unit_test::Suite
             env.require(Balance(master, XRP(1000)));
         }
 
-        BEAST_EXPECTS(logs.find("publishing manifest seq") == std::string::npos, logs);
+        BEAST_EXPECTS(!logs.contains("publishing manifest seq"), logs);
     }
 
     void
@@ -3803,7 +3826,7 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             auto const tx = makeSetManifestTx(
                 makeSlice(manifest), kManifestTestNetworkID, 5, XRPAmount{10}, journal);
-            if (!BEAST_EXPECT(tx))
+            if (BEAST_EXPECT(tx); !tx.has_value())
                 return;
             BEAST_EXPECTS((*tx)[sfAccount] == master.id(), to_string((*tx)[sfAccount]));
             BEAST_EXPECTS((*tx)[sfSequence] == 5, std::to_string((*tx)[sfSequence]));
@@ -3847,7 +3870,7 @@ class SetManifest_test : public beast::unit_test::Suite
 
         ManifestCache cache;
         auto manifest = deserializeManifest(serialized);
-        if (!BEAST_EXPECT(manifest))
+        if (BEAST_EXPECT(manifest); !manifest.has_value())
             return;
         auto const disposition =
             cache.applyManifest(std::move(*manifest), ManifestRateLimitCapPolicy::Uncapped);
@@ -3859,7 +3882,7 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             auto const built = makeHeldManifestTx(
                 cache, master.pk(), kManifestTestNetworkID, 9, XRPAmount{10}, journal);
-            if (!BEAST_EXPECT(built))
+            if (BEAST_EXPECT(built); !built.has_value())
                 return;
             BEAST_EXPECTS(built->first == 7, std::to_string(built->first));
             BEAST_EXPECTS(
@@ -3950,7 +3973,7 @@ class SetManifest_test : public beast::unit_test::Suite
         env.close();
 
         auto held = deserializeManifest(makeManifest(validator, ephemeral, 2));
-        if (!BEAST_EXPECT(held))
+        if (BEAST_EXPECT(held); !held.has_value())
             return;
         auto const disposition = env.app().getValidatorManifests().applyManifest(
             std::move(*held), ManifestRateLimitCapPolicy::Uncapped);
@@ -5067,7 +5090,7 @@ class SetManifest_test : public beast::unit_test::Suite
         };
 
         auto gossip = deserializeManifest(makeManifest(master, eph5, 5));
-        if (!BEAST_EXPECT(gossip.has_value()))
+        if (BEAST_EXPECT(gossip.has_value()); !gossip.has_value())
             return;
         auto const disposition =
             cache.applyGossip(reader, std::move(*gossip), ManifestRateLimitCapPolicy::Uncapped);

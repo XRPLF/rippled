@@ -26,7 +26,6 @@
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -402,7 +401,7 @@ class RCLValidations_test : public beast::unit_test::Suite
             BEAST_EXPECT(env.app().getValidators().load(
                 std::nullopt, {keyText(master), keyText(plain)}, {}));
             auto manifest = deserializeManifest(makeManifest(master, ephemeral, 1));
-            if (!BEAST_EXPECT(manifest))
+            if (BEAST_EXPECT(manifest); !manifest.has_value())
                 return;
             auto const disposition = env.app().getValidatorManifests().applyManifest(
                 std::move(*manifest), ManifestRateLimitCapPolicy::Uncapped);

@@ -4,6 +4,7 @@
 #include <test/jtx/Env.h>
 
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
@@ -17,6 +18,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <string>
 
 namespace xrpl::test::jtx {
@@ -72,10 +74,16 @@ makeManifest(
     if (seq != std::numeric_limits<std::uint32_t>::max())
     {
         st[sfSigningPubKey] = ephemeral.pk();
-        sign(st, HashPrefix::Manifest, *publicKeyType(ephemeral.pk()), ephemeral.sk());
+        auto const ephemeralType = publicKeyType(ephemeral.pk());
+        if (!ephemeralType)
+            Throw<std::runtime_error>("makeManifest: ephemeral key of unknown type");
+        sign(st, HashPrefix::Manifest, *ephemeralType, ephemeral.sk());
     }
 
-    sign(st, HashPrefix::Manifest, *publicKeyType(master.pk()), master.sk(), sfMasterSignature);
+    auto const masterType = publicKeyType(master.pk());
+    if (!masterType)
+        Throw<std::runtime_error>("makeManifest: master key of unknown type");
+    sign(st, HashPrefix::Manifest, *masterType, master.sk(), sfMasterSignature);
 
     Serializer s;
     st.add(s);

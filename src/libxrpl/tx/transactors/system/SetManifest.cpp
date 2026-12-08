@@ -39,7 +39,6 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <string>
 
 namespace xrpl {
 
@@ -120,7 +119,8 @@ manifestKeys(STObject const& manifest)
     ManifestKeys keys{
         .sequence = manifest.getFieldU32(sfSequence),
         .masterKey = PublicKey{makeSlice(manifest.getFieldVL(sfPublicKey))},
-        .signingKey = std::nullopt};
+        .signingKey = std::nullopt,
+    };
     if (manifest.isFieldPresent(sfSigningPubKey))
         keys.signingKey.emplace(makeSlice(manifest.getFieldVL(sfSigningPubKey)));
     return keys;
@@ -603,7 +603,7 @@ SetManifest::finalizeInvariants(
     if (partnerID)
     {
         auto const slePartner = readOwn(*partnerID);
-        if (*partnerID == *masterID || !slePartner || slePartner->at(~sfManifestID) != masterID)
+        if (partnerID == masterID || !slePartner || slePartner->at(~sfManifestID) != masterID)
         {
             JLOG(j.fatal()) << "Invariant failed: SetManifest left a Manifest entry whose partner "
                                "is missing";

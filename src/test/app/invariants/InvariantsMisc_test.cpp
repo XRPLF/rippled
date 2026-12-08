@@ -1697,7 +1697,7 @@ class InvariantsMisc_test : public InvariantsBase
 
         // The two cases below start from a ledger that holds a manifest of
         // the first account. The network has the ID of the manifest helpers.
-        auto const makeNetworkEnv = [this]() {
+        auto const makeNetworkEnv = [this] {
             return Env{*this, envconfig(networkID, kManifestTestNetworkID)};
         };
         Preclose const publishManifest = [this](Account const& a1, Account const&, Env& env) {
@@ -1880,8 +1880,12 @@ class InvariantsMisc_test : public InvariantsBase
         // Only a revocation has no signing copy. A master copy with the
         // sequence 1 and no partner breaks the invariant of the transaction.
         doInvariantCheck(
-            {{"Invariant failed: SetManifest left a Manifest entry with no partner that is not a "
-              "revocation"}},
+            {
+                {
+                    "Invariant failed: SetManifest left a Manifest entry with no partner that is "
+                    "not a revocation",
+                },
+            },
             [&](Account const& a1, Account const&, ApplyContext& ac) {
                 return writeMasterCopy(a1, ac, std::nullopt);
             },
@@ -1911,8 +1915,12 @@ class InvariantsMisc_test : public InvariantsBase
         // master copy. A master copy that the AccountRoot does not name
         // breaks the invariant of the transaction.
         doInvariantCheck(
-            {{"Invariant failed: SetManifest left an account that names no Manifest entry of its "
-              "own"}},
+            {
+                {
+                    "Invariant failed: SetManifest left an account that names no Manifest entry of "
+                    "its own",
+                },
+            },
             [&](Account const& a1, Account const&, ApplyContext& ac) {
                 writeCopy(a1, ac, keylet::manifest(a1.pk()), 1, std::nullopt);
                 return true;
@@ -1927,8 +1935,12 @@ class InvariantsMisc_test : public InvariantsBase
         // entry of the account that neither of them names. The third entry
         // breaks the invariant of the transaction.
         doInvariantCheck(
-            {{"Invariant failed: SetManifest wrote a Manifest entry that the account does not "
-              "name"}},
+            {
+                {
+                    "Invariant failed: SetManifest wrote a Manifest entry that the account does "
+                    "not name",
+                },
+            },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                 Account const third{"third"};
                 auto const master = keylet::manifest(a1.pk());
@@ -2192,8 +2204,12 @@ class InvariantsMisc_test : public InvariantsBase
         // A SetManifest that creates one Manifest entry and leaves the owner
         // count as it was breaks the invariant of the transaction.
         doInvariantCheck(
-            {{"Invariant failed: SetManifest left an owner count that does not match the Manifest "
-              "entries it created and deleted"}},
+            {
+                {
+                    "Invariant failed: SetManifest left an owner count that does not match the "
+                    "Manifest entries it created and deleted",
+                },
+            },
             [&](Account const& a1, Account const&, ApplyContext& ac) {
                 return writeRevocation(a1, ac, 0);
             },

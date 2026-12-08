@@ -57,6 +57,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 
 namespace xrpl::test {
 
@@ -245,7 +246,7 @@ public:
 
         // The validator has no manifest, so it signs with its master key.
         auto const hash = env.closed()->header().hash;
-        auto val = std::make_shared<STValidation>(
+        auto const val = std::make_shared<STValidation>(
             env.timeKeeper().now(),
             validator.pk(),
             validator.sk(),
@@ -270,7 +271,7 @@ public:
         // removes the trust of the validation that the server holds.
         auto revocation = deserializeManifest(
             makeManifest(validator, ephemeral, std::numeric_limits<std::uint32_t>::max()));
-        if (!BEAST_EXPECT(revocation))
+        if (BEAST_EXPECT(revocation); !revocation.has_value())
             return;
         auto const disposition = env.app().getValidatorManifests().applyManifest(
             std::move(*revocation), ManifestRateLimitCapPolicy::Uncapped);
