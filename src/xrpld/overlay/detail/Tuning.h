@@ -73,6 +73,13 @@ constexpr std::uint64_t kPQRatchetMessages = 10'000;
 constexpr std::chrono::seconds kPQRatchetInterval{300};
 
 /**
+ * The outbound side starts no ratchet sooner than this after the epoch began. The inbound side
+ * closes the link on a `key` sooner than half of it after its own epoch began: its epoch starts
+ * when `done` arrives, later than the outbound side's.
+ */
+constexpr std::chrono::seconds kPQRatchetMinGap{30};
+
+/**
  * TMGetObjectByHash differential pricing.
  *
  * Honest peers ask for at most 8 hashes per call (the header, or up to

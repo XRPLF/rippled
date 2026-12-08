@@ -231,6 +231,7 @@ private:
 
     struct QueuedMessage
     {
+        // The message on a link without the PQ ratchet; null otherwise.
         std::shared_ptr<Message> message;
         // The record of the message on a link with the PQ ratchet; empty otherwise.
         Buffer sealed;

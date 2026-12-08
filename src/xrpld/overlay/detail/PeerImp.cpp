@@ -389,10 +389,18 @@ PeerImp::send(std::shared_ptr<Message> const& m)
             sink << n << " sendq: " << sendqSize;
         }
 
-        auto const& buffer = m->getBuffer(self->compressionEnabled_);
-        self->sendQueue_.push(
-            {.message = m,
-             .sealed = self->ratchet_ ? self->ratchet_->seal(makeSlice(buffer)) : Buffer{}});
+        // A sealed link keeps only the record, so a queued message is held once.
+        if (self->ratchet_)
+        {
+            self->sendQueue_.push(
+                {.message = nullptr,
+                 .sealed =
+                     self->ratchet_->seal(makeSlice(m->getBuffer(self->compressionEnabled_)))});
+        }
+        else
+        {
+            self->sendQueue_.push({.message = m, .sealed = Buffer{}});
+        }
 
         if (sendqSize != 0)
             return;
@@ -833,8 +841,16 @@ PeerImp::onTimer(ErrorCode const& ec)
 
     if (ratchet_)
     {
-        if (auto const error =
-                ratchet_->onTimer(ClockType::now(), [this](auto const& m) { sendRatchet(m); }))
+        std::optional<std::string> error;
+        try
+        {
+            error = ratchet_->onTimer(ClockType::now(), [this](auto const& m) { sendRatchet(m); });
+        }
+        catch (std::exception const& e)
+        {
+            error = std::string("PQ ratchet: ") + e.what();
+        }
+        if (error)
         {
             fail(*error);
             return;
@@ -1806,8 +1822,17 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMPQRatchet> const& m)
     }
 
     auto const epoch = ratchet_->epoch();
-    if (auto const error =
-            ratchet_->onRatchet(*m, ClockType::now(), [this](auto const& r) { sendRatchet(r); }))
+    std::optional<std::string> error;
+    try
+    {
+        error =
+            ratchet_->onRatchet(*m, ClockType::now(), [this](auto const& r) { sendRatchet(r); });
+    }
+    catch (std::exception const& e)
+    {
+        error = std::string("PQ ratchet: ") + e.what();
+    }
+    if (error)
     {
         fail(*error);
         return;

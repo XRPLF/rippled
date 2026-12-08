@@ -23,6 +23,8 @@ constexpr std::size_t kMaximumMessageSize = megabytes(64);
 // Ping messages should be much smaller than the maximum message size,
 // so we define a separate limit for them.
 constexpr std::size_t kMaximumPingMessageSize = kilobytes(1);
+// A TMPQRatchet carries at most one ML-KEM-768 key (1,184 bytes), so it has its own limit.
+constexpr std::size_t kMaximumPQRatchetMessageSize = kilobytes(2);
 
 // Allowance for protobuf framing around each manifest in a TMManifests message.
 constexpr std::size_t kManifestFramingBytes = 8;
