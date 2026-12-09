@@ -107,18 +107,24 @@ GITHUB_EVENTS = (
     Event.WORKFLOW_DISPATCH,
 )
 
-# The labels that select READY_TO_MERGE and MERGE_GROUP on a pull request.
+# The labels that select a pull request's matrix event.
 READY_TO_MERGE_LABEL = "Ready to merge"
 MERGE_GROUP_LABEL = "Merge CI"
+FULL_CI_LABEL = "Full CI"
 
 
 def matrix_event(event: Event, labels: list[str], ref_type: RefType) -> Event:
     """Resolve a GitHub event, the pull request's labels and the ref type to a
     matrix event.
 
-    If a pull request has both labels, "Merge CI" wins.
+    A pull request's labels select, highest precedence first:
+    - "Full CI": WORKFLOW_DISPATCH, whose matrix has every config.
+    - "Merge CI": MERGE_GROUP.
+    - "Ready to merge": READY_TO_MERGE.
     """
     if event == Event.PULL_REQUEST:
+        if FULL_CI_LABEL in labels:
+            return Event.WORKFLOW_DISPATCH
         if MERGE_GROUP_LABEL in labels:
             return Event.MERGE_GROUP
         if READY_TO_MERGE_LABEL in labels:

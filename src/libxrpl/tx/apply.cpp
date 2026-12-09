@@ -272,7 +272,6 @@ applyTransaction(
     ApplyFlags flags,
     beast::Journal j)
 {
-    // Returns false if the transaction has need not be retried.
     if (retryAssured)
         flags = flags | TapRetry;
 
@@ -301,7 +300,6 @@ applyTransaction(
 
         if (isTefFailure(result.ter) || isTemMalformed(result.ter) || isTelLocal(result.ter))
         {
-            // failure
             JLOG(j.debug()) << "Transaction failure: " << transHuman(result.ter);
             return ApplyTransactionResult::Fail;
         }

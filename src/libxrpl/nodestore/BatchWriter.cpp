@@ -31,7 +31,7 @@ BatchWriter::store(std::shared_ptr<NodeObject> const& object)
 
     // If the batch has reached its limit, we wait
     // until the batch writer is finished
-    while (writeSet_.size() >= kBatchWritePreallocationSize)
+    while (writeSet_.size() >= kBatchWriteLimitSize)
         writeCondition_.wait(sl);
 
     writeSet_.push_back(object);

@@ -507,9 +507,8 @@ class PaymentSandbox_test : public beast::unit_test::Suite
 
         auto const usd = gw["USD"];
 
-        // Fund accounts. Alice starts with exactly enough for base reserve + 2 objects
         env.fund(XRP(10000), gw, bob, sponsor);
-        env.fund(reserve(env, 3) + XRP(100), alice);  // Base + 2 objects + extra for fees
+        env.fund(reserve(env, 3) + XRP(100), alice);
         env.close();
 
         // Verify initial state - no owner count

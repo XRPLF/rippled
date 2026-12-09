@@ -923,7 +923,6 @@ class ConfidentialTransferExtended_test : public ConfidentialTransferTestBase
         env.require(MptBalance(mptAlice, bob, 70));
     }
 
-    // Exercises ticket-specific error codes for confidential transfer transactions:
     void
     testDestinationTag(FeatureBitset features)
     {
@@ -1053,7 +1052,6 @@ class ConfidentialTransferExtended_test : public ConfidentialTransferTestBase
             //   Batch Txn 3 carol->dave 50  : Invalid
             auto const bobSeq = env.seq(bob);
             auto const carolSeq = env.seq(carol);
-            // 3 signers, Bob, Carol, Dave
             auto const batchFee = batch::calcConfidentialBatchFee(env, 1, 3);
 
             auto const jv1 = mpt.sendJV({.account = bob, .dest = carol, .amt = 100}, bobSeq + 1);
@@ -1410,8 +1408,6 @@ class ConfidentialTransferExtended_test : public ConfidentialTransferTestBase
         }
     }
 
-    // Verifies that batch transactions work correctly when tickets are used instead
-    // of sequence numbers
     void
     testBatchAllOrNothing(FeatureBitset features)
     {
@@ -1620,11 +1616,6 @@ class ConfidentialTransferExtended_test : public ConfidentialTransferTestBase
         }
     }
 
-    // Tests batching ConfidentialMPTConvert and a ConfidentialMPTConvertBack
-    // in the same batch transaction. Because Convert only modifies the inbox
-    // (never the spending balance or the version counter), a ConvertBack proof
-    // built against the pre-batch spending balance is still valid when both
-    // appear in the same batch.
     void
     testBatchWithTickets(FeatureBitset features)
     {
