@@ -1646,7 +1646,7 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
                 UNREACHABLE(
                     "xrpl::Transactor::replayPersistentDeletes : unexpected "
                     "type");
-                break;
+                return {tefINTERNAL, fee, false};
                 // LCOV_EXCL_STOP
         }
     }

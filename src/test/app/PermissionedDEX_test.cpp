@@ -1870,7 +1870,10 @@ class PermissionedDEX_test : public beast::unit_test::Suite
                 {.issuer = issuer, .credType = expiringType},
             }));
         env.close();
-        auto const domain2 = pdomain::getObjects(issuer, env).begin()->first;
+        auto const domains = pdomain::getObjects(issuer, env);
+        if (!BEAST_EXPECT(!domains.empty()))
+            return;
+        auto const domain2 = domains.begin()->first;
 
         for (auto const& account : {alice, devin})
         {
@@ -1890,8 +1893,11 @@ class PermissionedDEX_test : public beast::unit_test::Suite
         env.close(std::chrono::seconds(20));
 
         // The credential is expired in the ledger that the payment applies to.
+        auto const sleCred = env.le(expiredKey);
+        if (!BEAST_EXPECT(sleCred))
+            return;
         BEAST_EXPECT(
-            (*env.le(expiredKey))[sfExpiration] <=
+            (*sleCred)[sfExpiration] <=
             env.current()->parentCloseTime().time_since_epoch().count());
 
         // The domain has no offers, so the payment fails on the path.
