@@ -839,7 +839,6 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             env(credentials::deleteCred(domainOwner, bob, domainOwner, credType));
             env.close();
 
-            // bob's offer is unfunded now due to expired cred
             env(pay(alice, carol, usd(5)),
                 Path(~usd),
                 Sendmax(XRP(5)),
@@ -1326,7 +1325,6 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             env.close();
             BEAST_EXPECT(checkOffer(env, bob, hybridOfferSeq, XRP(5), usd(5), lsfHybrid, true));
 
-            // hybrid offer can't be consumed since bob is not in domain anymore
             env(pay(alice, carol, usd(5)), Path(~usd), Sendmax(XRP(5)));
             env.close();
 
@@ -1377,7 +1375,6 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             env.close();
             BEAST_EXPECT(checkOffer(env, bob, hybridOfferSeq, XRP(5), usd(5), lsfHybrid, true));
 
-            // hybrid offer can't be consumed since bob is not in domain anymore
             env(pay(alice, carol, usd(5)), Path(~usd), Sendmax(XRP(5)));
             env.close();
 

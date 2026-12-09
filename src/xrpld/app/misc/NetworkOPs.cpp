@@ -2684,7 +2684,6 @@ NetworkOPsImp::pubServer()
     // VFALCO TODO Don't hold the lock across calls to send...make a copy of the
     //             list into a local array while holding the lock then release
     //             the lock and call send on everyone.
-    //
     std::scoped_lock const sl(streamLock_);
 
     if (!streamMaps_[SServer].empty())
@@ -5253,7 +5252,6 @@ takerPaysFunded(STAmount const& takerPays, STAmount const& takerGetsFunded, STAm
 
 // NIKB FIXME this should be looked at. There's no reason why this shouldn't
 //            work, but it demonstrated poor performance.
-//
 void
 NetworkOPsImp::getBookPage(
     std::shared_ptr<ReadView const>& lpLedger,

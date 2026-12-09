@@ -612,7 +612,6 @@ public:
 
 private:
     static thread_local RoundingMode mode;
-    // The available ranges for mantissa
 
     // The range for the mantissa when normalized.
     // Use reference_wrapper to avoid making copies, and prevent accidentally

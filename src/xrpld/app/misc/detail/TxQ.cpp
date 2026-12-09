@@ -286,7 +286,6 @@ private:
     ApplyResult
     applyImpl();
 
-    // Retrieve prevTxs_.
     void
     retrievePrevTxs();
 
@@ -1018,7 +1017,6 @@ sumOfFirstSquares(std::size_t xIn)
     return {true, (x * (x + 1) * ((2 * x) + 1)) / 6};
 }
 
-// Unit tests for sumOfSquares()
 static_assert(sumOfFirstSquares(1).first);
 static_assert(sumOfFirstSquares(1).second == 1);
 

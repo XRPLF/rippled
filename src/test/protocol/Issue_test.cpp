@@ -482,24 +482,6 @@ public:
 
         std::hash<Book> const hash;
 
-        //         log << std::hex << hash (Book (a1, a2));
-        //         log << std::hex << hash (Book (a1, a2));
-        //
-        //         log << std::hex << hash (Book (a1, a3));
-        //         log << std::hex << hash (Book (a1, a3));
-        //
-        //         log << std::hex << hash (Book (a1, a4));
-        //         log << std::hex << hash (Book (a1, a4));
-        //
-        //         log << std::hex << hash (Book (a2, a3));
-        //         log << std::hex << hash (Book (a2, a3));
-        //
-        //         log << std::hex << hash (Book (a2, a4));
-        //         log << std::hex << hash (Book (a2, a4));
-        //
-        //         log << std::hex << hash (Book (a3, a4));
-        //         log << std::hex << hash (Book (a3, a4));
-
         BEAST_EXPECT(hash(Book(a1, a2, std::nullopt)) == hash(Book(a1, a2, std::nullopt)));
         BEAST_EXPECT(hash(Book(a1, a3, std::nullopt)) == hash(Book(a1, a3, std::nullopt)));
         BEAST_EXPECT(hash(Book(a1, a4, std::nullopt)) == hash(Book(a1, a4, std::nullopt)));
@@ -701,17 +683,12 @@ public:
         Book const b1D2(a1, a2, domain2);
         Book const b2D2(a2, a1, domain2);
 
-        // typename Map::value_type value_type;
-        // std::pair <Book const, int> value_type;
-
         {
             Map c;
 
-            // c.insert (value_type (b1, 1));
             c.insert(std::make_pair(b1, 1));
             if (!BEAST_EXPECT(c.size() == 1))
                 return;
-            // c.insert (value_type (b2, 2));
             c.insert(std::make_pair(b2, 1));
             if (!BEAST_EXPECT(c.size() == 2))
                 return;
@@ -729,11 +706,9 @@ public:
         {
             Map c;
 
-            // c.insert (value_type (b1, 1));
             c.insert(std::make_pair(b1, 1));
             if (!BEAST_EXPECT(c.size() == 1))
                 return;
-            // c.insert (value_type (b2, 2));
             c.insert(std::make_pair(b2, 1));
             if (!BEAST_EXPECT(c.size() == 2))
                 return;
