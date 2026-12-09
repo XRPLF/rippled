@@ -62,12 +62,20 @@ def build_names(event: g.Event) -> list[str]:
 
 
 def packaged(event: g.Event) -> list[g.PackagingEntry]:
-    """Generate the packaging matrix of linux.json for an event."""
+    """Generate the packaging matrix of linux.json for an event.
+
+    @param event The event.
+    @return The entries of the matrix.
+    """
     return g.expand_linux_packaging(LINUX, event)
 
 
 def published(event: g.Event) -> set[str]:
-    """Name the packages of linux.json that an event can publish."""
+    """Name the packages of linux.json that an event can publish.
+
+    @param event The event.
+    @return The names of the packages.
+    """
     return {e.package_name for e in packaged(event) if e.publish}
 
 
@@ -265,7 +273,6 @@ def test_install_test_finds_the_debug_symbols_of_a_sanitizer_package() -> None:
     for event in EVENTS:
         entries = g.expand_linux_packaging(LINUX, event)
         for entry in entries:
-            # Only a sanitizer package states a sanitizer.
             is_sanitizer_variant = entry.package_variant in sanitizer_variants
             assert bool(entry.sanitizer) == is_sanitizer_variant, (event, entry)
             if not entry.sanitizer:
@@ -399,7 +406,6 @@ def test_each_package_is_published_by_a_push_or_by_the_nightly_run() -> None:
     def names(event: g.Event) -> set[str]:
         return {e.package_name for e in packaged(event)}
 
-    # A push publishes all that it packages, and the nightly run the rest.
     assert published(g.Event.PUSH) == names(g.Event.PUSH)
     assert published(g.Event.SCHEDULE) == names(g.Event.SCHEDULE) - names(g.Event.PUSH)
     for event in EVENTS:

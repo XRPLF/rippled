@@ -20,7 +20,7 @@ if env | grep -E '^[A-Z]+SAN_OPTIONS='; then
     exit 1
 fi
 
-# Not a pipeline: with pipefail, a failing xrpld would hide a report.
+# In a pipeline with pipefail, a failing xrpld would hide a report.
 status=0
 xrpld --version >"${work}/version.log" 2>&1 || status=$?
 if grep -E 'SUMMARY: [A-Za-z]+Sanitizer' "${work}/version.log"; then
@@ -64,9 +64,9 @@ if ((status != 0 && status != allowed)); then
 fi
 echo "The server stopped with status ${status}."
 
-# 'xrpld --sanitizer' causes one finding in a function of this file. The report
-# must name the function, the file and a line, which needs the debug symbols
-# and a symbolizer. A suppression that names either must hide the finding.
+# 'xrpld --sanitizer' causes one finding in a function of ${source_file}. The
+# report must name the function, the file and a line, which needs the debug
+# symbols and a symbolizer. A suppression that names either must hide the finding.
 source_file=src/xrpld/app/main/SanitizerSelfTest.cpp
 show_stack=()
 case "${sanitizer}" in
@@ -79,7 +79,7 @@ case "${sanitizer}" in
         ;;
 esac
 
-# Matches "#1 0x1 in f() /a.cpp:1" (ASan, UBSan) and
+# The pattern matches "#1 0x1 in f() /a.cpp:1" (ASan, UBSan) and
 # "#1 f() /a.cpp:1 (xrpld+0x1)" (TSan).
 frame="^ +#[0-9]+ .*${function}.* /[^ ]*${source_file}:[0-9]+"
 # TSan can miss the race, so retry twice.
