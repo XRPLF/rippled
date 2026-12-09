@@ -1010,17 +1010,38 @@ class ConfidentialTransferLattice_test : public beast::unit_test::Suite
         env(s.base(jss::ConfidentialMPTHolderKeyUpdate, s.bob), Ter(temDISABLED));
     }
 
-    // Test 20. Red: drop the check.
+    // Test 20. Red: refuse only the Send, ConvertBack, Clawback and
+    // MergeInbox types.
     void
     testSimulate()
     {
-        testcase("simulate of a lattice Send is for admins only");
+        testcase("simulate of a lattice proof is for admins only");
         using namespace test::jtx;
 
         for (bool const admin : {false, true})
         {
             Env env{*this, admin ? envconfig() : envconfig(noAdmin), all_};
-            Lattice s{env, true, admin};
+            Lattice s{env, false, admin};
+
+            // Simulate tx: an admin runs it, a user gets noPermission.
+            auto const simulate = [&](json::Value const& tx) {
+                json::Value params;
+                params[jss::tx_json] = tx;
+                auto const result = env.rpc("json", "simulate", to_string(params))[jss::result];
+                if (admin)
+                {
+                    BEAST_EXPECTS(result[jss::engine_result] == "tesSUCCESS", to_string(result));
+                }
+                else
+                {
+                    BEAST_EXPECTS(result[jss::error] == "noPermission", to_string(result));
+                }
+            };
+
+            simulate(s.issuerKey(s.issuer));
+            env(s.issuerKey(s.issuer));
+            s.close();
+            simulate(s.convert(s.bob, 100, &s.bobKey));
             s.fund(s.bob, s.bobKey, 100);
             s.fund(s.carol, s.carolKey, 50);
             env(fset(s.carol, asfDepositAuth));
@@ -1030,17 +1051,7 @@ class ConfidentialTransferLattice_test : public beast::unit_test::Suite
             auto tx = s.send(s.bob, s.bobKey, s.carol, s.carolKey, 30, 71);
             tx[jss::Sequence] = env.seq(s.bob);
             tx[jss::Fee] = to_string(env.current()->fees().base * (kLatticeFeeMultiplier + 1));
-            json::Value params;
-            params[jss::tx_json] = tx;
-            auto const result = env.rpc("json", "simulate", to_string(params))[jss::result];
-            if (admin)
-            {
-                BEAST_EXPECT(result[jss::engine_result] == "tesSUCCESS");
-            }
-            else
-            {
-                BEAST_EXPECT(result[jss::error] == "noPermission");
-            }
+            simulate(tx);
         }
     }
 

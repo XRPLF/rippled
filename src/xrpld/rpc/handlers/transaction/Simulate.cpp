@@ -383,16 +383,11 @@ doSimulate(rpc::JsonContext& context)
 
     // A lattice proof verify holds the lock of its relation for up to about
     // 70 ms, which the open ledger then waits for. Only admins may run one.
+    // Under ConfidentialTransferLattice, every sfZKProof is a lattice proof.
     if (context.role != Role::ADMIN && stTx->isFieldPresent(sfZKProof) &&
         context.app.getOpenLedger().current()->rules().enabled(featureConfidentialTransferLattice))
     {
-        auto const type = stTx->getTxnType();
-        if (type == ttCONFIDENTIAL_MPT_SEND || type == ttCONFIDENTIAL_MPT_CONVERT_BACK ||
-            type == ttCONFIDENTIAL_MPT_CLAWBACK || type == ttCONFIDENTIAL_MPT_MERGE_INBOX)
-        {
-            return rpc::makeError(
-                RpcNoPermission, "Lattice proofs are only supported in admin mode.");
-        }
+        return rpc::makeError(RpcNoPermission, "Lattice proofs are only supported in admin mode.");
     }
 
     std::string reason;
