@@ -2749,11 +2749,39 @@ TxQ::removeFromByFee(
 {
     if (txToReplaceIter && tx)
     {
-        // When a directly-applied tx consumes the sequence occupied by a queued Batch inner tx,
-        // that inner (and therefore the whole Batch) can no longer apply, so remove the entire
-        // parent Batch from the queue.
-        if (auto const& parentTx = (*txToReplaceIter)->second.parentTx)
+        // When a directly-applied tx consumes the sequence or ticket occupied by a queued Batch
+        // inner tx, that inner can no longer apply. As at admission, a tfAllOrNothing Batch is
+        // removed. Another mode drops the inner (and for tfUntilFailure the inner txs after it),
+        // and is removed only if no inner tx is left.
+        // Copy the parent, since its queued entries own it.
+        if (auto const parentTx = (*txToReplaceIter)->second.parentTx)
         {
+            if (!parentTx->isFlag(tfAllOrNothing))
+            {
+                auto const unitId = parentTx->getTransactionID();
+                auto const consumedId = (*txToReplaceIter)->second.txID;
+                bool const untilFailure = parentTx->isFlag(tfUntilFailure);
+                bool pastConsumed = false;
+                bool innerLeft = false;
+                for (auto const& inner : parentTx->getBatchTransactions())
+                {
+                    bool const isConsumed = inner->getTransactionID() == consumedId;
+                    pastConsumed = pastConsumed || isConsumed;
+                    auto const found = TxQApplyImpl::findMember(byAccount_, *inner, unitId);
+                    if (!found)
+                        continue;
+                    if (isConsumed || (untilFailure && pastConsumed))
+                    {
+                        auto const& [txs, it] = *found;
+                        txs.get().erase(it);
+                        continue;
+                    }
+                    innerLeft = true;
+                }
+                if (innerLeft)
+                    return;
+            }
+
             TxQApplyImpl::removeUnit(byAccount_, byFee_, parentTx);
             return;
         }

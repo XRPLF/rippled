@@ -5527,11 +5527,11 @@ public:
         }
 
         // 13) A directly-applied regular tx consumes the sequence occupied by
-        //     a queued Batch inner. That inner (and therefore the whole Batch)
-        //     can no longer apply, so TxQ removes the entire parent Batch from
-        //     the queue. This exercises TxQ::removeFromByFee(), which must not
-        //     call byFee_.iterator_to() on a Batch inner (never present in
-        //     byFee_) -- doing so is undefined behavior and crashes.
+        //     a queued tfAllOrNothing Batch inner. That inner (and therefore the
+        //     whole Batch) can no longer apply, so TxQ removes the entire parent
+        //     Batch from the queue (see testBatchInnerConsumed for other modes). This exercises
+        //     TxQ::removeFromByFee(), which must not call byFee_.iterator_to() on a Batch inner
+        //     (never present in byFee_) -- doing so is undefined behavior and crashes.
         {
             Env env(
                 *this,
@@ -6886,6 +6886,105 @@ public:
         testBatchInnerExpiryCase(tfIndependent);
     }
 
+    // Helper for testBatchInnerConsumed. Under congestion, alice queues a
+    // Batch with a bob inner and a carol inner (bob's first when bobFirst).
+    // bob then directly applies his own tx on the inner's sequence. When kept,
+    // the Batch stays queued without bob's inner, and carol's inner applies
+    // later. Otherwise the whole Batch is removed.
+    void
+    testBatchInnerConsumedCase(std::uint32_t mode, bool bobFirst, bool kept)
+    {
+        using namespace jtx;
+
+        Env env(
+            *this,
+            makeConfig({
+                {Keys::kMinimumTxnInLedgerStandalone, "2"},
+                {Keys::kLedgersInQueue, "3"},
+                {Keys::kMaximumTxnPerAccount, "10"},
+            }));
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const carol = Account("carol");
+        auto const filler = Account("filler");
+
+        env.fund(XRP(10000), alice);
+        env.close();
+        env.fund(XRP(10000), bob);
+        env.close();
+        env.fund(XRP(10000), carol);
+        env.close();
+        env.fund(XRP(10000), filler);
+        env.close();
+
+        fillQueue(env, filler);
+
+        auto const& txQ = env.app().getTxQ();
+        auto const aliceSeq = env.seq(alice);
+        auto const bobSeq = env.seq(bob);
+        auto const carolSeq = env.seq(carol);
+        auto const preAlice = env.balance(alice);
+        auto const batchFee = batch::calcBatchFee(env, 2, 2);
+
+        auto const bobInner = batch::Inner(noop(bob), bobSeq);
+        auto const carolInner = batch::Inner(noop(carol), carolSeq);
+        if (bobFirst)
+        {
+            env(batch::outer(alice, aliceSeq, batchFee, mode),
+                bobInner,
+                carolInner,
+                batch::Sig(bob, carol),
+                Ter(terQUEUED));
+        }
+        else
+        {
+            env(batch::outer(alice, aliceSeq, batchFee, mode),
+                carolInner,
+                bobInner,
+                batch::Sig(bob, carol),
+                Ter(terQUEUED));
+        }
+        BEAST_EXPECT(txQ.getAccountTxs(bob.id()).size() == 1);
+        BEAST_EXPECT(txQ.getAccountTxs(carol.id()).size() == 1);
+
+        // bob's own tx pays the open-ledger fee and uses bobSeq.
+        env(noop(bob), Seq(bobSeq), Fee(openLedgerCost(env)), Ter(tesSUCCESS));
+
+        BEAST_EXPECT(txQ.getAccountTxs(bob.id()).empty());
+        BEAST_EXPECT(txQ.getAccountTxs(alice.id()).size() == (kept ? 1u : 0u));
+        BEAST_EXPECT(txQ.getAccountTxs(carol.id()).size() == (kept ? 1u : 0u));
+
+        for (int i = 0; i < 4; ++i)
+            env.close();
+        BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == 0);
+        BEAST_EXPECT(env.seq(bob) == bobSeq + 1);
+        BEAST_EXPECT(env.seq(carol) == carolSeq + (kept ? 1 : 0));
+        BEAST_EXPECT(env.seq(alice) == aliceSeq + (kept ? 1 : 0));
+        BEAST_EXPECT(env.balance(alice) == preAlice - (kept ? batchFee : XRPAmount{0}));
+    }
+
+    void
+    testBatchInnerConsumed()
+    {
+        testcase("batch inner consumed");
+
+        // A directly-applied tx that uses a queued inner's sequence makes that
+        // inner unusable. As at admission, only a tfAllOrNothing Batch is
+        // removed outright; other modes keep their remaining inners.
+        // parameters: mode, bobFirst, kept
+        testBatchInnerConsumedCase(tfAllOrNothing, true, false);
+        testBatchInnerConsumedCase(tfIndependent, true, true);
+        testBatchInnerConsumedCase(tfOnlyOne, true, true);
+
+        // tfUntilFailure stops at bob's inner, so carol's inner after it can't
+        // apply, and nothing is left.
+        testBatchInnerConsumedCase(tfUntilFailure, true, false);
+
+        // With carol's inner first, tfUntilFailure still applies it.
+        testBatchInnerConsumedCase(tfUntilFailure, false, true);
+    }
+
     void
     testBatchDirectCollision()
     {
@@ -7317,6 +7416,7 @@ public:
         testBatchStaleInner();
         testBatchSharedSlot();
         testBatchInnerExpiry();
+        testBatchInnerConsumed();
         testBatchDirectCollision();
         testBatchInnerCreates();
         testBatchBlocker();
