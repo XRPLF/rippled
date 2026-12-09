@@ -159,6 +159,16 @@ MPTokenIssuanceSet::preflight(PreflightContext const& ctx)
     return tesSUCCESS;
 }
 
+XRPAmount
+MPTokenIssuanceSet::calculateBaseFee(ReadView const& view, STTx const& tx)
+{
+    // A lattice issuer key carries a register proof, which costs what the
+    // register proof of a first ConfidentialMPTConvert costs.
+    if (view.rules().enabled(featureConfidentialTransferLattice) && tx.isFieldPresent(sfZKProof))
+        return Transactor::calculateBaseFee(view, tx, kConfidentialFeeMultiplier);
+    return Transactor::calculateBaseFee(view, tx);
+}
+
 TER
 MPTokenIssuanceSet::preclaim(PreclaimContext const& ctx)
 {

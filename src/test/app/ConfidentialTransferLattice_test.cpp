@@ -950,7 +950,10 @@ class ConfidentialTransferLattice_test : public beast::unit_test::Suite
             env(jv, Ter(temMALFORMED));
         }
 
-        env(s.issuerKey(s.issuer));
+        // The register proof costs kConfidentialFeeMultiplier more bases.
+        // Red: no calculateBaseFee in MPTokenIssuanceSet.
+        env(s.issuerKey(s.issuer), s.proofFee(kConfidentialFeeMultiplier), Ter(telINSUF_FEE_P));
+        env(s.issuerKey(s.issuer), s.proofFee(kConfidentialFeeMultiplier + 1));
         env.close();
         auto const sle = env.le(keylet::mptokenIssuance(s.id()));
         BEAST_EXPECT(
