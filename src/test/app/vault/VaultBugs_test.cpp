@@ -2064,6 +2064,124 @@ private:
         });
     }
 
+    // A dust exit to an issuer that disallows incoming trust lines. Alice and Bob each deposit 500
+    // into a FixedPrecision IOU vault at Scale 6, the only loan defaults, and the cover leaves one
+    // unit (0.000001) in the vault. Alice's shares are worth half a unit, so redeeming all of them
+    // pays zero and opens no line. She has deleted her line, and the issuer then sets
+    // lsfDisallowIncomingTrustline. The flag has nothing to refuse.
+    // Pre-fixLendingProtocolV1_2: the zero payout is refused with tecPRECISION_LOSS.
+    // Post-fixLendingProtocolV1_2: a dust exit, the shares burn for nothing.
+    void
+    testBugIouDustExitIssuerDisallowsIncomingTrustline(FeatureBitset features)
+    {
+        using namespace test::jtx;
+        using namespace std::chrono_literals;
+
+        bool const lendingFixEnabled = features[fixLendingProtocolV1_2];
+        testcase(
+            std::string{"bug: IOU dust exit, issuer disallows incoming trust lines"} +
+            (lendingFixEnabled ? " (post-fixLendingProtocolV1_2)"
+                               : " (pre-fixLendingProtocolV1_2)"));
+        TER const expected = lendingFixEnabled ? TER{tesSUCCESS} : TER{tecPRECISION_LOSS};
+
+        Env env(*this, features);
+        Account const issuer{"issuer"};
+        Account const owner{"owner"};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const borrower{"borrower"};
+
+        env.fund(XRP(1'000'000), issuer, owner, alice, bob, borrower);
+        env.close();
+        env(fset(issuer, asfDefaultRipple));
+        env.close();
+
+        PrettyAsset const asset = issuer["USD"];
+        for (auto const& account : {owner, alice, bob, borrower})
+            env(trust(account, asset(1'000'000)));
+        env.close();
+        env(pay(issuer, owner, asset(10)));
+        env(pay(issuer, alice, asset(500)));
+        env(pay(issuer, bob, asset(500)));
+        env.close();
+
+        Vault const vault{env};
+        NetClock::duration const investmentWindow = 1'000'000s;
+        auto [createTx, vaultKeylet, subscriptionDate] = vault.createClosedEnded({
+            .owner = owner,
+            .asset = asset,
+            .subscriptionOffset = 60s,
+            .investmentWindow = investmentWindow,
+        });
+        createTx[sfScale] = 6;
+        env(createTx);
+        env.close();
+        if (auto const sle = env.le(vaultKeylet); BEAST_EXPECT(sle))
+            BEAST_EXPECT(getVaultVersion(sle) == VaultVersion::FixedPrecision);
+
+        env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = asset(500)}));
+        env(vault.deposit({.depositor = bob, .id = vaultKeylet.key, .amount = asset(500)}));
+        env.close();
+        vault.closePastSubscription(subscriptionDate);
+
+        // Cover rates of 0.001% and 0.01% leave 1000 * 0.001% * 0.01% = one unit on default.
+        auto const brokerKeylet =
+            keylet::loanBroker(owner.id(), SeqProxy::rawSequence(env.seq(owner)));
+        env(loan_broker::set(owner, vaultKeylet.key),
+            loan_broker::kCoverRateMinimum(TenthBips32{1}),
+            loan_broker::kCoverRateLiquidation(TenthBips32{10}));
+        env.close();
+        env(loan_broker::coverDeposit(owner, brokerKeylet.key, asset(10)));
+        env.close();
+
+        auto const sleBroker = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(sleBroker))
+            return;
+        auto const loanKeylet =
+            keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(sleBroker->at(sfLoanSequence)));
+        env(loan::set(borrower, brokerKeylet.key, asset(1'000).value()),
+            loan::kInterestRate(TenthBips32{0}),
+            loan::kGracePeriod(60),
+            loan::kPaymentInterval(120),
+            loan::kPaymentTotal(1),
+            Sig(sfCounterpartySignature, owner),
+            Fee(env.current()->fees().base * 2));
+        env.close();
+        env.close(180s);
+        env(loan::manage(owner, loanKeylet.key, tfLoanDefault));
+        env.close();
+        env(loan::del(owner, loanKeylet.key));
+        env.close();
+        env.close(subscriptionDate + investmentWindow + 10s);
+
+        Number const unit{1, -6};
+        BEAST_EXPECT(getAssetsTotal(env.le(vaultKeylet)) == unit);
+
+        auto const assetLine = keylet::trustLine(alice, asset.raw().get<Issue>());
+        env(trust(alice, asset(0)));
+        env.close();
+        BEAST_EXPECT(!env.le(assetLine));
+        env(fset(issuer, asfDisallowIncomingTrustline));
+        env.close();
+
+        MPTID const shareId = env.le(vaultKeylet)->at(sfShareMPTID);
+        auto const tokenAlice = env.le(keylet::mptoken(shareId, alice.id()));
+        if (!BEAST_EXPECT(tokenAlice))
+            return;
+        STAmount const allShares{
+            MPTIssue{shareId},
+            Number{static_cast<std::int64_t>(tokenAlice->getFieldU64(sfMPTAmount))}};
+
+        env(vault.withdraw({.depositor = alice, .id = vaultKeylet.key, .amount = allShares}),
+            Ter(expected));
+        env.close();
+
+        BEAST_EXPECT(!env.le(assetLine));
+        BEAST_EXPECT(getAssetsTotal(env.le(vaultKeylet)) == unit);
+        BEAST_EXPECT(
+            (env.le(keylet::mptoken(shareId, alice.id())) == nullptr) == isTesSuccess(expected));
+    }
+
     // Same zero-payout withdrawal as testBugMptZeroWithdrawMissingHolding, but
     // the vault asset is XRP. addEmptyHolding is a no-op for native assets.
     // Sequence processing still touches the sender AccountRoot; a sponsored
@@ -3432,6 +3550,8 @@ public:
         testBugIouZeroWithdrawMissingTrustLine(post340PreLendingFix_);
         testBugIouZeroWithdrawIssuerDisallowsIncomingTrustline(cashBasisAll_);
         testBugIouZeroWithdrawIssuerDisallowsIncomingTrustline(post340PreLendingFix_);
+        testBugIouDustExitIssuerDisallowsIncomingTrustline(all_);
+        testBugIouDustExitIssuerDisallowsIncomingTrustline(all_ - fixLendingProtocolV1_2);
         testBugXrpZeroWithdrawSponsoredFee();
         testBugSelfWithdrawAfterIssuerClearsDefaultRipple();
         testBugSelfWithdrawIssuerDisallowsIncomingTrustline(all_);
