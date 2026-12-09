@@ -1,64 +1,68 @@
-<!-- cspell:words mallctl -->
+<!-- cspell:words jeprof mallctl -->
 
-## Heap profiling of xrpld with jemalloc
+# Heap profiling of xrpld with jemalloc
 
-The jemalloc library provides a good API for doing heap analysis,
-including a mechanism to dump a description of the heap from within the
-running application via a function call. Details on how to perform this
-activity in general, as well as how to acquire the software, are available on
-the jemalloc site:
-[https://github.com/jemalloc/jemalloc/wiki/Use-Case:-Heap-Profiling](https://github.com/jemalloc/jemalloc/wiki/Use-Case:-Heap-Profiling)
+jemalloc can sample the allocations of a running process and write heap
+profiles, which show the code paths that allocated the memory in use. Details
+on heap profiling in general are available on the jemalloc site:
+[Use Case: Heap Profiling](https://github.com/jemalloc/jemalloc/wiki/Use-Case:-Heap-Profiling).
 
-jemalloc is acquired separately from xrpld, and is not affiliated
-with Ripple Labs. If you compile and install jemalloc from the
-source release with default options, it will install the library and header
-under `/usr/local/lib` and `/usr/local/include`, respectively. Heap
-profiling has been tested with xrpld on a Linux platform. It should
-work on platforms on which both xrpld and jemalloc are available.
+Heap profiling has been tested with xrpld on Linux.
 
-To link xrpld with jemalloc, the argument
-`profile-jemalloc=<jemalloc_dir>` is provided after the optional target.
-The `<jemalloc_dir>` argument should be the same as that of the
-`--prefix` parameter passed to the jemalloc configure script when building.
+## Building xrpld for heap profiling
 
-## Examples:
+Heap profiling needs an `xrpld` that uses jemalloc as its memory allocator, with
+jemalloc's profiler compiled in. Enable the
+[`jemalloc` option](../BUILD.md#jemalloc), and also the `enable_prof` option of
+the jemalloc package, which is off by default:
 
-Build xrpld with jemalloc library under /usr/local/lib and
-header under /usr/local/include:
+```bash
+conan install .. --output-folder . --build missing --settings build_type=Release --options '&:jemalloc=True' --options 'jemalloc/*:enable_prof=True'
+```
 
-    $ scons profile-jemalloc=/usr/local
+Then configure and build as described in [BUILD.md](../BUILD.md#build-and-test).
 
-Build xrpld using clang with the jemalloc library under /opt/local/lib
-and header under /opt/local/include:
+## Collecting heap profiles
 
-    $ scons clang profile-jemalloc=/opt/local
+The profiler stays inactive until it is enabled when `xrpld` starts, through
+jemalloc's `MALLOC_CONF` environment variable. For example, to write a heap
+profile for about every 1 GiB (2^30 bytes) of allocation activity, and another
+one when `xrpld` exits:
 
----
+```bash
+MALLOC_CONF=prof:true,lg_prof_interval:30,prof_final:true,prof_prefix:/tmp/xrpld ./xrpld
+```
 
-## Using the jemalloc library from within the code
+`prof:true` on its own samples the allocations but never writes a profile, so
+set at least one of the options that trigger a dump. The profiles are written to
+files named `<prof_prefix>.<pid>.<seq>.<trigger>.heap`. The
+[jemalloc manual](https://jemalloc.net/jemalloc.3.html#opt.prof) describes all
+the profiling options.
 
-The `profile-jemalloc` parameter enables a macro definition called
-`PROFILE_JEMALLOC`. Include the jemalloc header file as
-well as the api call(s) that you wish to make within preprocessor
-conditional groups, such as:
+Heap profiles are analysed with `jeprof`:
+
+```bash
+jeprof --text ./xrpld /tmp/xrpld.*.f.heap
+```
+
+The jemalloc package that Conan installs does not contain `jeprof`. It is part
+of the jemalloc sources (`bin/jeprof`), and Linux distributions ship it with
+their jemalloc development package, e.g. `libjemalloc-dev` on Debian.
+
+## Using the jemalloc API from within the code
+
+A build with the `jemalloc` option defines the macro `XRPL_JEMALLOC`. Use it to
+guard the jemalloc header and the calls into jemalloc's API, for example to
+write a heap profile at a specific point in the code.
 
 In global scope:
 
-    #ifdef PROFILE_JEMALLOC
+    #ifdef XRPL_JEMALLOC
     #include <jemalloc/jemalloc.h>
     #endif
 
 And later, within a function scope:
 
-    #ifdef PROFILE_JEMALLOC
+    #ifdef XRPL_JEMALLOC
     mallctl("prof.dump", NULL, NULL, NULL, 0);
     #endif
-
-Fuller descriptions of how to acquire and use jemalloc's api to do memory
-analysis are available at the [jemalloc
-site.](http://www.canonware.com/jemalloc/)
-
-Linking against the jemalloc library will override
-the system's default `malloc()` and related functions with jemalloc's
-implementation. This is the case even if the code is not instrumented
-to use jemalloc's specific API.

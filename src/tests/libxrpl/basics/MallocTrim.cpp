@@ -8,11 +8,30 @@
 
 #include <string>
 
+// Mirrors MallocTrim.cpp: only glibc's own allocator can be trimmed, which a
+// jemalloc build replaces.
+#if defined(__GLIBC__) && BOOST_OS_LINUX && !defined(XRPL_JEMALLOC)
+#define XRPL_MALLOC_TRIM_SUPPORTED 1
+#else
+#define XRPL_MALLOC_TRIM_SUPPORTED 0
+#endif
+
+#if defined(XRPL_JEMALLOC) && defined(__GLIBC__)
+#include <jemalloc/jemalloc.h>
+
+#include <unistd.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <memory>
+#endif
+
 using namespace xrpl;
 
 // cSpell:ignore statm
 
-#if defined(__GLIBC__) && BOOST_OS_LINUX
+#if XRPL_MALLOC_TRIM_SUPPORTED
 namespace xrpl::detail {
 long
 parseStatmRSSkB(std::string const& statm);
@@ -48,7 +67,7 @@ TEST(MallocTrimReport, structure)
     EXPECT_EQ(report.deltaKB(), 0);
 }
 
-#if defined(__GLIBC__) && BOOST_OS_LINUX
+#if XRPL_MALLOC_TRIM_SUPPORTED
 TEST(ParseStatmRSSkB, standard_format)
 {
     using xrpl::detail::parseStatmRSSkB;
@@ -127,7 +146,7 @@ TEST(MallocTrim, without_debug_logging)
 
     MallocTrimReport const report = mallocTrim("without_debug", journal);
 
-#if defined(__GLIBC__) && BOOST_OS_LINUX
+#if XRPL_MALLOC_TRIM_SUPPORTED
     EXPECT_EQ(report.supported, true);
     EXPECT_GE(report.trimResult, 0);
     EXPECT_EQ(report.durationUs, std::chrono::microseconds{-1});
@@ -149,7 +168,7 @@ TEST(MallocTrim, empty_tag)
     beast::Journal const journal{beast::Journal::getNullSink()};
     MallocTrimReport const report = mallocTrim("", journal);
 
-#if defined(__GLIBC__) && BOOST_OS_LINUX
+#if XRPL_MALLOC_TRIM_SUPPORTED
     EXPECT_EQ(report.supported, true);
     EXPECT_GE(report.trimResult, 0);
 #else
@@ -179,7 +198,7 @@ TEST(MallocTrim, with_debug_logging)
 
     MallocTrimReport const report = mallocTrim("debug_test", journal);
 
-#if defined(__GLIBC__) && BOOST_OS_LINUX
+#if XRPL_MALLOC_TRIM_SUPPORTED
     EXPECT_EQ(report.supported, true);
     EXPECT_GE(report.trimResult, 0);
     EXPECT_GE(report.durationUs.count(), 0);
@@ -188,6 +207,8 @@ TEST(MallocTrim, with_debug_logging)
 #else
     EXPECT_EQ(report.supported, false);
     EXPECT_EQ(report.trimResult, -1);
+    EXPECT_EQ(report.rssBeforeKB, -1);
+    EXPECT_EQ(report.rssAfterKB, -1);
     EXPECT_EQ(report.durationUs, std::chrono::microseconds{-1});
     EXPECT_EQ(report.minfltDelta, -1);
     EXPECT_EQ(report.majfltDelta, -1);
@@ -203,7 +224,7 @@ TEST(MallocTrim, repeated_calls)
     {
         MallocTrimReport const report = mallocTrim("iteration_" + std::to_string(i), journal);
 
-#if defined(__GLIBC__) && BOOST_OS_LINUX
+#if XRPL_MALLOC_TRIM_SUPPORTED
         EXPECT_EQ(report.supported, true);
         EXPECT_GE(report.trimResult, 0);
 #else
@@ -211,3 +232,51 @@ TEST(MallocTrim, repeated_calls)
 #endif
     }
 }
+
+#if defined(XRPL_JEMALLOC) && defined(__GLIBC__)
+
+namespace {
+
+// The bytes jemalloc has allocated for the calling thread so far. The count is
+// per thread, so that other threads cannot disturb the difference between two
+// readings.
+std::uint64_t
+bytesAllocatedByThread()
+{
+    std::uint64_t bytes = 0;
+    std::size_t size = sizeof(bytes);
+    EXPECT_EQ(mallctl("thread.allocated", &bytes, &size, nullptr, 0), 0);
+    return bytes;
+}
+
+}  // namespace
+
+// Trimming is disabled on the premise that jemalloc, and not glibc, serves the
+// allocations.
+TEST(MallocTrim, jemalloc_serves_allocations)
+{
+    // A pointer stored in a volatile escapes, so that the compiler cannot elide
+    // the allocation it points to.
+    [[maybe_unused]] void const* volatile escaped = nullptr;
+
+    {
+        static constexpr std::size_t kSize = 64 * 1024;
+
+        auto const before = bytesAllocatedByThread();
+        auto const block = std::make_unique<char[]>(kSize);
+        escaped = block.get();
+        EXPECT_GE(bytesAllocatedByThread() - before, kSize) << "operator new";
+    }
+
+    // glibc allocates the result of getcwd, so its own calls to malloc have to
+    // reach jemalloc as well.
+    {
+        auto const before = bytesAllocatedByThread();
+        std::unique_ptr<char, decltype(&std::free)> const cwd{::getcwd(nullptr, 0), &std::free};
+        ASSERT_NE(cwd, nullptr);
+        escaped = cwd.get();
+        EXPECT_GT(bytesAllocatedByThread() - before, 0U) << "malloc";
+    }
+}
+
+#endif
