@@ -16,7 +16,6 @@ let
     llvmVersion
     mkGcov
     mkVersionedToolLinks
-    patchGccCc
     ;
 
   # binutils wrapped to emit binaries that reference the custom glibc
@@ -31,8 +30,10 @@ let
   # the existing gcc binary but links against the custom glibc, so the
   # resulting compiler ships runtime libraries that only reference symbols
   # available in that glibc.
-  customGccCc = patchGccCc (
-    gccPackage.cc.override {
+  # The patch backports UBSan's __ubsan_default_suppressions() hook.
+  # TODO: drop it with GCC 17.
+  customGccCc =
+    (gccPackage.cc.override {
       stdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv (
         pkgs.wrapCCWith {
           cc = gccPackage.cc;
@@ -40,8 +41,10 @@ let
           bintools = customBinutils;
         }
       );
-    }
-  );
+    }).overrideAttrs
+      (old: {
+        patches = (old.patches or [ ]) ++ [ ./patches/gcc-ubsan-default-suppressions.patch ];
+      });
 
   # cc-wrapper around the rebuilt compiler, pointing at the custom glibc
   # headers and libraries. This is what we actually expose to users.
