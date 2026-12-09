@@ -4272,10 +4272,10 @@ class InvariantsVault_test : public InvariantsBase
     // pays the fee, so the destination must get the whole outflow: hand it the
     // net amount and expect a rejection.
     void
-    testVaultWithdrawRejectsGrossWithTransferFee(bool lendingFixEnabled)
+    testVaultWithdrawRejectsGrossWithTransferFee(bool fixLending12Enabled)
     {
         testcase(
-            lendingFixEnabled
+            fixLending12Enabled
                 ? "vault withdrawal to a third party: net payout is rejected"
                 : "vault withdrawal with transfer fee: gross payout to a coarser trust line is "
                   "rejected without fixLendingProtocolV1_2");
@@ -4311,7 +4311,7 @@ class InvariantsVault_test : public InvariantsBase
         };
 
         doInvariantCheck(
-            makeEnv(lendingFixEnabled ? all_ : all_ - fixLendingProtocolV1_2),
+            makeEnv(fixLending12Enabled ? all_ : all_ - fixLendingProtocolV1_2),
             {"withdrawal must change vault and destination balance by equal amount"},
             [&](Account const& owner, Account const&, ApplyContext& ac) -> bool {
                 auto const sleVault = ac.view().peek(vaultKeylet);
@@ -4344,7 +4344,7 @@ class InvariantsVault_test : public InvariantsBase
 
                 // Both wrong payouts are 10 units of charlie's grid away from the
                 // expected value, well outside the one-unit tolerance.
-                if (!lendingFixEnabled)
+                if (!fixLending12Enabled)
                 {
                     // Waiving the fee hands charlie the whole 500 instead of the 400 net.
                     return isTesSuccess(accountSend(

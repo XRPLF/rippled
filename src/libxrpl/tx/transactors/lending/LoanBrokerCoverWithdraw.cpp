@@ -67,7 +67,7 @@ LoanBrokerCoverWithdraw::preclaim(PreclaimContext const& ctx)
     auto const fix320Enabled = ctx.view.rules().enabled(fixCleanup3_2_0);
     auto const fix330Enabled = ctx.view.rules().enabled(fixCleanup3_3_0);
     auto const fix340Enabled = ctx.view.rules().enabled(fixCleanup3_4_0);
-    auto const lendingFixEnabled = ctx.view.rules().enabled(fixLendingProtocolV1_2);
+    auto const fixLending12Enabled = ctx.view.rules().enabled(fixLendingProtocolV1_2);
     auto const& tx = ctx.tx;
 
     auto const account = tx[sfAccount];
@@ -109,7 +109,7 @@ LoanBrokerCoverWithdraw::preclaim(PreclaimContext const& ctx)
     // or returned to the asset's issuer. XRP has no issuer account, so XRP
     // cover pays out only to the submitter. Checked before credentials,
     // authorization and freeze, so the result does not depend on them.
-    if (lendingFixEnabled && dstAcct != account && dstAcct != vaultAsset.getIssuer())
+    if (fixLending12Enabled && dstAcct != account && dstAcct != vaultAsset.getIssuer())
     {
         JLOG(ctx.j.debug()) << "LoanBrokerCoverWithdraw: third-party destination is not allowed.";
         return tecNO_PERMISSION;

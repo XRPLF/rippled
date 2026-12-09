@@ -543,7 +543,7 @@ ValidVault::finalize(
     bool const enforce = view.rules().enabled(featureSingleAssetVault);
     bool const fix340Enabled = view.rules().enabled(fixCleanup3_4_0);
     bool const fix350Enabled = view.rules().enabled(fixCleanup3_5_0);
-    bool const lendingFixEnabled = view.rules().enabled(fixLendingProtocolV1_2);
+    bool const fixLending12Enabled = view.rules().enabled(fixLendingProtocolV1_2);
 
     if (!isTesSuccess(ret))
         return true;  // Do not perform checks
@@ -1244,7 +1244,7 @@ ValidVault::finalize(
                 // Post-fixLendingProtocolV1_2: only a vault that holds nothing qualifies. A fully
                 // impaired vault still holds its loans, which back the shares if they recover.
                 // The stored AssetsTotal is zero exactly when AssetsAvailable + AssetsDeployed is.
-                bool const nothingBacksShares = lendingFixEnabled
+                bool const nothingBacksShares = fixLending12Enabled
                     ? beforeVault.assetsTotal == kZero
                     : beforeVault.assetsTotal == beforeVault.lossUnrealized;
                 bool const zeroDeltaIsLegitimate = !maybeVaultDeltaAssets &&
@@ -1370,7 +1370,7 @@ ValidVault::finalize(
                         // Only fixCleanup3_5_0 charges the transfer fee. fixLendingProtocolV1_2
                         // refuses a distinct, non-issuer destination in preclaim, so with it no
                         // withdrawal pays the fee and the destination receives the full outflow.
-                        bool const feeAdjustedWithdrawal = fix350Enabled && !lendingFixEnabled &&
+                        bool const feeAdjustedWithdrawal = fix350Enabled && !fixLending12Enabled &&
                             distinctDestination && !vaultAsset.native() &&
                             tx[sfAccount] != vaultAsset.getIssuer() && rate != kParityRate;
                         auto expectedDestinationDelta = localPseudoDeltaAssets * -1;

@@ -106,7 +106,7 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     auto const fix320Enabled = ctx.view.rules().enabled(fixCleanup3_2_0);
     auto const fix330Enabled = ctx.view.rules().enabled(fixCleanup3_3_0);
     auto const fix340Enabled = ctx.view.rules().enabled(fixCleanup3_4_0);
-    auto const lendingFixEnabled = ctx.view.rules().enabled(fixLendingProtocolV1_2);
+    auto const fixLending12Enabled = ctx.view.rules().enabled(fixLendingProtocolV1_2);
 
     auto const vault = ctx.view.read(keylet::vault(ctx.tx[sfVaultID]));
     if (!vault)
@@ -136,7 +136,7 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     // or returned to the asset's issuer. XRP has no issuer account, so an XRP
     // vault pays out only to the submitter. Checked before credentials,
     // authorization, freeze and domain, so the result does not depend on them.
-    if (lendingFixEnabled && dstAcct != account && dstAcct != vaultAsset.getIssuer())
+    if (fixLending12Enabled && dstAcct != account && dstAcct != vaultAsset.getIssuer())
     {
         JLOG(ctx.j.debug()) << "VaultWithdraw: third-party destination is not allowed.";
         return tecNO_PERMISSION;
@@ -318,6 +318,8 @@ TER
 VaultWithdraw::doApply()
 {
     bool const fix340Enabled = view().rules().enabled(fixCleanup3_4_0);
+    bool const fixLending12Enabled = view().rules().enabled(fixLendingProtocolV1_2);
+
     auto const vault = view().peek(keylet::vault(ctx_.tx[sfVaultID]));
     auto const applyViewContext = ctx_.getApplyViewContext();
     if (!vault)
@@ -450,11 +452,10 @@ VaultWithdraw::doApply()
     // fixLendingProtocolV1_2 both conversions round down, so both branches can hit it, and it is
     // refused whenever the vault holds anything, as VaultClawback does: shares that an impairment
     // prices at zero still claim the vault's loans if they recover.
-    bool const lendingFixEnabled = view().rules().enabled(fixLendingProtocolV1_2);
     bool const zeroPayout = [&] {
         if (isFinalWithdrawal || assetsWithdrawn != beast::kZero)
             return false;
-        if (lendingFixEnabled)
+        if (fixLending12Enabled)
             return getAssetsTotal(vault) != beast::kZero;
         return fix340Enabled && amount.asset() == share &&
             assetsTotalForWithdrawal(vault, waiveUnrealizedLoss) != beast::kZero;
