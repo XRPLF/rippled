@@ -73,6 +73,4 @@ public:
     static_assert(kDefaultGracePeriod >= kMinPaymentInterval);
 };
 
-//------------------------------------------------------------------------------
-
 }  // namespace xrpl

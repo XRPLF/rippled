@@ -358,8 +358,6 @@ makeSslContext(std::string const& cipherList)
 {
     auto context = openssl::detail::getContext(cipherList);
     openssl::detail::initAnonymous(*context);
-    // VFALCO NOTE, It seems the WebSocket context never has
-    // set_verify_mode called, for either setting of WEBSOCKET_SECURE
     context->set_verify_mode(boost::asio::ssl::verify_none);
     return context;
 }

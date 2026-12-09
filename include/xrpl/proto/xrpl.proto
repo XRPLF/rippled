@@ -36,10 +36,6 @@ enum MessageType {
   mtTRANSACTIONS = 64;
 }
 
-// token, iterations, target, challenge = issue demand for proof of work
-// token, response = give solution to proof of work
-// token, result = report result of pow
-
 //------------------------------------------------------------------------------
 
 /* Provides the current ephemeral key for a validator. */
@@ -88,10 +84,6 @@ message TMLink {
 message TMPublicKey {
   required bytes publicKey = 1;
 }
-
-// A transaction can have only one input and one output.
-// If you want to send an amount that is greater than any single address of yours
-// you must first combine coins from one address to another.
 
 enum TransactionStatus {
   tsNEW = 1;        // origin node did/could not validate

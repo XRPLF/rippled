@@ -94,7 +94,6 @@ public:
             }
         }
 
-        // ++it
         Iterator&
         operator++()
         {
@@ -102,7 +101,6 @@ public:
             return *this;
         }
 
-        // it++
         Iterator
         operator++(int)
         {
@@ -161,7 +159,6 @@ public:
             }
         }
 
-        // ++it
         ConstIterator&
         operator++()
         {
@@ -169,7 +166,6 @@ public:
             return *this;
         }
 
-        // it++
         ConstIterator
         operator++(int)
         {
