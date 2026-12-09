@@ -83,7 +83,8 @@ base64Lines(std::string const& text)
 // A base64 manifest up to @p maxBytes: kMaxManifestBytes for a publisher's, and
 // maxListedValidatorManifestBytes for a validator's in a list, which a server
 // bounds so. A tool knows no ledger rules, so it takes the bound a server with
-// Quantum enabled reads, which holds a manifest with dilithium keys.
+// Quantum, QuantumFalcon and QuantumShrincs enabled reads, which holds a
+// manifest with dilithium, falcon or shrincs keys.
 std::optional<Manifest>
 parseManifest(std::string const& base64, std::size_t maxBytes = kMaxManifestBytes)
 {
@@ -163,7 +164,7 @@ checkedList(std::string canonical, json::Value const& jv)
             if (!entry[jss::manifest].isString())
                 throw std::runtime_error("\"manifest\" must be a base64 string for " + keyText);
             auto const m = parseManifest(
-                entry[jss::manifest].asString(), maxListedValidatorManifestBytes(true));
+                entry[jss::manifest].asString(), maxListedValidatorManifestBytes(true, true, true));
             if (!m)
                 throw std::runtime_error("\"manifest\" does not verify for " + keyText);
             if (m->masterKey != *key)

@@ -6,20 +6,55 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
 #include <xrpl/server/Manifest.h>
 
 #include <tools/validator-keys/OwnerOnlyFile.h>
+#include <tools/validator-keys/ShrincsState.h>
 
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <vector>
 
 namespace xrpl {
 
 /**
- * Returns the token as the base64 JSON object written to [validator_token].
+ * The tree of a SHRINCS master key: unbalanced, depth 31, so 32 stateful
+ * signatures, each with a counter from the counter directory.
+ */
+constexpr tools::ShrincsStructure kShrincsMasterStructure{0x00, 0x1F};
+
+/**
+ * Generates the secret key of a SHRINCS validator master key. Its SHRINCS
+ * seed is the first 48 bytes of SHA-512 of the ASCII role tag
+ * "XRPL SHRINCS validator master" and the 16 seed bytes, and its tree is
+ * kShrincsMasterStructure.
+ *
+ * @param seed The seed
+ * @return The 82-byte secret key
+ */
+[[nodiscard]] SecretKey
+shrincsMasterSecretKey(Seed const& seed);
+
+/**
+ * Returns the SHRINCS public key of an XRPL SHRINCS key: the key without its
+ * header byte, which names the key's counter file.
+ *
+ * @param key A SHRINCS public key
+ * @return The 48 bytes
+ *
+ * @throws std::invalid_argument if @p key is not a SHRINCS key
+ */
+[[nodiscard]] tools::ShrincsKey
+shrincsKeyOf(PublicKey const& key);
+
+/**
+ * Returns the token as the base64 JSON object written to [validator_token]. A
+ * SHRINCS token holds the 48-byte SHRINCS seed of its signing key, the first
+ * 48 bytes of the secret key, from which xrpld generates the key again.
  */
 std::string
 tokenToBase64(ValidatorToken const& token);
@@ -125,6 +160,10 @@ private:
     std::optional<Pending> pending_;
     // Signing keys of the manifests before the stored one; none is used again.
     std::vector<PublicKey> previousSigningKeys_;
+    // Where a SHRINCS master key takes its counters; unset, it signs stateless.
+    std::optional<std::filesystem::path> shrincsState_;
+    // Where the path of each SHRINCS master signature is noted.
+    std::ostream* shrincsNotes_ = nullptr;
 
 public:
     /**
@@ -166,6 +205,18 @@ public:
      */
     static SigningKeys
     makeSigningKeys(std::filesystem::path const& keyFile);
+
+    /**
+     * Sets where a SHRINCS master key takes the counters of its stateful
+     * signatures, and where the path of each signature is noted. Without a
+     * directory, or when its counter file cannot be trusted, the master key
+     * signs on the stateless path. Other key types ignore it.
+     *
+     * @param dir The counter directory, or nothing for none
+     * @param notes Where each signature's path is noted
+     */
+    void
+    useShrincsState(std::optional<std::filesystem::path> dir, std::ostream& notes);
 
     ~SigningKeys() = default;
     SigningKeys(SigningKeys const&) = default;
@@ -388,6 +439,11 @@ private:
      */
     [[nodiscard]] Blob
     masterSign(Slice const& data) const;
+
+    // Signs bytes with a SHRINCS master secret: stateful with the next
+    // counter of shrincsState_, or stateless when there is none.
+    [[nodiscard]] Blob
+    shrincsMasterSign(Slice const& data) const;
 
     void
     storeManifest(STObject const& st);

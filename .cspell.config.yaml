@@ -160,6 +160,7 @@ words:
   - invntt
   - iou
   - ious
+  - isexcluded
   - isrdc
   - isystem
   - itype
@@ -349,6 +350,7 @@ words:
   - takerpays
   - ters
   - TMEndpointv2
+  - tmutil
   - toolchain
   - tparam
   - TRBYTES

@@ -187,9 +187,9 @@ that manifest and the signing key, so a publisher's setup is:
 ```
 
 `--token-key-type ed25519` matches what hardware signers support; it is for a
-publisher's signing key only, since xrpld loads secp256k1, dilithium, uov and
-falcon tokens from `[validator_token]` and no other. `--out` writes the token
-to a file readable only by its owner instead of printing it.
+publisher's signing key only, since xrpld loads secp256k1, dilithium, uov,
+falcon and shrincs tokens from `[validator_token]` and no other. `--out` writes
+the token to a file readable only by its owner instead of printing it.
 
 On a network where the Quantum amendment is enabled, `create_keys --key-type
 dilithium` makes a dilithium master key, and `--token-key-type dilithium` a
@@ -231,6 +231,33 @@ says otherwise. xrpld loads a falcon token only with `[validator_key_type]`
 set to `falcon`, which also makes the node identity falcon. Before
 QuantumFalcon is enabled, peers refuse a falcon node, its manifest and a list
 signed by a falcon key.
+
+`shrincs` (draft BIP SHRINCS/shrincs-bip f6ec72b) works the same way under the
+QuantumShrincs amendment, with `[validator_key_type]` set to `shrincs`. A
+SHRINCS key is 49 bytes: 0xF7 and the 48-byte SHRINCS key. A SHRINCS signature
+is stateful (548 to 4619 bytes) when its signer holds the key's counter, else
+stateless (5777 bytes). Two stateful signatures at one counter let anyone who
+sees both forge, so:
+
+- A token's signing key has a tree of depth 0: it signs only stateless, in
+  xrpld, and has no counter. The token holds its 48-byte SHRINCS seed as 96
+  hex characters, from which xrpld makes the key again.
+- A shrincs master key has an unbalanced tree of depth 31: 32 stateful
+  signatures. `create_keys` writes its counter file, named by the key, in
+  the directory `--shrincs-state` names (default
+  `~/.xrplf-alphanet/shrincs-state`, which it excludes from Time Machine),
+  in the format xrpld-publisher uses. Each master signature (a manifest, a
+  revocation, `sign`, `sign_hex`, an attestation) takes the next counter; the
+  file is written and synced before the signature is made, and the directory
+  is locked while it is made. With no counter file, one that fails its
+  checksum, every counter used, or the lock held by another process, the
+  master key signs stateless. The tool says which on stderr.
+- A key held outside the tool, such as an xrpld-publisher key, keeps its own
+  counter: `create_external`, `start_token`, `finish_token`, `start_sign_list`
+  and `finish_sign_list` take its 49-byte key and its signatures of either
+  path.
+- Never back up, restore or copy the counter directory, and never sign with
+  one master key on two machines.
 
 The manifest's sequence is `token_sequence` in the key file. A server keeps
 the highest sequence it has seen for a master key, so a key migrated from

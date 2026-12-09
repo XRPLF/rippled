@@ -23,6 +23,7 @@
 #include <sys/file.h>
 #include <tools/validator-keys/ListSigning.h>
 #include <tools/validator-keys/OwnerOnlyFile.h>
+#include <tools/validator-keys/ShrincsState.h>
 #include <tools/validator-keys/SigningKeys.h>
 
 #include <dirent.h>
@@ -55,7 +56,7 @@ constexpr std::size_t kMaxDocumentBytes = 4 * 1024 * 1024;
 constexpr std::size_t kBlockLineLength = 72;
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads secp256k1, dilithium, uov and falcon validator tokens only";
+    "xrpld loads secp256k1, dilithium, uov, falcon and shrincs validator tokens only";
 constexpr std::string_view kDilithiumConfig =
     "This token's signing key is dilithium: xrpld loads it only with\n\n"
     "[validator_key_type]\ndilithium\n\n"
@@ -73,6 +74,12 @@ constexpr std::string_view kFalconConfig =
     "in xrpld.cfg, which also makes the node identity falcon. Use it only where the "
     "QuantumFalcon amendment is enabled: until then peers refuse a falcon node, its manifest "
     "and a list signed by a falcon key. sign_list --token-file also takes it";
+constexpr std::string_view kShrincsConfig =
+    "This token's signing key is shrincs: xrpld loads it only with\n\n"
+    "[validator_key_type]\nshrincs\n\n"
+    "in xrpld.cfg. Use it only where the QuantumShrincs amendment is enabled: until then "
+    "servers refuse a shrincs key. The key signs only on the stateless path, 5,777 bytes for "
+    "each proposal and validation, and holds no counter. sign_list --token-file also takes it";
 constexpr std::string_view kUovReference =
     "A server names this key by its reference, in [validators] for a validator or in "
     "[validator_list_keys] for a publisher:";
@@ -195,7 +202,7 @@ public:
 
     // A config block in 72-character lines, under a token's @p signingKey; an
     // ed25519 token is for list signing, since xrpld loads only secp256k1,
-    // dilithium, uov and falcon validator tokens.
+    // dilithium, uov, falcon and shrincs validator tokens.
     void
     block(
         std::string const& section,
@@ -214,6 +221,7 @@ public:
         bool const dilithium = tokenKeyType == KeyType::Dilithium;
         bool const uov = tokenKeyType == KeyType::UOV;
         bool const falcon = tokenKeyType == KeyType::Falcon;
+        bool const shrincs = tokenKeyType == KeyType::Shrincs;
         if (!file_)
         {
             if (forPublishers)
@@ -231,6 +239,8 @@ public:
                 out_ << kUovConfig << "\n";
             if (falcon)
                 out_ << kFalconConfig << "\n";
+            if (shrincs)
+                out_ << kShrincsConfig << "\n";
             return;
         }
         write(text, "[" + section + "]");
@@ -242,6 +252,8 @@ public:
             out_ << kUovConfig << "\n";
         if (falcon)
             out_ << kFalconConfig << "\n";
+        if (shrincs)
+            out_ << kShrincsConfig << "\n";
     }
 
     // A base64 manifest alone: the file a list publisher names with --manifest-file.
@@ -326,10 +338,30 @@ storedNotice(std::filesystem::path const& keyFile, std::ostream& out)
         << "\n\nThis file should be stored securely and not shared.\n\n";
 }
 
-SigningKeys
-loadUnrevoked(std::filesystem::path const& keyFile)
+// The counter directory of SHRINCS master keys: --shrincs-state, else the one
+// under $HOME; unset when neither is known.
+std::optional<std::filesystem::path>
+shrincsStateDir(Context const& ctx)
 {
-    auto const keys = SigningKeys::makeSigningKeys(keyFile);
+    if (ctx.options.shrincsState)
+        return ctx.options.shrincsState;
+    return defaultShrincsStateDir();
+}
+
+// The key file's keys, signing with the counter directory of a SHRINCS master
+// key and noting each SHRINCS master signature's path on the error stream.
+SigningKeys
+loadSigner(Context const& ctx)
+{
+    auto keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    keys.useShrincsState(shrincsStateDir(ctx), ctx.err);
+    return keys;
+}
+
+SigningKeys
+loadUnrevoked(Context const& ctx)
+{
+    auto keys = loadSigner(ctx);
     if (keys.revoked())
         throw std::runtime_error("Operation error: The specified master key has been revoked!");
     return keys;
@@ -403,15 +435,17 @@ emitAttestation(SigningKeys const& keys, Context const& ctx)
 }
 
 // The signing key type of a token when --token-key-type is unset: uov under a uov
-// master key, which signs only for a uov signing key, falcon under a falcon master key,
-// so a falcon validator stays falcon, and secp256k1 under another.
+// master key, which signs only for a uov signing key, falcon under a falcon master key
+// and shrincs under a shrincs one, so a post-quantum validator keeps its type, and
+// secp256k1 under another.
 KeyType
 defaultTokenKeyType(SigningKeys const& keys)
 {
     if (uovMaster(keys))
         return KeyType::UOV;
-    if (publicKeyType(keys.publicKey()) == KeyType::Falcon)
-        return KeyType::Falcon;
+    auto const type = publicKeyType(keys.publicKey());
+    if (type == KeyType::Falcon || type == KeyType::Shrincs)
+        return *type;
     return KeyType::Secp256k1;
 }
 
@@ -428,7 +462,20 @@ storedSigningKeyType(SigningKeys const& keys)
 int
 cmdCreateKeys(Args const&, Context const& ctx)
 {
-    SigningKeys const keys(ctx.options.keyType.value_or(KeyType::Ed25519));
+    auto const keyType = ctx.options.keyType.value_or(KeyType::Ed25519);
+    SigningKeys const keys(keyType);
+    if (keyType == KeyType::Shrincs)
+    {
+        // The counter file is made in the step that generates its key, and
+        // before the key file, so a key file this run wrote always has one.
+        auto const dir = shrincsStateDir(ctx);
+        if (!dir)
+            throw std::runtime_error("A shrincs master key needs --shrincs-state");
+        prepareShrincsStateDir(*dir, defaultShrincsStateDir().value_or(""), runTmutil);
+        createShrincsCounter(*dir, shrincsKeyOf(keys.publicKey()), kShrincsMasterStructure);
+        ctx.out << "SHRINCS counter file made in " << dir->string()
+                << ": never back it up, restore it or copy it to another machine.\n";
+    }
     keys.writeToFile(ctx.options.keyFile, OwnerOnlyFile::Existing::Refuse);
     storedNotice(ctx.options.keyFile, ctx.out);
     if (uovMaster(keys))
@@ -454,7 +501,7 @@ int
 cmdCreateToken(Args const&, Context const& ctx)
 {
     Output output(ctx);
-    auto keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto keys = loadSigner(ctx);
     auto const keyType = ctx.options.tokenKeyType.value_or(defaultTokenKeyType(keys));
     auto const token = keys.createToken(keyType);
     keys.writeToFile(ctx.options.keyFile);
@@ -491,7 +538,7 @@ int
 cmdRevokeKeys(Args const&, Context const& ctx)
 {
     Output output(ctx);
-    auto keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto keys = loadSigner(ctx);
     warnRevocation(keys, ctx.err);
     auto const revocation = keys.revoke();
     keys.writeToFile(ctx.options.keyFile);
@@ -524,7 +571,7 @@ int
 setDomain(std::string const& domain, Context const& ctx)
 {
     Output output(ctx);
-    auto keys = loadUnrevoked(ctx.options.keyFile);
+    auto keys = loadUnrevoked(ctx);
 
     if (domain == keys.domain())
     {
@@ -595,7 +642,7 @@ cmdClearDomain(Args const&, Context const& ctx)
 int
 cmdAttestDomain(Args const&, Context const& ctx)
 {
-    emitAttestation(loadUnrevoked(ctx.options.keyFile), ctx);
+    emitAttestation(loadUnrevoked(ctx), ctx);
     return EXIT_SUCCESS;
 }
 
@@ -605,7 +652,7 @@ cmdSign(Args const& args, Context const& ctx)
     auto const& data = args[0];
     if (data.empty())
         throw std::runtime_error("Syntax error: Must specify data string to sign");
-    auto const keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto const keys = loadSigner(ctx);
     if (keys.revoked())
         ctx.err << "WARNING: Validator keys have been revoked!\n\n";
     ctx.out << keys.sign(data) << std::endl;
@@ -680,7 +727,7 @@ cmdSignHex(Args const& args, Context const& ctx)
     auto const bytes = strUnHex(data);
     if (!bytes)
         throw std::runtime_error("Could not decode hex string: " + data);
-    auto const keys = SigningKeys::makeSigningKeys(ctx.options.keyFile);
+    auto const keys = loadSigner(ctx);
     if (keys.revoked())
         ctx.err << "WARNING: Validator keys have been revoked!\n\n";
     describeManifestSigningData(*bytes, ctx.err);
@@ -837,6 +884,7 @@ enum class Option : unsigned {
     Validators = 1U << 7,
     ExpectedKey = 1U << 8,
     KeyType = 1U << 9,
+    ShrincsState = 1U << 10,
 };
 
 // The Command::options mask of the given options.
@@ -854,7 +902,7 @@ struct OptionFlag
     bool (*isSet)(ToolOptions const&);
 };
 
-constexpr std::array<OptionFlag, 10> kOptionFlags{
+constexpr std::array<OptionFlag, 11> kOptionFlags{
     {
         {
             .option = Option::KeyType,
@@ -906,6 +954,11 @@ constexpr std::array<OptionFlag, 10> kOptionFlags{
             .flag = "--expected-key",
             .isSet = [](ToolOptions const& o) { return o.expectedKey.has_value(); },
         },
+        {
+            .option = Option::ShrincsState,
+            .flag = "--shrincs-state",
+            .isSet = [](ToolOptions const& o) { return o.shrincsState.has_value(); },
+        },
     },
 };
 
@@ -928,7 +981,7 @@ constexpr std::array<Command, 18> kCommands{
             .minArgs = 0,
             .maxArgs = 0,
             .updatesKeyFile = false,
-            .options = optionMask(Option::KeyType),
+            .options = optionMask(Option::KeyType, Option::ShrincsState),
             .run = cmdCreateKeys,
         },
         {
@@ -944,7 +997,7 @@ constexpr std::array<Command, 18> kCommands{
             .minArgs = 0,
             .maxArgs = 0,
             .updatesKeyFile = true,
-            .options = optionMask(Option::TokenKeyType, Option::Out),
+            .options = optionMask(Option::TokenKeyType, Option::Out, Option::ShrincsState),
             .run = cmdCreateToken,
         },
         {
@@ -968,7 +1021,7 @@ constexpr std::array<Command, 18> kCommands{
             .minArgs = 0,
             .maxArgs = 0,
             .updatesKeyFile = true,
-            .options = optionMask(Option::Out),
+            .options = optionMask(Option::Out, Option::ShrincsState),
             .run = cmdRevokeKeys,
         },
         {
@@ -992,7 +1045,7 @@ constexpr std::array<Command, 18> kCommands{
             .minArgs = 1,
             .maxArgs = 1,
             .updatesKeyFile = true,
-            .options = optionMask(Option::TokenKeyType, Option::Out),
+            .options = optionMask(Option::TokenKeyType, Option::Out, Option::ShrincsState),
             .run = cmdSetDomain,
         },
         {
@@ -1000,7 +1053,7 @@ constexpr std::array<Command, 18> kCommands{
             .minArgs = 0,
             .maxArgs = 0,
             .updatesKeyFile = true,
-            .options = optionMask(Option::TokenKeyType, Option::Out),
+            .options = optionMask(Option::TokenKeyType, Option::Out, Option::ShrincsState),
             .run = cmdClearDomain,
         },
         {
@@ -1008,7 +1061,7 @@ constexpr std::array<Command, 18> kCommands{
             .minArgs = 0,
             .maxArgs = 0,
             .updatesKeyFile = false,
-            .options = optionMask(),
+            .options = optionMask(Option::ShrincsState),
             .run = cmdAttestDomain,
         },
         {
@@ -1016,7 +1069,7 @@ constexpr std::array<Command, 18> kCommands{
             .minArgs = 1,
             .maxArgs = 1,
             .updatesKeyFile = false,
-            .options = optionMask(),
+            .options = optionMask(Option::ShrincsState),
             .run = cmdSign,
         },
         {
@@ -1024,7 +1077,7 @@ constexpr std::array<Command, 18> kCommands{
             .minArgs = 1,
             .maxArgs = 1,
             .updatesKeyFile = false,
-            .options = optionMask(),
+            .options = optionMask(Option::ShrincsState),
             .run = cmdSignHex,
         },
         {

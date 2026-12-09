@@ -5,6 +5,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
@@ -18,24 +19,31 @@
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/detail/shrincs.h>
+#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
 #include <boost/algorithm/string.hpp>
 
+#include <rs_shrincs_cxxbridge/lib.h>
 #include <sys/stat.h>
 #include <tools/validator-keys/OwnerOnlyFile.h>
+#include <tools/validator-keys/ShrincsState.h>
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <optional>
+#include <ostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -49,9 +57,16 @@ namespace {
 // previous_signing_keys, about 1,800 characters for a dilithium key.
 constexpr std::size_t kMaxKeyFileBytes = 1024 * 1024;
 
+// The role tag of a SHRINCS validator master key (plan shrincs-drill, decision 5).
+constexpr std::string_view kShrincsMasterTag = "XRPL SHRINCS validator master";
+// The size of a SHRINCS seed: the first bytes of a SHRINCS secret key.
+constexpr std::size_t kShrincsSeedSize = 48;
+// The size of a stateless signature, the largest SHRINCS signature.
+constexpr std::size_t kShrincsMaxSignatureSize = 5777;
+
 // A new secret of @p type. A uov seed is 32 random bytes, and a dilithium or falcon key
 // is drawn from its scheme's full key generation input; a seed would give each only 128
-// bits.
+// bits. A shrincs master key has the tree of kShrincsMasterStructure.
 SecretKey
 newSecretKey(KeyType type)
 {
@@ -59,7 +74,20 @@ newSecretKey(KeyType type)
         return randomSecretKey();
     if (type == KeyType::Dilithium || type == KeyType::Falcon)
         return randomKeyPair(type).second;
+    if (type == KeyType::Shrincs)
+        return shrincsMasterSecretKey(randomSeed());
     return generateKeyPair(type, randomSeed()).second;
+}
+
+// A new secret of a token's signing key of @p type: newSecretKey, except a
+// shrincs signing key, whose tree has depth 0, so it signs only stateless and
+// needs no counter.
+SecretKey
+newTokenSecretKey(KeyType type)
+{
+    if (type == KeyType::Shrincs)
+        return generateValidatorSecretKey(type, randomSeed());
+    return newSecretKey(type);
 }
 
 // The validator reference a PublicKey holds for a uov key form.
@@ -91,6 +119,8 @@ parseSecretText(KeyType type, std::string const& text)
             size = SecretKey::kDilithiumSize;
         else if (type == KeyType::Falcon)
             size = SecretKey::kFalconSize;
+        else if (type == KeyType::Shrincs)
+            size = SecretKey::kShrincsSize;
         if (!secret || secret->size() != size)
             return std::nullopt;
         return secret;
@@ -128,6 +158,22 @@ char const* const kPendingError =
 char const* const kUovMasterError = "A uov master key signs only for a uov signing key";
 
 }  // namespace
+
+SecretKey
+shrincsMasterSecretKey(Seed const& seed)
+{
+    return detail::shrincsSecretKey(kShrincsMasterTag, seed, kShrincsMasterStructure);
+}
+
+tools::ShrincsKey
+shrincsKeyOf(PublicKey const& key)
+{
+    if (publicKeyType(key) != KeyType::Shrincs)
+        throw std::invalid_argument("not a SHRINCS key");
+    tools::ShrincsKey out{};
+    std::memcpy(out.data(), key.data() + 1, out.size());
+    return out;
+}
 
 Blob
 uovKeyForm(SecretKey const& seed)
@@ -195,7 +241,16 @@ std::string
 tokenToBase64(ValidatorToken const& token)
 {
     json::Value jv;
-    jv["validation_secret_key"] = strHex(token.validationSecret);
+    // Only a SHRINCS secret key is this size.
+    if (token.validationSecret.size() == SecretKey::kShrincsSize)
+    {
+        jv["validation_secret_key"] =
+            strHex(token.validationSecret.data(), token.validationSecret.data() + kShrincsSeedSize);
+    }
+    else
+    {
+        jv["validation_secret_key"] = strHex(token.validationSecret);
+    }
     jv["manifest"] = token.manifest;
 
     return base64Encode(to_string(jv));
@@ -224,6 +279,13 @@ SigningKeys::SigningKeys(
     bool revoked)
     : keyType_(keyType), keys_(publicKey), tokenSequence_(tokenSequence), revoked_(revoked)
 {
+}
+
+void
+SigningKeys::useShrincsState(std::optional<std::filesystem::path> dir, std::ostream& notes)
+{
+    shrincsState_ = std::move(dir);
+    shrincsNotes_ = &notes;
 }
 
 bool
@@ -571,7 +633,7 @@ SigningKeys::startToken(KeyType const& keyType, std::optional<PublicKey> const& 
             startPending(Pending{.signingKey = *externalSigningKey, .generated = std::nullopt}));
     }
 
-    auto const secret = newSecretKey(keyType);
+    auto const secret = newTokenSecretKey(keyType);
     return strHex(startPending(
         Pending{
             .signingKey = publicKeyOf(keyType, secret),
@@ -665,7 +727,7 @@ SigningKeys::createToken(KeyType const& keyType)
     if (pending_)
         throw std::runtime_error(kPendingError);
 
-    auto const secret = newSecretKey(keyType);
+    auto const secret = newTokenSecretKey(keyType);
     Pending const pending{
         .signingKey = publicKeyOf(keyType, secret),
         .generated = GeneratedKey{.keyType = keyType, .secretKey = secret},
@@ -722,8 +784,46 @@ SigningKeys::masterSign(Slice const& data) const
 {
     if (!keys_.secretKey)
         throw std::runtime_error(kNoSecretError);
+    if (keyType_ == KeyType::Shrincs)
+        return shrincsMasterSign(data);
 
     return signAs(keyType_, *keys_.secretKey, data);
+}
+
+Blob
+SigningKeys::shrincsMasterSign(Slice const& data) const
+{
+    auto const lease = shrincsState_
+        ? tools::takeShrincsCounter(
+              *shrincsState_, shrincsKeyOf(keys_.publicKey), kShrincsMasterStructure)
+        : tools::ShrincsLease{-1, std::nullopt, "no counter directory given"};
+    Blob sig;
+    if (auto const counter = lease.counter())
+    {
+        // The message is the SHA512-Half of the data, as xrpld signs and
+        // verifies a SHRINCS message signature.
+        auto const digest = sha512Half(data);
+        sig.resize(kShrincsMaxSignatureSize);
+        auto const size = rs::shrincs::sign_stateful(
+            {digest.data(), digest.size()},
+            {keys_.secretKey->data(), keys_.secretKey->size()},
+            *counter,
+            {sig.data(), sig.size()});
+        // The counter is below the budget, so it selects a leaf.
+        if (size == 0)                                        // LCOV_EXCL_LINE
+            logicError("SHRINCS stateful signature failed");  // LCOV_EXCL_LINE
+        sig.resize(size);
+    }
+    else
+    {
+        sig = signAs(keyType_, *keys_.secretKey, data);
+    }
+    if (shrincsNotes_ != nullptr)
+    {
+        *shrincsNotes_ << "SHRINCS master signature: "
+                       << lease.describe(tools::shrincsBudget(kShrincsMasterStructure)) << "\n";
+    }
+    return sig;
 }
 
 std::string

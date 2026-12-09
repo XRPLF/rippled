@@ -87,15 +87,18 @@ main(int argc, char* const* argv)
         po::value<std::string>(),
         "Key type of the master key create_keys makes: ed25519 (default), secp256k1, "
         "dilithium (peers accept a dilithium key only once the Quantum amendment is enabled), "
-        "uov (for a validator or a publisher; a server names it by its reference) or falcon "
-        "(peers accept a falcon key only once the QuantumFalcon amendment is enabled).")(
+        "uov (for a validator or a publisher; a server names it by its reference), falcon "
+        "(peers accept a falcon key only once the QuantumFalcon amendment is enabled) or "
+        "shrincs (peers accept a shrincs key only once the QuantumShrincs amendment is "
+        "enabled; its counter file goes in --shrincs-state).")(
         "token-key-type",
         po::value<std::string>(),
         "Key type of a token's signing key: secp256k1 (default), dilithium (xrpld loads it "
         "with [validator_key_type] dilithium), uov (xrpld loads it with "
         "[validator_ephemeral_key_type] uov; the default and the only type under a uov master "
         "key), falcon (xrpld loads it with [validator_key_type] falcon; the default under a "
-        "falcon master key) or ed25519 (for a publisher's signing key).")(
+        "falcon master key), shrincs (xrpld loads it with [validator_key_type] shrincs; the "
+        "default under a shrincs master key) or ed25519 (for a publisher's signing key).")(
         "signing-key",
         po::value<std::string>(),
         "External signing key a token delegates to, as base58, hex or base64 (start_token).")(
@@ -113,6 +116,10 @@ main(int argc, char* const* argv)
         "expected-key",
         po::value<std::string>(),
         "Master key a published list must be signed under (verify_list).")(
+        "shrincs-state",
+        po::value<std::string>(),
+        "Directory of the counters of SHRINCS master keys (default: "
+        "~/.xrplf-alphanet/shrincs-state). Never back it up or restore it.")(
         "version", "Display the build version.");
 
     po::options_description hidden("Hidden options");
@@ -195,6 +202,8 @@ main(int argc, char* const* argv)
             options.validatorsFile = vm["validators"].as<std::string>();
         if (vm.contains("expected-key"))
             options.expectedKey = parsePublicKey(vm["expected-key"].as<std::string>());
+        if (vm.contains("shrincs-state"))
+            options.shrincsState = vm["shrincs-state"].as<std::string>();
 
         return runCommand(
             vm["command"].as<std::string>(),
