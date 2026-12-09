@@ -29,7 +29,7 @@ Version 3.6.0 is not yet released.
 ### Bugfixes in 3.6.0
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
-- `Payment`: With `fixCleanup3_6_0` enabled, a payment can no longer add an issuer's IOU to a trust line that the issuer has not authorized while the issuer requires authorization. Before, only an empty line was refused, so a line that held a balance could keep growing, and a payment could cross zero into an unauthorized holding. Such a payment now fails with `tecPATH_DRY` or `tecPATH_PARTIAL`. Returning the IOU to its issuer still works. ([#8650](https://github.com/XRPLF/rippled/pull/8650))
+- `simulate`: A request is now charged the heavy RPC resource cost instead of the medium one, because it runs the transaction engine. Clients that call `simulate` at a high rate may receive a load warning or be disconnected sooner. ([#6841](https://github.com/XRPLF/rippled/pull/6841))
 
 ## XRP Ledger server version 3.5.0
 
@@ -52,11 +52,17 @@ These apply to every API version. Clients must follow `marker` to get complete r
 - Added the `[disabled_public_rpcs]` config option, a list of methods, one per line, that the server does not run for non-admin users. A non-admin request for a listed method returns a `notSupported` error. If any line is not the name of a method, the server logs all such lines and does not start.
 - `subscribe`, `unsubscribe`: Added an optional `mpt_issuances` request field, an array of MPT issuance IDs (hex strings). Subscribers receive the same `transaction` message as the `transactions` stream for each validated transaction whose metadata affects a subscribed issuance. MPT issuance subscriptions count toward the per-connection subscription limit. An empty array, a non-array value, or an invalid ID returns `invalidParams`. ([#5671](https://github.com/XRPLF/rippled/pull/5671))
 - `ledger_entry`: Add full support for checks, NFT offers, payment channels, and signer lists. ([#6319](https://github.com/XRPLF/rippled/pull/6319))
+- `ledger`: Expanded transactions (`expand`, or admin-only `full`) now include the `ctid` field, matching `tx`, `account_tx`, and the `subscribe` `transactions` stream. ([#6401](https://github.com/XRPLF/rippled/pull/6401))
+- `server_info`, `subscribe`: Added the `gas_limit`, `bytecode_size_limit`, and `gas_price` fields. With the `SmartEscrow` amendment enabled, they appear in `info.validated_ledger` (`server_info`) and in the `ledger` stream of `subscribe`. In the `validations` stream, they appear whenever a validation carries them. No existing field changes. ([#8214](https://github.com/XRPLF/rippled/pull/8214))
+- `ledger_entry`, `account_objects`: With the `Cosign` amendment enabled, the `TransactionProposal` ledger entry is available. `ledger_entry` accepts `transaction_proposal` as a hex ID or as an object with `account` and `ticket_seq`, and `account_objects` accepts `transaction_proposal` as a `type`. ([#8205](https://github.com/XRPLF/rippled/pull/8205))
 - `subscribe`: Requests are now bounded per connection. A connection can hold at most `max_subscriptions_per_connection` (default 100,000, configurable) subscriptions across `accounts`, `accounts_proposed`, `account_history_tx_stream`, `books` and `mpt_issuances`; one request can render at most 100 order book snapshots; and a `books` array with more entries than those two limits could use is rejected. Exceeding any of these returns `invalidParams`.
 
 ### Bugfixes in 3.5.0
 
 - `channel_authorize`: The `channel_id` field now returns an `invalidParams` error if the value is not a string. [#7582](https://github.com/XRPLF/rippled/pull/7582)
+- `account_lines`, `account_offers`, `account_channels`: A `marker` that names an entry of a type added after the original check, such as a `Credential`, `MPToken`, `Vault`, `Loan`, `Sponsorship`, or `Delegate`, is now accepted when that entry is in the account's owner directory. It previously returned `invalidParams`, so a client could not page past such an entry. The server now checks owner directory membership for every entry type. ([#8274](https://github.com/XRPLF/rippled/pull/8274))
+- `book_offers`: For MPT offers, the running balance that sets `owner_funds` and `taker_gets_funded` for an owner's later offers now rounds an earlier offer's cost up, as order execution does. Before, a later offer could be reported as funded when execution would deliver nothing. ([#8213](https://github.com/XRPLF/rippled/pull/8213))
+- `book_offers`, `subscribe` (`books` snapshots): An offer whose funded XRP amount cannot be represented as an XRP amount no longer makes the request fail. The `taker_pays_funded` value is capped at the amount of the offer, as it is for other offers. ([#8480](https://github.com/XRPLF/rippled/pull/8480))
 - `channel_verify`: The `channel_id` and `signature` fields now return an `invalidParams` error if the value is not a string. [#7582](https://github.com/XRPLF/rippled/pull/7582)
 - `account_currencies`, `account_nfts`, `account_offers`: A request with more than one problem may now report a different one of them. An invalid `ledger_hash` or `ledger_index` is reported before an invalid or missing `account`. An invalid `limit` or `marker` is reported before `lgrNotFound` or `actNotFound`, and for `account_offers` also before `actMalformed`. A request with a single problem returns the same error as before. [#8561](https://github.com/XRPLF/rippled/pull/8561)
 - `deposit_authorized`: A `credentials` entry that is all zeros (for example `"0"` or 64 `0` characters) now returns a `badCredentials` error instead of looking up a credential that can never exist.
@@ -104,6 +110,12 @@ Version 3.4.0 is not yet released. These changes are available in the 3.4.0 beta
 ### Additions in 3.3.0
 
 - `account_tx`: Added an optional `delegate` request object to filter delegated transactions. The object requires `delegate_filter`, which must be either `actor` for transactions owned by the requested account but signed by another account, or `authorizer` for transactions signed by the requested account on behalf of another account. The optional `counter_party` account narrows the results to a specific signer/delegate for `actor` or a specific owner/delegator for `authorizer`. Malformed `delegate`, `delegate_filter`, and `counter_party` values return standard invalid field errors, and invalid account IDs return `actMalformed`. When paginating delegate-filtered queries, a marker from a delegate-filtered query includes a `delegate` flag and is only valid for follow-up requests that also supply `delegate` (mixing marker conventions returns `invalidParams`). Because filtering is applied after the ledger scan, a page may contain fewer results than `limit` (possibly zero) while still returning a marker, so callers must continue until no marker is present. ([#6126](https://github.com/XRPLF/rippled/pull/6126))
+- `ledger_entry`, `account_objects`: Added support for the `Sponsorship` ledger entry (`Sponsor` amendment). `ledger_entry` accepts `sponsorship` as a hex ID or as an object with `sponsor` and `sponsee`; invalid values return `malformedSponsor` or `malformedSponsee`. `account_objects` accepts `sponsorship` as a `type`, and a new optional boolean `sponsored` request field returns only the objects that have a sponsor (`true`) or only those that do not (`false`). ([#7350](https://github.com/XRPLF/rippled/pull/7350))
+
+### Bugfixes in 3.3.0
+
+- `simulate`: A transaction with the `tfInnerBatchTxn` flag now returns `invalidParams`, because that flag is only valid on inner transactions of a `Batch`. ([#6446](https://github.com/XRPLF/rippled/pull/6446))
+- `amm_info`: The `account` and `amm_account` fields now return `actMalformed` if the value is not a string. ([#7324](https://github.com/XRPLF/rippled/pull/7324))
 
 ## XRP Ledger server version 3.2.1
 
