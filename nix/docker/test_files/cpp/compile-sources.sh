@@ -45,10 +45,17 @@ declare -A sanitize=(
     [ubsan]="-fsanitize=undefined -fno-sanitize-recover=all"
     # Suppressions only apply to recoverable checks.
     [ubsan_suppressions]="-fsanitize=undefined"
+    [msan]="-fsanitize=memory -fsanitize-memory-track-origins=2"
 )
 
-for name in regular asan tsan ubsan ubsan_suppressions; do
-    for compiler in g++ clang++; do
+for compiler in g++ clang++ msan-clang++; do
+    names=(regular asan tsan ubsan ubsan_suppressions)
+    # msan-clang++ is the clang++ that uses the MSan-instrumented libc++.
+    if [ "${compiler}" = "msan-clang++" ]; then
+        names=(msan)
+    fi
+
+    for name in "${names[@]}"; do
         san_flag="${sanitize[${name}]}"
         # Link the runtime statically, as xrpld does; clang does it by default.
         # A name's part before any '_' is its sanitizer.
