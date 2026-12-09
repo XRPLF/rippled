@@ -1499,6 +1499,7 @@ class InvariantsMPT_test : public InvariantsBase
 
         // badDelete
         doInvariantCheck(
+            makeEnv(all_),
             {"MPToken deleted with encrypted fields while COA > 0"},
             [&mptID](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleToken = ac.view().peek(keylet::mptoken(mptID, a2.id()));
@@ -1515,6 +1516,7 @@ class InvariantsMPT_test : public InvariantsBase
 
         // badConsistency
         doInvariantCheck(
+            makeEnv(all_),
             {"MPToken encrypted field existence inconsistency"},
             [&mptID](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleToken = ac.view().peek(keylet::mptoken(mptID, a2.id()));
@@ -1531,6 +1533,7 @@ class InvariantsMPT_test : public InvariantsBase
             precloseConfidential);
 
         doInvariantCheck(
+            makeEnv(all_),
             {"MPToken encrypted field existence inconsistency"},
             [&mptID](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleToken = ac.view().peek(keylet::mptoken(mptID, a2.id()));
@@ -1561,6 +1564,7 @@ class InvariantsMPT_test : public InvariantsBase
         };
 
         doInvariantCheck(
+            makeEnv(all_),
             {
                 "MPToken has encrypted fields but Issuance does not have "
                 "lsfMPTCanHoldConfidentialBalance "
@@ -1585,6 +1589,7 @@ class InvariantsMPT_test : public InvariantsBase
 
         // badCOA
         doInvariantCheck(
+            makeEnv(all_),
             {"Confidential outstanding amount exceeds total outstanding amount"},
             [&mptID](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleIssuance = ac.view().peek(keylet::mptokenIssuance(mptID));
@@ -1602,6 +1607,7 @@ class InvariantsMPT_test : public InvariantsBase
 
         // Conservation Violation
         doInvariantCheck(
+            makeEnv(all_),
             {"Token conservation violation for MPT"},
             [&mptID](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleIssuance = ac.view().peek(keylet::mptokenIssuance(mptID));
@@ -1622,6 +1628,7 @@ class InvariantsMPT_test : public InvariantsBase
 
         // Send/MergeInbox must not change OutstandingAmount (coaDelta == 0)
         doInvariantCheck(
+            makeEnv(all_),
             {
                 "Invariant failed: OutstandingAmount changed "
                 "by confidential transaction that should not "
@@ -1644,6 +1651,7 @@ class InvariantsMPT_test : public InvariantsBase
         // Send/MergeInbox and zero-COA-delta confidential transactions must not
         // change public holder MPTAmount.
         doInvariantCheck(
+            makeEnv(all_),
             {
                 "Invariant failed: MPTAmount changed by confidential "
                 "transaction that should not modify this field.",
@@ -1665,6 +1673,7 @@ class InvariantsMPT_test : public InvariantsBase
 
         // badVersion
         doInvariantCheck(
+            makeEnv(all_),
             {
                 "MPToken sfConfidentialBalanceVersion not updated when "
                 "sfConfidentialBalanceSpending "
@@ -1710,6 +1719,7 @@ class InvariantsMPT_test : public InvariantsBase
         };
 
         doInvariantCheck(
+            makeEnv(all_),
             {},
             [&mptID](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const sleToken = ac.view().peek(keylet::mptoken(mptID, a2.id()));
@@ -1774,6 +1784,7 @@ class InvariantsMPT_test : public InvariantsBase
 
         // Baseline: a single funded MPToken erased on its own.
         doInvariantCheck(
+            makeEnv(all_),
             {{"MPToken deleted with non-zero balance"}},
             eraseSingle,
             XRPAmount{},
@@ -1799,6 +1810,7 @@ class InvariantsMPT_test : public InvariantsBase
             };
 
             doInvariantCheck(
+                makeEnv(all_),
                 {{"MPToken deleted with non-zero balance"}},
                 eraseBoth,
                 XRPAmount{},
@@ -1833,11 +1845,54 @@ class InvariantsMPT_test : public InvariantsBase
             setupSingle);
     }
 
+    void
+    testLatticeAdds()
+    {
+        using namespace test::jtx;
+        testcase << "ValidConfidentialMPToken lattice adds";
+
+        MPTID mptID;
+        auto const preclose = [&mptID](Account const& a1, Account const& a2, Env& env) -> bool {
+            MPTTester mpt(env, a1, {.holders = {a2}, .fund = false});
+            mpt.create({.flags = tfMPTCanTransfer | tfMPTCanHoldConfidentialBalance});
+            mptID = mpt.issuanceID();
+            mpt.authorize({.account = a2});
+            return true;
+        };
+        auto const setAdds = [&mptID](std::uint8_t adds) {
+            return [&mptID, adds](Account const&, Account const& a2, ApplyContext& ac) {
+                auto const sleToken = ac.view().peek(keylet::mptoken(mptID, a2.id()));
+                if (!sleToken)
+                    return false;
+                (*sleToken)[sfConfidentialAdds] = adds;
+                ac.view().update(sleToken);
+                return true;
+            };
+        };
+
+        // A count of t holds; one above it fails.
+        doInvariantCheck(
+            {},
+            setAdds(kLatticeMaxAdds),
+            XRPAmount{},
+            STTx{ttACCOUNT_SET, [](STObject&) {}},
+            {tesSUCCESS, tesSUCCESS},
+            preclose);
+        doInvariantCheck(
+            {"MPToken sfConfidentialAdds exceeds kLatticeMaxAdds"},
+            setAdds(kLatticeMaxAdds + 1),
+            XRPAmount{},
+            STTx{ttACCOUNT_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            preclose);
+    }
+
 public:
     void
     run() override
     {
         testConfidentialMPTTransfer();
+        testLatticeAdds();
         testMPT();
         testDeleteWithBalanceTwoHolders();
     }
