@@ -1,6 +1,5 @@
 #include <xrpl/tx/transactors/token/ConfidentialMPTMergeInbox.h>
 
-#include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -19,7 +18,6 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
-#include <cstring>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -27,19 +25,6 @@
 namespace xrpl {
 
 namespace {
-
-// The refresh's encryption from its two fields: c and the holder's part,
-// then the issuer's part.
-std::optional<lattice::Encryption>
-latticeRefreshEncryption(STTx const& tx)
-{
-    auto const holder = tx[sfHolderEncryptedAmount];
-    auto const issuer = tx[sfIssuerEncryptedAmount];
-    Buffer joined(holder.size() + issuer.size());
-    std::memcpy(joined.data(), holder.data(), holder.size());
-    std::memcpy(joined.data() + holder.size(), issuer.data(), issuer.size());
-    return lattice::decodeEncryption(joined, lattice::kRefreshParts);
-}
 
 // Under ConfidentialTransferLattice, with a refresh: the spending plus the
 // inbox decrypts to a balance of 32 bits, and the refresh encrypts it again
@@ -54,7 +39,8 @@ latticeRefreshPreclaim(PreclaimContext const& ctx, SLE const& issuance, SLE cons
     if (!holderKey || !issuerKey || !spending || !inbox)
         return tecNO_PERMISSION;
 
-    auto const refresh = latticeRefreshEncryption(ctx.tx);
+    auto const refresh =
+        readLatticeEncryption(ctx.tx, {&sfHolderEncryptedAmount, &sfIssuerEncryptedAmount});
     if (!refresh)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -101,7 +87,7 @@ ConfidentialMPTMergeInbox::preflight(PreflightContext const& ctx)
 
     // The total length decodeEncryption checks fixes the holder's length.
     if (ctx.tx[sfIssuerEncryptedAmount].size() != kLatticePartLength ||
-        !latticeRefreshEncryption(ctx.tx))
+        !readLatticeEncryption(ctx.tx, {&sfHolderEncryptedAmount, &sfIssuerEncryptedAmount}))
         return temBAD_CIPHERTEXT;
 
     if (!isLatticeProofLength(ctx.tx[sfZKProof]))
@@ -210,8 +196,9 @@ ConfidentialMPTMergeInbox::doApply()
     {
         auto const spending = readLatticeCiphertext(*sleMptoken, sfConfidentialBalanceSpending);
         auto const inbox = readLatticeCiphertext(*sleMptoken, sfConfidentialBalanceInbox);
-        auto const refresh =
-            ctx_.tx.isFieldPresent(sfZKProof) ? latticeRefreshEncryption(ctx_.tx) : std::nullopt;
+        auto const refresh = ctx_.tx.isFieldPresent(sfZKProof)
+            ? readLatticeEncryption(ctx_.tx, {&sfHolderEncryptedAmount, &sfIssuerEncryptedAmount})
+            : std::nullopt;
         if (!spending || !inbox || (ctx_.tx.isFieldPresent(sfZKProof) && !refresh))
         {
             // LCOV_EXCL_START

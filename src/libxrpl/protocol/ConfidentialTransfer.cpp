@@ -474,6 +474,18 @@ readLatticeCiphertext(STObject const& object, SF_VL const& field)
     return lattice::decodeCiphertext(object[field]);
 }
 
+std::optional<lattice::Encryption>
+readLatticeEncryption(STObject const& object, std::initializer_list<SF_VL const*> fields)
+{
+    std::vector<std::uint8_t> joined;
+    for (auto const* field : fields)
+    {
+        auto const data = object.getFieldVL(*field);
+        joined.insert(joined.end(), data.begin(), data.end());
+    }
+    return lattice::decodeEncryption(makeSlice(joined), fields.size());
+}
+
 void
 writeLatticeCiphertext(STObject& object, SF_VL const& field, lattice::Ciphertext const& ciphertext)
 {
