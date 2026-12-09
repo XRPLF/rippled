@@ -78,8 +78,8 @@ ConfidentialMPTSend::preflight(PreflightContext const& ctx)
             !isTesSuccess(ter))
             return ter;
 
-        if (ctx.tx[sfSenderEncryptedAmount].size() != kLatticeCiphertextLength ||
-            ctx.tx[sfDestinationEncryptedAmount].size() != kLatticePartLength ||
+        // The total length decodeEncryption checks fixes the sender's length.
+        if (ctx.tx[sfDestinationEncryptedAmount].size() != kLatticePartLength ||
             ctx.tx[sfIssuerEncryptedAmount].size() != kLatticePartLength ||
             !latticeSendEncryption(ctx.tx))
             return temBAD_CIPHERTEXT;

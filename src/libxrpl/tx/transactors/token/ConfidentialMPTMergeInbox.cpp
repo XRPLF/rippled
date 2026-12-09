@@ -99,8 +99,8 @@ ConfidentialMPTMergeInbox::preflight(PreflightContext const& ctx)
     if (!holder)
         return tesSUCCESS;
 
-    if (ctx.tx[sfHolderEncryptedAmount].size() != kLatticeCiphertextLength ||
-        ctx.tx[sfIssuerEncryptedAmount].size() != kLatticePartLength ||
+    // The total length decodeEncryption checks fixes the holder's length.
+    if (ctx.tx[sfIssuerEncryptedAmount].size() != kLatticePartLength ||
         !latticeRefreshEncryption(ctx.tx))
         return temBAD_CIPHERTEXT;
 
