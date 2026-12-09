@@ -1484,24 +1484,17 @@ ValidVault::finalize(
                         // The one-unit tolerance above is symmetric and taken on the coarser
                         // of the two grids, so it accepts a destination gaining a whole unit of
                         // its coarse grid while the vault gave up almost nothing. Bound the
-                        // exact destination inflow by the exact vault outflow instead, net of
-                        // the transfer fee when one applies.
+                        // exact destination inflow by the exact vault outflow instead. No
+                        // withdrawal pays the transfer fee under fixLendingProtocolV1_2, so the
+                        // whole outflow is the bound.
                         // Pre-fixLendingProtocolV1_2: not checked.
                         // Post-fixLendingProtocolV1_2: rejected.
                         if (fixLending12Enabled)
                         {
-                            auto exactExpectedDestinationDelta = vaultDeltaAssets.delta * -1;
-                            if (feeAdjustedWithdrawal)
-                            {
-                                exactExpectedDestinationDelta =
-                                    subtractTransferFee(
-                                        STAmount{vaultAsset, exactExpectedDestinationDelta}, rate)
-                                        .value();
-                            }
                             if (!gainIsPaidFor(
                                     destinationDelta.delta,
                                     destinationScale,
-                                    exactExpectedDestinationDelta,
+                                    vaultDeltaAssets.delta * -1,
                                     vaultDeltaAssets.scale,
                                     vaultAsset))
                             {

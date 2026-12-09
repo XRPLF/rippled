@@ -4482,8 +4482,8 @@ class InvariantsVault_test : public InvariantsBase
 
     // Books a withdrawal by A2 to A1 by hand: the vault's trust line and both asset totals go
     // down by `vaultOutflow` USD, the matching shares are burnt, and A1's coarse trust line
-    // goes up by `destinationInflow` USD, which need not agree with the outflow. With a
-    // `transferRate` above parity the issuer keeps its fee out of the outflow.
+    // goes up by `destinationInflow` USD, which need not agree with the outflow. A
+    // `transferRate` above parity is set on the issuer before the withdrawal.
     void
     checkWithdrawalToCoarseLine(
         FeatureBitset features,
@@ -4662,45 +4662,17 @@ class InvariantsVault_test : public InvariantsBase
     }
 
     void
-    testVaultWithdrawCoarseDestinationGainOverNetOutflow(FeatureBitset features)
+    testVaultWithdrawCoarseDestinationTransferFeeWaived(FeatureBitset features)
     {
         testcase(
-            "vault withdrawal with a transfer fee: destination on a coarse grid gains a unit for "
-            "less than half a unit net of the fee, " +
-            amendmentSuffix(features));
-        // At a 1.25 transfer rate the vault pays 600 USD, of which the destination may get 480
-        // after the issuer's fee. A whole unit of A1's grid is more than 480 can round to, but
-        // 600 would round to it, so the bound must use the net outflow to catch it.
-        if (features[fixLendingProtocolV1_2])
-        {
-            checkWithdrawalToCoarseLine(
-                features,
-                600,
-                1000,
-                {
-                    "withdrawal must not increase destination balance by more than vault balance "
-                    "decreased",
-                },
-                {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
-                1.25);
-        }
-        else
-        {
-            checkWithdrawalToCoarseLine(features, 600, 1000, {}, {tesSUCCESS, tesSUCCESS}, 1.25);
-        }
-    }
-
-    void
-    testVaultWithdrawCoarseDestinationRoundingNetOfFee(FeatureBitset features)
-    {
-        testcase(
-            "vault withdrawal with a transfer fee: destination on a coarse grid rounds the net "
+            "vault withdrawal with a transfer fee: destination on a coarse grid rounds the whole "
             "outflow up to its unit, " +
             amendmentSuffix(features));
-        // At a 1.25 transfer rate the vault pays 750 USD and the destination gets 600 after the
-        // issuer's fee, which A1's line rounds to the nearest 1000. Both sides of the gate
-        // accept it.
-        checkWithdrawalToCoarseLine(features, 750, 1000, {}, {tesSUCCESS, tesSUCCESS}, 1.25);
+        // At a 1.25 transfer rate the vault pays 600 USD to A1, which A1's line rounds to the
+        // nearest 1000. Under fixLendingProtocolV1_2 no withdrawal pays the fee, so the bound
+        // takes the whole 600; net of the fee, 480 would be too little for a unit. Without the
+        // amendment the bound is not checked and the fee-adjusted comparison accepts it.
+        checkWithdrawalToCoarseLine(features, 600, 1000, {}, {tesSUCCESS, tesSUCCESS}, 1.25);
     }
 
     void
@@ -4823,17 +4795,24 @@ class InvariantsVault_test : public InvariantsBase
         using namespace test::jtx;
         Env env{*this, features};
         LargeLineVault f;
-        STAmount const holderBalance{f.usd.issue(), std::uint64_t{9'900'000'000'000'001}, 3};
+        STAmount const holderBalance{f.usd.issue(), std::uint64_t{9'900'000'000'000'002}, 3};
         if (!BEAST_EXPECT(setUpLargeLineVault(f, env, holderBalance)))
+            return;
+
+        // The holder deposits 1000 to get shares, which leaves exactly 9900000000000001000.
+        Vault const vault{env};
+        env(vault.deposit({.depositor = f.holder, .id = f.vaultKeylet.key, .amount = f.usd(1000)}),
+            Ter(tesSUCCESS));
+        env.close();
+        if (!BEAST_EXPECT(
+                env.balance(f.holder, f.usd).value() ==
+                STAmount(f.usd.issue(), std::uint64_t{9'900'000'000'000'001}, 3)))
             return;
 
         // 9900000000000001000 + 496 is held as 9900000000000001500 and then lands on
         // 9900000000000002000: the holder gains 1000 for 496 the vault gave up.
-        Vault const vault{env};
-        auto tx =
-            vault.withdraw({.depositor = f.owner, .id = f.vaultKeylet.key, .amount = f.usd(496)});
-        tx[sfDestination] = f.holder.human();
-        env(tx, Ter(tesSUCCESS));
+        env(vault.withdraw({.depositor = f.holder, .id = f.vaultKeylet.key, .amount = f.usd(496)}),
+            Ter(tesSUCCESS));
         env.close();
         BEAST_EXPECT(
             env.balance(f.holder, f.usd).value() ==
@@ -4883,10 +4862,8 @@ class InvariantsVault_test : public InvariantsBase
         testVaultWithdrawCoarseDestinationRoundedTwice(all_ - fixLendingProtocolV1_2);
         testVaultWithdrawCoarseDestinationBelowHalfUnit(all_);
         testVaultWithdrawCoarseDestinationBelowHalfUnit(all_ - fixLendingProtocolV1_2);
-        testVaultWithdrawCoarseDestinationGainOverNetOutflow(all_);
-        testVaultWithdrawCoarseDestinationGainOverNetOutflow(all_ - fixLendingProtocolV1_2);
-        testVaultWithdrawCoarseDestinationRoundingNetOfFee(all_);
-        testVaultWithdrawCoarseDestinationRoundingNetOfFee(all_ - fixLendingProtocolV1_2);
+        testVaultWithdrawCoarseDestinationTransferFeeWaived(all_);
+        testVaultWithdrawCoarseDestinationTransferFeeWaived(all_ - fixLendingProtocolV1_2);
         testVaultDepositCoarseVaultGain(all_);
         testVaultDepositCoarseVaultGain(all_ - fixLendingProtocolV1_2);
         testVaultDepositCoarseDepositorRounding(all_);
