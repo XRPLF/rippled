@@ -17,7 +17,8 @@
 #define ALWAYS_OR_UNREACHABLE(cond, message) assert((message) && (cond))
 #define SOMETIMES(cond, message, ...)
 #define REACHABLE(message, ...)
-#define UNREACHABLE(message, ...) assert((message) && false)  // NOLINT(misc-static-assert)
+#define UNREACHABLE(message, ...) \
+    assert((message) && false)  // NOLINT(misc-static-assert) LCOV_EXCL_LINE
 #endif
 
 #define XRPL_ASSERT ALWAYS_OR_UNREACHABLE
