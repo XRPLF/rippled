@@ -48,11 +48,12 @@ namespace xrpl {
 template <class TInAmt, class TOutAmt>
 struct StrandResult
 {
-    bool success = false;                          ///< Strand succeeded
-    TInAmt in = beast::kZero;                      ///< Currency amount in
-    TOutAmt out = beast::kZero;                    ///< Currency amount out
-    std::optional<PaymentSandbox> sandbox;         ///< Resulting Sandbox state
-    boost::container::flat_set<UInt256> ofrsToRm;  ///< Offers to remove
+    bool success = false;                                ///< Strand succeeded
+    TInAmt in = beast::kZero;                            ///< Currency amount in
+    TOutAmt out = beast::kZero;                          ///< Currency amount out
+    std::optional<PaymentSandbox> sandbox;               ///< Resulting Sandbox state
+    boost::container::flat_set<UInt256> ofrsToRm;        ///< Offers to remove
+    boost::container::flat_set<UInt256> ofrsToOpenBook;  ///< Offers to move to the open book
     // Num offers consumed or partially consumed (includes expired and unfunded
     // offers)
     std::uint32_t ofrsUsed = 0;
@@ -72,12 +73,14 @@ struct StrandResult
         TOutAmt const& out,
         PaymentSandbox&& sandbox,
         boost::container::flat_set<UInt256> ofrsToRemoveMember,
+        boost::container::flat_set<UInt256> ofrsToOpenBookMember,
         bool inactive)
         : success(true)
         , in(in)
         , out(out)
         , sandbox(std::move(sandbox))
         , ofrsToRm(std::move(ofrsToRemoveMember))
+        , ofrsToOpenBook(std::move(ofrsToOpenBookMember))
         , ofrsUsed(offersUsed(strand))
         , inactive(inactive)
     {
@@ -85,8 +88,12 @@ struct StrandResult
 
     // A failed strand still reports inactive steps, so that a strand which
     // hit a step's offer limit without filling is not run again.
-    StrandResult(Strand const& strand, boost::container::flat_set<UInt256> ofrsToRemoveMember)
+    StrandResult(
+        Strand const& strand,
+        boost::container::flat_set<UInt256> ofrsToRemoveMember,
+        boost::container::flat_set<UInt256> ofrsToOpenBookMember)
         : ofrsToRm(std::move(ofrsToRemoveMember))
+        , ofrsToOpenBook(std::move(ofrsToOpenBookMember))
         , ofrsUsed(offersUsed(strand))
         , inactive(std::any_of(strand.begin(), strand.end(), [](std::unique_ptr<Step> const& step) {
             return step->inactive();
@@ -123,10 +130,11 @@ flow(
     }
 
     boost::container::flat_set<UInt256> ofrsToRm;
+    boost::container::flat_set<UInt256> ofrsToOpenBook;
 
     if (isDirectXrpToXrp<TInAmt, TOutAmt>(strand))
     {
-        return Result{strand, std::move(ofrsToRm)};
+        return Result{strand, std::move(ofrsToRm), std::move(ofrsToOpenBook)};
     }
 
     try
@@ -144,11 +152,11 @@ flow(
             EitherAmount stepOut(out);
             for (auto i = s; i--;)
             {
-                auto r = strand[i]->rev(*sb, *afView, ofrsToRm, stepOut);
+                auto r = strand[i]->rev(*sb, *afView, ofrsToRm, ofrsToOpenBook, stepOut);
                 if (strand[i]->isZero(r.second))
                 {
                     JLOG(j.trace()) << "Strand found dry in rev";
-                    return Result{strand, std::move(ofrsToRm)};
+                    return Result{strand, std::move(ofrsToRm), std::move(ofrsToOpenBook)};
                 }
 
                 if (i == 0 && maxIn && *maxIn < get<TInAmt>(r.first))
@@ -159,13 +167,14 @@ flow(
                     limitingStep = i;
 
                     // re-execute the limiting step
-                    r = strand[i]->fwd(*sb, *afView, ofrsToRm, EitherAmount(*maxIn));
+                    r = strand[i]->fwd(
+                        *sb, *afView, ofrsToRm, ofrsToOpenBook, EitherAmount(*maxIn));
                     limitStepOut = r.second;
 
                     if (strand[i]->isZero(r.second))
                     {
                         JLOG(j.trace()) << "First step found dry";
-                        return Result{strand, std::move(ofrsToRm)};
+                        return Result{strand, std::move(ofrsToRm), std::move(ofrsToOpenBook)};
                     }
                     if (get<TInAmt>(r.first) != *maxIn)
                     {
@@ -179,7 +188,7 @@ flow(
                         UNREACHABLE(
                             "xrpl::flow : first step re-executing the "
                             "limiting step failed");
-                        return Result{strand, std::move(ofrsToRm)};
+                        return Result{strand, std::move(ofrsToRm), std::move(ofrsToOpenBook)};
                         // LCOV_EXCL_STOP
                     }
                 }
@@ -193,7 +202,7 @@ flow(
 
                     // re-execute the limiting step
                     stepOut = r.second;
-                    r = strand[i]->rev(*sb, *afView, ofrsToRm, stepOut);
+                    r = strand[i]->rev(*sb, *afView, ofrsToRm, ofrsToOpenBook, stepOut);
                     limitStepOut = r.second;
 
                     if (strand[i]->isZero(r.second))
@@ -201,7 +210,7 @@ flow(
                         // A tiny input amount can cause this step to output
                         // zero. I.e. 10^-80 IOU into an IOU -> XRP offer.
                         JLOG(j.trace()) << "Limiting step found dry";
-                        return Result{strand, std::move(ofrsToRm)};
+                        return Result{strand, std::move(ofrsToRm), std::move(ofrsToOpenBook)};
                     }
                     if (!strand[i]->equalOut(r.second, stepOut))
                     {
@@ -219,7 +228,7 @@ flow(
                         UNREACHABLE(
                             "xrpl::flow : limiting step re-executing the "
                             "limiting step failed");
-                        return Result{strand, std::move(ofrsToRm)};
+                        return Result{strand, std::move(ofrsToRm), std::move(ofrsToOpenBook)};
                         // LCOV_EXCL_STOP
                     }
                 }
@@ -233,13 +242,13 @@ flow(
             EitherAmount stepIn(limitStepOut);
             for (auto i = limitingStep + 1; i < s; ++i)
             {
-                auto const r = strand[i]->fwd(*sb, *afView, ofrsToRm, stepIn);
+                auto const r = strand[i]->fwd(*sb, *afView, ofrsToRm, ofrsToOpenBook, stepIn);
                 if (strand[i]->isZero(r.second))
                 {
                     // A tiny input amount can cause this step to output zero.
                     // I.e. 10^-80 IOU into an IOU -> XRP offer.
                     JLOG(j.trace()) << "Non-limiting step found dry";
-                    return Result{strand, std::move(ofrsToRm)};
+                    return Result{strand, std::move(ofrsToRm), std::move(ofrsToOpenBook)};
                 }
                 if (!strand[i]->equalIn(r.first, stepIn))
                 {
@@ -256,7 +265,7 @@ flow(
                     UNREACHABLE(
                         "xrpl::flow : non-limiting step re-executing the "
                         "forward pass failed");
-                    return Result{strand, std::move(ofrsToRm)};
+                    return Result{strand, std::move(ofrsToRm), std::move(ofrsToOpenBook)};
                     // LCOV_EXCL_STOP
                 }
                 stepIn = r.second;
@@ -301,11 +310,12 @@ flow(
             get<TOutAmt>(strandOut),
             std::move(*sb),
             std::move(ofrsToRm),
+            std::move(ofrsToOpenBook),
             inactive);
     }
     catch (FlowException const&)
     {
-        return Result{strand, std::move(ofrsToRm)};
+        return Result{strand, std::move(ofrsToRm), std::move(ofrsToOpenBook)};
     }
 }
 
@@ -317,6 +327,7 @@ struct FlowResult
     TOutAmt out = beast::kZero;
     std::optional<PaymentSandbox> sandbox;
     boost::container::flat_set<UInt256> removableOffers;
+    boost::container::flat_set<UInt256> offersToOpenBook;
     TER ter = temUNKNOWN;
 
     FlowResult() = default;
@@ -325,17 +336,24 @@ struct FlowResult
         TInAmt const& in,
         TOutAmt const& out,
         PaymentSandbox&& sandbox,
-        boost::container::flat_set<UInt256> ofrsToRm)
+        boost::container::flat_set<UInt256> ofrsToRm,
+        boost::container::flat_set<UInt256> ofrsToOpenBook)
         : in(in)
         , out(out)
         , sandbox(std::move(sandbox))
         , removableOffers(std::move(ofrsToRm))
+        , offersToOpenBook(std::move(ofrsToOpenBook))
         , ter(tesSUCCESS)
     {
     }
 
-    FlowResult(TER ter, boost::container::flat_set<UInt256> ofrsToRm)
-        : removableOffers(std::move(ofrsToRm)), ter(ter)
+    FlowResult(
+        TER ter,
+        boost::container::flat_set<UInt256> ofrsToRm,
+        boost::container::flat_set<UInt256> ofrsToOpenBook)
+        : removableOffers(std::move(ofrsToRm))
+        , offersToOpenBook(std::move(ofrsToOpenBook))
+        , ter(ter)
     {
     }
 
@@ -343,8 +361,13 @@ struct FlowResult
         TER ter,
         TInAmt const& in,
         TOutAmt const& out,
-        boost::container::flat_set<UInt256> ofrsToRm)
-        : in(in), out(out), removableOffers(std::move(ofrsToRm)), ter(ter)
+        boost::container::flat_set<UInt256> ofrsToRm,
+        boost::container::flat_set<UInt256> ofrsToOpenBook)
+        : in(in)
+        , out(out)
+        , removableOffers(std::move(ofrsToRm))
+        , offersToOpenBook(std::move(ofrsToOpenBook))
+        , ter(ter)
     {
     }
 };
@@ -720,16 +743,18 @@ flow(
         return total;
     };
 
-    // These offers only need to be removed if the payment is not
-    // successful
+    // These offers only need to be removed (or moved to the open book) if
+    // the payment is not successful
     boost::container::flat_set<UInt256> ofrsToRmOnFail;
+    boost::container::flat_set<UInt256> ofrsToOpenBookOnFail;
 
     while (remainingOut > beast::kZero && (!remainingIn || *remainingIn > beast::kZero))
     {
         ++curTry;
         if (curTry >= maxTries)
         {
-            return {telFAILED_PROCESSING, std::move(ofrsToRmOnFail)};
+            return {
+                telFAILED_PROCESSING, std::move(ofrsToRmOnFail), std::move(ofrsToOpenBookOnFail)};
         }
 
         activeStrands.activateNext(sb, limitQuality);
@@ -748,6 +773,7 @@ flow(
         auto const adjustedRemOut = limitRemainingOut != remainingOut;
 
         boost::container::flat_set<UInt256> ofrsToRm;
+        boost::container::flat_set<UInt256> ofrsToOpenBook;
         std::optional<BestStrand> best;
         // A strand ranked by unusable offers at a book tip consumes nothing
         // (see BookStep::forEachOffer). The pass ends without a fill, those
@@ -778,6 +804,7 @@ flow(
 
             // rm bad offers even if the strand fails
             setUnion(ofrsToRm, f.ofrsToRm);
+            setUnion(ofrsToOpenBook, f.ofrsToOpenBook);
 
             offersConsidered += f.ofrsUsed;
 
@@ -786,8 +813,9 @@ flow(
                 // With more than one strand, a strand that removed offers
                 // but filled nothing may have been ranked by a tip it could
                 // not fill. Rank again before treating it as dry. Every such
-                // pass removes an offer, so this terminates.
-                if (ammContext.multiPath() && budgetLeft && !f.inactive && !f.ofrsToRm.empty() &&
+                // pass removes an offer from its book, so this terminates.
+                bool const tookOffersOutOfBook = !f.ofrsToRm.empty() || !f.ofrsToOpenBook.empty();
+                if (ammContext.multiPath() && budgetLeft && !f.inactive && tookOffersOutOfBook &&
                     fix350Enabled)
                 {
                     JLOG(j.trace()) << "Unusable tip, strands ranked again next pass";
@@ -842,13 +870,14 @@ flow(
             savedOuts.insert(best->out);
             auto const sumOut = sum(savedOuts);
             if (!sumOut)
-                return {tecPATH_DRY, std::move(ofrsToRmOnFail)};
+                return {tecPATH_DRY, std::move(ofrsToRmOnFail), std::move(ofrsToOpenBookOnFail)};
             remainingOut = outReq - *sumOut;
             if (sendMax)
             {
                 auto const sumIn = sum(savedIns);
                 if (!sumIn)
-                    return {tecPATH_DRY, std::move(ofrsToRmOnFail)};
+                    return {
+                        tecPATH_DRY, std::move(ofrsToRmOnFail), std::move(ofrsToOpenBookOnFail)};
                 remainingIn = *sendMax - *sumIn;
             }
 
@@ -880,6 +909,13 @@ flow(
                     offerDelete(sb, ok, j);
             }
         }
+        // Hybrid offers whose owner left the domain leave the domain book and
+        // stay in the open book, even if the payment fails.
+        for (auto const& o : ofrsToOpenBook)
+        {
+            ofrsToOpenBookOnFail.insert(o);
+            offerMoveToOpenBook(sb, o);
+        }
 
         if (shouldBreak)
             break;
@@ -888,7 +924,7 @@ flow(
     auto const actualOutOpt = sum(savedOuts);
     auto const actualInOpt = sum(savedIns);
     if (!actualOutOpt || !actualInOpt)
-        return {tecPATH_DRY, std::move(ofrsToRmOnFail)};
+        return {tecPATH_DRY, std::move(ofrsToRmOnFail), std::move(ofrsToOpenBookOnFail)};
     auto const actualOut = *actualOutOpt;
     auto const actualIn = *actualInOpt;
 
@@ -915,7 +951,7 @@ flow(
             // good at this point.
             // UNREACHABLE("xrpl::flow : rounding error");
 
-            return {tefEXCEPTION, std::move(ofrsToRmOnFail)};
+            return {tefEXCEPTION, std::move(ofrsToRmOnFail), std::move(ofrsToOpenBookOnFail)};
         }
         if (!partialPayment)
         {
@@ -923,12 +959,17 @@ flow(
             // offers).
             if (offerCrossing != OfferCrossing::Sell)
             {
-                return {tecPATH_PARTIAL, actualIn, actualOut, std::move(ofrsToRmOnFail)};
+                return {
+                    tecPATH_PARTIAL,
+                    actualIn,
+                    actualOut,
+                    std::move(ofrsToRmOnFail),
+                    std::move(ofrsToOpenBookOnFail)};
             }
         }
         else if (actualOut == beast::kZero)
         {
-            return {tecPATH_DRY, std::move(ofrsToRmOnFail)};
+            return {tecPATH_DRY, std::move(ofrsToRmOnFail), std::move(ofrsToOpenBookOnFail)};
         }
     }
     if (!partialPayment && offerCrossing == OfferCrossing::Sell)
@@ -937,10 +978,20 @@ flow(
         // we're handling a FillOrKill offer.
         XRPL_ASSERT(remainingIn, "xrpl::flow : nonzero remainingIn");
         if (remainingIn && *remainingIn != beast::kZero)
-            return {tecPATH_PARTIAL, actualIn, actualOut, std::move(ofrsToRmOnFail)};
+            return {
+                tecPATH_PARTIAL,
+                actualIn,
+                actualOut,
+                std::move(ofrsToRmOnFail),
+                std::move(ofrsToOpenBookOnFail)};
     }
 
-    return {actualIn, actualOut, std::move(sb), std::move(ofrsToRmOnFail)};
+    return {
+        actualIn,
+        actualOut,
+        std::move(sb),
+        std::move(ofrsToRmOnFail),
+        std::move(ofrsToOpenBookOnFail)};
 }
 
 }  // namespace xrpl

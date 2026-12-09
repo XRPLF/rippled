@@ -98,4 +98,14 @@ offerRemoveFromDomainBook(ApplyView& view, SLE::Ref sle)
     return tesSUCCESS;
 }
 
+TER
+offerMoveToOpenBook(ApplyView& view, UInt256 const& offerIndex)
+{
+    auto const sle = view.peek(keylet::offer(offerIndex));
+    if (!sle || !sle->isFlag(lsfHybrid) || !sle->isFieldPresent(sfDomainID))
+        return tesSUCCESS;
+
+    return offerRemoveFromDomainBook(view, sle);
+}
+
 }  // namespace xrpl

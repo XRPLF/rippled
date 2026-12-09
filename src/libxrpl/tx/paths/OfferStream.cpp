@@ -377,6 +377,7 @@ TOfferStreamBase<TIn, TOut>::step()
             {
                 JLOG(j_.trace()) << "Moving offer no longer in domain to the open book "
                                  << entry->key();
+                permMoveToOpenBook(entry->key());
                 offer_ = TOffer<TIn, TOut>{};
                 continue;
             }
@@ -495,6 +496,13 @@ void
 FlowOfferStream<TIn, TOut>::permRmOffer(UInt256 const& offerIndex)
 {
     permToRemove_.insert(offerIndex);
+}
+
+template <StepAmount TIn, StepAmount TOut>
+void
+FlowOfferStream<TIn, TOut>::permMoveToOpenBook(UInt256 const& offerIndex)
+{
+    permToOpenBook_.insert(offerIndex);
 }
 
 template class FlowOfferStream<IOUAmount, IOUAmount>;

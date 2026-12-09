@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -42,5 +43,22 @@ offerDelete(ApplyView& view, SLE::Ref sle, beast::Journal j);
  */
 [[nodiscard]] TER
 offerRemoveFromDomainBook(ApplyView& view, SLE::Ref sle);
+
+/**
+ * Remove an offer from its domain book and keep it in the open book (see
+ * offerRemoveFromDomainBook) if it is still a hybrid offer. An offer that is
+ * gone or no longer hybrid is left unchanged.
+ *
+ * A domain book walk records the hybrid offers it removed from the domain
+ * book, and this applies the same change to another view.
+ *
+ * @param view The ApplyView to modify.
+ * @param offerIndex The key of the offer.
+ *
+ * @return tesSUCCESS if the offer was moved or there was nothing to move,
+ *         otherwise an error code.
+ */
+TER
+offerMoveToOpenBook(ApplyView& view, UInt256 const& offerIndex);
 
 }  // namespace xrpl

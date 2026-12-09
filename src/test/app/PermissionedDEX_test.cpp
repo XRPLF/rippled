@@ -1590,9 +1590,9 @@ class PermissionedDEX_test : public beast::unit_test::Suite
     }
 
     // A domain OfferCreate that crosses nothing walks past the hybrid offer of
-    // an owner who left the domain.
+    // an owner who left the domain and fails.
     // Pre-fixCleanup3_6_0: the offer is deleted from both books.
-    // Post-fixCleanup3_6_0: the offer stays in both books.
+    // Post-fixCleanup3_6_0: the offer becomes a regular offer in the open book.
     void
     testExMemberHybridOfferKilledDomainOfferCreate(FeatureBitset features)
     {
@@ -1612,8 +1612,37 @@ class PermissionedDEX_test : public beast::unit_test::Suite
 
         if (features[fixCleanup3_6_0])
         {
-            BEAST_EXPECT(
-                checkOffer(env, devin, hybridOfferSeq, XRP(10), dex.usd(10), lsfHybrid, true));
+            BEAST_EXPECT(checkOffer(env, devin, hybridOfferSeq, XRP(10), dex.usd(10)));
+        }
+        else
+        {
+            BEAST_EXPECT(!offerExists(env, devin, hybridOfferSeq));
+        }
+    }
+
+    // A domain OfferCreate that crosses nothing walks past the hybrid offer of
+    // an owner who left the domain, and the new offer is placed.
+    // Pre-fixCleanup3_6_0: the offer is deleted from both books.
+    // Post-fixCleanup3_6_0: the offer becomes a regular offer in the open book.
+    void
+    testExMemberHybridOfferPlacedDomainOfferCreate(FeatureBitset features)
+    {
+        testcase("Ex-member hybrid offer, placed domain OfferCreate");
+
+        Env env(*this, features);
+        PermissionedDEX const dex(env);
+        Account const devin("devin");
+        auto const hybridOfferSeq = placeExMemberHybridOffer(env, dex, devin);
+
+        // alice pays less than bob asks, and devin's offer can't be used.
+        auto const aliceOfferSeq{env.seq(dex.alice)};
+        env(offer(dex.alice, dex.usd(1), XRP(1)), Domain(dex.domainID));
+        env.close();
+        BEAST_EXPECT(checkOffer(env, dex.alice, aliceOfferSeq, dex.usd(1), XRP(1), 0, true));
+
+        if (features[fixCleanup3_6_0])
+        {
+            BEAST_EXPECT(checkOffer(env, devin, hybridOfferSeq, XRP(10), dex.usd(10)));
         }
         else
         {
@@ -1686,6 +1715,136 @@ class PermissionedDEX_test : public beast::unit_test::Suite
         {
             BEAST_EXPECT(!offerExists(env, devin, hybridOfferSeq));
         }
+    }
+
+    // A domain payment has two paths: the domain book with devin's hybrid
+    // offer at 1 XRP per USD ahead of bob's at 2, and XRP -> EUR -> USD at
+    // 1.5. devin left the domain, so the payment fills through the EUR path.
+    // Pre-fixCleanup3_6_0: devin's offer is deleted from both books.
+    // Post-fixCleanup3_6_0: devin's offer becomes a regular offer in the open
+    // book.
+    void
+    testExMemberHybridOfferCompetingPath(FeatureBitset features)
+    {
+        testcase("Ex-member hybrid offer, competing path");
+
+        Env env(*this, features);
+        PermissionedDEX const dex(env);
+        Account const devin("devin");
+        auto const hybridOfferSeq = placeExMemberHybridOffer(env, dex, devin);
+
+        auto const eur = dex.gw["EUR"];
+        env.trust(eur(1000), dex.bob);
+        env.close();
+        env(pay(dex.gw, dex.bob, eur(100)));
+        env.close();
+        env(offer(dex.bob, XRP(15), eur(10)), Domain(dex.domainID));
+        env(offer(dex.bob, eur(10), dex.usd(10)), Domain(dex.domainID));
+        env.close();
+
+        auto const aliceXRP = env.balance(dex.alice, XRP);
+        auto const carolBalance = env.balance(dex.carol, dex.usd);
+        env(pay(dex.alice, dex.carol, dex.usd(10)),
+            Path(~dex.usd),
+            Path(~eur, ~dex.usd),
+            Sendmax(XRP(20)),
+            Domain(dex.domainID));
+        env.close();
+        BEAST_EXPECT(env.balance(dex.carol, dex.usd) - carolBalance == dex.usd(10));
+        BEAST_EXPECT(
+            aliceXRP - env.balance(dex.alice, XRP) == XRP(15) + env.current()->fees().base);
+
+        if (features[fixCleanup3_6_0])
+        {
+            BEAST_EXPECT(checkOffer(env, devin, hybridOfferSeq, XRP(10), dex.usd(10)));
+        }
+        else
+        {
+            BEAST_EXPECT(!offerExists(env, devin, hybridOfferSeq));
+        }
+    }
+
+    // devin places as many hybrid offers at the domain book tip as a book step
+    // looks at in one pass, and leaves the domain. A domain payment can't get
+    // past them to bob's offer. A domain OfferCreate that crosses nothing
+    // takes them out of the domain book, and the next domain payment reaches
+    // bob's offer.
+    // Pre-fixCleanup3_6_0: devin's offers are deleted from both books.
+    // Post-fixCleanup3_6_0: devin's offers become regular offers in the open
+    // book.
+    void
+    testExMemberHybridOffersAtDomainTip(FeatureBitset features)
+    {
+        testcase("Ex-member hybrid offers at the domain book tip");
+
+        // BookStep::kMaxOffersToConsume
+        constexpr std::uint32_t kOffersAtTip = 1000;
+
+        Env env(*this, features);
+        PermissionedDEX const dex(env);
+        Account const devin("devin");
+
+        env.fund(XRP(100000), devin);
+        env.close();
+        env.trust(dex.usd(1000), devin);
+        env.close();
+        env(pay(dex.gw, devin, dex.usd(100)));
+        env(credentials::create(devin, dex.domainOwner, dex.credType));
+        env.close();
+        env(credentials::accept(devin, dex.domainOwner, dex.credType));
+        env.close();
+
+        auto const firstOfferSeq{env.seq(devin)};
+        for (std::uint32_t i = 0; i < kOffersAtTip; ++i)
+        {
+            env(offer(devin, XRP(1), dex.usd(1)), Txflags(tfHybrid), Domain(dex.domainID));
+            if (i % 100 == 99)
+                env.close();
+        }
+        env.close();
+        auto const lastOfferSeq = firstOfferSeq + kOffersAtTip - 1;
+
+        env(credentials::deleteCred(dex.domainOwner, devin, dex.domainOwner, dex.credType));
+        env.close();
+
+        env(offer(dex.bob, XRP(20), dex.usd(10)), Domain(dex.domainID));
+        env.close();
+
+        // The payment fails, and devin's offers stay as they are.
+        env(pay(dex.alice, dex.carol, dex.usd(10)),
+            Path(~dex.usd),
+            Sendmax(XRP(20)),
+            Domain(dex.domainID),
+            Ter(tecPATH_PARTIAL));
+        env.close();
+        for (auto const seq : {firstOfferSeq, lastOfferSeq})
+            BEAST_EXPECT(checkOffer(env, devin, seq, XRP(1), dex.usd(1), lsfHybrid, true));
+
+        // alice pays less than bob asks, and devin's offers can't be used.
+        env(offer(dex.alice, dex.usd(1), XRP(1)),
+            Txflags(tfImmediateOrCancel),
+            Domain(dex.domainID),
+            Ter(tecKILLED));
+        env.close();
+        for (auto const seq : {firstOfferSeq, lastOfferSeq})
+        {
+            if (features[fixCleanup3_6_0])
+            {
+                BEAST_EXPECT(checkOffer(env, devin, seq, XRP(1), dex.usd(1)));
+            }
+            else
+            {
+                BEAST_EXPECT(!offerExists(env, devin, seq));
+            }
+        }
+
+        auto const carolBalance = env.balance(dex.carol, dex.usd);
+        env(pay(dex.alice, dex.carol, dex.usd(10)),
+            Path(~dex.usd),
+            Sendmax(XRP(20)),
+            Domain(dex.domainID));
+        env.close();
+        BEAST_EXPECT(env.balance(dex.carol, dex.usd) - carolBalance == dex.usd(10));
     }
 
     void
@@ -2579,6 +2738,12 @@ public:
         testExMemberHybridOfferDomainOfferCreate(all - fixCleanup3_6_0);
         testExMemberHybridOfferDomainPayment(all);
         testExMemberHybridOfferDomainPayment(all - fixCleanup3_6_0);
+        testExMemberHybridOfferPlacedDomainOfferCreate(all);
+        testExMemberHybridOfferPlacedDomainOfferCreate(all - fixCleanup3_6_0);
+        testExMemberHybridOfferCompetingPath(all);
+        testExMemberHybridOfferCompetingPath(all - fixCleanup3_6_0);
+        testExMemberHybridOffersAtDomainTip(all);
+        testExMemberHybridOffersAtDomainTip(all - fixCleanup3_6_0);
         testHybridOfferDirectories(all);
         testHybridMalformedOffer(all);
         testHybridMalformedOffer(all - fixCleanup3_1_3);

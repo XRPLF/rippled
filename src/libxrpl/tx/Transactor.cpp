@@ -1328,6 +1328,29 @@ removeUnfundedOffers(ApplyView& view, std::vector<UInt256> const& offers, beast:
 }
 
 static void
+moveOffersToOpenBook(ApplyView& view, std::vector<UInt256> const& offers)
+{
+    std::size_t moved = 0;
+
+    for (auto const& index : offers)
+    {
+        offerMoveToOpenBook(view, index);
+        if (++moved == kUnfundedOfferRemoveLimit)
+            return;
+    }
+}
+
+// A hybrid offer that a domain book walk removed from the domain book: it
+// is now a regular offer.
+static bool
+isMovedToOpenBook(SLE::ConstRef before, SLE::ConstRef after)
+{
+    return before && after && before->getType() == ltOFFER && before->isFlag(lsfHybrid) &&
+        before->isFieldPresent(sfDomainID) && !after->isFlag(lsfHybrid) &&
+        !after->isFieldPresent(sfDomainID);
+}
+
+static void
 removeExpiredNFTokenOffers(
     ApplyView& view,
     std::vector<UInt256> const& offers,
@@ -1586,10 +1609,19 @@ Transactor::processPersistentChanges(TER result, XRPAmount fee)
     auto const typesToCollect = typesForResult(result);
 
     std::map<LedgerEntryType, std::vector<UInt256>> deletedObjects;
+    // A hybrid offer that a domain book walk found outside its domain stays
+    // out of the domain book after the reset.
+    // Pre-fixCleanup3_6_0: the walk deletes the offer, and it is collected
+    // with the deleted offers.
+    // Post-fixCleanup3_6_0: the walk moves the offer to the open book, and
+    // the move is collected here.
+    bool const collectOffersToOpenBook =
+        view().rules().enabled(fixCleanup3_6_0) && typesToCollect.contains(ltOFFER);
+    std::vector<UInt256> offersToOpenBook;
     if (!typesToCollect.empty())
     {
         ctx_.visit(
-            [&typesToCollect, &deletedObjects](
+            [&typesToCollect, &deletedObjects, collectOffersToOpenBook, &offersToOpenBook](
                 UInt256 const& index, bool isDelete, SLE::ConstRef before, SLE::ConstRef after) {
                 if (isDelete)
                 {
@@ -1612,6 +1644,10 @@ Transactor::processPersistentChanges(TER result, XRPAmount fee)
                             deletedObjects[type].push_back(index);
                         }
                     }
+                }
+                else if (collectOffersToOpenBook && isMovedToOpenBook(before, after))
+                {
+                    offersToOpenBook.push_back(index);
                 }
             });
     }
@@ -1659,6 +1695,9 @@ Transactor::processPersistentChanges(TER result, XRPAmount fee)
                     // LCOV_EXCL_STOP
             }
         }
+
+        if (!offersToOpenBook.empty() && typesToApply.contains(ltOFFER))
+            moveOffersToOpenBook(view(), offersToOpenBook);
     }
 
     return {result, fee, isTecClaim(result)};

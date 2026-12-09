@@ -179,6 +179,7 @@ public:
         PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
+        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         MPTAmount const& out);
 
     std::pair<MPTAmount, MPTAmount>
@@ -186,6 +187,7 @@ public:
         PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
+        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         MPTAmount const& in);
 
     std::pair<bool, EitherAmount>
@@ -507,6 +509,7 @@ MPTEndpointStep<TDerived>::revImp(
     PaymentSandbox& sb,
     ApplyView& /*afView*/,
     boost::container::flat_set<UInt256>& /*ofrsToRm*/,
+    boost::container::flat_set<UInt256>& /*ofrsToOpenBook*/,
     MPTAmount const& out)
 {
     cache_.reset();
@@ -617,6 +620,7 @@ MPTEndpointStep<TDerived>::fwdImp(
     PaymentSandbox& sb,
     ApplyView& /*afView*/,
     boost::container::flat_set<UInt256>& /*ofrsToRm*/,
+    boost::container::flat_set<UInt256>& /*ofrsToOpenBook*/,
     MPTAmount const& in)
 {
     XRPL_ASSERT(cache_, "MPTEndpointStep<TDerived>::fwdImp : valid cache");
@@ -733,7 +737,7 @@ MPTEndpointStep<TDerived>::validFwd(PaymentSandbox& sb, ApplyView& afView, Eithe
     try
     {
         boost::container::flat_set<UInt256> dummy;
-        fwdImp(sb, afView, dummy, in.get<MPTAmount>());  // changes cache
+        fwdImp(sb, afView, dummy, dummy, in.get<MPTAmount>());  // changes cache
     }
     catch (FlowException const&)
     {

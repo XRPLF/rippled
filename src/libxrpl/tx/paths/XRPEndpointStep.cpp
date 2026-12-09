@@ -98,6 +98,7 @@ public:
         PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
+        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         XRPAmount const& out);
 
     std::pair<XRPAmount, XRPAmount>
@@ -105,6 +106,7 @@ public:
         PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
+        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         XRPAmount const& in);
 
     std::pair<bool, EitherAmount>
@@ -261,6 +263,7 @@ XRPEndpointStep<TDerived>::revImp(
     PaymentSandbox& sb,
     ApplyView& afView,
     boost::container::flat_set<UInt256>& ofrsToRm,
+    boost::container::flat_set<UInt256>& ofrsToOpenBook,
     XRPAmount const& out)
 {
     auto const balance = static_cast<TDerived const*>(this)->xrpLiquid(sb);
@@ -283,6 +286,7 @@ XRPEndpointStep<TDerived>::fwdImp(
     PaymentSandbox& sb,
     ApplyView& afView,
     boost::container::flat_set<UInt256>& ofrsToRm,
+    boost::container::flat_set<UInt256>& ofrsToOpenBook,
     XRPAmount const& in)
 {
     XRPL_ASSERT(cache_, "xrpl::XRPEndpointStep::fwdImp : cache is set");

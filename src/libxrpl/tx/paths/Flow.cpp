@@ -31,6 +31,7 @@ finishFlow(PaymentSandbox& sb, Asset const& srcAsset, Asset const& dstAsset, Flo
     else
     {
         result.removableOffers = std::move(f.removableOffers);
+        result.offersToOpenBook = std::move(f.offersToOpenBook);
     }
 
     result.setResult(f.ter);

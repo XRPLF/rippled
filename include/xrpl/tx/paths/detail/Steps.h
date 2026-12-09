@@ -93,6 +93,8 @@ public:
      *        this determines if an offer becomes unfunded or is found unfunded
      * @param ofrsToRm offers found unfunded or in an error state are added to
      * this collection
+     * @param ofrsToOpenBook hybrid offers removed from a domain book and kept
+     * in the open book are added to this collection
      * @param out requested step output
      * @return actual step input and output
      */
@@ -100,6 +102,7 @@ public:
     rev(PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
+        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         EitherAmount const& out) = 0;
 
     /**
@@ -111,6 +114,8 @@ public:
      *        this determines if an offer becomes unfunded or is found unfunded
      * @param ofrsToRm offers found unfunded or in an error state are added to
      * this collection
+     * @param ofrsToOpenBook hybrid offers removed from a domain book and kept
+     * in the open book are added to this collection
      * @param in requested step input
      * @return actual step input and output
      */
@@ -118,6 +123,7 @@ public:
     fwd(PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
+        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         EitherAmount const& in) = 0;
 
     /**
@@ -449,9 +455,11 @@ public:
     rev(PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
+        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         EitherAmount const& out) override
     {
-        auto const r = static_cast<TDerived*>(this)->revImp(sb, afView, ofrsToRm, get<TOut>(out));
+        auto const r = static_cast<TDerived*>(this)->revImp(
+            sb, afView, ofrsToRm, ofrsToOpenBook, get<TOut>(out));
         return {EitherAmount(r.first), EitherAmount(r.second)};
     }
 
@@ -461,9 +469,11 @@ public:
     fwd(PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
+        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         EitherAmount const& in) override
     {
-        auto const r = static_cast<TDerived*>(this)->fwdImp(sb, afView, ofrsToRm, get<TIn>(in));
+        auto const r = static_cast<TDerived*>(this)->fwdImp(
+            sb, afView, ofrsToRm, ofrsToOpenBook, get<TIn>(in));
         return {EitherAmount(r.first), EitherAmount(r.second)};
     }
 
