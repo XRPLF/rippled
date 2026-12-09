@@ -157,13 +157,13 @@ private:
             testcase(
                 "bug: VaultWithdraw to destination at IOU precision boundary fires "
                 "invariant (pre-fixCleanup3_2_0)");
-            runScenario(cashBasisAll_ - fixCleanup3_2_0, tecINVARIANT_FAILED);
+            runScenario(post340PreLendingFix_ - fixCleanup3_2_0, tecINVARIANT_FAILED);
         }
         {
             testcase(
                 "bug: VaultWithdraw to destination at IOU precision boundary succeeds "
                 "when destroyed amount is sub-ULP (post-fixCleanup3_2_0)");
-            runScenario(cashBasisAll_, tesSUCCESS);
+            runScenario(post340PreLendingFix_, tesSUCCESS);
         }
     }
 
@@ -763,13 +763,14 @@ private:
             testcase(
                 "bug: VaultWithdraw to third-party at IOU edge fires invariant "
                 "(pre-fixCleanup3_2_0)");
-            runScenario(cashBasisAll_ - fixCleanup3_2_0, DestKind::ThirdParty, tecINVARIANT_FAILED);
+            runScenario(
+                post340PreLendingFix_ - fixCleanup3_2_0, DestKind::ThirdParty, tecINVARIANT_FAILED);
         }
         {
             testcase(
                 "bug: VaultWithdraw to third-party at IOU edge succeeds "
                 "(post-fixCleanup3_2_0)");
-            runScenario(cashBasisAll_, DestKind::ThirdParty, tesSUCCESS);
+            runScenario(post340PreLendingFix_, DestKind::ThirdParty, tesSUCCESS);
         }
         {
             testcase(
@@ -1109,7 +1110,8 @@ private:
         using namespace test::jtx;
         testcase("Bug6 - limit bypass with share-denominated withdrawal");
 
-        auto const allAmendments = cashBasisAll_ | featureSingleAssetVault;
+        // Both payouts go to a third party, which fixLendingProtocolV1_2 refuses.
+        auto const allAmendments = post340PreLendingFix_ | featureSingleAssetVault;
 
         for (auto const& features : {allAmendments, allAmendments - fixCleanup3_1_3})
         {
@@ -2467,7 +2469,7 @@ private:
         testcase(
             "bug: VaultWithdraw to self succeeds after issuer clears "
             "asfDefaultRipple when the trust line exists (post-fixCleanup3_4_0)");
-        runExistingLine(cashBasisAll_, tesSUCCESS);
+        runExistingLine(post340PreLendingFix_, tesSUCCESS);
 
         testcase(
             "bug: VaultWithdraw to self with an existing line still gets "
@@ -2616,7 +2618,7 @@ private:
         testcase(
             "bug: sponsored XRP withdrawal to a distinct destination succeeds "
             "(post-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_, tesSUCCESS);
+        runScenario(post340PreLendingFix_, tesSUCCESS);
     }
 
     // Bug 2: a co-signed fee sponsor named as the withdrawal's own
@@ -2696,7 +2698,7 @@ private:
         testcase(
             "bug: co-signed sponsor named as withdrawal destination succeeds "
             "(post-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_, tesSUCCESS);
+        runScenario(post340PreLendingFix_, tesSUCCESS);
     }
 
     // Pre-funded fee sponsorship draws the fee from ltSponsorship.sfFeeAmount,
@@ -2794,7 +2796,7 @@ private:
         testcase(
             "pre-funded fee XRP withdrawal to a distinct destination succeeds "
             "(post-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_, tesSUCCESS, false);
+        runScenario(post340PreLendingFix_, tesSUCCESS, false);
 
         testcase(
             "bug: pre-funded sponsor named as withdrawal destination misreads "
@@ -2805,7 +2807,7 @@ private:
         testcase(
             "bug: pre-funded sponsor named as withdrawal destination receives "
             "the full payout (post-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_, tesSUCCESS, true);
+        runScenario(post340PreLendingFix_, tesSUCCESS, true);
     }
 
     // Unsponsored third-party XRP withdrawal: the sender's AccountRoot moves

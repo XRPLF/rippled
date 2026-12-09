@@ -574,8 +574,8 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
 
             // A partial redemption that rounds to zero.
             expectTer(withdrawShares(w, holder, Number{100}), tecPRECISION_LOSS);
-            // The whole balance, paid to another account.
-            expectTer(withdrawShares(w, holder, held, w.holders[1]), tecPRECISION_LOSS);
+            // The whole balance, returned to the issuer.
+            expectTer(withdrawShares(w, holder, held, w.issuer), tecPRECISION_LOSS);
             // In assets: one unit takes all 500 shares.
             expectTer(
                 submit(
@@ -608,7 +608,7 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
             STAmount const halfUnit = w.amount(Number{5, -7});
 
             expectTer(withdrawShares(w, holder, held / 2), tecPRECISION_LOSS);
-            expectTer(withdrawShares(w, holder, held, w.holders[1]), tecPRECISION_LOSS);
+            expectTer(withdrawShares(w, holder, held, w.issuer), tecPRECISION_LOSS);
             // Half a unit in assets is exactly the holder's balance, worth nothing.
             expectTer(
                 submit(
@@ -852,7 +852,15 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         {
             expectTer(withdrawAll(w, first), tecPRECISION_LOSS);
             expectTer(withdrawShares(w, first, held / 2), tecPRECISION_LOSS);
-            expectTer(withdrawShares(w, first, held, second), tecPRECISION_LOSS);
+            // XRP has no issuer to return it to, and no third party can be paid.
+            if (assetType != AssetType::XRP)
+            {
+                expectTer(withdrawShares(w, first, held, w.issuer), tecPRECISION_LOSS);
+            }
+            else
+            {
+                expectTer(withdrawShares(w, first, held, second), tecNO_PERMISSION);
+            }
             firstFees += 3;
             if (assetType != AssetType::XRP)
                 expectTer(issuerClawback(w, first), tecPRECISION_LOSS);
