@@ -1,21 +1,13 @@
-# Install one package format on every distro family it targets, one job per
-# package and image, and run the binaries there. Called once per format by
-# reusable-package.yml, which owns the packages and the image lists.
+# Install each package on every distro family that its format targets, one job
+# per package and image, and run the binaries there. Called by
+# reusable-package.yml with the install matrix of the generator.
 name: Install packages
 
 on:
   workflow_call:
     inputs:
-      package_type:
-        description: 'The package format to install ("deb" or "rpm").'
-        required: true
-        type: string
-      packages:
-        description: 'JSON array of the packages built for this format, each with its "package_name" and its "sanitizer" (the suffix of the sanitizer in the package name, or empty).'
-        required: true
-        type: string
-      images:
-        description: "JSON array of container images to install in."
+      matrix:
+        description: 'The install matrix: per entry a "package_type" ("deb" or "rpm"), a "package" with its "package_name" and its "sanitizer" (the suffix of the sanitizer in the package name, or empty), and an "image".'
         required: true
         type: string
 
@@ -30,9 +22,7 @@ jobs:
   install:
     strategy:
       fail-fast: false
-      matrix:
-        package: ${{ fromJson(inputs.packages) }}
-        image: ${{ fromJson(inputs.images) }}
+      matrix: ${{ fromJson(inputs.matrix) }}
     name: "${{ matrix.package.package_name }} on ${{ matrix.image }}"
     permissions:
       contents: read
@@ -72,7 +62,7 @@ jobs:
         id: find
         env:
           PACKAGE_NAME: ${{ matrix.package.package_name }}
-          PACKAGE_TYPE: ${{ inputs.package_type }}
+          PACKAGE_TYPE: ${{ matrix.package_type }}
           SANITIZER: ${{ matrix.package.sanitizer }}
         run: |
           # The version follows the name, separated by '_' in a DEB and '-' in an
@@ -97,7 +87,7 @@ jobs:
           fi
 
       - name: Make apt retry failed downloads
-        if: ${{ inputs.package_type == 'deb' }}
+        if: ${{ matrix.package_type == 'deb' }}
         run: echo 'Acquire::Retries "3";' >/etc/apt/apt.conf.d/99retries
 
       # Debian 11 went end-of-life on 2026-08-31
@@ -110,7 +100,7 @@ jobs:
           echo 'Acquire::Check-Valid-Until "false";' >/etc/apt/apt.conf.d/99archive
 
       - name: Install the DEB
-        if: ${{ inputs.package_type == 'deb' }}
+        if: ${{ matrix.package_type == 'deb' }}
         env:
           DEBIAN_FRONTEND: noninteractive
           IMAGE: ${{ matrix.image }}
@@ -146,7 +136,7 @@ jobs:
       # which alone outlasts the job's timeout. dnf only abandons a mirror below
       # 1000 B/s for 30 s, so raise that floor to fail over to the next one fast.
       - name: Install the RPM
-        if: ${{ inputs.package_type == 'rpm' }}
+        if: ${{ matrix.package_type == 'rpm' }}
         env:
           PACKAGE: ${{ steps.find.outputs.package }}
         run: dnf install -y --setopt=minrate=1M --setopt=timeout=10 "./${PACKAGE}"

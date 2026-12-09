@@ -136,9 +136,8 @@ production package.
 Adding a variant is the flavour in `VARIANTS` in `build_pkg.py`, which is the
 list `--variant` accepts, plus a config in `linux.json` with the CMake arguments
 and a `package` map, which names the variant unless the config has a sanitizer,
-for one format or for both: `generate.py --packaging` emits the package names
-per format, and the `test-install-deb` and `test-install-rpm` jobs install what
-their own format produced.
+for one format or for both: `generate.py --packaging` emits an install matrix,
+and the `test-install` job installs each package in the images of its format.
 
 Operators switch between the flavours as described in
 [`docs/install.md`](../docs/install.md#optional-the-assert-enabled-build).
@@ -153,19 +152,19 @@ Caller workflows (`on-pr.yml`, `on-tag.yml`, `on-trigger.yml`) call
 1. `package` fans out one job per config carrying a `package` map, building and
    signing in its packaging image, and uploading `<config>-pkg` alongside
    `<config>-pkg-debug` for the much larger debug symbols.
-2. `test-install-deb` and `test-install-rpm` call
+2. `test-install` calls
    [`reusable-package-test-install.yml`](../.github/workflows/reusable-package-test-install.yml)
-   with their format's package names and distro images, installing each package
-   in the container of every distro that format targets and running the binaries
-   there, so one that cannot be installed never reaches Nexus.
+   with the install matrix, installing each package in the container of every
+   distro that its format targets (the `install` images of `linux.json`) and
+   running the binaries there, so one that cannot be installed never reaches
+   Nexus.
 3. `publish` uploads both artifacts, or lists what it would upload.
 4. `docker` builds the [Docker images](#docker-images) from the tested DEB, and
    pushes them when publishing.
 
 A caller can pass an `event` input, which selects the configs to package in
-place of the GitHub event of the run. The install test of a format is skipped
-when the call builds no package of that format, and `docker` is skipped when
-the call does not build the plain DEB.
+place of the GitHub event of the run. `docker` is skipped when the call does
+not build the plain DEB.
 
 The packaging script derives the package version from the downloaded binary's
 `xrpld --version` output; no CMake configure or build step is needed inside the
@@ -324,13 +323,9 @@ own call of `reusable-package.yml`:
   and TSan packages to the same channel.
 
 No job of the release chain needs a job of the sanitizer chain, so a slow or
-failed sanitizer build cannot delay or stop a release. The sanitizer packages
-of a release appear later than the plain packages. A failure in the sanitizer
-chain fails the run of the tag, although the release is published, and then no
-sanitizer package of that tag is published: one failed sanitizer build stops
-the packages of the whole chain. `test_generate.py` checks that the two chains
-share no build artifact and no package name, and that together they publish
-each package that `develop` gets.
+failed sanitizer build cannot delay or stop a release. A failure in the
+sanitizer chain fails the run of the tag, although the release is published,
+and then no sanitizer package of that tag is published.
 
 Nexus owns the repository metadata; nothing here indexes anything. Worth knowing:
 

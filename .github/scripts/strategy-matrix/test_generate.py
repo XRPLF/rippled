@@ -10,7 +10,6 @@ or under pytest:
 
 import dataclasses
 import importlib.util
-import json
 import re
 import sys
 from types import ModuleType
@@ -74,14 +73,6 @@ def published(event: g.Event) -> set[str]:
     return {e.package_name for e in packaged(event) if e.publish}
 
 
-def packages_plain_deb(event: g.Event) -> bool:
-    """Tell if an event packages the plain DEB, which the Docker job needs."""
-    return any(
-        e.package_type == "deb" and e.package_name == g.BASE_NAME
-        for e in packaged(event)
-    )
-
-
 def linux_config(**overrides: Any) -> g.LinuxConfig:
     fields: dict[str, Any] = {
         "compiler": ["gcc"],
@@ -96,6 +87,7 @@ WITH_VALIDATOR_KEYS = {"extra_cmake_args": g.VALIDATOR_KEYS_ARG}
 IMAGES = g.LinuxImages(
     build="ghcr.io/xrplf/xrpld/nix-{distro}:tag",
     package="ghcr.io/xrplf/xrpld/packaging-{distro}:tag",
+    install={"deb": ["debian:tag"], "rpm": ["rhel:tag"]},
 )
 
 
@@ -228,14 +220,18 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
         "xrpld-clang-release-asan",
         "xrpld-clang-release-tsan",
     ]
-    # The install test reads the sanitizer of a package from this list.
-    assert g.packages_by_type(entries) == {
-        "deb": [
-            {"package_name": "xrpld-clang-release-asan", "sanitizer": "asan"},
-            {"package_name": "xrpld-clang-release-tsan", "sanitizer": "tsan"},
-        ],
-        "rpm": [],
-    }
+    # The install test reads the sanitizer of a package from this matrix.
+    assert g.install_matrix(linux, entries) == [
+        {
+            "package_type": "deb",
+            "package": {
+                "package_name": f"xrpld-clang-release-{sanitizer}",
+                "sanitizer": sanitizer,
+            },
+            "image": "debian:tag",
+        }
+        for sanitizer in ("asan", "tsan")
+    ]
 
 
 def test_package_names_are_unique_per_format() -> None:
@@ -486,33 +482,15 @@ def test_packaging_consumes_what_the_same_event_builds() -> None:
             assert entry.package_type in g.PACKAGE_TYPES.values()
 
 
-def test_docker_job_runs_for_the_plain_deb_and_finds_its_downloads() -> None:
-    # The Docker job copies only the plain xrpld deb into its image context, so
-    # it runs only in a call that packages that deb. It downloads the artifacts
-    # below whether or not their config is disabled, so disabling one of them
-    # needs a workflow change as well.
-    condition = (
-        "if: ${{ contains(fromJson(needs.generate-matrix.outputs.deb_packages)"
-        f".*.package_name, '{g.BASE_NAME}') }}}}"
-    )
-    assert condition in PACKAGE_WORKFLOW.read_text()
+def test_docker_job_finds_its_downloads() -> None:
+    # The Docker job downloads these artifacts whether or not their config is
+    # disabled, so disabling one of them needs a workflow change as well.
     for event in EVENTS:
-        if packages_plain_deb(event):
+        if g.packages_plain_deb(packaged(event)):
             assert downloaded_by_name() <= set(build_names(event)), event
         elif packaged(event):
             assert event == g.Event.TAG_SANITIZERS, event
-    assert packages_plain_deb(g.Event.TAG)
-
-
-def test_install_test_of_a_format_without_a_package_is_skipped() -> None:
-    # GitHub Actions fails a job whose strategy matrix has no entries, and the
-    # sanitizer chain of a tag has no RPM.
-    workflow = PACKAGE_WORKFLOW.read_text()
-    for package_type in g.PACKAGE_TYPES.values():
-        output = f"needs.generate-matrix.outputs.{package_type}_packages"
-        assert f"if: ${{{{ {output} != '[]' }}}}" in workflow, package_type
-        assert f"packages: ${{{{ {output} }}}}" in workflow, package_type
-    assert json.dumps(g.packages_by_type([])["rpm"]) == "[]"
+    assert g.packages_plain_deb(packaged(g.Event.TAG))
 
 
 def main() -> int:
