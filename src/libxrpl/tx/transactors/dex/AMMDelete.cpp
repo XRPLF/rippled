@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/Sandbox.h>
 #include <xrpl/ledger/entries/AMMEntry.h>
@@ -58,8 +59,7 @@ AMMDelete::doApply()
     if (!ammEntry)
     {
         // LCOV_EXCL_START
-        JLOG(j_.error()) << "AMM Delete: AMM object does not exist " << ctx_.tx[sfAsset] << " "
-                         << ctx_.tx[sfAsset2];
+        UNREACHABLE("xrpl::AMMDelete::doApply : AMM object does not exist");
         return tecINTERNAL;
         // LCOV_EXCL_STOP
     }
