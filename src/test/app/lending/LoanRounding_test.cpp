@@ -2035,22 +2035,29 @@ private:
         }
     }
 
-    // A FixedPrecision vault, and whether fixLendingProtocolV1_2 is on for the loan. With the fix
-    // each overdue second is charged once (newFormula); without it the whole principal is charged
-    // from each due date. enableFixAfterLoan enables the fix after the loan is made and before its
-    // first late payment.
+    // A vault version, and when fixLendingProtocolV1_2 is enabled for the loan. Only a
+    // FixedPrecision vault under the fix charges each overdue second once (newFormula); otherwise
+    // the whole principal is charged from each due date. A Legacy or CashBasis vault keeps its
+    // version, and the old formula, after the fix. enableFixAfterVault enables the fix after the
+    // vault is created and before the loan; enableFixAfterLoan enables it after the loan is made
+    // and before its first late payment.
     struct LateInterestCase
     {
         char const* name;
         FeatureBitset features;
+        VaultVersion vaultVersion = VaultVersion::FixedPrecision;
         bool newFormula = false;
+        bool enableFixAfterVault = false;
         bool enableFixAfterLoan = false;
     };
 
     [[nodiscard]] std::vector<LateInterestCase>
     lateInterestCases() const
     {
-        FeatureBitset const fixedPrecision = versionCases()[2].features;
+        auto const versions = versionCases();
+        FeatureBitset const legacy = versions[0].features;
+        FeatureBitset const cashBasis = versions[1].features;
+        FeatureBitset const fixedPrecision = versions[2].features;
         return {
             {.name = "without the fix", .features = fixedPrecisionAsIn350(fixedPrecision)},
             {.name = "with the fix", .features = fixedPrecision, .newFormula = true},
@@ -2058,6 +2065,30 @@ private:
                 .name = "with the fix enabled after the loan",
                 .features = fixedPrecisionAsIn350(fixedPrecision),
                 .newFormula = true,
+                .enableFixAfterLoan = true,
+            },
+            {
+                .name = "Legacy vault, with the fix enabled after the vault",
+                .features = legacy,
+                .vaultVersion = VaultVersion::Legacy,
+                .enableFixAfterVault = true,
+            },
+            {
+                .name = "Legacy vault, with the fix enabled after the loan",
+                .features = legacy,
+                .vaultVersion = VaultVersion::Legacy,
+                .enableFixAfterLoan = true,
+            },
+            {
+                .name = "CashBasis vault, with the fix enabled after the vault",
+                .features = cashBasis,
+                .vaultVersion = VaultVersion::CashBasis,
+                .enableFixAfterVault = true,
+            },
+            {
+                .name = "CashBasis vault, with the fix enabled after the loan",
+                .features = cashBasis,
+                .vaultVersion = VaultVersion::CashBasis,
                 .enableFixAfterLoan = true,
             },
         };
@@ -2071,15 +2102,22 @@ private:
         LoanRow const& row,
         std::function<void(jtx::Env&, LoanContext const&)> const& test)
     {
-        withLoan(version.features, false, row, 0, [&](jtx::Env& env, LoanContext const& c) {
-            if (version.enableFixAfterLoan)
-            {
-                BEAST_EXPECT(!env.current()->rules().enabled(fixLendingProtocolV1_2));
-                env.enableFeature(fixLendingProtocolV1_2);
-                env.close();
-            }
-            test(env, c);
-        });
+        withLoan(
+            version.features,
+            version.enableFixAfterVault,
+            row,
+            0,
+            [&](jtx::Env& env, LoanContext const& c) {
+                BEAST_EXPECT(
+                    getVaultVersion(env.le(c.broker.vaultKeylet())) == version.vaultVersion);
+                if (version.enableFixAfterLoan)
+                {
+                    BEAST_EXPECT(!env.current()->rules().enabled(fixLendingProtocolV1_2));
+                    env.enableFeature(fixLendingProtocolV1_2);
+                    env.close();
+                }
+                test(env, c);
+            });
     }
 
     struct LatePayment
@@ -2139,7 +2177,10 @@ private:
     //   days after its due date: 1,200 x 45 days + 1,000 x 3 days = 18.74 once per overdue
     //   second; 24.16 from each due date.
     // The totals are pinned. Late interest is not part of the schedule: after each payment the
-    // loan's principal, value and next due date are the schedule's, whatever the formula.
+    // loan's principal, value and next due date are the schedule's, whatever the formula. A Legacy
+    // or CashBasis vault charges from each due date with or without the fix. Its loan has a finer
+    // LoanScale than the FixedPrecision vault's, so its totals keep more digits: the close times
+    // add 10 seconds, e.g. (1,200 + 1,100 + 1,000) x 10 seconds to 35.6 = 35.605605022831.
     void
     testLateInterestCatchUp()
     {
@@ -2159,6 +2200,8 @@ private:
             Number oncePerSecond;
             // What each payment charges once per overdue second, where pinned.
             std::vector<Number> eachOncePerSecond;
+            // Charged from each due date on a Legacy or CashBasis vault.
+            Number fromEachDueDateOlderVault;
         };
         std::vector<Schedule> const schedules{
             {
@@ -2171,6 +2214,7 @@ private:
                 .oncePerSecond = Number{24'065'799, -6},
                 .eachOncePerSecond =
                     {Number{12'854'798, -6}, Number{10'882'196, -6}, Number{328'805, -6}},
+                .fromEachDueDateOlderVault = Number{35'605'605'022'831, -12},
             },
             {
                 .name = "one on day 45, two on day 61",
@@ -2182,6 +2226,7 @@ private:
                 .fromEachDueDate = Number{29'293'276, -6},
                 .oncePerSecond = Number{23'539'772, -6},
                 .eachOncePerSecond = {},
+                .fromEachDueDateOlderVault = Number{29'293'276'255'708, -12},
             },
             {
                 .name = "two on day 45, one on day 63",
@@ -2193,6 +2238,7 @@ private:
                 .fromEachDueDate = Number{24'164'508, -6},
                 .oncePerSecond = Number{18'739'809, -6},
                 .eachOncePerSecond = {},
+                .fromEachDueDateOlderVault = Number{24'164'509'132'420, -12},
             },
         };
         LoanRow const row{
@@ -2240,8 +2286,15 @@ private:
                         }
                         env.close();
                     }
-                    Number const& expected =
-                        version.newFormula ? schedule.oncePerSecond : schedule.fromEachDueDate;
+                    Number expected = schedule.fromEachDueDateOlderVault;
+                    if (version.newFormula)
+                    {
+                        expected = schedule.oncePerSecond;
+                    }
+                    else if (version.vaultVersion == VaultVersion::FixedPrecision)
+                    {
+                        expected = schedule.fromEachDueDate;
+                    }
                     BEAST_EXPECTS(
                         total == expected,
                         "late interest " + to_string(total) + ", expected " + to_string(expected));
@@ -2254,7 +2307,8 @@ private:
 
     // The final instalment of a loan, paid 75 days late. It repays the whole principal, so with
     // or without the fix it pays late interest on all of it for every overdue second,
-    // 500 x 12% x 75 / 365 = 12.33.
+    // 500 x 12% x 75 / 365 = 12.33. The loan on a Legacy or CashBasis vault has a finer LoanScale
+    // and keeps the 10 seconds the close time adds: 12.328786149163.
     void
     testLateFinalInstalment()
     {
@@ -2276,9 +2330,11 @@ private:
                 LatePayment const paid = payLate(env, c, Number{1'000});
                 BEAST_EXPECT(paid.ter == tesSUCCESS);
                 BEAST_EXPECT(paid.principalRepaid == paid.principalBefore);
+                Number const expected = version.vaultVersion == VaultVersion::FixedPrecision
+                    ? Number(12'328'786, -6)
+                    : Number(12'328'786'149'163, -12);
                 BEAST_EXPECTS(
-                    paid.lateInterest == Number(12'328'786, -6),
-                    "charged " + to_string(paid.lateInterest));
+                    paid.lateInterest == expected, "charged " + to_string(paid.lateInterest));
                 env.close();
                 expectPaidOff(env, c.loanKeylet);
             });
@@ -2292,9 +2348,9 @@ private:
     // interest is 2 x 100% x 2.5 = 5. The first payment charges one year on the 2 (it repays none
     // of it); the second charges a year on the 2 and half a year on the principal it repays; the
     // third charges the half year left on the rest: 2, 2 and 1. The time the first payment does
-    // not charge is charged by the next ones. (Charging the whole principal from each due date
-    // would charge 5, 3 and 1.) The broker's 10% share of the late interest rounds down to 0 at
-    // LoanScale 0.
+    // not charge is charged by the next ones. A Legacy or CashBasis vault charges the whole
+    // principal from each due date, with the fix too: 2 x 2.5 = 5, 2 x 1.5 = 3, then 1 as above.
+    // The broker's 10% share of the late interest rounds down to 0 at LoanScale 0.
     void
     testFeeOnlyInstalmentPaidLate()
     {
@@ -2303,7 +2359,9 @@ private:
 
         for (auto const& version : lateInterestCases())
         {
-            if (!version.newFormula)
+            // Without the fix the fee-only instalment is rejected.
+            if (!version.features[fixLendingProtocolV1_2] && !version.enableFixAfterVault &&
+                !version.enableFixAfterLoan)
                 continue;
             testcase << "Late interest of a fee-only instalment: " << version.name;
             withLateLoan(version, row, [&](jtx::Env& env, LoanContext const& c) {
@@ -2333,7 +2391,13 @@ private:
                 }
                 env.close();
 
-                BEAST_EXPECT(charged == (std::vector<Number>{2, 2, 1}));
+                std::vector<Number> const expected = version.newFormula
+                    ? std::vector<Number>{2, 2, 1}
+                    : std::vector<Number>{5, 3, 1};
+                BEAST_EXPECTS(
+                    charged == expected,
+                    "charged " + to_string(charged[0]) + ", " + to_string(charged[1]) + ", " +
+                        to_string(charged[2]));
             });
         }
     }
