@@ -432,6 +432,14 @@ class ConfidentialTransferLattice_test : public beast::unit_test::Suite
             jv[field->jsonName] = filled(kEcGamalEncryptedTotalLength);
             env(jv, Ter(temMALFORMED));
         }
+
+        // sfZKProof on MPTokenIssuanceSet. Red: drop that refusal.
+        auto lock = s.base(jss::MPTokenIssuanceSet, s.alice);
+        lock[jss::Flags] = tfMPTLock;
+        auto withProof = lock;
+        withProof[sfZKProof.jsonName] = filled(100);
+        env(withProof, Ter(temMALFORMED));
+        env(lock);
     }
 
     // Test 4. Red: drop one entry of the refusal.
@@ -545,27 +553,50 @@ class ConfidentialTransferLattice_test : public beast::unit_test::Suite
             env(refresh(a, b), s.proofFee(), Ter(temBAD_CIPHERTEXT));
         }
 
+        // An issuer key with its proof, of key and proof sizes.
+        auto issuerKey = [&](std::size_t key, std::size_t proof) {
+            auto jv = s.base(jss::MPTokenIssuanceSet, s.alice);
+            jv[sfIssuerEncryptionKey.jsonName] = filled(key);
+            jv[sfZKProof.jsonName] = filled(proof);
+            return jv;
+        };
+
         // A key is 8,800 bytes exactly.
         for (auto const size : {lattice::kPublicKeyBytes - 1, lattice::kPublicKeyBytes + 1})
         {
             auto jv = s.convert(s.bob, 10, &s.bobKey);
             jv[sfHolderEncryptionKey.jsonName] = filled(size);
             env(jv, Ter(temMALFORMED));
+            env(issuerKey(size, 100), s.proofFee(), Ter(temMALFORMED));
         }
 
-        // A proof is 1 to kLatticeMaxProofLength bytes.
+        // A proof is 1 to kLatticeMaxProofLength bytes, in each type.
+        for (auto const size : {std::size_t{0}, kLatticeMaxProofLength + 1})
         {
             auto jv = s.convert(s.bob, 10, &s.bobKey);
-            jv[sfZKProof.jsonName] = filled(kLatticeMaxProofLength + 1);
+            jv[sfZKProof.jsonName] = filled(size);
             env(jv, Ter(temMALFORMED));
-            auto big = send(c, p, p);
-            big[sfZKProof.jsonName] = filled(kLatticeMaxProofLength + 1);
-            env(big, s.proofFee(), Ter(temMALFORMED));
+            jv = send(c, p, p);
+            jv[sfZKProof.jsonName] = filled(size);
+            env(jv, s.proofFee(), Ter(temMALFORMED));
+            jv = refresh(c, p);
+            jv[sfZKProof.jsonName] = filled(size);
+            env(jv, s.proofFee(), Ter(temMALFORMED));
+            jv = s.base(jss::ConfidentialMPTConvertBack, s.bob);
+            jv[sfMPTAmount.jsonName] = "1";
+            jv[sfZKProof.jsonName] = filled(size);
+            env(jv, s.proofFee(), Ter(temMALFORMED));
+            env(issuerKey(lattice::kPublicKeyBytes, size), s.proofFee(), Ter(temMALFORMED));
         }
 
         // A Clawback field of 64 bytes or less has no proof before its
-        // message.
-        for (auto const size : {std::size_t{1}, kLatticeMessageLength})
+        // message; one of kLatticeMaxProofLength + 65 bytes has too long a
+        // proof.
+        for (auto const size :
+             {std::size_t{0},
+              std::size_t{1},
+              kLatticeMessageLength,
+              kLatticeMaxProofLength + kLatticeMessageLength + 1})
         {
             auto jv = s.base(jss::ConfidentialMPTClawback, s.alice);
             jv[sfHolder.jsonName] = s.bob.human();
