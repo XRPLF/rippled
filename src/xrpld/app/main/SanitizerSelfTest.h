@@ -6,8 +6,7 @@
 namespace xrpl {
 
 /**
- * Cause one finding for each sanitizer of this build, for the install test of
- * a sanitizer package.
+ * Cause one finding for each sanitizer of this build, to show a report.
  */
 void
 runSanitizerSelfTest();

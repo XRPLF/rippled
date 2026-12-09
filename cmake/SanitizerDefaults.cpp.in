@@ -1,9 +1,8 @@
 // The default options and the suppressions of each sanitizer of this build,
 // from sanitizers/suppressions. A sanitizer runtime calls its hooks at startup.
-// An option in its environment variable, such as ASAN_OPTIONS, replaces a
-// default, and a suppressions file named there adds to these suppressions.
 
-// NOLINTBEGIN(bugprone-reserved-identifier, readability-identifier-naming) The sanitizer runtimes set these names.
+// The sanitizer runtimes set these names.
+// NOLINTBEGIN(bugprone-reserved-identifier, readability-identifier-naming)
 extern "C" {
 
 #ifdef XRPL_ASAN
