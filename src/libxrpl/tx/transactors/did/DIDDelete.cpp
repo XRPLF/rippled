@@ -52,7 +52,6 @@ DIDDelete::deleteSLE(ApplyView& view, SLE::pointer sle, AccountID const owner, b
 
     decreaseOwnerCountForObject(view, sleOwner, sle, 1, j);
 
-    // Remove object from ledger
     view.erase(sle);
     return tesSUCCESS;
 }

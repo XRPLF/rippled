@@ -993,7 +993,6 @@ public:
             BEAST_EXPECT(canAdd(amt1, amt2) == false);
         }
 
-        // Adding different MPT issues (non zero)
         {
             STAmount const amt1(mpt2, 0);
             STAmount const amt2(mpt, 500);

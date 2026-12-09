@@ -262,8 +262,6 @@ class LedgerRPC_test : public beast::unit_test::Suite
 
         Env env{*this, envconfig(noAdmin)};
 
-        //        env.close();
-
         json::Value jvParams;
         jvParams[jss::ledger_index] = 1u;
         jvParams[jss::full] = true;

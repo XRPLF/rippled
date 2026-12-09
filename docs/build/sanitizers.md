@@ -1,3 +1,5 @@
+<!-- cspell:words mainfile -->
+
 # Sanitizer Configuration for Xrpld
 
 This document explains how to properly configure and run sanitizers (`AddressSanitizer`, `UndefinedBehaviorSanitizer`, `ThreadSanitizer`) with the xrpld project.
@@ -45,6 +47,11 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > [!NOTE]
    > The profile adds `-O1` ahead of the build type's own flags, so a build type
    > that sets its own optimization level keeps it.
+
+   > [!NOTE]
+   > With GCC, a single sanitizer links its runtime statically (`-static-libasan` and friends),
+   > so a system GCC needs the static runtime libraries installed.
+   > Combining UBSan with ASan or TSan keeps the shared runtimes.
 
 4. Set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
 

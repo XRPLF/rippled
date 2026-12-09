@@ -7,7 +7,7 @@
 #include <xrpl/config/BasicConfig.h>
 #include <xrpl/core/StartUpType.h>
 #include <xrpl/protocol/Fees.h>
-#include <xrpl/protocol/SystemParameters.h>  // VFALCO Breaks levelization
+#include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/rdb/DatabaseCon.h>
 
@@ -113,7 +113,6 @@ static_assert(
 //  For new config information use the style implied
 //  in the base class. For existing config information
 //  try to refactor code to use the new style.
-//
 class Config : public BasicConfig
 {
 public:
@@ -321,7 +320,7 @@ public:
     std::chrono::seconds amendmentMajorityTime = kDefaultAmendmentMajorityTime;
 
     // Thread pool configuration (0 = choose for me)
-    int workers = 0;          // jobqueue thread count. default: upto 6
+    int workers = 0;          // jobqueue thread count. default: up to 6
     int ioWorkers = 0;        // io svc thread count. default: 2
     int prefetchWorkers = 0;  // prefetch thread count. default: 4
 
