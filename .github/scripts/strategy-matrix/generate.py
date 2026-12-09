@@ -152,8 +152,7 @@ def _check_disabled(disabled: object) -> None:
 
 # Every config lists in 'events' the matrix events that build it, drawn from
 # Event. No event implies another. Every config lists 'workflow_dispatch' and
-# either 'schedule' or 'weekly', so a manual run builds every config, and the
-# nightly run and the weekly run build every config between them.
+# either 'schedule' or 'weekly', so each config has one scheduled run.
 #
 # Configs may also opt into 'benchmark' to smoke-run the benchmarks, or carry a
 # 'package' map to be packaged as well. Either applies to every entry a config

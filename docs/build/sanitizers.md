@@ -130,7 +130,7 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 > findings are known and stable, drop `exitcode=0` so a new one fails the job,
 > and suppress the rest.
 >
-> The other TSan configs run in the Weekly workflow, on Sunday.
+> The other TSan configs run in the Weekly workflow and on a manual run of the Trigger workflow.
 
 > [!IMPORTANT]
 > Check lock order on Linux, where TSan reports
