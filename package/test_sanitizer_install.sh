@@ -12,7 +12,7 @@ if env | grep -E '^[A-Z]+SAN_OPTIONS='; then
     exit 1
 fi
 
-# Not a pipeline: with pipefail, a failing xrpld would hide a report.
+# In a pipeline with pipefail, a failing xrpld would hide a report.
 status=0
 version="$(xrpld --version 2>&1)" || status=$?
 echo "${version}"

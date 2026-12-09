@@ -86,13 +86,9 @@ Release builds with one sanitizer each and asserts on. A sanitizer variant
 names the compiler, the build type and the sanitizer of its build, because a
 different compiler or build type reports different findings. There is no call
 for them on RHEL-based distributions, but the RPM side works the same way if
-one is added. The ASan and UBSan packages are built wherever the plain
-packages are: in the merge queue, on a push, for a pull request labeled "Ready
-to merge" or "Merge CI", nightly, on a manual run of the Trigger workflow and
-on a tag. They are published like the plain packages. The TSan package, the
-slowest CI job by far, is built only on the Trigger workflow's weekday schedule
-and on a manual run of it. The nightly run publishes it to the `develop`
-channel, so no release channel carries it.
+one is added. The ASan and UBSan packages are built and published wherever the
+plain packages are. The TSan package, the slowest CI job by far, is built only
+on the Trigger workflow's weekday schedule and on a manual run of it.
 
 A sanitizer binary has the options and the suppressions of
 [`sanitizers/suppressions`](../sanitizers/suppressions) compiled in, so its
@@ -294,11 +290,9 @@ upstream repository, and `on-tag.yml` for tags in any `XRPLF` repository, both
 authenticating with the `NEXUS_REMOTE_USERNAME` / `NEXUS_REMOTE_PASSWORD`
 secrets already used for the Conan remote; `on-pr.yml` never publishes.
 
-The packaging matrix says, per package, whether the event of a run publishes
-it, and the job is a dry run for the others. A push and a tag publish what they
-package. The nightly run publishes only the packages that no push builds, which
-is the TSan package, so each package has one event that publishes it to
-`develop`.
+The packaging matrix says which packages the event of a run publishes
+(`publishes()` in `generate.py`), and the job is a dry run for the others. The
+nightly run publishes only what no push builds, which is the TSan package.
 
 Nexus owns the repository metadata; nothing here indexes anything. Worth knowing:
 

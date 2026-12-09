@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      # For the test script, and before the download, which a checkout deletes.
+      # The test script needs the checkout, which deletes a download.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

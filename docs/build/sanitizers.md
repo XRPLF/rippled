@@ -80,7 +80,8 @@ no environment variable is set.
 - An option in `ASAN_OPTIONS`, `LSAN_OPTIONS`, `TSAN_OPTIONS` or `UBSAN_OPTIONS` replaces the one
   that is compiled in. A `suppressions=<file>` there adds to the compiled-in suppressions.
 - Only the UBSan runtime of Clang 23 and later reads compiled-in suppressions. With another
-  compiler, a UBSan binary reads `ubsan.supp` from the source tree at run time.
+  compiler, a UBSan binary reads `ubsan.supp` from the source tree and stops when the file is not
+  there. `suppressions=<file>` in `UBSAN_OPTIONS` then replaces that file.
 
 The commands below set the same options through the environment, and show how to change one.
 

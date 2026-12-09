@@ -48,7 +48,6 @@ def test_sanitizer_package_has_the_version_of_the_plain_package() -> None:
             "3.4.0~custom.1+fix.2",
         ),
         (f"{b.DEV_VERSION}+0123456.TSAN", "gcc-release-tsan", "develop", "0.0.0~dev"),
-        # A variant without a sanitizer keeps all of its metadata.
         ("3.5.0-b1+hotfix1", "", "beta", "3.5.0~b1+hotfix1"),
         ("3.5.0", "assert", "stable", "3.5.0"),
     ):
