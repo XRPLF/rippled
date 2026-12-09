@@ -4,11 +4,13 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
@@ -19,6 +21,13 @@
 namespace xrpl {
 
 namespace {
+
+// STAmount equality ignores the issuer of an IOU, so compare the asset too.
+bool
+isSameAmount(STAmount const& lhs, STAmount const& rhs)
+{
+    return lhs.asset() == rhs.asset() && lhs == rhs;
+}
 
 // A hybrid offer removed from its domain book: it is a regular offer on the
 // open book page it was linked to, with the same amounts.
@@ -34,8 +43,8 @@ isRemovedFromDomainBook(SLE::ConstRef before, STLedgerEntry const& after)
         !after.isFieldPresent(sfAdditionalBooks) &&
         after.getFieldH256(sfBookDirectory) == openBooks[0].getFieldH256(sfBookDirectory) &&
         after.getFieldU64(sfBookNode) == openBooks[0].getFieldU64(sfBookNode) &&
-        after.getFieldAmount(sfTakerPays) == before->getFieldAmount(sfTakerPays) &&
-        after.getFieldAmount(sfTakerGets) == before->getFieldAmount(sfTakerGets);
+        isSameAmount(after.getFieldAmount(sfTakerPays), before->getFieldAmount(sfTakerPays)) &&
+        isSameAmount(after.getFieldAmount(sfTakerGets), before->getFieldAmount(sfTakerGets));
 }
 
 }  // namespace

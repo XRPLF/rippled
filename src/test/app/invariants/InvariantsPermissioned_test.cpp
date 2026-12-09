@@ -737,6 +737,10 @@ class InvariantsPermissioned_test : public InvariantsBase
         auto const otherAmount = regularOffer();
         otherAmount->setFieldAmount(sfTakerPays, a1["USD"](5));
         check(otherAmount, pd1, regularOffers);
+
+        auto const otherIssuer = regularOffer();
+        otherIssuer->setFieldAmount(sfTakerPays, a2["USD"](10));
+        check(otherIssuer, pd1, regularOffers);
     }
 
     void
