@@ -1,6 +1,6 @@
 #include <atomic>
 #include <cstddef>
-#include <iostream>
+#include <print>
 
 // Regression test: the compiler-rt sanitizer interface headers must be on the
 // include path. A bare on-PATH clang in the Nix CI env doesn't get them
@@ -29,7 +29,7 @@ main()
     int* array = new int[5]{10, 20, 30, 40, 50};
     delete[] array;
 
-    std::cout << "Value at index 2: " << read_after_free(array, 2) << std::endl;
+    std::println("Value at index 2: {}", read_after_free(array, 2));
 
     return 0;
 }
