@@ -878,7 +878,7 @@ getVaultDefaultVersion(Rules const& rules)
 }
 
 [[nodiscard]] bool
-fixedPrecisionEnabled(Rules const& rules, SLE::ConstRef vault)
+fixLending12OnFixedPrecision(Rules const& rules, SLE::ConstRef vault)
 {
     return rules.enabled(fixLendingProtocolV1_2) &&
         getVaultVersion(vault) == VaultVersion::FixedPrecision;

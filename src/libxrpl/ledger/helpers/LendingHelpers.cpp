@@ -2331,7 +2331,7 @@ makeLatePayment(
     auto const vaultSle = view.read(keylet::vault(brokerSle->at(sfVaultID)));
     if (!vaultSle)
         return std::unexpected(tefBAD_LEDGER);  // LCOV_EXCL_LINE
-    Number const principalRepaid = fixedPrecisionEnabled(view.rules(), vaultSle)
+    Number const principalRepaid = fixLending12OnFixedPrecision(view.rules(), vaultSle)
         ? Number{periodic.trackedPrincipalDelta}
         : Number{loan->at(sfPrincipalOutstanding)};
 
