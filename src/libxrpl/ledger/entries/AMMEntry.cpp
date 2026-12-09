@@ -1,5 +1,6 @@
 #include <xrpl/ledger/entries/AMMEntry.h>
 
+#include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
