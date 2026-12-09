@@ -10,7 +10,6 @@
 #include <gtest/gtest.h>
 #include <protocol/LatticeConfidentialVectors.h>
 
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -25,7 +24,7 @@
 namespace xrpl::lattice {
 namespace {
 
-// round(q / (2t + 2)), the CONV_DELTA of the port's Convert data.
+// DELTA = round(q / (2t + 2)).
 constexpr std::uint64_t kDelta = 183'251'937'978;
 
 using Bytes = std::vector<std::uint8_t>;
@@ -114,13 +113,6 @@ public:
     encryption(std::size_t parts)
     {
         return decodeEncryption(take((kKeyRank + parts) * kPolyBytes), parts).value();
-    }
-
-    Randomness
-    randomness(std::size_t parts)
-    {
-        return decodeRandomness(take((kRandomnessRank + kKeyRank + parts) * kPolyBytes), parts)
-            .value();
     }
 
     Poly
@@ -333,31 +325,6 @@ check(RegisterCase const& c, Slice proof, uint256 const& ctx)
     return verifyRegister(proof, ctx, c.key);
 }
 
-struct ConvertCase
-{
-    PublicKey holder;
-    PublicKey issuer;
-    std::uint32_t amount;
-    Randomness randomness;
-    Bytes expected;
-};
-
-ConvertCase
-loadConvert()
-{
-    Reader r(test::kConvertVector);
-    auto holder = r.key();
-    auto issuer = r.key();
-    auto const amount = r.amount();
-    auto randomness = r.randomness(kConvertParts);
-    return {
-        .holder = holder,
-        .issuer = issuer,
-        .amount = amount,
-        .randomness = randomness,
-        .expected = r.rest()};
-}
-
 // Change one field of the honest statement and expect the honest proof to
 // fail.
 template <class Case, class Change>
@@ -458,61 +425,17 @@ TEST(LatticeConfidential, register_accepts_the_honest_proof_and_refuses_the_rest
         c, [](RegisterCase& x) { bump(x.key.b[24][63]); }, "another last coefficient");
 }
 
-TEST(LatticeConfidential, recompute_convert_gives_the_data_s_encryption)
+TEST(LatticeConfidential, register_refuses_a_key_with_a_large_error)
 {
-    auto const c = loadConvert();
-    auto const encryption = recomputeConvert(c.holder, c.issuer, c.amount, c.randomness);
-    ASSERT_TRUE(encryption.has_value());
-    EXPECT_EQ(bytesOf(encode(*encryption)), c.expected);
-
-    auto const other = recomputeConvert(c.holder, c.issuer, c.amount ^ 1U, c.randomness);
-    ASSERT_TRUE(other.has_value());
-    EXPECT_NE(bytesOf(encode(*other)), c.expected) << "another amount";
-}
-
-TEST(LatticeConfidential, recompute_convert_refuses_large_randomness)
-{
-    auto const c = loadConvert();
-    auto const recompute = [&c](Randomness const& randomness) {
-        return recomputeConvert(c.holder, c.issuer, c.amount, randomness);
-    };
-    auto const bound = static_cast<std::uint64_t>(kConvertRandomnessBound);
-    auto const noise = static_cast<std::uint64_t>(kConvertNoiseBound);
-
-    // Each bound holds with equality and fails one above, on both signs.
-    for (bool const negative : {false, true})
+    for (auto const vector :
+         {test::kRegisterSmallKeyErrorVector, test::kRegisterLargeKeyErrorVector})
     {
-        SCOPED_TRACE(negative ? "negative" : "positive");
-        auto const at = [negative](std::uint64_t v) { return negative ? kModulus - v : v; };
-
-        auto r = c.randomness;
-        r.r[4][10] = at(bound);
-        EXPECT_TRUE(recompute(r).has_value()) << "r at the bound";
-        r.r[4][10] = at(bound + 1);
-        EXPECT_FALSE(recompute(r).has_value()) << "r over the bound";
-
-        auto eu = c.randomness;
-        eu.eu[27][63] = at(bound);
-        EXPECT_TRUE(recompute(eu).has_value()) << "e_u at the bound";
-        eu.eu[27][63] = at(bound + 1);
-        EXPECT_FALSE(recompute(eu).has_value()) << "e_u over the bound";
-
-        for (std::size_t part = 0; part < kConvertParts; ++part)
-        {
-            auto y = c.randomness;
-            y.y[part][0] = at(noise);
-            EXPECT_TRUE(recompute(y).has_value()) << "y at the bound, part " << part;
-            y.y[part][0] = at(noise + 1);
-            EXPECT_FALSE(recompute(y).has_value()) << "y over the bound, part " << part;
-        }
+        Reader r(vector);
+        auto const key = r.key();
+        auto const proof = r.rest();
+        EXPECT_FALSE(verifyRegister(slice(proof), context(), key))
+            << (vector == test::kRegisterSmallKeyErrorVector ? "small" : "large");
     }
-
-    auto one = c.randomness;
-    one.y.pop_back();
-    EXPECT_FALSE(recompute(one).has_value()) << "one y";
-    auto three = c.randomness;
-    three.y.push_back(three.y.back());
-    EXPECT_FALSE(recompute(three).has_value()) << "three y";
 }
 
 TEST(LatticeConfidential, encode_and_decode_round_trip)
@@ -580,13 +503,6 @@ TEST(LatticeConfidential, decode_refuses_a_wrong_size_or_an_unreduced_coefficien
     EXPECT_FALSE(decodeCiphertext(Slice(ciphertext.data(), ciphertext.size() - 1)).has_value());
     writeCoefficient(ciphertext.data() + (kKeyRank * kPolyBytes), kDegree - 1, kModulus);
     EXPECT_FALSE(decodeCiphertext(slice(ciphertext)).has_value()) << "an unreduced v";
-
-    Bytes randomness((kRandomnessRank + kKeyRank + kConvertParts) * kPolyBytes, 0);
-    EXPECT_TRUE(decodeRandomness(slice(randomness), kConvertParts).has_value());
-    EXPECT_FALSE(decodeRandomness(slice(randomness), kConvertParts + 1).has_value());
-    writeCoefficient(randomness.data() + randomness.size() - kPolyBytes, 3, kModulus);
-    EXPECT_FALSE(decodeRandomness(slice(randomness), kConvertParts).has_value())
-        << "an unreduced y";
 }
 
 TEST(LatticeConfidential, add_is_modulo_q)
@@ -614,6 +530,93 @@ TEST(LatticeConfidential, add_is_modulo_q)
     auto const wrapped = add(top, one);
     EXPECT_EQ(wrapped.u[0][0], 0U);
     EXPECT_EQ(wrapped.v[63], 1U);
+}
+
+TEST(LatticeConfidential, subtract_undoes_add_modulo_q)
+{
+    auto const c = loadSend();
+    auto const part = partOf(c.send, 0);
+    EXPECT_EQ(bytesOf(encode(add(subtract(c.spending, part), part))), bytesOf(encode(c.spending)));
+    EXPECT_EQ(bytesOf(encode(subtract(add(c.spending, part), part))), bytesOf(encode(c.spending)));
+
+    Ciphertext one{};
+    one.u[27][63] = 1;
+    one.v[0] = 5;
+    auto const below = subtract(zeroTransfer(), one);
+    EXPECT_EQ(below.u[27][63], 8'796'093'022'932U);
+    EXPECT_EQ(below.v[0], 8'796'093'022'928U);
+    EXPECT_EQ(below.u[0][0], 0U);
+}
+
+TEST(LatticeConfidential, trivial_is_delta_times_the_message)
+{
+    Poly message{};
+    message[0] = 1;
+    message[5] = 46;
+    message[63] = kModulus - 1;
+    auto const ciphertext = trivial(message);
+    for (std::size_t i = 0; i < kKeyRank; ++i)
+        EXPECT_EQ(ciphertext.u[i], Poly{});
+    Poly expected{};
+    expected[0] = 183'251'937'978;
+    expected[5] = 8'429'589'146'988;   // 46 DELTA
+    expected[63] = 8'612'841'084'955;  // q - DELTA
+    EXPECT_EQ(ciphertext.v, expected);
+
+    // With u = 0 every secret key decrypts to round(v / DELTA) = m.
+    EXPECT_EQ(bytesOf(encode(trivial(Poly{}))), bytesOf(encode(zeroTransfer())));
+    Poly levelled{};
+    levelled.fill(kMaxAdds);
+    EXPECT_EQ(bytesOf(encode(trivial(levelled))), bytesOf(encode(zeroBalance())));
+}
+
+TEST(LatticeConfidential, decode_message_takes_one_byte_a_coefficient_up_to_2t)
+{
+    Bytes bytes(kMessageBytes, 0);
+    bytes[0] = 46;
+    bytes[63] = 46;
+    auto const message = decodeMessage(slice(bytes));
+    ASSERT_TRUE(message.has_value());
+    EXPECT_EQ((*message)[0], 46U);
+    EXPECT_EQ((*message)[63], 46U);
+    EXPECT_EQ((*message)[1], 0U);
+
+    EXPECT_FALSE(decodeMessage(Slice(bytes.data(), 63)).has_value()) << "63 bytes";
+    auto longer = bytes;
+    longer.push_back(0);
+    EXPECT_FALSE(decodeMessage(slice(longer)).has_value()) << "65 bytes";
+    for (std::size_t const index : {std::size_t{0}, std::size_t{63}})
+    {
+        auto over = bytes;
+        over[index] = 47;
+        EXPECT_FALSE(decodeMessage(slice(over)).has_value()) << "2t + 1 at " << index;
+    }
+}
+
+TEST(LatticeConfidential, message_value_at_its_extremes)
+{
+    Poly zero{};
+    zero.fill(23);
+    EXPECT_EQ(messageValue(zero), 0);
+
+    Poly low{};
+    EXPECT_EQ(messageValue(low), -98'784'247'785);  // -23 * (2^32 - 1)
+    Poly high{};
+    high.fill(46);
+    EXPECT_EQ(messageValue(high), 98'784'247'785);
+
+    // Coefficients from 32 on carry no value.
+    auto upper = zero;
+    upper[32] = 46;
+    upper[63] = 0;
+    EXPECT_EQ(messageValue(upper), 0);
+
+    auto top = zero;
+    top[31] = 24;
+    EXPECT_EQ(messageValue(top), 2'147'483'648);
+    auto bottom = zero;
+    bottom[0] = 22;
+    EXPECT_EQ(messageValue(bottom), -1);
 }
 
 TEST(LatticeConfidential, trivial_zeros)
@@ -645,18 +648,6 @@ TEST(LatticeConfidential, amount_message_holds_the_bits)
     for (std::size_t j = 0; j < kAmountBits; ++j)
         all[j] = 1;
     EXPECT_EQ(amountMessage(0xFFFF'FFFFU), all);
-}
-
-TEST(LatticeConfidential, encrypt_needs_one_y_per_key)
-{
-    auto const c = loadConvert();
-    std::array<PublicKey, 1> const one{c.holder};
-    EXPECT_FALSE(encrypt(one, amountMessage(c.amount), c.randomness).has_value());
-    EXPECT_FALSE(encrypt({}, amountMessage(c.amount), c.randomness).has_value());
-    std::array<PublicKey, 2> const two{c.holder, c.issuer};
-    auto const encryption = encrypt(two, amountMessage(c.amount), c.randomness);
-    ASSERT_TRUE(encryption.has_value());
-    EXPECT_EQ(bytesOf(encode(*encryption)), c.expected);
 }
 
 TEST(LatticeConfidential, verifies_run_from_several_threads)

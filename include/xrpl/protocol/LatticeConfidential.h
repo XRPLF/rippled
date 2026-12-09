@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <vector>
 
 /**
@@ -73,10 +72,9 @@ inline constexpr std::size_t kAmountBits = 32;
 inline constexpr std::size_t kSendParts = 3;
 
 /**
- * Parts of a refresh and of a Convert (holder, issuer).
+ * Parts of a refresh (holder, issuer).
  */
 inline constexpr std::size_t kRefreshParts = 2;
-inline constexpr std::size_t kConvertParts = 2;
 
 /**
  * Bytes of one polynomial.
@@ -99,14 +97,9 @@ inline constexpr std::size_t kCiphertextBytes = (kKeyRank + 1) * kPolyBytes;
 inline constexpr std::size_t kMaxProofBytes = 49'152;
 
 /**
- * Convert: the bound on every coefficient of the revealed r and e_u.
+ * Bytes of a message in its byte form: one coefficient a byte.
  */
-inline constexpr std::int64_t kConvertRandomnessBound = 932'840;
-
-/**
- * Convert: the bound on every coefficient of each revealed y_i.
- */
-inline constexpr std::int64_t kConvertNoiseBound = 119'403'585;
+inline constexpr std::size_t kMessageBytes = kDegree;
 
 /**
  * A polynomial; every coefficient is in [0, q).
@@ -137,16 +130,6 @@ struct Encryption
 {
     std::array<Poly, kKeyRank> c;
     std::vector<Poly> parts;
-};
-
-/**
- * The randomness of an encryption: r, e_u and one y per part.
- */
-struct Randomness
-{
-    std::array<Poly, kRandomnessRank> r;
-    std::array<Poly, kKeyRank> eu;
-    std::vector<Poly> y;
 };
 
 /**
@@ -183,16 +166,24 @@ decodeCiphertext(Slice data);
 decodeEncryption(Slice data, std::size_t parts);
 
 /**
- * Read randomness from its byte form, r, e_u, then each y.
+ * Read a balance message from its byte form: kMessageBytes bytes, one
+ * coefficient each.
  *
- * @param data Exactly (kRandomnessRank + kKeyRank + parts) * kPolyBytes
- *        bytes.
- * @param parts The number of parts.
- * @return The randomness, or nothing when the size is wrong or a coefficient
- *         is not below q.
+ * @param data Exactly kMessageBytes bytes.
+ * @return The message, or nothing when the size is wrong or a coefficient is
+ *         over 2t, the range of a balance message.
  */
-[[nodiscard]] std::optional<Randomness>
-decodeRandomness(Slice data, std::size_t parts);
+[[nodiscard]] std::optional<Poly>
+decodeMessage(Slice data);
+
+/**
+ * The amount a balance message holds: the sum over j < 32 of 2^j (m_j - t).
+ *
+ * @param message A balance message; each coefficient is at most 2t.
+ * @return The amount, from -t (2^32 - 1) to t (2^32 - 1).
+ */
+[[nodiscard]] std::int64_t
+messageValue(Poly const& message);
 
 /**
  * Write the byte form that decodePublicKey reads.
@@ -233,6 +224,18 @@ encode(Encryption const& encryption);
 add(Ciphertext const& a, Ciphertext const& b);
 
 /**
+ * The difference of two ciphertexts under one key. The message of the
+ * difference is the difference of the messages, and its level is the sum of
+ * their levels.
+ *
+ * @param a A ciphertext.
+ * @param b A ciphertext under the same key.
+ * @return a - b, coefficient by coefficient, modulo q.
+ */
+[[nodiscard]] Ciphertext
+subtract(Ciphertext const& a, Ciphertext const& b);
+
+/**
  * The ciphertext that the key of one part decrypts: (c, v_i).
  *
  * @param encryption The encryption.
@@ -262,6 +265,17 @@ zeroTransfer();
 zeroBalance();
 
 /**
+ * The trivial ciphertext of a message, (0, DELTA m). Every key decrypts it;
+ * it has no noise, so it adds no level. Convert and ConvertBack use it for
+ * their public amount.
+ *
+ * @param message The message; each coefficient is below q.
+ * @return The ciphertext.
+ */
+[[nodiscard]] Ciphertext
+trivial(Poly const& message);
+
+/**
  * The transfer message of an amount: its bits in the first 32 coefficients.
  *
  * @param amount The amount.
@@ -269,39 +283,6 @@ zeroBalance();
  */
 [[nodiscard]] Poly
 amountMessage(std::uint32_t amount);
-
-/**
- * Encrypt a message to keys with the given randomness.
- *
- * @param keys The keys, one part each.
- * @param message The message every part carries.
- * @param randomness r, e_u and one y per key.
- * @return The encryption; nothing when the number of y differs from the
- *         number of keys.
- */
-[[nodiscard]] std::optional<Encryption>
-encrypt(std::span<PublicKey const> keys, Poly const& message, Randomness const& randomness);
-
-/**
- * The encryption of a Convert from its revealed randomness. The amount is
- * public, so a validator computes the ciphertexts itself. Short randomness
- * is required: with large noise in a part, the key of that part could not
- * decrypt its sum or claw it back.
- *
- * @param holder The holder's key (part 0, the inbox).
- * @param issuer The issuer's key (part 1, the mirror).
- * @param amount The amount converted.
- * @param randomness The revealed randomness, with kConvertParts y.
- * @return The encryption of amountMessage(amount) to holder and issuer, or
- *         nothing when the number of y is wrong, a coefficient of r or e_u is
- *         over kConvertRandomnessBound, or one of y over kConvertNoiseBound.
- */
-[[nodiscard]] std::optional<Encryption>
-recomputeConvert(
-    PublicKey const& holder,
-    PublicKey const& issuer,
-    std::uint32_t amount,
-    Randomness const& randomness);
 
 /**
  * Check the proof of a Send: the parts encrypt -m, m and m to sender,
@@ -373,11 +354,12 @@ verifyConvertBack(
  * Check the proof of a Clawback: the mirror decrypts to the message under
  * the secret of the issuer's key.
  *
- * @param proof The proof.
+ * @param proof The proof, without the message bytes that follow it in the
+ *        transaction.
  * @param context The hash that binds the proof to its transaction.
  * @param issuer The issuer's key.
  * @param mirror The issuer's mirror of the holder's balance.
- * @param message The message the mirror decrypts to.
+ * @param message The message the mirror decrypts to, from decodeMessage.
  * @return true when the proof holds.
  */
 [[nodiscard]] bool
@@ -389,8 +371,9 @@ verifyClawback(
     Poly const& message);
 
 /**
- * Check the proof of a key registration: the key is A^T s + e with s and e
- * binary, so its owner knows a secret that decrypts.
+ * Check the proof of a key registration: the key is exactly A^T s + e with
+ * s and e binary, so its owner knows a secret that decrypts and the key adds
+ * no more than binary noise to a decryption.
  *
  * @param proof The proof.
  * @param context The hash that binds the proof to its transaction.

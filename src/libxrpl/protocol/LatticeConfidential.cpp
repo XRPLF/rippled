@@ -9,14 +9,12 @@
 
 #include <lether.h>
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <vector>
 
 namespace xrpl::lattice {
@@ -33,8 +31,6 @@ static_assert(kAmountBits == LETHER_K);
 static_assert(kSendParts == LETHER_SEND_PARTS);
 static_assert(kRefreshParts == LETHER_REFRESH_PARTS);
 static_assert(kMaxProofBytes == LETHER_MAX_PROOF_BYTES);
-static_assert(kConvertRandomnessBound == LETHER_CONVERT_BETA0);
-static_assert(kConvertNoiseBound == LETHER_CONVERT_BETA1);
 static_assert(kDegree * kCoefficientBits % 8 == 0);
 static_assert(kPolyBytes == 352);
 static_assert(kPublicKeyBytes == 8'800);
@@ -43,7 +39,9 @@ static_assert(kLatticeMaxAdds == kMaxAdds);
 static_assert(kLatticeMaxAmount == std::numeric_limits<std::uint32_t>::max());
 static_assert(kAmountBits == 32);
 static_assert(kLatticePublicKeyLength == kPublicKeyBytes);
-static_assert(kLatticeMaxCiphertextLength == kCiphertextBytes);
+static_assert(kLatticeCiphertextLength == kCiphertextBytes);
+static_assert(kLatticePartLength == kPolyBytes);
+static_assert(kLatticeMessageLength == kMessageBytes);
 static_assert(kLatticeMaxProofLength == kMaxProofBytes);
 
 namespace {
@@ -175,15 +173,6 @@ private:
 };
 
 Poly
-toPoly(std::int64_t const* values)
-{
-    Poly out{};
-    for (std::size_t i = 0; i < kDegree; ++i)
-        out[i] = static_cast<std::uint64_t>(values[i]);
-    return out;
-}
-
-Poly
 addPoly(Poly const& a, Poly const& b)
 {
     Poly out{};
@@ -195,23 +184,13 @@ addPoly(Poly const& a, Poly const& b)
     return out;
 }
 
-// The absolute value of the centred representative of a coefficient in
-// [0, q).
-std::uint64_t
-centredAbs(std::uint64_t coefficient)
+Poly
+subtractPoly(Poly const& a, Poly const& b)
 {
-    return coefficient > kModulus / 2 ? kModulus - coefficient : coefficient;
-}
-
-template <class Polys>
-bool
-withinBound(Polys const& polys, std::int64_t bound)
-{
-    return std::ranges::all_of(polys, [bound](Poly const& p) {
-        return std::ranges::all_of(p, [bound](std::uint64_t c) {
-            return centredAbs(c) <= static_cast<std::uint64_t>(bound);
-        });
-    });
+    Poly out{};
+    for (std::size_t i = 0; i < kDegree; ++i)
+        out[i] = a[i] >= b[i] ? a[i] - b[i] : a[i] + kModulus - b[i];
+    return out;
 }
 
 // The stack of the thread each verify runs on. The library keeps its working
@@ -273,17 +252,29 @@ decodeEncryption(Slice data, std::size_t parts)
     return encryption;
 }
 
-std::optional<Randomness>
-decodeRandomness(Slice data, std::size_t parts)
+std::optional<Poly>
+decodeMessage(Slice data)
 {
-    if (parts == 0 || data.size() != (kRandomnessRank + kKeyRank + parts) * kPolyBytes)
+    if (data.size() != kMessageBytes)
         return std::nullopt;
-    Randomness randomness;
-    if (!unpackInto(randomness.r, data.data()) ||
-        !unpackInto(randomness.eu, data.data() + (kRandomnessRank * kPolyBytes)) ||
-        !unpackInto(randomness.y, parts, data.data() + ((kRandomnessRank + kKeyRank) * kPolyBytes)))
-        return std::nullopt;
-    return randomness;
+    Poly message{};
+    for (std::size_t i = 0; i < kDegree; ++i)
+    {
+        if (data[i] > 2 * kMaxAdds)
+            return std::nullopt;
+        message[i] = data[i];
+    }
+    return message;
+}
+
+std::int64_t
+messageValue(Poly const& message)
+{
+    std::int64_t value = 0;
+    for (std::size_t j = 0; j < kAmountBits; ++j)
+        value += (std::int64_t{1} << j) *
+            (static_cast<std::int64_t>(message[j]) - static_cast<std::int64_t>(kMaxAdds));
+    return value;
 }
 
 Buffer
@@ -327,6 +318,16 @@ add(Ciphertext const& a, Ciphertext const& b)
 }
 
 Ciphertext
+subtract(Ciphertext const& a, Ciphertext const& b)
+{
+    Ciphertext out;
+    for (std::size_t i = 0; i < kKeyRank; ++i)
+        out.u[i] = subtractPoly(a.u[i], b.u[i]);
+    out.v = subtractPoly(a.v, b.v);
+    return out;
+}
+
+Ciphertext
 partOf(Encryption const& encryption, std::size_t part)
 {
     return Ciphertext{.u = encryption.c, .v = encryption.parts.at(part)};
@@ -346,6 +347,16 @@ zeroBalance()
     return out;
 }
 
+Ciphertext
+trivial(Poly const& message)
+{
+    auto const delta = static_cast<unsigned __int128>(lether_delta());
+    Ciphertext out{};
+    for (std::size_t i = 0; i < kDegree; ++i)
+        out.v[i] = static_cast<std::uint64_t>(delta * message[i] % kModulus);
+    return out;
+}
+
 Poly
 amountMessage(std::uint32_t amount)
 {
@@ -353,61 +364,6 @@ amountMessage(std::uint32_t amount)
     for (std::size_t j = 0; j < kAmountBits; ++j)
         out[j] = (amount >> j) & 1U;
     return out;
-}
-
-std::optional<Encryption>
-encrypt(std::span<PublicKey const> keys, Poly const& message, Randomness const& randomness)
-{
-    if (keys.empty() || randomness.y.size() != keys.size())
-        return std::nullopt;
-
-    Flat flatKeys(keys.size() * kRandomnessRank);
-    for (auto const& key : keys)
-        flatKeys.append(key.b);
-    Flat r(kRandomnessRank);
-    r.append(randomness.r);
-    Flat eu(kKeyRank);
-    eu.append(randomness.eu);
-    Flat y(randomness.y.size());
-    y.append(randomness.y);
-    Flat msg(1);
-    msg.append(message);
-
-    std::vector<std::int64_t> c(kKeyRank * kDegree);
-    std::vector<std::int64_t> v(keys.size() * kDegree);
-    lether_encrypt(
-        flatKeys.data(),
-        static_cast<unsigned int>(keys.size()),
-        r.data(),
-        eu.data(),
-        y.data(),
-        msg.data(),
-        c.data(),
-        v.data());
-
-    Encryption out;
-    for (std::size_t i = 0; i < kKeyRank; ++i)
-        out.c[i] = toPoly(c.data() + (i * kDegree));
-    out.parts.reserve(keys.size());
-    for (std::size_t i = 0; i < keys.size(); ++i)
-        out.parts.push_back(toPoly(v.data() + (i * kDegree)));
-    return out;
-}
-
-std::optional<Encryption>
-recomputeConvert(
-    PublicKey const& holder,
-    PublicKey const& issuer,
-    std::uint32_t amount,
-    Randomness const& randomness)
-{
-    if (randomness.y.size() != kConvertParts ||
-        !withinBound(randomness.r, kConvertRandomnessBound) ||
-        !withinBound(randomness.eu, kConvertRandomnessBound) ||
-        !withinBound(randomness.y, kConvertNoiseBound))
-        return std::nullopt;
-    std::array<PublicKey, kConvertParts> const keys{holder, issuer};
-    return encrypt(keys, amountMessage(amount), randomness);
 }
 
 bool

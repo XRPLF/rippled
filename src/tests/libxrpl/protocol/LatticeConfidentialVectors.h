@@ -40,9 +40,16 @@ extern std::string_view const kClawbackVector;
 extern std::string_view const kRegisterVector;
 
 /**
- * Holder and issuer keys; the amount, 4 bytes little-endian; the randomness
- * (r, e_u, 2 y); the expected encryption with 2 parts.
+ * A key A^T s + e whose error e is binary except one coefficient of 2; a
+ * proof of the register relation before C2.4 (an approximate range proof on
+ * the key error), which the exact relation refuses.
  */
-extern std::string_view const kConvertVector;
+extern std::string_view const kRegisterSmallKeyErrorVector;
+
+/**
+ * A key A^T s + e whose error is 120 or -120 on every coefficient; a proof
+ * of the register relation before C2.4, which the exact relation refuses.
+ */
+extern std::string_view const kRegisterLargeKeyErrorVector;
 
 }  // namespace xrpl::test
