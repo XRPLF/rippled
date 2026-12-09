@@ -432,8 +432,8 @@ LoanPay::doApply()
     // Before fixLendingProtocolV1_2 a deep frozen pseudo-account payee fails the
     // payment even when no fee would reach it. Afterwards the check is done
     // below, only once a nonzero fee is known.
-    bool const lendingFixEnabled = view.rules().enabled(fixLendingProtocolV1_2);
-    if (!sendBrokerFeeToOwner && !lendingFixEnabled)
+    bool const fixLending12Enabled = view.rules().enabled(fixLendingProtocolV1_2);
+    if (!sendBrokerFeeToOwner && !fixLending12Enabled)
     {
         if (auto const ret = checkPayeeDeepFrozen())
             return ret;
@@ -682,7 +682,7 @@ LoanPay::doApply()
                 return tesSUCCESS;
             }
         }
-        else if (lendingFixEnabled && totalPaidToVaultRaw == 0 && paymentParts->feePaid > 0)
+        else if (fixLending12Enabled && totalPaidToVaultRaw == 0 && paymentParts->feePaid > 0)
         {
             // Fee-only instalment: the Vault is owed nothing. On FixedPrecision a fee redirected
             // to CoverAvailable past the Open limit can floor to zero; forgive it rather than
@@ -772,7 +772,7 @@ LoanPay::doApply()
         // The owner is chosen only when it isn't deep frozen, so only the
         // pseudo-account needs the check. Before fixLendingProtocolV1_2 it was checked
         // above.
-        if (lendingFixEnabled && !sendBrokerFeeToOwner)
+        if (fixLending12Enabled && !sendBrokerFeeToOwner)
         {
             if (auto const ret = checkPayeeDeepFrozen())
                 return ret;
