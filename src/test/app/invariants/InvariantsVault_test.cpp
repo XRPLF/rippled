@@ -8,6 +8,7 @@
 #include <test/jtx/pay.h>
 #include <test/jtx/rate.h>
 #include <test/jtx/sig.h>
+#include <test/jtx/ter.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/vault.h>
 #include <test/unit_test/SuiteJournal.h>
@@ -4357,6 +4358,430 @@ class InvariantsVault_test : public InvariantsBase
             TxAccount::A1);
     }
 
+    // Moves an IOU trust line by `delta` as seen by `holder`. ltRIPPLE_STATE keeps the
+    // balance from the low account's side, so the sign flips when the holder is the high one.
+    static bool
+    adjustTrustLineBalance(
+        ApplyView& view,
+        AccountID const& holder,
+        Issue const& issue,
+        Number const& delta)
+    {
+        auto const sle = view.peek(keylet::trustLine(holder, issue));
+        if (!sle)
+            return false;
+        STAmount const balance = sle->at(sfBalance);
+        Number const lowSideDelta = holder < issue.account ? delta : -delta;
+        sle->at(sfBalance) = STAmount{balance.asset(), Number{balance} + lowSideDelta};
+        view.update(sle);
+        return true;
+    }
+
+    // Moves `delta` vault shares on `holder`'s MPToken and on the issuance's outstanding
+    // amount together, the way a real deposit or withdrawal would.
+    static bool
+    adjustShares(ApplyView& view, SLE const& vault, AccountID const& holder, std::int64_t delta)
+    {
+        auto const mptIssuanceID = vault.at(sfShareMPTID);
+        auto const sleShares = view.peek(keylet::mptokenIssuance(mptIssuanceID));
+        auto const sleToken = view.peek(keylet::mptoken(mptIssuanceID, holder));
+        if (!sleShares || !sleToken)
+            return false;
+        auto const addSigned = [delta](std::uint64_t current) -> std::uint64_t {
+            return delta >= 0  //
+                ? current + static_cast<std::uint64_t>(delta)
+                : current - static_cast<std::uint64_t>(-delta);
+        };
+        sleShares->setFieldU64(
+            sfOutstandingAmount, addSigned(sleShares->getFieldU64(sfOutstandingAmount)));
+        sleToken->setFieldU64(sfMPTAmount, addSigned(sleToken->getFieldU64(sfMPTAmount)));
+        view.update(sleShares);
+        view.update(sleToken);
+        return true;
+    }
+
+    // An IOU vault next to a trust line whose balance uses all 16 mantissa digits, so the
+    // line's grid (1000 USD) is far coarser than the vault's. A1 holds the coarse line and a
+    // few shares, A2 funded the vault.
+    struct CoarseLineVault
+    {
+        test::jtx::Account issuer{"issuer"};
+        test::jtx::IOU usd = issuer["USD"];
+        // 1e18 + 1000 USD: a full mantissa at exponent 3, one unit above the power of ten so
+        // that the grid stays at 1000 on both sides of a small credit or debit and a half-unit
+        // tie does not land on an even mantissa.
+        STAmount coarseBalance{usd.issue(), std::uint64_t{1'000'000'000'000'001}, 3};
+        Keylet vaultKeylet = keylet::vault(uint256{});
+        // Shares of an IOU vault at the default scale are 1e6 per unit of the asset.
+        static constexpr std::int64_t kSharesPerUsd = 1'000'000;
+    };
+
+    static bool
+    setUpCoarseLineVault(
+        CoarseLineVault& f,
+        test::jtx::Account const& a1,
+        test::jtx::Account const& a2,
+        test::jtx::Env& env)
+    {
+        using namespace test::jtx;
+        env.fund(XRP(1000), f.issuer);
+        env.close();
+        // A limit of 1e19 leaves room for the coarse balance.
+        env.trust(STAmount{f.usd.issue(), std::uint64_t{1'000'000'000'000'000}, 4}, a1, a2);
+        env(pay(f.issuer, a1, f.usd(100)));
+        env(pay(f.issuer, a2, f.usd(2000)));
+        env.close();
+        Vault const vault{env};
+        auto [tx, keylet] = vault.create({.owner = a2, .asset = f.usd});
+        env(tx);
+        env(vault.deposit({.depositor = a2, .id = keylet.key, .amount = f.usd(1000)}));
+        env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = f.usd(10)}));
+        env.close();
+        // 1e18 + 1000 on top of A1's remaining 90 rounds back to exactly 1e18 + 1000.
+        env(pay(f.issuer, a1, f.coarseBalance));
+        env.close();
+        f.vaultKeylet = keylet;
+        return env.le(keylet) != nullptr && env.balance(a1, f.usd).value() == f.coarseBalance;
+    }
+
+    // Books a withdrawal by A2 to A1 by hand: the vault's trust line and both asset totals go
+    // down by `vaultOutflow` USD, the matching shares are burnt, and A1's coarse trust line
+    // goes up by `destinationInflow` USD, which need not agree with the outflow.
+    void
+    checkWithdrawalToCoarseLine(
+        FeatureBitset features,
+        Number const& vaultOutflow,
+        Number const& destinationInflow,
+        std::vector<std::string> const& expectLogs,
+        std::initializer_list<TER> ters)
+    {
+        using namespace test::jtx;
+        CoarseLineVault f;
+        doInvariantCheck(
+            makeEnv(features),
+            expectLogs,
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) -> bool {
+                auto const sleVault = ac.view().peek(f.vaultKeylet);
+                if (!sleVault)
+                    return false;
+                if (!adjustTrustLineBalance(
+                        ac.view(), sleVault->at(sfAccount), f.usd.issue(), -vaultOutflow))
+                    return false;
+                if (!adjustTrustLineBalance(ac.view(), a1.id(), f.usd.issue(), destinationInflow))
+                    return false;
+                auto const sharesBurnt =
+                    static_cast<std::int64_t>(vaultOutflow * Number{f.kSharesPerUsd});
+                if (!adjustShares(ac.view(), *sleVault, a2.id(), -sharesBurnt))
+                    return false;
+                addToVaultField(sleVault, sfAssetsAvailable, -vaultOutflow);
+                addToVaultField(sleVault, sfAssetsTotal, -vaultOutflow);
+                ac.view().update(sleVault);
+                return true;
+            },
+            XRPAmount{},
+            STTx{
+                ttVAULT_WITHDRAW,
+                [](STObject& tx) { tx.setAccountID(sfDestination, Account{"A1"}.id()); }},
+            ters,
+            [&](Account const& a1, Account const& a2, Env& env) -> bool {
+                return setUpCoarseLineVault(f, a1, a2, env);
+            },
+            TxAccount::A2);
+    }
+
+    // Books a deposit by A1 by hand: A1's coarse trust line goes down by `depositorOutflow`
+    // USD, the vault's trust line and both asset totals go up by `vaultInflow` USD, which need
+    // not agree with the outflow, and the matching shares are minted.
+    void
+    checkDepositFromCoarseLine(
+        FeatureBitset features,
+        Number const& depositorOutflow,
+        Number const& vaultInflow,
+        std::vector<std::string> const& expectLogs,
+        std::initializer_list<TER> ters)
+    {
+        using namespace test::jtx;
+        CoarseLineVault f;
+        doInvariantCheck(
+            makeEnv(features),
+            expectLogs,
+            [&](Account const& a1, Account const&, ApplyContext& ac) -> bool {
+                auto const sleVault = ac.view().peek(f.vaultKeylet);
+                if (!sleVault)
+                    return false;
+                if (!adjustTrustLineBalance(ac.view(), a1.id(), f.usd.issue(), -depositorOutflow))
+                    return false;
+                if (!adjustTrustLineBalance(
+                        ac.view(), sleVault->at(sfAccount), f.usd.issue(), vaultInflow))
+                    return false;
+                auto const sharesMinted =
+                    static_cast<std::int64_t>(vaultInflow * Number{f.kSharesPerUsd});
+                if (!adjustShares(ac.view(), *sleVault, a1.id(), sharesMinted))
+                    return false;
+                addToVaultField(sleVault, sfAssetsAvailable, vaultInflow);
+                addToVaultField(sleVault, sfAssetsTotal, vaultInflow);
+                ac.view().update(sleVault);
+                return true;
+            },
+            XRPAmount{},
+            STTx{
+                ttVAULT_DEPOSIT,
+                [&](STObject& tx) {
+                    tx.setFieldAmount(sfAmount, STAmount{f.usd.issue(), vaultInflow});
+                }},
+            ters,
+            [&](Account const& a1, Account const& a2, Env& env) -> bool {
+                return setUpCoarseLineVault(f, a1, a2, env);
+            },
+            TxAccount::A1);
+    }
+
+    static std::string
+    amendmentSuffix(FeatureBitset features)
+    {
+        return features[fixLendingProtocolV1_2] ? "fixLendingProtocolV1_2 on"
+                                                : "fixLendingProtocolV1_2 off";
+    }
+
+    void
+    testVaultWithdrawCoarseDestinationGain(FeatureBitset features)
+    {
+        testcase(
+            "vault withdrawal: destination on a coarse grid gains a whole unit for a small "
+            "vault outflow, " +
+            amendmentSuffix(features));
+        // The vault pays 10 USD, which rounds to nothing on A1's grid, yet A1's line moves by
+        // its whole unit. Within one unit of that grid, so the older check lets it through.
+        if (features[fixLendingProtocolV1_2])
+        {
+            checkWithdrawalToCoarseLine(
+                features,
+                10,
+                1000,
+                {
+                    "withdrawal must not increase destination balance by more than vault balance "
+                    "decreased",
+                },
+                {tecINVARIANT_FAILED, tefINVARIANT_FAILED});
+        }
+        else
+        {
+            checkWithdrawalToCoarseLine(features, 10, 1000, {}, {tesSUCCESS, tesSUCCESS});
+        }
+    }
+
+    void
+    testVaultWithdrawCoarseDestinationRounding(FeatureBitset features)
+    {
+        testcase(
+            "vault withdrawal: destination on a coarse grid rounds the vault outflow up to its "
+            "unit, " +
+            amendmentSuffix(features));
+        // The vault pays 600 USD; A1's line cannot hold that and rounds to the nearest 1000.
+        // That is what the IOU rail does, so both sides of the gate accept it.
+        checkWithdrawalToCoarseLine(features, 600, 1000, {}, {tesSUCCESS, tesSUCCESS});
+    }
+
+    void
+    testVaultWithdrawCoarseDestinationRoundedTwice(FeatureBitset features)
+    {
+        testcase(
+            "vault withdrawal: destination on a coarse grid gains a unit for just under half a "
+            "unit rounded twice, " +
+            amendmentSuffix(features));
+        // The vault pays 495 USD. A balance above the int64 mantissa range is held at 18
+        // digits before it goes onto the grid, which can carry 1495 to 1500 and then up to a
+        // whole unit. That is the most the two roundings allow, and both sides of the gate
+        // accept it.
+        checkWithdrawalToCoarseLine(features, 495, 1000, {}, {tesSUCCESS, tesSUCCESS});
+    }
+
+    void
+    testVaultWithdrawCoarseDestinationBelowHalfUnit(FeatureBitset features)
+    {
+        testcase(
+            "vault withdrawal: destination on a coarse grid gains a unit for less than half a "
+            "unit, " +
+            amendmentSuffix(features));
+        // The vault pays 490 USD, which no rounding of A1's line can turn into a whole unit.
+        if (features[fixLendingProtocolV1_2])
+        {
+            checkWithdrawalToCoarseLine(
+                features,
+                490,
+                1000,
+                {
+                    "withdrawal must not increase destination balance by more than vault balance "
+                    "decreased",
+                },
+                {tecINVARIANT_FAILED, tefINVARIANT_FAILED});
+        }
+        else
+        {
+            checkWithdrawalToCoarseLine(features, 490, 1000, {}, {tesSUCCESS, tesSUCCESS});
+        }
+    }
+
+    void
+    testVaultDepositCoarseVaultGain(FeatureBitset features)
+    {
+        testcase(
+            "vault deposit: vault gains a whole unit of the depositor's coarse grid on top of "
+            "the deposit, " +
+            amendmentSuffix(features));
+        // A1's line moves by its unit, 1000 USD, but the vault books 2000. Within one unit of
+        // A1's grid, so the older check lets it through.
+        if (features[fixLendingProtocolV1_2])
+        {
+            checkDepositFromCoarseLine(
+                features,
+                1000,
+                2000,
+                {
+                    "deposit must not increase vault balance by more than depositor balance "
+                    "decreased",
+                },
+                {tecINVARIANT_FAILED, tefINVARIANT_FAILED});
+        }
+        else
+        {
+            checkDepositFromCoarseLine(features, 1000, 2000, {}, {tesSUCCESS, tesSUCCESS});
+        }
+    }
+
+    void
+    testVaultDepositCoarseDepositorRounding(FeatureBitset features)
+    {
+        testcase(
+            "vault deposit: depositor on a coarse grid gives up a whole unit for a smaller "
+            "deposit, " +
+            amendmentSuffix(features));
+        // A1 deposits 600 USD; its line cannot hold the remainder and rounds down a full 1000.
+        // The vault gains less than the depositor lost, which both sides of the gate accept.
+        checkDepositFromCoarseLine(features, 1000, 600, {}, {tesSUCCESS, tesSUCCESS});
+    }
+
+    void
+    testVaultDepositCoarseDepositorRoundedTwice(FeatureBitset features)
+    {
+        testcase(
+            "vault deposit: depositor on a coarse grid gives up a unit for a deposit of a unit "
+            "and a half rounded twice, " +
+            amendmentSuffix(features));
+        // A1's line goes down by its unit, 1000 USD, while the vault books 1505: the most the
+        // two roundings of A1's line can leave unpaid. Both sides of the gate accept it.
+        checkDepositFromCoarseLine(features, 1000, 1505, {}, {tesSUCCESS, tesSUCCESS});
+    }
+
+    void
+    testVaultDepositCoarseDepositorBelowHalfUnit(FeatureBitset features)
+    {
+        testcase(
+            "vault deposit: vault gains more than half a unit over the depositor's coarse "
+            "debit, " +
+            amendmentSuffix(features));
+        // A1's line goes down by 1000 USD and the vault books 1510, more than any rounding of
+        // A1's line can account for.
+        if (features[fixLendingProtocolV1_2])
+        {
+            checkDepositFromCoarseLine(
+                features,
+                1000,
+                1510,
+                {
+                    "deposit must not increase vault balance by more than depositor balance "
+                    "decreased",
+                },
+                {tecINVARIANT_FAILED, tefINVARIANT_FAILED});
+        }
+        else
+        {
+            checkDepositFromCoarseLine(features, 1000, 1510, {}, {tesSUCCESS, tesSUCCESS});
+        }
+    }
+
+    // An IOU vault funded by its owner, and a holder whose trust line carries
+    // `holderBalance`, a balance above the int64 mantissa range so its new value is held at 18
+    // digits before it goes onto its 1000 USD grid.
+    struct LargeLineVault
+    {
+        test::jtx::Account issuer{"issuer"};
+        test::jtx::Account owner{"owner"};
+        test::jtx::Account holder{"holder"};
+        test::jtx::IOU usd = issuer["USD"];
+        Keylet vaultKeylet = keylet::vault(uint256{});
+    };
+
+    static bool
+    setUpLargeLineVault(LargeLineVault& f, test::jtx::Env& env, STAmount const& holderBalance)
+    {
+        using namespace test::jtx;
+        env.fund(XRP(1000), f.issuer, f.owner, f.holder);
+        env.close();
+        // A limit of 1e19 leaves room for the holder's balance.
+        env.trust(
+            STAmount{f.usd.issue(), std::uint64_t{1'000'000'000'000'000}, 4}, f.owner, f.holder);
+        env(pay(f.issuer, f.owner, f.usd(2000)));
+        env(pay(f.issuer, f.holder, holderBalance));
+        env.close();
+        Vault const vault{env};
+        auto [tx, keylet] = vault.create({.owner = f.owner, .asset = f.usd});
+        env(tx);
+        env(vault.deposit({.depositor = f.owner, .id = keylet.key, .amount = f.usd(1000)}));
+        env.close();
+        f.vaultKeylet = keylet;
+        return env.le(keylet) != nullptr && env.balance(f.holder, f.usd).value() == holderBalance;
+    }
+
+    void
+    testVaultWithdrawToLargeLine(FeatureBitset features)
+    {
+        testcase(
+            "vault withdrawal: a real withdrawal onto a large coarse line, " +
+            amendmentSuffix(features));
+        using namespace test::jtx;
+        Env env{*this, features};
+        LargeLineVault f;
+        STAmount const holderBalance{f.usd.issue(), std::uint64_t{9'900'000'000'000'001}, 3};
+        if (!BEAST_EXPECT(setUpLargeLineVault(f, env, holderBalance)))
+            return;
+
+        // 9900000000000001000 + 496 is held as 9900000000000001500 and then lands on
+        // 9900000000000002000: the holder gains 1000 for 496 the vault gave up.
+        Vault const vault{env};
+        auto tx =
+            vault.withdraw({.depositor = f.owner, .id = f.vaultKeylet.key, .amount = f.usd(496)});
+        tx[sfDestination] = f.holder.human();
+        env(tx, Ter(tesSUCCESS));
+        env.close();
+        BEAST_EXPECT(
+            env.balance(f.holder, f.usd).value() ==
+            STAmount(f.usd.issue(), std::uint64_t{9'900'000'000'000'002}, 3));
+    }
+
+    void
+    testVaultDepositFromLargeLine(FeatureBitset features)
+    {
+        testcase(
+            "vault deposit: a real deposit from a large coarse line, " + amendmentSuffix(features));
+        using namespace test::jtx;
+        Env env{*this, features};
+        LargeLineVault f;
+        STAmount const holderBalance{f.usd.issue(), std::uint64_t{9'900'000'000'000'003}, 3};
+        if (!BEAST_EXPECT(setUpLargeLineVault(f, env, holderBalance)))
+            return;
+
+        // 9900000000000003000 - 1504 is held as 9900000000000001500 and then lands on
+        // 9900000000000002000: the holder gives up 1000 for the 1504 the vault books.
+        Vault const vault{env};
+        env(vault.deposit({.depositor = f.holder, .id = f.vaultKeylet.key, .amount = f.usd(1504)}),
+            Ter(tesSUCCESS));
+        env.close();
+        BEAST_EXPECT(
+            env.balance(f.holder, f.usd).value() ==
+            STAmount(f.usd.issue(), std::uint64_t{9'900'000'000'000'002}, 3));
+    }
+
     void
     run() override
     {
@@ -4368,6 +4793,26 @@ class InvariantsVault_test : public InvariantsBase
         testVaultYieldUnrealizedInvariants();
         testVaultAvailableOffByOneSubUnit();
         testVaultWithdrawRejectsGrossWithTransferFee();
+        testVaultWithdrawCoarseDestinationGain(all_);
+        testVaultWithdrawCoarseDestinationGain(all_ - fixLendingProtocolV1_2);
+        testVaultWithdrawCoarseDestinationRounding(all_);
+        testVaultWithdrawCoarseDestinationRounding(all_ - fixLendingProtocolV1_2);
+        testVaultWithdrawCoarseDestinationRoundedTwice(all_);
+        testVaultWithdrawCoarseDestinationRoundedTwice(all_ - fixLendingProtocolV1_2);
+        testVaultWithdrawCoarseDestinationBelowHalfUnit(all_);
+        testVaultWithdrawCoarseDestinationBelowHalfUnit(all_ - fixLendingProtocolV1_2);
+        testVaultDepositCoarseVaultGain(all_);
+        testVaultDepositCoarseVaultGain(all_ - fixLendingProtocolV1_2);
+        testVaultDepositCoarseDepositorRounding(all_);
+        testVaultDepositCoarseDepositorRounding(all_ - fixLendingProtocolV1_2);
+        testVaultDepositCoarseDepositorRoundedTwice(all_);
+        testVaultDepositCoarseDepositorRoundedTwice(all_ - fixLendingProtocolV1_2);
+        testVaultDepositCoarseDepositorBelowHalfUnit(all_);
+        testVaultDepositCoarseDepositorBelowHalfUnit(all_ - fixLendingProtocolV1_2);
+        testVaultWithdrawToLargeLine(all_);
+        testVaultWithdrawToLargeLine(all_ - fixLendingProtocolV1_2);
+        testVaultDepositFromLargeLine(all_);
+        testVaultDepositFromLargeLine(all_ - fixLendingProtocolV1_2);
     }
 };
 
