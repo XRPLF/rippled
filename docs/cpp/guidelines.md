@@ -284,5 +284,8 @@ Header includes must be [levelized](../../.github/scripts/levelization).
   When guarding a condition that should never happen, still return an error
   (e.g. `tecINTERNAL` from a transactor's `doApply`),
   never success or a permissive default.
+- A check in `doApply` or a helper that only repeats a check that `preclaim` or
+  the caller already made is unreachable. Use `UNREACHABLE` and return the error
+  instead of logging and returning.
 
 See [Antithesis](./antithesis.md) for how contracts are named and described.
