@@ -145,11 +145,13 @@ Install `xrpld` the same way to switch back.
 For diagnosing a problem on a non-production server, there are also DEB packages
 built with clang in Release mode, with assertions enabled and one sanitizer each:
 
-| Package                     | Sanitizer                  | Reports                           | Channels       |
-| --------------------------- | -------------------------- | --------------------------------- | -------------- |
-| `xrpld-clang-release-asan`  | AddressSanitizer           | memory errors and leaks           | every channel  |
-| `xrpld-clang-release-ubsan` | UndefinedBehaviorSanitizer | undefined behavior                | every channel  |
-| `xrpld-clang-release-tsan`  | ThreadSanitizer            | data races, lock order inversions | `develop` only |
+| Package                     | Sanitizer                  | Reports                           |
+| --------------------------- | -------------------------- | --------------------------------- |
+| `xrpld-clang-release-asan`  | AddressSanitizer           | memory errors and leaks           |
+| `xrpld-clang-release-ubsan` | UndefinedBehaviorSanitizer | undefined behavior                |
+| `xrpld-clang-release-tsan`  | ThreadSanitizer            | data races, lock order inversions |
+
+Only the `develop` channel carries the ThreadSanitizer package.
 
 Each installs the same files as `xrpld` and replaces it, in the same way as `xrpld-assert`:
 
@@ -159,10 +161,8 @@ sudo apt -y install xrpld-clang-release-asan # APT removes xrpld itself
 
 A sanitizer build runs slower than `xrpld` and uses more memory.
 
-The binary of a sanitizer package has the runtime options of its sanitizer built in,
-and the package installs the suppressions of that sanitizer in `/usr/share/xrpld/sanitizers`.
-These are the options and the suppressions that CI runs the tests with.
-The service and a command that you run from a shell, such as `xrpld server_info`, both use them.
+The binary of a sanitizer package has the options and the suppressions that CI runs the tests with
+built in, so the service and a command from a shell both use them.
 With them, the UndefinedBehaviorSanitizer build stops at the first finding that is not suppressed.
 
 The sanitizer writes its reports to the standard error of the process.
@@ -177,6 +177,7 @@ See [Sanitizer Configuration for Xrpld](./build/sanitizers.md) for how to read a
 To change an option, set the environment variable of the sanitizer:
 `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` or `TSAN_OPTIONS`.
 An option in the variable replaces the one that is built in, and the other options stay.
+A `suppressions=<file>` option adds suppressions. A built-in suppression cannot be removed.
 This example lets the service of the UndefinedBehaviorSanitizer build continue after a finding:
 
 ```bash
