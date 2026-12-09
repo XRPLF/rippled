@@ -38,6 +38,14 @@ ConfidentialMPTClawback::preflight(PreflightContext const& ctx)
     if (clawAmount == 0 || clawAmount > kMaxMpTokenAmount)
         return temBAD_AMOUNT;
 
+    if (ctx.rules.enabled(featureConfidentialTransferLattice))
+    {
+        if (clawAmount > kLatticeMaxAmount)
+            return temBAD_AMOUNT;
+
+        return checkLatticeFieldLengths(ctx.tx);
+    }
+
     // Verify proof length
     if (ctx.tx[sfZKProof].length() != kEcClawbackProofLength)
         return temMALFORMED;

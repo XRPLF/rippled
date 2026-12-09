@@ -34,6 +34,18 @@ ConfidentialMPTConvert::preflight(PreflightContext const& ctx)
     if (ctx.tx[sfMPTAmount] > kMaxMpTokenAmount)
         return temBAD_AMOUNT;
 
+    if (ctx.rules.enabled(featureConfidentialTransferLattice))
+    {
+        if (ctx.tx[sfMPTAmount] > kLatticeMaxAmount)
+            return temBAD_AMOUNT;
+
+        // The key proof comes with the first registration of a key only.
+        if (ctx.tx.isFieldPresent(sfHolderEncryptionKey) != ctx.tx.isFieldPresent(sfZKProof))
+            return temMALFORMED;
+
+        return checkLatticeFieldLengths(ctx.tx);
+    }
+
     if (ctx.tx.isFieldPresent(sfHolderEncryptionKey))
     {
         if (!isValidCompressedECPoint(ctx.tx[sfHolderEncryptionKey]))

@@ -30,6 +30,7 @@ TEST(MPTokenTests, BuilderSettersRoundTrip)
     auto const confidentialBalanceInboxValue = canonical_VL();
     auto const confidentialBalanceSpendingValue = canonical_VL();
     auto const confidentialBalanceVersionValue = canonical_UINT32();
+    auto const confidentialAddsValue = canonical_UINT8();
     auto const issuerEncryptedBalanceValue = canonical_VL();
     auto const auditorEncryptedBalanceValue = canonical_VL();
     auto const issuerKeyMirrorEpochValue = canonical_UINT32();
@@ -51,6 +52,7 @@ TEST(MPTokenTests, BuilderSettersRoundTrip)
     builder.setConfidentialBalanceInbox(confidentialBalanceInboxValue);
     builder.setConfidentialBalanceSpending(confidentialBalanceSpendingValue);
     builder.setConfidentialBalanceVersion(confidentialBalanceVersionValue);
+    builder.setConfidentialAdds(confidentialAddsValue);
     builder.setIssuerEncryptedBalance(issuerEncryptedBalanceValue);
     builder.setAuditorEncryptedBalance(auditorEncryptedBalanceValue);
     builder.setIssuerKeyMirrorEpoch(issuerKeyMirrorEpochValue);
@@ -139,6 +141,14 @@ TEST(MPTokenTests, BuilderSettersRoundTrip)
     }
 
     {
+        auto const& expected = confidentialAddsValue;
+        auto const actualOpt = entry.getConfidentialAdds();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfConfidentialAdds");
+        EXPECT_TRUE(entry.hasConfidentialAdds());
+    }
+
+    {
         auto const& expected = issuerEncryptedBalanceValue;
         auto const actualOpt = entry.getIssuerEncryptedBalance();
         ASSERT_TRUE(actualOpt.has_value());
@@ -217,6 +227,7 @@ TEST(MPTokenTests, BuilderFromSleRoundTrip)
     auto const confidentialBalanceInboxValue = canonical_VL();
     auto const confidentialBalanceSpendingValue = canonical_VL();
     auto const confidentialBalanceVersionValue = canonical_UINT32();
+    auto const confidentialAddsValue = canonical_UINT8();
     auto const issuerEncryptedBalanceValue = canonical_VL();
     auto const auditorEncryptedBalanceValue = canonical_VL();
     auto const issuerKeyMirrorEpochValue = canonical_UINT32();
@@ -237,6 +248,7 @@ TEST(MPTokenTests, BuilderFromSleRoundTrip)
     sle->at(sfConfidentialBalanceInbox) = confidentialBalanceInboxValue;
     sle->at(sfConfidentialBalanceSpending) = confidentialBalanceSpendingValue;
     sle->at(sfConfidentialBalanceVersion) = confidentialBalanceVersionValue;
+    sle->at(sfConfidentialAdds) = confidentialAddsValue;
     sle->at(sfIssuerEncryptedBalance) = issuerEncryptedBalanceValue;
     sle->at(sfAuditorEncryptedBalance) = auditorEncryptedBalanceValue;
     sle->at(sfIssuerKeyMirrorEpoch) = issuerKeyMirrorEpochValue;
@@ -367,6 +379,19 @@ TEST(MPTokenTests, BuilderFromSleRoundTrip)
 
         expectEqualField(expected, *fromSleOpt, "sfConfidentialBalanceVersion");
         expectEqualField(expected, *fromBuilderOpt, "sfConfidentialBalanceVersion");
+    }
+
+    {
+        auto const& expected = confidentialAddsValue;
+
+        auto const fromSleOpt = entryFromSle.getConfidentialAdds();
+        auto const fromBuilderOpt = entryFromBuilder.getConfidentialAdds();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfConfidentialAdds");
+        expectEqualField(expected, *fromBuilderOpt, "sfConfidentialAdds");
     }
 
     {
@@ -532,6 +557,8 @@ TEST(MPTokenTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(entry.getConfidentialBalanceSpending().has_value());
     EXPECT_FALSE(entry.hasConfidentialBalanceVersion());
     EXPECT_FALSE(entry.getConfidentialBalanceVersion().has_value());
+    EXPECT_FALSE(entry.hasConfidentialAdds());
+    EXPECT_FALSE(entry.getConfidentialAdds().has_value());
     EXPECT_FALSE(entry.hasIssuerEncryptedBalance());
     EXPECT_FALSE(entry.getIssuerEncryptedBalance().has_value());
     EXPECT_FALSE(entry.hasAuditorEncryptedBalance());

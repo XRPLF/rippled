@@ -47,7 +47,8 @@ namespace xrpl::test {
 
 class InvariantsMPT_test : public InvariantsBase
 {
-    FeatureBitset const all_{test::jtx::testableAmendments()};
+    // The confidential cases build EC proofs; the lattice path has its own suite.
+    FeatureBitset const all_{test::jtx::testableAmendments() - featureConfidentialTransferLattice};
 
     void
     testMPT()

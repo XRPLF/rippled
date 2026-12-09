@@ -3,6 +3,7 @@
 #include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/protocol/Protocol.h>
 
 #include <boost/thread/thread.hpp>
 
@@ -12,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -37,6 +39,12 @@ static_assert(kDegree * kCoefficientBits % 8 == 0);
 static_assert(kPolyBytes == 352);
 static_assert(kPublicKeyBytes == 8'800);
 static_assert(kCiphertextBytes == 10'208);
+static_assert(kLatticeMaxAdds == kMaxAdds);
+static_assert(kLatticeMaxAmount == std::numeric_limits<std::uint32_t>::max());
+static_assert(kAmountBits == 32);
+static_assert(kLatticePublicKeyLength == kPublicKeyBytes);
+static_assert(kLatticeMaxCiphertextLength == kCiphertextBytes);
+static_assert(kLatticeMaxProofLength == kMaxProofBytes);
 
 namespace {
 
