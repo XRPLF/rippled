@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      # For the test script, and before the download, which a checkout deletes.
+      # The test script needs the checkout, which deletes a download.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -59,7 +59,7 @@ jobs:
           path: ${{ env.PACKAGE_DIR }}
 
       # A sanitizer package depends on its debug symbols, which are in no
-      # repository here. Their artifact ends with the name of the sanitizer.
+      # repository here.
       - name: Download the debug symbols of a sanitizer package
         if: ${{ matrix.package.sanitizer != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

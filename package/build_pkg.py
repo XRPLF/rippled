@@ -310,7 +310,12 @@ def build_rpm(build_dir: Path, *, version: str, pkg_release: str, variant: str) 
 
 
 def stage_debian(dest: Path, name: str) -> None:
-    """Stage the debian directory for the package name being built."""
+    """Stage the debian directory for the package name being built.
+
+    @param dest The debian directory in the staging directory.
+    @param name The name of the package.
+    @return None.
+    """
     source = SRC_DIR / "package" / "debian"
     shutil.copytree(
         source, dest, ignore=shutil.ignore_patterns("*.in", *DEBIAN_PKG_FILES)
