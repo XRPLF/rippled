@@ -221,73 +221,83 @@ ConfidentialMPTClawback::doApply()
         writeLatticeCiphertext(*sleHolderMPToken, sfIssuerEncryptedBalance, lattice::zeroBalance());
         (*sleHolderMPToken)[sfConfidentialAdds] = 0;
         incrementConfidentialVersion(*sleHolderMPToken);
+
+        if (view().rules().enabled(featureConfidentialMPTKeyRotation))
+            setMirrorsCurrent(*sleIssuance, *sleHolderMPToken);
+
+        auto const coa = (*sleIssuance)[sfConfidentialOutstandingAmount];
+        auto const oa = (*sleIssuance)[sfOutstandingAmount];
+        if (clawAmount > coa || clawAmount > oa)
+            return tecINTERNAL;  // LCOV_EXCL_LINE
+        (*sleIssuance)[sfConfidentialOutstandingAmount] = coa - clawAmount;
+        (*sleIssuance)[sfOutstandingAmount] = oa - clawAmount;
+
+        view().update(sleHolderMPToken);
+        view().update(sleIssuance);
+        return tesSUCCESS;
     }
-    else
+
+    auto const holderPubKey = (*sleHolderMPToken)[sfHolderEncryptionKey];
+    auto const issuerPubKey = (*sleIssuance)[sfIssuerEncryptionKey];
+
+    // After clawback, the balance should be encrypted zero.
+    auto const encZeroForHolder = encryptCanonicalZeroAmount(holderPubKey, holder, mptIssuanceID);
+    if (!encZeroForHolder)
     {
-        auto const holderPubKey = (*sleHolderMPToken)[sfHolderEncryptionKey];
-        auto const issuerPubKey = (*sleIssuance)[sfIssuerEncryptionKey];
+        // LCOV_EXCL_START
+        UNREACHABLE(
+            "xrpl::ConfidentialMPTClawback::doApply : canonical zero encryption cannot fail "
+            "for an already-valid holder public key");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
-        // After clawback, the balance should be encrypted zero.
-        auto const encZeroForHolder =
-            encryptCanonicalZeroAmount(holderPubKey, holder, mptIssuanceID);
-        if (!encZeroForHolder)
+    auto encZeroForIssuer = encryptCanonicalZeroAmount(issuerPubKey, holder, mptIssuanceID);
+    if (!encZeroForIssuer)
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE(
+            "xrpl::ConfidentialMPTClawback::doApply : canonical zero encryption cannot fail "
+            "for an already-valid issuer public key");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
+
+    // Set holder's confidential balances to encrypted zero
+    (*sleHolderMPToken)[sfConfidentialBalanceInbox] = *encZeroForHolder;
+    (*sleHolderMPToken)[sfConfidentialBalanceSpending] = *encZeroForHolder;
+    (*sleHolderMPToken)[sfIssuerEncryptedBalance] = std::move(*encZeroForIssuer);
+    incrementConfidentialVersion(*sleHolderMPToken);
+
+    if (sleHolderMPToken->isFieldPresent(sfAuditorEncryptedBalance))
+    {
+        // Sanity check: the issuance must have an auditor public key if
+        // auditing is enabled.
+        if (!sleIssuance->isFieldPresent(sfAuditorEncryptionKey))
         {
             // LCOV_EXCL_START
             UNREACHABLE(
-                "xrpl::ConfidentialMPTClawback::doApply : canonical zero encryption cannot fail "
-                "for an already-valid holder public key");
+                "xrpl::ConfidentialMPTClawback::doApply : the holder's auditor balance implies "
+                "the issuance has an auditor public key");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
 
-        auto encZeroForIssuer = encryptCanonicalZeroAmount(issuerPubKey, holder, mptIssuanceID);
-        if (!encZeroForIssuer)
+        auto const auditorPubKey = (*sleIssuance)[sfAuditorEncryptionKey];
+
+        auto encZeroForAuditor = encryptCanonicalZeroAmount(auditorPubKey, holder, mptIssuanceID);
+
+        if (!encZeroForAuditor)
         {
             // LCOV_EXCL_START
             UNREACHABLE(
-                "xrpl::ConfidentialMPTClawback::doApply : canonical zero encryption cannot fail "
-                "for an already-valid issuer public key");
+                "xrpl::ConfidentialMPTClawback::doApply : canonical zero encryption cannot "
+                "fail for an already-valid auditor public key");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
 
-        // Set holder's confidential balances to encrypted zero
-        (*sleHolderMPToken)[sfConfidentialBalanceInbox] = *encZeroForHolder;
-        (*sleHolderMPToken)[sfConfidentialBalanceSpending] = *encZeroForHolder;
-        (*sleHolderMPToken)[sfIssuerEncryptedBalance] = std::move(*encZeroForIssuer);
-        incrementConfidentialVersion(*sleHolderMPToken);
-
-        if (sleHolderMPToken->isFieldPresent(sfAuditorEncryptedBalance))
-        {
-            // Sanity check: the issuance must have an auditor public key if
-            // auditing is enabled.
-            if (!sleIssuance->isFieldPresent(sfAuditorEncryptionKey))
-            {
-                // LCOV_EXCL_START
-                UNREACHABLE(
-                    "xrpl::ConfidentialMPTClawback::doApply : the holder's auditor balance implies "
-                    "the issuance has an auditor public key");
-                return tecINTERNAL;
-                // LCOV_EXCL_STOP
-            }
-
-            auto const auditorPubKey = (*sleIssuance)[sfAuditorEncryptionKey];
-
-            auto encZeroForAuditor =
-                encryptCanonicalZeroAmount(auditorPubKey, holder, mptIssuanceID);
-
-            if (!encZeroForAuditor)
-            {
-                // LCOV_EXCL_START
-                UNREACHABLE(
-                    "xrpl::ConfidentialMPTClawback::doApply : canonical zero encryption cannot "
-                    "fail for an already-valid auditor public key");
-                return tecINTERNAL;
-                // LCOV_EXCL_STOP
-            }
-
-            (*sleHolderMPToken)[sfAuditorEncryptedBalance] = std::move(*encZeroForAuditor);
-        }
+        (*sleHolderMPToken)[sfAuditorEncryptedBalance] = std::move(*encZeroForAuditor);
     }
 
     // Allow clawback on stale mirrors since the issuer can still generate the
