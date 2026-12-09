@@ -71,10 +71,9 @@ On macOS there is no custom glibc, so `.#gcc` and `.#clang` are already the plai
 (except that `.#clang` uses the macOS 26 SDK's libc++, see [`nix/packages.nix`](../../nix/packages.nix)),
 and the `-plain` variants do not exist.
 
-The Linux-only `.#clang-msan` is for `SANITIZERS=memory` builds. Its `clang` and `clang++` use
-a libc++ built with MemorySanitizer (see [`nix/msan-libcxx.nix`](../../nix/msan-libcxx.nix))
-as the C++ standard library. CI has the same compiler as `msan-clang` and `msan-clang++`,
-and the shell has those names too.
+The Linux-only `.#clang-msan` is for `SANITIZERS=memory` builds. It is `.#clang` plus `msan-clang`
+and `msan-clang++`, as in CI: `clang` and `clang++` with a libc++ built with MemorySanitizer
+(see [`nix/msan-libcxx.nix`](../../nix/msan-libcxx.nix)) as the C++ standard library.
 Entering it the first time builds the libc++.
 
 Use `nix flake show` to see all the available development shells.
@@ -97,7 +96,7 @@ nix develop
 nix develop .#gcc-plain
 nix develop .#clang-plain
 
-# Clang with an MSan-instrumented libc++, Linux only, for SANITIZERS=memory builds
+# Clang plus msan-clang++ with an MSan-instrumented libc++, Linux only, for SANITIZERS=memory builds
 nix develop .#clang-msan
 ```
 

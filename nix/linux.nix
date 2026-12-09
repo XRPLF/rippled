@@ -198,6 +198,5 @@ in
   gcov = customGcov;
 
   # For the clang-msan dev shell.
-  msanClangStdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv msanClang;
   inherit msanClangLinks;
 }

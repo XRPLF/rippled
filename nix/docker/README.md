@@ -102,7 +102,7 @@ CI environment has one: libc++ with libc++abi
 `msan-clang` and `msan-clang++` are `clang` and `clang++` with that libc++ as
 the C++ standard library. They add its headers, `-stdlib=libc++` and its
 library directory, so a build needs no flag or variable for it. The
-`clang-msan` dev shell has the same compiler as `clang` and `clang++`.
+`clang-msan` dev shell has them too.
 
 The checks:
 

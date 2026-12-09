@@ -216,12 +216,13 @@ rec {
     plain = true;
   };
 
-  # The clang shell with the MSan-instrumented libc++ as its C++ standard
-  # library, for a SANITIZERS=memory build. A shell of its own, so that only
-  # this one builds the libc++.
+  # The clang shell plus msan-clang and msan-clang++, for a SANITIZERS=memory
+  # build. clang and clang++ stay the default compilers, because the tools that
+  # run during a build are not instrumented and cannot link the MSan libc++. A
+  # shell of its own, so that only this one builds the libc++.
   clang-msan = makeShell {
     shellName = "clang-msan";
-    stdenv = linux.msanClangStdenv;
+    stdenv = customClangStdenv;
     compilerName = "clang";
     version = llvmVersion;
     versionedTools = clangVersionedTools;
