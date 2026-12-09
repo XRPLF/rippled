@@ -459,6 +459,11 @@ lessOrEqualPlusOneUnit(Number const& lhs, Number const& rhs, Asset const& asset,
 // that did not move at all has no grid to round on, so the receiver may then
 // gain nothing beyond its own rounding noise. XRP and MPT are exact: the
 // receiver may not gain more than the payer lost.
+//
+// This bound does not replace agreesWithinOneUnit. When a transfer is about
+// as large as the receiving balance, the relative term alone is worth tens of
+// units of the receiver's grid, and only the older check limits that case.
+// Keep both checks.
 [[nodiscard]] bool
 gainIsPaidFor(
     Number const& gain,
@@ -1164,8 +1169,8 @@ ValidVault::finalize(
                     }
                     // Same rounding rule as VaultDeposit's roundsToZeroForDepositor under
                     // fixLendingProtocolV1_2; change both together.
-                    auto const localMinScale =
-                        std::max(minScale, computeCoarsestScale({*maybeAccDeltaAssets}));
+                    auto const depositorScale = computeCoarsestScale({*maybeAccDeltaAssets});
+                    auto const localMinScale = std::max(minScale, depositorScale);
 
                     auto const accountDeltaAssets =
                         roundToAsset(vaultAsset, maybeAccDeltaAssets->delta, localMinScale);
@@ -1207,7 +1212,7 @@ ValidVault::finalize(
                             exactVaultDeltaAssets,
                             computeCoarsestScale({*maybeVaultDeltaAssets}),
                             maybeAccDeltaAssets->delta * -1,
-                            maybeAccDeltaAssets->scale,
+                            depositorScale,
                             vaultAsset);
                     if (!vaultGainPaidFor)
                     {
