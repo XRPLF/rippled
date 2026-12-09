@@ -379,12 +379,12 @@ public:
 
                         // expiration is the slot's Expiration (a NetClock time)
                         // rendered as an ISO 8601 UTC timestamp with no
-                        // fractional seconds. Every API version writes the UTC
-                        // designator as "+0000". The date and time are
-                        // formatted with std::format directly from the
-                        // sys_seconds and the designator is spelled out, so
-                        // the expected value does not go through the code
-                        // under test.
+                        // fractional seconds. API versions 1 and 2 write the
+                        // UTC designator as "+0000" and version 3 writes it as
+                        // "Z". The date and time are formatted with std::format
+                        // directly from the sys_seconds and the designator is
+                        // spelled out, so the expected value does not go
+                        // through the code under test.
                         if (auto const amm = env.current()->read(keylet::amm(ammAlice.ammID()));
                             BEAST_EXPECT(amm && amm->isFieldPresent(sfAuctionSlot)))
                         {
@@ -405,11 +405,10 @@ public:
                                     apiVersion);
                                 auto const actual =
                                     info[jss::amm][jss::auction_slot][jss::expiration].asString();
-                                auto const expected = dateTime + "+0000";
+                                auto const expected = dateTime + (apiVersion >= 3 ? "Z" : "+0000");
                                 BEAST_EXPECTS(
                                     actual == expected,
-                                    "API version " + std::to_string(apiVersion) + ": " + actual +
-                                        " != " + expected);
+                                    std::format("API version {}: {} != {}", apiVersion, actual, expected));
                             });
                         }
                     }

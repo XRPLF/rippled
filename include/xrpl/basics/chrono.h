@@ -202,7 +202,7 @@ to_string(NetClock::time_point tp)
  * Renders a network time point as an ISO 8601 UTC timestamp with the "Z"
  * designator: "2026-03-07T09:04:05Z". This is the form of the ISO 8601
  * timestamps in the RPC API. The one exception is amm_info, which writes
- * "+0000" in place of "Z".
+ * "+0000" in place of "Z" for API versions 1 and 2.
  *
  * @param tp The network time point to render.
  * @return The rendered time point.
