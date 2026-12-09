@@ -150,6 +150,7 @@ words:
   - invasively
   - iou
   - ious
+  - isabs
   - isrdc
   - isystem
   - itype
@@ -219,6 +220,8 @@ words:
   - nixos
   - nixpkgs
   - NOLINT
+  - NOLINTBEGIN
+  - NOLINTEND
   - NOLINTNEXTLINE
   - nonxrp
   - noreplace

@@ -3,10 +3,9 @@
 #
 #   - 'package' builds and signs one format per config that carries a "package"
 #     map in linux.json; its distro picks the container image and the format
-#   - 'test-install-deb' and 'test-install-rpm' call
-#     reusable-package-test-install.yml to install what was built on a range of
-#     distros and run the binaries there, so a package that cannot be installed
-#     never reaches Nexus
+#   - 'test-install' calls reusable-package-test-install.yml to install what
+#     was built on a range of distros and run the binaries there, so a package
+#     that cannot be installed never reaches Nexus
 #   - 'publish' uploads with the image's publish_pkg.py, doing a --dry-run
 #     unless 'publish: true' and the packaging matrix says that this event
 #     publishes the package
@@ -32,7 +31,7 @@ on:
         type: string
         default: https://packages-upload.xrplf.org
       event:
-        description: "The matrix event to package, in place of the GitHub event that triggered the run."
+        description: "The matrix event to package, in place of the GitHub event of the run."
         required: false
         type: string
 
@@ -73,8 +72,8 @@ jobs:
     outputs:
       matrix: ${{ steps.generate.outputs.matrix }}
       count: ${{ steps.generate.outputs.count }}
-      deb_packages: ${{ steps.generate.outputs.deb_packages }}
-      rpm_packages: ${{ steps.generate.outputs.rpm_packages }}
+      install: ${{ steps.generate.outputs.install }}
+      docker: ${{ steps.generate.outputs.docker }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,52 +181,15 @@ jobs:
             ${{ env.BUILD_DIR }}/rpmbuild/RPMS/**/${{ matrix.package_name }}-debuginfo-[0-9]*.rpm
           if-no-files-found: error
 
-  # One call per format, so a variant packaged for one format is installed for
-  # that format alone. The images are every distro family that format targets,
-  # oldest release first, so both ends of the dependency range the packages
-  # declare are exercised. A format without a package is skipped, because GitHub
-  # Actions fails a job whose strategy matrix has no entries.
-  test-install-deb:
+  test-install:
     needs: [generate-matrix, package]
-    if: ${{ needs.generate-matrix.outputs.deb_packages != '[]' }}
-    name: install deb
+    name: install
     uses: ./.github/workflows/reusable-package-test-install.yml
     with:
-      package_type: deb
-      packages: ${{ needs.generate-matrix.outputs.deb_packages }}
-      images: |
-        [
-          "debian:11",
-          "debian:12",
-          "debian:13",
-          "ubuntu:20.04",
-          "ubuntu:22.04",
-          "ubuntu:24.04",
-          "ubuntu:26.04"
-        ]
-
-  test-install-rpm:
-    needs: [generate-matrix, package]
-    if: ${{ needs.generate-matrix.outputs.rpm_packages != '[]' }}
-    name: install rpm
-    uses: ./.github/workflows/reusable-package-test-install.yml
-    with:
-      package_type: rpm
-      packages: ${{ needs.generate-matrix.outputs.rpm_packages }}
-      images: |
-        [
-          "almalinux:9",
-          "almalinux:10",
-          "rockylinux/rockylinux:9",
-          "rockylinux/rockylinux:10",
-          "registry.access.redhat.com/ubi9/ubi",
-          "registry.access.redhat.com/ubi10/ubi"
-        ]
+      matrix: ${{ needs.generate-matrix.outputs.install }}
 
   publish:
-    needs: [generate-matrix, package, test-install-deb, test-install-rpm]
-    # A skipped install test would skip this job too, so read the results.
-    if: ${{ !cancelled() && needs.package.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    needs: [generate-matrix, package, test-install]
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
@@ -274,9 +236,8 @@ jobs:
               ${DRY_RUN_OPTION}
 
   docker:
-    needs: [generate-matrix, test-install-deb, test-install-rpm]
-    # The images are built from the plain DEB.
-    if: ${{ contains(fromJson(needs.generate-matrix.outputs.deb_packages).*.package_name, 'xrpld') }}
+    needs: [generate-matrix, test-install]
+    if: ${{ needs.generate-matrix.outputs.docker == 'true' }}
     strategy:
       fail-fast: false
       matrix:

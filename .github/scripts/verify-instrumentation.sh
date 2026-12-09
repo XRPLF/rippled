@@ -5,8 +5,8 @@ set -euo pipefail
 
 # This script fails if the build in the current directory lacks the
 # instrumentation that its configuration enables. It reads the environment
-# variables VOIDSTAR_ENABLED, SANITIZERS_ENABLED, ASAN_ENABLED, TSAN_ENABLED and
-# UBSAN_ENABLED, each 'true' or 'false', and inspects ./xrpld and the *.o files
+# variables VOIDSTAR_ENABLED, SANITIZERS_ENABLED and one <NAME>_ENABLED per
+# sanitizer, each 'true' or 'false', and inspects ./xrpld and the *.o files
 # under the current directory.
 # An undefined reference to the sanitizer runtime in an object file proves the
 # -fsanitize flags reached the compiler. The version string cannot, as cmake
@@ -55,6 +55,9 @@ if [ "${SANITIZERS_ENABLED}" = 'true' ]; then
     if [ "${UBSAN_ENABLED}" = 'true' ]; then
         check_objects_reference undefinedbehavior '__ubsan_handle'
     fi
+    if [ "${MSAN_ENABLED}" = 'true' ]; then
+        check_objects_reference memory '__msan_param_tls|__msan_retval_tls|__msan_warning'
+    fi
 fi
 
 if [ "${VOIDSTAR_ENABLED}" = 'true' ]; then
@@ -68,6 +71,9 @@ if [ "${TSAN_ENABLED}" = 'true' ]; then
 fi
 if [ "${UBSAN_ENABLED}" = 'true' ]; then
     check_version_names undefinedbehavior UBSAN
+fi
+if [ "${MSAN_ENABLED}" = 'true' ]; then
+    check_version_names memory MSAN
 fi
 
 exit "${status}"

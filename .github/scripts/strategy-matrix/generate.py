@@ -36,12 +36,7 @@ _BASE_CMAKE_ARGS = [
 
 VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
 
-# Makes a packaged sanitizer build read its suppression files from where its
-# package installs them. Has to match build_pkg.py's SANITIZER_DIR_ARG.
-SANITIZER_DIR_ARG = "-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers"
-
-# The package format that the configs of each packaged distro build, each with
-# its own install-test job in reusable-package.yml.
+# The package format that the configs of each packaged distro build.
 PACKAGE_TYPES = {"debian": "deb", "rhel": "rpm"}
 
 # The package name a variant suffixes, as build_pkg.py's BASE_NAME spells it:
@@ -53,6 +48,7 @@ _SANITIZER_SUFFIX: dict[str, str] = {
     "address": "asan",
     "undefinedbehavior": "ubsan",
     "thread": "tsan",
+    "memory": "msan",
 }
 
 
@@ -114,9 +110,6 @@ GITHUB_EVENTS = (
     Event.WORKFLOW_DISPATCH,
 )
 
-# The events that a workflow can pass in place of its GitHub event.
-PASSED_EVENTS = (Event.WEEKLY, Event.TAG_SANITIZERS)
-
 # The labels that select READY_TO_MERGE and MERGE_GROUP on a pull request.
 READY_TO_MERGE_LABEL = "Ready to merge"
 MERGE_GROUP_LABEL = "Merge CI"
@@ -160,12 +153,10 @@ def _check_disabled(disabled: object) -> None:
 
 # Every config lists in 'events' the matrix events that build it, drawn from
 # Event. No event implies another. Every config lists 'workflow_dispatch' and
-# either 'schedule' or 'weekly', so a manual run builds every config, and the
-# nightly run and the weekly run build every config between them.
+# either 'schedule' or 'weekly', so each config has one scheduled run.
 #
-# A tag builds in two chains. 'tag' is the release chain, and lists no config
-# with a sanitizer. 'tag_sanitizers' is the chain of the packaged sanitizer
-# configs, which cannot delay a release. No config lists both.
+# on-tag.yml has one chain of jobs for 'tag' and one for 'tag_sanitizers'. No
+# config lists both.
 #
 # Configs may also opt into 'benchmark' to smoke-run the benchmarks, or carry a
 # 'package' map to be packaged as well. Either applies to every entry a config
@@ -236,12 +227,6 @@ class LinuxConfig:
             f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
             f"got {self.extra_cmake_args!r}."
         )
-        assert (
-            not self.sanitizers or SANITIZER_DIR_ARG in self.extra_cmake_args.split()
-        ), (
-            f"a config with a 'package' map and a sanitizer must pass "
-            f"{SANITIZER_DIR_ARG}; got {self.extra_cmake_args!r}."
-        )
 
 
 @dataclasses.dataclass
@@ -250,6 +235,9 @@ class LinuxImages:
 
     build: str  # The nix image that the configs build in.
     package: str  # The image that packages them.
+    # The images that the packages of each format are installed in. They cover the
+    # oldest and the newest release of every distro family that the format targets.
+    install: dict[str, list[str]] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for image in (self.build, self.package):
@@ -501,26 +489,40 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
     return entries
 
 
-def packages_by_type(entries: list[PackagingEntry]) -> dict[str, list[dict[str, str]]]:
-    """The name and the sanitizer of each package in 'entries', keyed by format.
+def install_matrix(
+    linux: LinuxFile, entries: list[PackagingEntry]
+) -> list[dict[str, object]]:
+    """The install tests of the packages in 'entries': each package in every
+    image of its format.
 
-    Derived from the packaging matrix rather than listed again, so the packages
-    the install-test jobs look for are the packages that were built.
+    @param linux The content of linux.json.
+    @param entries The packaging matrix.
+    @return One map per install test, with the format, the package (its name
+            and its sanitizer) and the image.
+    """
+    packages = sorted({(e.package_type, e.package_name, e.sanitizer) for e in entries})
+    for package_type, _, _ in packages:
+        assert linux.image.install.get(
+            package_type
+        ), f"no image installs a {package_type}."
+    return [
+        {
+            "package_type": package_type,
+            "package": {"package_name": name, "sanitizer": sanitizer},
+            "image": image,
+        }
+        for package_type, name, sanitizer in packages
+        for image in linux.image.install[package_type]
+    ]
+
+
+def packages_plain_deb(entries: list[PackagingEntry]) -> bool:
+    """Tell if 'entries' has the plain DEB, which the Docker images are built from.
 
     @param entries The packaging matrix.
-    @return Per format, one map per package, sorted by package name.
+    @return True if the matrix packages the plain DEB.
     """
-    return {
-        package_type: sorted(
-            (
-                {"package_name": e.package_name, "sanitizer": e.sanitizer}
-                for e in entries
-                if e.package_type == package_type
-            ),
-            key=lambda package: package["package_name"],
-        )
-        for package_type in PACKAGE_TYPES.values()
-    }
+    return any(e.package_type == "deb" and e.package_name == BASE_NAME for e in entries)
 
 
 def expand_platform_matrix(pf: PlatformFile, event: Event) -> list[MatrixEntry]:
@@ -600,7 +602,7 @@ if __name__ == "__main__":
         help="The GitHub event that triggered the run (github.event_name), or "
         "the event that the calling workflow passes in its place.",
         type=Event,
-        choices=(*GITHUB_EVENTS, *PASSED_EVENTS),
+        choices=(*GITHUB_EVENTS, Event.WEEKLY, Event.TAG_SANITIZERS),
         required=True,
     )
     parser.add_argument(
@@ -623,11 +625,10 @@ if __name__ == "__main__":
 
     entries: list[MatrixEntry] | list[PackagingEntry]
     if args.packaging:
-        entries = expand_linux_packaging(LinuxFile.load(config_file(LINUX)), event)
-        # One list per format, so each install-test job installs the packages its
-        # own format produced.
-        for package_type, packages in packages_by_type(entries).items():
-            print(f"{package_type}_packages={json.dumps(packages)}")
+        linux = LinuxFile.load(config_file(LINUX))
+        entries = expand_linux_packaging(linux, event)
+        print(f"install={json.dumps({'include': install_matrix(linux, entries)})}")
+        print(f"docker={json.dumps(packages_plain_deb(entries))}")
         # An unlabeled pull request packages nothing, and GitHub Actions fails a
         # job whose strategy matrix has no entries, so the package job reads this
         # count and skips on zero.

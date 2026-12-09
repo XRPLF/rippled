@@ -1,6 +1,7 @@
 include(default)
 {% set compiler, version, compiler_exe = detect_api.detect_default_compiler() %}
 {% set arch = detect_api.detect_arch() %}
+{% set os_name = detect_api.detect_os() %}
 {% set sanitizers = os.getenv("SANITIZERS") %}
 
 {% if not sanitizers %}
@@ -14,7 +15,7 @@ include(default)
     {{ "Sanitizers are not supported on Windows/MSVC. Please unset the SANITIZERS environment variable." }}
 {% endif %}
 
-{% set known_sanitizers = ["address", "thread", "undefinedbehavior"] %}
+{% set known_sanitizers = ["address", "thread", "undefinedbehavior", "memory"] %}
 {% set provided_sanitizers = [] %}
 {% for san in sanitizers.split(",") %}
     {% set san = san.strip() %}
@@ -27,9 +28,31 @@ include(default)
 {% set enable_asan = "address" in provided_sanitizers %}
 {% set enable_tsan = "thread" in provided_sanitizers %}
 {% set enable_ubsan = "undefinedbehavior" in provided_sanitizers %}
+{% set enable_msan = "memory" in provided_sanitizers %}
 
 {% if enable_asan and enable_tsan %}
     {{ "AddressSanitizer and ThreadSanitizer are incompatible and cannot be enabled simultaneously." }}
+{% endif %}
+
+{% if enable_msan %}
+    {% if compiler != "clang" or os_name != "Linux" %}
+        {{ "MemorySanitizer is supported only with Clang on Linux; got " ~ compiler ~ " on " ~ os_name ~ "." }}
+    {% endif %}
+    {% if enable_asan or enable_tsan %}
+        {{ "MemorySanitizer is incompatible with AddressSanitizer and ThreadSanitizer and cannot be enabled with them." }}
+    {% endif %}
+    {# MemorySanitizer needs an instrumented C++ library. MSAN_LIBCXX_DIR is the #}
+    {# install prefix of such a libc++; see docs/build/sanitizers.md. #}
+    {% set msan_libcxx_dir = os.getenv("MSAN_LIBCXX_DIR") %}
+    {# The path is absolute, because every package builds in a directory of its own. #}
+    {# It has no whitespace, because the linker flags are joined into one string. #}
+    {% if not msan_libcxx_dir
+        or not os.path.isabs(msan_libcxx_dir)
+        or msan_libcxx_dir.split() | length != 1
+        or not os.path.isdir(msan_libcxx_dir ~ "/include/c++/v1")
+        or not os.path.isdir(msan_libcxx_dir ~ "/lib") %}
+        {{ "MSAN_LIBCXX_DIR must be the absolute install prefix of an MSan-instrumented libc++ (with include/c++/v1 and lib, and no whitespace); got '" ~ msan_libcxx_dir ~ "'." }}
+    {% endif %}
 {% endif %}
 
 {% set sanitizer_types = [] %}
@@ -43,6 +66,8 @@ include(default)
     {% set _ = sanitizer_types.append("thread") %}
     {% set _ = defines.append("BOOST_USE_TSAN") %}
     {% set _ = defines.append("BOOST_USE_UCONTEXT") %}
+{% elif enable_msan %}
+    {% set _ = sanitizer_types.append("memory") %}
 {% endif %}
 
 {% if enable_ubsan %}
@@ -102,12 +127,30 @@ include(default)
     {% set _ = sanitizer_compiler_flags.append(fsanitize) %}
 
     {% set sanitizer_linker_flags = [fsanitize] %}
+
+    {% if enable_msan %}
+        {# Record where each uninitialized value came from, so a report names its origin. #}
+        {% set _ = sanitizer_compiler_flags.append("-fsanitize-memory-track-origins=2") %}
+    {% endif %}
+{% endif %}
+
+{# These flags are for C++ only, because a C compile warns that -nostdinc++ is unused. #}
+{% set sanitizer_cxx_only_flags = [] %}
+{% if enable_msan %}
+    {# Replace the uninstrumented libstdc++ with the instrumented libc++. #}
+    {# -nostdinc++ also makes the Nix clang wrapper drop its libstdc++ include paths. #}
+    {% set _ = sanitizer_cxx_only_flags.append("-nostdinc++") %}
+    {% set _ = sanitizer_cxx_only_flags.append("-isystem" ~ msan_libcxx_dir ~ "/include/c++/v1") %}
+    {% set _ = sanitizer_linker_flags.append("-L" ~ msan_libcxx_dir ~ "/lib") %}
+    {% set _ = sanitizer_linker_flags.append("-Wl,-rpath," ~ msan_libcxx_dir ~ "/lib") %}
+[settings]
+compiler.libcxx=libc++
 {% endif %}
 
 [conf]
 tools.build:defines+={{ defines }}
 tools.build:cflags+={{ sanitizer_compiler_flags }}
-tools.build:cxxflags+={{ sanitizer_compiler_flags }}
+tools.build:cxxflags+={{ sanitizer_compiler_flags + sanitizer_cxx_only_flags }}
 tools.build:sharedlinkflags+={{ sanitizer_linker_flags }}
 tools.build:exelinkflags+={{ sanitizer_linker_flags }}
 
@@ -134,6 +177,10 @@ tools.info.package_id:confs+=["tools.build:cflags", "tools.build:cxxflags", "too
     boost/*:extra_b2_flags=context-impl=ucontext thread-sanitizer=on define=BOOST_USE_TSAN=1
     boost/*:without_context=False
     boost/*:without_stacktrace=True
+{% elif enable_msan %}
+    # OpenSSL's assembly writes memory that MemorySanitizer cannot see, and its
+    # Configure does not disable the assembly for -fsanitize=memory in CFLAGS.
+    openssl/*:no_asm=True
 {% endif %}
 
 {% endif %}

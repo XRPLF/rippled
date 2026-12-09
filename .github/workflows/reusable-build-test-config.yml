@@ -123,6 +123,7 @@ jobs:
       ASAN_ENABLED: ${{ contains(inputs.sanitizers, 'address') }}
       TSAN_ENABLED: ${{ contains(inputs.sanitizers, 'thread') }}
       UBSAN_ENABLED: ${{ contains(inputs.sanitizers, 'undefinedbehavior') }}
+      MSAN_ENABLED: ${{ contains(inputs.sanitizers, 'memory') }}
       # The names of the test logs, which the test steps write to the workspace.
       XRPL_TESTS_LOG: xrpl-tests.log
       XRPLD_TESTS_LOG: xrpld-tests.log

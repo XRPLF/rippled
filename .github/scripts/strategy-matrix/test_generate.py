@@ -10,7 +10,6 @@ or under pytest:
 
 import dataclasses
 import importlib.util
-import json
 import re
 import sys
 from types import ModuleType
@@ -34,7 +33,7 @@ INSTALL_WORKFLOW = (
 SRC_DIR = g.THIS_DIR.parents[2]
 BUILD_PKG = SRC_DIR / "package" / "build_pkg.py"
 SUPPRESSIONS_DIR = SRC_DIR / "sanitizers" / "suppressions"
-MAIN_SOURCE = SRC_DIR / "src" / "xrpld" / "app" / "main" / "Main.cpp"
+INSTALL_TEST = SRC_DIR / "package" / "test_sanitizer_install.sh"
 
 
 def downloaded_by_name() -> set[str]:
@@ -65,21 +64,21 @@ def build_names(event: g.Event) -> list[str]:
 
 
 def packaged(event: g.Event) -> list[g.PackagingEntry]:
-    """Generate the packaging matrix of linux.json for an event."""
+    """Generate the packaging matrix of linux.json for an event.
+
+    @param event The event.
+    @return The entries of the matrix.
+    """
     return g.expand_linux_packaging(LINUX, event)
 
 
 def published(event: g.Event) -> set[str]:
-    """Name the packages of linux.json that an event can publish."""
+    """Name the packages of linux.json that an event can publish.
+
+    @param event The event.
+    @return The names of the packages.
+    """
     return {e.package_name for e in packaged(event) if e.publish}
-
-
-def packages_plain_deb(event: g.Event) -> bool:
-    """Tell if an event packages the plain DEB, which the Docker job needs."""
-    return any(
-        e.package_type == "deb" and e.package_name == g.BASE_NAME
-        for e in packaged(event)
-    )
 
 
 def linux_config(**overrides: Any) -> g.LinuxConfig:
@@ -96,6 +95,7 @@ WITH_VALIDATOR_KEYS = {"extra_cmake_args": g.VALIDATOR_KEYS_ARG}
 IMAGES = g.LinuxImages(
     build="ghcr.io/xrplf/xrpld/nix-{distro}:tag",
     package="ghcr.io/xrplf/xrpld/packaging-{distro}:tag",
+    install={"deb": ["debian:tag"], "rpm": ["rhel:tag"]},
 )
 
 
@@ -209,27 +209,12 @@ def test_images_name_the_distro() -> None:
     assert not accepted(IMAGES.build, "ghcr.io/xrplf/xrpld/packaging-debian:tag")
 
 
-def test_packaged_sanitizer_config_builds_for_the_installed_files() -> None:
-    sanitized = {
-        "compiler": ["clang"],
-        "events": [g.Event.PUSH],
-        "sanitizers": ["address"],
-    }
-    assert rejected(package={}, **sanitized, **WITH_VALIDATOR_KEYS)
-    assert not rejected(
-        package={},
-        **sanitized,
-        extra_cmake_args=f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
-    )
-    assert not rejected(**sanitized)
-
-
 def test_sanitizer_build_packages_as_its_own_variant() -> None:
     sanitized = {
         "compiler": ["clang"],
         "events": [g.Event.TAG],
         "sanitizers": ["address", "thread"],
-        "extra_cmake_args": f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
+        **WITH_VALIDATOR_KEYS,
     }
     assert rejected(package={"variant": "asan"}, **sanitized)
     assert rejected(package={}, **{**sanitized, "compiler": ["gcc", "clang"]})
@@ -243,26 +228,27 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
         "xrpld-clang-release-asan",
         "xrpld-clang-release-tsan",
     ]
-    # The install test reads the sanitizer of a package from this list.
-    assert g.packages_by_type(entries) == {
-        "deb": [
-            {"package_name": "xrpld-clang-release-asan", "sanitizer": "asan"},
-            {"package_name": "xrpld-clang-release-tsan", "sanitizer": "tsan"},
-        ],
-        "rpm": [],
-    }
+    # The install test reads the sanitizer of a package from this matrix.
+    assert g.install_matrix(linux, entries) == [
+        {
+            "package_type": "deb",
+            "package": {
+                "package_name": f"xrpld-clang-release-{sanitizer}",
+                "sanitizer": sanitizer,
+            },
+            "image": "debian:tag",
+        }
+        for sanitizer in ("asan", "tsan")
+    ]
 
 
 def test_package_names_are_unique_per_format() -> None:
     asan = {"compiler": ["clang"], "build_type": ["Release"], "sanitizers": ["address"]}
     # The asserts and the suffix are not in a sanitizer package's name.
-    packaged = f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}"
     asserted = linux_config(
-        package={}, extra_cmake_args=f"{packaged} -Dassert=ON", **asan
+        package={}, extra_cmake_args=f"{g.VALIDATOR_KEYS_ARG} -Dassert=ON", **asan
     )
-    unasserted = linux_config(
-        package={}, suffix="plain", extra_cmake_args=packaged, **asan
-    )
+    unasserted = linux_config(package={}, suffix="plain", **WITH_VALIDATOR_KEYS, **asan)
     assert packaging({"debian": [asserted, unasserted]}) is None
     assert packaging({"debian": [asserted], "rhel": [unasserted]}) is not None
 
@@ -270,12 +256,12 @@ def test_package_names_are_unique_per_format() -> None:
 def test_build_pkg_accepts_every_generated_variant() -> None:
     build_pkg = load_build_pkg()
     assert g.BASE_NAME == build_pkg.BASE_NAME
-    assert g.SANITIZER_DIR_ARG == build_pkg.SANITIZER_DIR_ARG
-    assert {
+    # MemorySanitizer is not packaged.
+    assert set(build_pkg.SANITIZER_VARIANTS) <= {
         g.sanitizer_variant(compiler, "Release", sanitizer)
         for compiler in ("gcc", "clang")
         for sanitizer in g._SANITIZER_SUFFIX
-    } == set(build_pkg.SANITIZER_VARIANTS)
+    }
     for event in EVENTS:
         for entry in g.expand_linux_packaging(LINUX, event):
             assert entry.package_variant in build_pkg.VARIANTS, (event, entry)
@@ -295,7 +281,6 @@ def test_install_test_finds_the_debug_symbols_of_a_sanitizer_package() -> None:
     for event in EVENTS:
         entries = g.expand_linux_packaging(LINUX, event)
         for entry in entries:
-            # Only a sanitizer package states a sanitizer.
             is_sanitizer_variant = entry.package_variant in sanitizer_variants
             assert bool(entry.sanitizer) == is_sanitizer_variant, (event, entry)
             if not entry.sanitizer:
@@ -329,52 +314,22 @@ def suppression_matches(template: str, text: str) -> bool:
     return re.search(pattern, text) is not None
 
 
-def macros_around(source: str, wanted: str) -> list[str] | None:
-    """List the macros of the '#ifdef' blocks that enclose a line of a source text.
-
-    @param source The source text.
-    @param wanted The line to find.
-    @return The macros, outermost first, or None if the text does not have the line.
-    """
-    macros: list[str] = []
-    for line in source.splitlines():
-        if line == wanted:
-            return macros
-        if line.startswith("#ifdef "):
-            macros.append(line.split()[1])
-        elif line.startswith("#endif"):
-            macros.pop()
-    return None
-
-
-def test_install_test_names_the_self_test_of_a_sanitizer_build() -> None:
-    # No compiled-in suppression may hide the function or the file that the
-    # install test looks for in the report of 'xrpld --sanitizer'.
-    install = INSTALL_WORKFLOW.read_text()
-    assert "xrpld --sanitizer " in install
-    assert re.search(r'\(\s*"sanitizer",', MAIN_SOURCE.read_text())
-    path = re.search(r"^\s*source_file=(\S+)$", install, re.MULTILINE)
+def test_no_suppression_hides_the_self_test_of_a_sanitizer_build() -> None:
+    install = INSTALL_TEST.read_text()
+    path = re.search(r"^source_file=(\S+)$", install, re.MULTILINE)
     assert path
-    assert (SRC_DIR / path.group(1)).is_file(), path.group(1)
     source = (SRC_DIR / path.group(1)).read_text()
-    build_pkg = load_build_pkg()
-    assert f'"{build_pkg.SANITIZER_DIR}/${{packaged}}"' in install
-
-    cases = re.findall(
-        r"^\s*(\w+)\)\s+function=(\w+) type=[\w-]+ variable=(\w+) packaged=(\S+)",
-        install,
-        re.MULTILINE,
-    )
-    # The package keys its files by the name of the case in capitals.
-    assert {case[0].upper() for case in cases} == set(build_pkg.SANITIZER_SUPPRESSIONS)
+    functions = re.findall(r"\bfunction=(\w+)", install)
+    assert functions
+    for function in functions:
+        assert f"\n{function}()\n" in source, function
     # A sanitizer sees the source file with its absolute path.
-    names = [path.group(1), str(SRC_DIR / path.group(1)), "runSanitizerSelfTest"]
-    for sanitizer, function, variable, packaged in cases:
-        shipped = build_pkg.SANITIZER_SUPPRESSIONS[sanitizer.upper()]
-        assert shipped.get(variable) == packaged, (sanitizer, variable, packaged)
-        macros = macros_around(source, f"{function}()")
-        assert macros == ["SANITIZERS", f"XRPL_{sanitizer.upper()}"], function
-        names.append(function)
+    names = [
+        path.group(1),
+        str(SRC_DIR / path.group(1)),
+        "runSanitizerSelfTest",
+        *functions,
+    ]
 
     for file in sorted(SUPPRESSIONS_DIR.glob("*.supp")):
         for line in file.read_text().splitlines():
@@ -457,8 +412,7 @@ def test_pull_request_builds_part_of_what_the_merge_events_build() -> None:
 def test_merge_events_build_the_same_matrix() -> None:
     def packages(event: g.Event) -> list[g.PackagingEntry]:
         # Only a push publishes, so that field is left out of the comparison.
-        entries = g.expand_linux_packaging(LINUX, event)
-        return [dataclasses.replace(e, publish=False) for e in entries]
+        return [dataclasses.replace(e, publish=False) for e in packaged(event)]
 
     for event in MERGE_EVENTS:
         assert set(build_names(event)) == set(build_names(g.Event.MERGE_GROUP)), event
@@ -469,7 +423,6 @@ def test_each_package_is_published_by_a_push_or_by_the_nightly_run() -> None:
     def names(event: g.Event) -> set[str]:
         return {e.package_name for e in packaged(event)}
 
-    # A push publishes all that it packages, and the nightly run the rest.
     assert published(g.Event.PUSH) == names(g.Event.PUSH)
     assert published(g.Event.SCHEDULE) == names(g.Event.SCHEDULE) - names(g.Event.PUSH)
     publishing = (g.Event.PUSH, g.Event.SCHEDULE, *TAG_EVENTS)
@@ -506,9 +459,8 @@ def test_tag_sanitizers_builds_and_publishes_the_packaged_sanitizer_configs() ->
 
 
 def test_tag_chains_share_no_artifact_and_no_package() -> None:
-    # Both chains are in one run, so they share its artifacts: a config in both
-    # would upload one artifact twice, and a package in both would be published
-    # twice and could be installed in place of the other.
+    # Both chains are in one run and share its artifacts, so a config or a
+    # package in both would be uploaded or published twice.
     release, sanitizers = TAG_EVENTS
     assert not set(build_names(release)) & set(build_names(sanitizers))
     names = [
@@ -536,33 +488,15 @@ def test_packaging_consumes_what_the_same_event_builds() -> None:
             assert entry.package_type in g.PACKAGE_TYPES.values()
 
 
-def test_docker_job_runs_for_the_plain_deb_and_finds_its_downloads() -> None:
-    # The Docker job copies only the plain xrpld deb into its image context, so
-    # it runs only in a call that packages that deb. It downloads the artifacts
-    # below whether or not their config is disabled, so disabling one of them
-    # needs a workflow change as well.
-    condition = (
-        "if: ${{ contains(fromJson(needs.generate-matrix.outputs.deb_packages)"
-        f".*.package_name, '{g.BASE_NAME}') }}}}"
-    )
-    assert condition in PACKAGE_WORKFLOW.read_text()
+def test_docker_job_finds_its_downloads() -> None:
+    # The Docker job downloads these artifacts whether or not their config is
+    # disabled, so disabling one of them needs a workflow change as well.
     for event in EVENTS:
-        if packages_plain_deb(event):
+        if g.packages_plain_deb(packaged(event)):
             assert downloaded_by_name() <= set(build_names(event)), event
         elif packaged(event):
             assert event == g.Event.TAG_SANITIZERS, event
-    assert packages_plain_deb(g.Event.TAG)
-
-
-def test_install_test_of_a_format_without_a_package_is_skipped() -> None:
-    # GitHub Actions fails a job whose strategy matrix has no entries, and the
-    # sanitizer chain of a tag has no RPM.
-    workflow = PACKAGE_WORKFLOW.read_text()
-    for package_type in g.PACKAGE_TYPES.values():
-        output = f"needs.generate-matrix.outputs.{package_type}_packages"
-        assert f"if: ${{{{ {output} != '[]' }}}}" in workflow, package_type
-        assert f"packages: ${{{{ {output} }}}}" in workflow, package_type
-    assert json.dumps(g.packages_by_type([])["rpm"]) == "[]"
+    assert g.packages_plain_deb(packaged(g.Event.TAG))
 
 
 def main() -> int:
