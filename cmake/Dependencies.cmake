@@ -26,7 +26,6 @@ find_package(
         regex
         thread
 )
-find_package(date REQUIRED)
 find_package(ed25519 REQUIRED)
 find_package(FastFloat REQUIRED)
 find_package(gRPC REQUIRED)
@@ -57,7 +56,6 @@ target_link_libraries(
         Boost::program_options
         Boost::regex
         Boost::thread
-        date::date
         ed25519::ed25519
         FastFloat::fast_float
         lz4::lz4

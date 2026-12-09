@@ -24,30 +24,18 @@
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/jss.h>
 
-#include <date/date.h>
 #include <rpcspec/DeferredTypes.hpp>
 #include <rpcspec/Errors.hpp>
 
 #include <chrono>
 #include <expected>
+#include <format>
 #include <optional>
-#include <string>
 #include <utility>
 
 namespace xrpl::rpc {
 
 namespace {
-
-std::string
-toIso8601(NetClock::TimePoint tp)
-{
-    // 2000-01-01 00:00:00 UTC is 946684800s from 1970-01-01 00:00:00 UTC
-    using namespace std::chrono;
-    return date::format(
-        "%Y-%Om-%dT%H:%M:%OS%z",
-        date::sys_time<system_clock::duration>(
-            system_clock::time_point{tp.time_since_epoch() + kEpochOffset}));
-}
 
 /**
  * Tells whether the request sent a deferred field, whether or not its value parsed.
@@ -199,8 +187,11 @@ AMMInfoHandler::process(Input const& input) const
             auctionSlot[sfPrice].setJson(auction[jss::price]);
             auction[jss::discounted_fee] = auctionSlot[sfDiscountedFee];
             auction[jss::account] = to_string(auctionSlot.getAccountID(sfAccount));
-            auction[jss::expiration] =
-                toIso8601(NetClock::TimePoint{NetClock::Duration{auctionSlot[sfExpiration]}});
+            // The UTC designator is written as "+0000" here. Every other
+            // ISO 8601 timestamp that the API returns ends in "Z".
+            auto const expiration =
+                NetClock::TimePoint{NetClock::Duration{auctionSlot[sfExpiration]}};
+            auction[jss::expiration] = std::format("{:%FT%T}+0000", expiration);
             if (auctionSlot.isFieldPresent(sfAuthAccounts))
             {
                 json::Value auth;
