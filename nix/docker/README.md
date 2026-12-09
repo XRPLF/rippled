@@ -104,17 +104,6 @@ the C++ standard library. They add its headers, `-stdlib=libc++` and its
 library directory, so a build needs no flag or variable for it. The
 `clang-msan` dev shell has them too.
 
-The checks:
-
-- The build of the libc++ fails unless `libc++.a` references the MSan runtime
-  (`__msan_*` symbols).
-- `compile-sources.sh` builds
-  [`msan.cpp`](./test_files/cpp/sources/msan.cpp) with `msan-clang++` and the
-  MSan flags only.
-- `run-binaries.sh` runs that binary in the `tester` stage. It expects the line
-  that the program prints after it used the library, and the
-  `use-of-uninitialized-value` report of MSan.
-
 ## Files
 
 | File                                                                      | Purpose                                                                              |

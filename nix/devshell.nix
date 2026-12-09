@@ -102,7 +102,6 @@ let
       version ? null,
       versionedTools ? [ ],
       extraPackages ? [ ],
-      # More mkShell attributes.
       extraAttrs ? { },
       # The stock nixpkgs toolchain: warn that it doesn't match CI, keep the
       # clang tools off the custom toolchain, and opt out of PatchNixBinary.cmake
