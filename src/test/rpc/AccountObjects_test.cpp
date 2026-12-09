@@ -4,6 +4,7 @@
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/deposit.h>
+#include <test/jtx/fee.h>
 #include <test/jtx/multisign.h>
 #include <test/jtx/offer.h>
 #include <test/jtx/owners.h>  // IWYU pragma: keep
@@ -16,6 +17,7 @@
 #include <test/jtx/token.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/txflags.h>
+#include <test/jtx/vault.h>
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/strHex.h>
@@ -41,6 +43,7 @@
 #include <iterator>
 #include <optional>
 #include <ranges>
+#include <string>
 #include <vector>
 
 namespace xrpl::test {
@@ -1815,6 +1818,75 @@ public:
         }
     }
 
+    // Loan and LoanBroker block AccountDelete. A Ticket on the same account is
+    // removed automatically at delete time and must stay omitted.
+    void
+    testDeletionBlockersLoan()
+    {
+        testcase("deletion_blockers_only includes Loan and LoanBroker");
+
+        using namespace jtx;
+
+        // Legacy lending behavior is enough here and avoids the V1_1/V1_2 rules.
+        Env env{
+            *this, testableAmendments() - featureLendingProtocolV1_1 - featureLendingProtocolV1_2};
+
+        Account const alice{"alice"};
+        Account const borrower{"borrower"};
+        env.fund(XRP(100'000), alice, borrower);
+        env.close();
+
+        PrettyAsset const asset{xrpIssue(), 1'000'000};
+        Vault const vault{env};
+        auto const [vaultTx, vaultKeylet] = vault.create({.owner = alice, .asset = asset});
+        env(vaultTx);
+        env.close();
+        env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = asset(50)}));
+        env.close();
+
+        auto const brokerKeylet =
+            keylet::loanBroker(alice.id(), SeqProxy::rawSequence(env.seq(alice)));
+        env(loan_broker::set(alice, vaultKeylet.key));
+        env.close();
+
+        env(loan::set(borrower, brokerKeylet.key, asset(50).value()),
+            Sig(sfCounterpartySignature, alice),
+            Fee(env.current()->fees().base * 2));
+        env(ticket::create(borrower, 1));
+        env.close();
+
+        auto const objectTypes = [&](Account const& acct, char const* type = nullptr) {
+            json::Value params;
+            params[jss::account] = acct.human();
+            params[jss::deletion_blockers_only] = true;
+            params[jss::ledger_index] = "validated";
+            if (type != nullptr)
+                params[jss::type] = type;
+            auto const resp = env.rpc("json", "account_objects", to_string(params));
+            std::vector<std::string> types;
+            auto const& aobjs = resp[jss::result][jss::account_objects];
+            if (BEAST_EXPECT(aobjs.isArray()))
+            {
+                for (auto const& obj : aobjs)
+                    types.push_back(obj[sfLedgerEntryType.jsonName].asString());
+            }
+            return types;
+        };
+
+        // The broker owner holds the vault and the broker; the borrower holds
+        // the loan. Neither reports its Ticket.
+        auto const aliceTypes = objectTypes(alice);
+        BEAST_EXPECT(std::ranges::count(aliceTypes, "LoanBroker") == 1);
+        BEAST_EXPECT(std::ranges::count(aliceTypes, "Ticket") == 0);
+        BEAST_EXPECT(objectTypes(alice, "loan_broker") == std::vector<std::string>{"LoanBroker"});
+        BEAST_EXPECT(objectTypes(alice, "loan").empty());
+
+        BEAST_EXPECT(objectTypes(borrower) == std::vector<std::string>{"Loan"});
+        BEAST_EXPECT(objectTypes(borrower, "loan") == std::vector<std::string>{"Loan"});
+        BEAST_EXPECT(objectTypes(borrower, "loan_broker").empty());
+        BEAST_EXPECT(objectTypes(borrower, "ticket").empty());
+    }
+
     void
     run() override
     {
@@ -1828,6 +1900,7 @@ public:
         testSponsoredFilter();
         testAccountObjectDoesNotShowCancelledOffers();
         testDeletionBlockersProposal();
+        testDeletionBlockersLoan();
     }
 };
 
