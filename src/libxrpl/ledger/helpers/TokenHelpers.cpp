@@ -630,6 +630,44 @@ holdingExists(ReadView const& view, AccountID const& account, Asset const& asset
 }
 
 TER
+checkIncomingTrustline(ReadView const& view, AccountID const& account, Asset const& asset)
+{
+    return asset.visit(
+        [&](Issue const& issue) -> TER {
+            // An issuer that disallows incoming trust lines refuses a new line to any
+            // holder but a pseudo-account, which cannot open its own line.
+            // Pre-fixLendingProtocolV1_2: not checked; the line is created regardless.
+            // Post-fixLendingProtocolV1_2: tecNO_PERMISSION, as TrustSet returns for the same line.
+            bool const lendingFixEnabled = view.rules().enabled(fixLendingProtocolV1_2);
+            if (!lendingFixEnabled || holdingExists(view, account, issue) ||
+                isPseudoAccount(view, account))
+                return tesSUCCESS;
+
+            auto const issuer = view.read(keylet::account(issue.getIssuer()));
+            if (!issuer)
+            {
+                // LCOV_EXCL_START
+                UNREACHABLE("xrpl::checkIncomingTrustline : issuer of a held asset is missing");
+                return terNO_ACCOUNT;
+                // LCOV_EXCL_STOP
+            }
+            if (issuer->isFlag(lsfDisallowIncomingTrustline))
+                return tecNO_PERMISSION;
+            return tesSUCCESS;
+        },
+        // Only a trust line has an incoming opt-out; an MPT holder has none.
+        [](MPTIssue const&) -> TER { return tesSUCCESS; });
+}
+
+[[nodiscard]] TER
+canAddHolding(ReadView const& view, AccountID const& account, Asset const& asset)
+{
+    if (auto const ter = canAddHolding(view, asset); !isTesSuccess(ter))
+        return ter;
+    return checkIncomingTrustline(view, account, asset);
+}
+
+TER
 addEmptyHolding(
     ApplyViewContext ctx,
     AccountID const& accountID,

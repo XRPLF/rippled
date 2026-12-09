@@ -245,6 +245,8 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     // Fail early when self-destination would have to create a holding.
     // Skip when a holding already exists: canAddHolding does not look at that,
     // and would block a no-op create (the DefaultRipple-cleared self-withdraw).
+    // The issuer's lsfDisallowIncomingTrustline is left to addEmptyHolding in doApply: a zero
+    // payout, such as a dust exit, creates no holding, so it must not be refused here.
     if (fix340Enabled && account == dstAcct && !holdingExists(ctx.view, dstAcct, vaultAsset))
     {
         if (auto const ter = canAddHolding(ctx.view, vaultAsset); !isTesSuccess(ter))

@@ -242,10 +242,12 @@ canTransfer(ReadView const& view, Issue const& issue, AccountID const& from, Acc
  * XRP and the issuer itself are always tesSUCCESS. Otherwise, after
  * fixCleanup3_4_0, an existing trust line returns tecDUPLICATE without
  * consulting issuer freeze or DefaultRipple; both still apply on the create
- * path (DefaultRipple off is terNO_RIPPLE). canAddHolding() ignores existing
- * holdings, so transactors that may create a holding in doApply should gate
- * their preclaim call on it: after the amendment only when no holding
- * exists, before it always.
+ * path (DefaultRipple off is terNO_RIPPLE). After fixLendingProtocolV1_2 the create
+ * path also refuses, with tecNO_PERMISSION, a line to an issuer that has
+ * lsfDisallowIncomingTrustline, unless the holder is a pseudo-account.
+ * canAddHolding() ignores existing holdings, so transactors that may create a
+ * holding in doApply should gate their preclaim call on it: after
+ * fixCleanup3_4_0 only when no holding exists, before it always.
  */
 [[nodiscard]] TER
 addEmptyHolding(

@@ -2332,6 +2332,146 @@ class LoanBroker_test : public beast::unit_test::Suite
         }
     }
 
+    // Alice deletes her broker after deleting her line, and the issuer then disallows incoming
+    // trust lines. The cover payout would open a new line through addEmptyHolding; with
+    // fixLendingProtocolV1_2 the issuer's lsfDisallowIncomingTrustline refuses it, as TrustSet
+    // does.
+    void
+    testLoanBrokerDeleteCoverPayoutIssuerDisallowsIncomingTrustline(FeatureBitset features)
+    {
+        using namespace jtx;
+
+        bool const lendingFixEnabled = features[fixLendingProtocolV1_2];
+        testcase << "LoanBrokerDelete - IOU owner line deleted, issuer disallows incoming trust "
+                    "lines"
+                 << (lendingFixEnabled ? " (post-fixLendingProtocolV1_2"
+                                       : " (pre-fixLendingProtocolV1_2")
+                 << (features[fixCleanup3_5_0] ? ")" : ", without fixCleanup3_5_0)");
+
+        Account const issuer{"issuer"};
+        Account const alice{"alice"};
+        auto const iou = issuer["IOU"];
+
+        Env env(*this, features);
+        env.fund(XRP(100'000), issuer, alice);
+        env.close();
+        env(fset(issuer, asfDefaultRipple));
+        env.close();
+        env(trust(alice, iou(15'000)));
+        env.close();
+        env(pay(issuer, alice, iou(15'000)));
+        env.close();
+
+        auto const broker = createBroker(env, alice, iou, 0);
+        env(loan_broker::coverDeposit(alice, broker.key, iou(5'000)));
+        env.close();
+        BEAST_EXPECT(env.balance(alice, iou) == beast::kZero);
+
+        // Alice spent her whole balance, so zeroing the limit deletes her line.
+        env(trust(alice, iou(0)));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::trustLine(alice.id(), iou.issue())));
+
+        env(fset(issuer, asfDisallowIncomingTrustline));
+        env.close();
+        env(trust(alice, iou(10'000)), Ter(tecNO_PERMISSION));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::trustLine(alice.id(), iou.issue())));
+
+        deleteBrokerAndCheck(
+            env, alice, iou, broker, lendingFixEnabled ? TER{tecNO_PERMISSION} : TER{tesSUCCESS});
+    }
+
+    // Same setup, but alice first withdraws the whole cover to bob, who already holds a line.
+    // With no loans the minimum cover is zero, and an empty broker pays nothing out on delete,
+    // so the issuer's lsfDisallowIncomingTrustline cannot leave the broker undeletable.
+    void
+    testLoanBrokerDeleteAfterCoverWithdrawnToThirdParty(FeatureBitset features)
+    {
+        using namespace jtx;
+        using namespace loan_broker;
+
+        testcase << "LoanBrokerDelete - cover withdrawn to a third party, issuer disallows "
+                    "incoming trust lines"
+                 << (features[fixLendingProtocolV1_2] ? " (post-fixLendingProtocolV1_2)"
+                                                      : " (pre-fixLendingProtocolV1_2)");
+
+        Account const issuer{"issuer"};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        auto const iou = issuer["IOU"];
+
+        Env env(*this, features);
+        env.fund(XRP(100'000), issuer, alice, bob);
+        env.close();
+        env(fset(issuer, asfDefaultRipple));
+        env.close();
+        env(trust(alice, iou(15'000)));
+        env(trust(bob, iou(10'000)));
+        env.close();
+        env(pay(issuer, alice, iou(15'000)));
+        env.close();
+
+        auto const broker = createBroker(env, alice, iou, 0);
+        env(coverDeposit(alice, broker.key, iou(5'000)));
+        env.close();
+
+        env(trust(alice, iou(0)));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::trustLine(alice.id(), iou.issue())));
+
+        env(fset(issuer, asfDisallowIncomingTrustline));
+        env.close();
+
+        env(coverWithdraw(alice, broker.key, iou(5'000)), kDestination(bob));
+        env.close();
+        BEAST_EXPECT(env.balance(bob, iou) == iou(5'000));
+
+        deleteBrokerAndCheck(env, alice, iou, broker, tesSUCCESS);
+        BEAST_EXPECT(!env.le(keylet::trustLine(alice.id(), iou.issue())));
+    }
+
+    // The issuer disallows incoming trust lines before alice creates her vault and broker. Their
+    // pseudo-accounts cannot open a line themselves, so VaultCreate and LoanBrokerSet still give
+    // them one.
+    void
+    testVaultAndBrokerCreateIssuerDisallowsIncomingTrustline(FeatureBitset features)
+    {
+        using namespace jtx;
+
+        testcase << "VaultCreate and LoanBrokerSet - issuer disallows incoming trust lines"
+                 << (features[fixLendingProtocolV1_2] ? " (post-fixLendingProtocolV1_2)"
+                                                      : " (pre-fixLendingProtocolV1_2)");
+
+        Account const issuer{"issuer"};
+        Account const alice{"alice"};
+        auto const iou = issuer["IOU"];
+
+        Env env(*this, features);
+        env.fund(XRP(100'000), issuer, alice);
+        env.close();
+        env(fset(issuer, asfDefaultRipple));
+        env.close();
+        env(trust(alice, iou(15'000)));
+        env.close();
+        env(pay(issuer, alice, iou(15'000)));
+        env.close();
+        env(fset(issuer, asfDisallowIncomingTrustline));
+        env.close();
+
+        auto const brokerKeylet = createBroker(env, alice, iou, 1'000);
+        auto const broker = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(broker))
+            return;
+        auto const vault = env.le(keylet::vault(broker->at(sfVaultID)));
+        if (!BEAST_EXPECT(vault))
+            return;
+
+        BEAST_EXPECT(env.le(keylet::trustLine(vault->at(sfAccount), iou.issue())));
+        BEAST_EXPECT(env.le(keylet::trustLine(broker->at(sfAccount), iou.issue())));
+        BEAST_EXPECT(env.balance(alice, iou) == iou(4'000));
+    }
+
     void
     testLoanBrokerDeleteRequireAuthMPT(FeatureBitset features)
     {
@@ -4215,6 +4355,16 @@ public:
         testPrivateLoanBrokerModify();
 
         testLoanBrokerDeleteCoverPayoutIOU();
+        testLoanBrokerDeleteCoverPayoutIssuerDisallowsIncomingTrustline(all_);
+        testLoanBrokerDeleteCoverPayoutIssuerDisallowsIncomingTrustline(
+            all_ - fixLendingProtocolV1_2);
+        testLoanBrokerDeleteCoverPayoutIssuerDisallowsIncomingTrustline(all_ - fixCleanup3_5_0);
+        testLoanBrokerDeleteCoverPayoutIssuerDisallowsIncomingTrustline(
+            all_ - fixCleanup3_5_0 - fixLendingProtocolV1_2);
+        testLoanBrokerDeleteAfterCoverWithdrawnToThirdParty(all_);
+        testLoanBrokerDeleteAfterCoverWithdrawnToThirdParty(all_ - fixLendingProtocolV1_2);
+        testVaultAndBrokerCreateIssuerDisallowsIncomingTrustline(all_);
+        testVaultAndBrokerCreateIssuerDisallowsIncomingTrustline(all_ - fixLendingProtocolV1_2);
 
         testLoanBrokerDeleteConfidentialCOA(all_);
         testLoanBrokerDeleteConfidentialCOA(all_ - fixCleanup3_5_0);

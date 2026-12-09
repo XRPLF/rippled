@@ -182,7 +182,7 @@ LoanBrokerCoverWithdraw::preclaim(PreclaimContext const& ctx)
 
     if (fix340Enabled && account == dstAcct && !holdingExists(ctx.view, dstAcct, vaultAsset))
     {
-        if (auto const ter = canAddHolding(ctx.view, vaultAsset); !isTesSuccess(ter))
+        if (auto const ter = canAddHolding(ctx.view, dstAcct, vaultAsset); !isTesSuccess(ter))
             return ter;
     }
 

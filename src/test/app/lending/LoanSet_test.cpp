@@ -1174,6 +1174,124 @@ private:
         run(all_, tesSUCCESS);
     }
 
+    // LoanSet pays the principal to the borrower, opening a trust line for it
+    // through addEmptyHolding when it has none. With fixLendingProtocolV1_2 an issuer
+    // with lsfDisallowIncomingTrustline refuses that line, as TrustSet does.
+    void
+    testLoanSetBorrowerNoLineIssuerDisallowsIncomingTrustline(FeatureBitset features)
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        bool const lendingFixEnabled = features[fixLendingProtocolV1_2];
+        testcase << "LoanSet borrower without a line to an issuer that disallows incoming "
+                    "trust lines"
+                 << (lendingFixEnabled ? " (post-fixLendingProtocolV1_2)"
+                                       : " (pre-fixLendingProtocolV1_2)");
+
+        Env env(*this, features);
+        Account const issuer{"issuer"};
+        Account const lender{"lender"};
+        Account const borrower{"borrower"};
+
+        env.fund(XRP(10'000), issuer, lender, borrower);
+        env.close();
+        env(fset(issuer, asfDefaultRipple));
+        env.close();
+
+        PrettyAsset const usd{issuer["USD"]};
+        Issue const usdIssue = usd.raw().get<Issue>();
+        env(trust(lender, usd(10'000'000)));
+        env.close();
+        env(pay(issuer, lender, usd(2'000'000)));
+        env.close();
+
+        auto const broker = createVaultAndBroker(env, usd, lender);
+
+        env(fset(issuer, asfDisallowIncomingTrustline));
+        env.close();
+        env(trust(borrower, usd(10'000)), Ter(tecNO_PERMISSION));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::trustLine(borrower.id(), usdIssue)));
+
+        TER const expected = lendingFixEnabled ? TER{tecNO_PERMISSION} : TER{tesSUCCESS};
+        env(set(borrower, broker.brokerID, usd(100).value()),
+            Sig(sfCounterpartySignature, lender),
+            Fee(env.current()->fees().base * 2),
+            Ter(expected));
+        env.close();
+
+        bool const succeeded = isTesSuccess(expected);
+        BEAST_EXPECT((env.le(keylet::trustLine(borrower.id(), usdIssue)) != nullptr) == succeeded);
+        if (succeeded)
+            BEAST_EXPECT(env.balance(borrower, usd.raw()).number() == Number{100});
+    }
+
+    // Same as above for the broker owner, who receives the origination fee
+    // over a line LoanSet opens for it when it has none.
+    void
+    testLoanSetBrokerOwnerNoLineIssuerDisallowsIncomingTrustline(FeatureBitset features)
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        bool const lendingFixEnabled = features[fixLendingProtocolV1_2];
+        testcase << "LoanSet broker owner without a line to an issuer that disallows incoming "
+                    "trust lines"
+                 << (lendingFixEnabled ? " (post-fixLendingProtocolV1_2)"
+                                       : " (pre-fixLendingProtocolV1_2)");
+
+        Env env(*this, features);
+        Account const issuer{"issuer"};
+        Account const lender{"lender"};
+        Account const borrower{"borrower"};
+
+        env.fund(XRP(10'000), issuer, lender, borrower);
+        env.close();
+        env(fset(issuer, asfDefaultRipple));
+        env.close();
+
+        PrettyAsset const usd{issuer["USD"]};
+        Issue const usdIssue = usd.raw().get<Issue>();
+        env(trust(lender, usd(10'000'000)));
+        env(trust(borrower, usd(10'000'000)));
+        env.close();
+        env(pay(issuer, lender, usd(2'000'000)));
+        env.close();
+
+        auto const broker = createVaultAndBroker(env, usd, lender);
+
+        // The lender returns what the vault and the cover did not take and
+        // deletes its empty line.
+        env(pay(lender, issuer, env.balance(lender, usd.raw()).value()));
+        env(trust(lender, usd(0)));
+        env.close();
+        BEAST_EXPECT(!env.le(keylet::trustLine(lender.id(), usdIssue)));
+
+        env(fset(issuer, asfDisallowIncomingTrustline));
+        env.close();
+
+        TER const expected = lendingFixEnabled ? TER{tecNO_PERMISSION} : TER{tesSUCCESS};
+        env(set(borrower, broker.brokerID, usd(100).value()),
+            kLoanOriginationFee(usd(1).value()),
+            Sig(sfCounterpartySignature, lender),
+            Fee(env.current()->fees().base * 2),
+            Ter(expected));
+        env.close();
+
+        bool const succeeded = isTesSuccess(expected);
+        BEAST_EXPECT((env.le(keylet::trustLine(lender.id(), usdIssue)) != nullptr) == succeeded);
+        if (succeeded)
+        {
+            BEAST_EXPECT(env.balance(lender, usd.raw()).number() == Number{1});
+            BEAST_EXPECT(env.balance(borrower, usd.raw()).number() == Number{99});
+        }
+        else
+        {
+            BEAST_EXPECT(env.balance(borrower, usd.raw()).number() == Number{0});
+        }
+    }
+
     void
     testFixedPrecisionLoanSet()
     {
@@ -1451,6 +1569,10 @@ public:
         testLoanSetClosedEndedMinInvestmentPeriod();
         testFixedPrecisionLoanSet();
         testLoanSetExistingLineAfterIssuerClearsDefaultRipple();
+        testLoanSetBorrowerNoLineIssuerDisallowsIncomingTrustline(all_);
+        testLoanSetBorrowerNoLineIssuerDisallowsIncomingTrustline(all_ - fixLendingProtocolV1_2);
+        testLoanSetBrokerOwnerNoLineIssuerDisallowsIncomingTrustline(all_);
+        testLoanSetBrokerOwnerNoLineIssuerDisallowsIncomingTrustline(all_ - fixLendingProtocolV1_2);
         testLoanSetOriginationFeeTwoMptCreates(all_);
         testLoanSetOriginationFeeTwoMptCreates(all_ - fixCleanup3_4_0);
         testLegacyDebtTotalRoundsAtPreUpdateVaultScale();
