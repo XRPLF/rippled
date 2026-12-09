@@ -233,8 +233,9 @@ public:
      * key is kept when this view is applied to its parent, and is dropped when
      * this view is discarded. With fixCleanup3_5_1, the transactor can erase
      * the recorded entries again after a `tec` reset. That cleanup is
-     * best-effort: it handles only some `tec` codes and entry types, and at
-     * most kMaxPersistentDeletes entries. Do not depend on it.
+     * best-effort: it handles only some entry types and erases at most
+     * kMaxPersistentDeletes entries. Do not depend on it. Erase an entry with
+     * this mode only if the erase does not depend on the transaction.
      *
      * @param sle The peeked entry to erase.
      */
