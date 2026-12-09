@@ -1,6 +1,5 @@
 #include <xrpl/tx/transactors/token/ConfidentialMPTSend.h>
 
-#include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -20,31 +19,11 @@
 #include <xrpl/tx/Transactor.h>
 
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <optional>
 #include <utility>
 
 namespace xrpl {
-
-namespace {
-
-// The Send's encryption from its three fields: c and the sender's part, then
-// the destination's part, then the issuer's part.
-std::optional<lattice::Encryption>
-latticeSendEncryption(STTx const& tx)
-{
-    auto const sender = tx[sfSenderEncryptedAmount];
-    auto const destination = tx[sfDestinationEncryptedAmount];
-    auto const issuer = tx[sfIssuerEncryptedAmount];
-    Buffer joined(sender.size() + destination.size() + issuer.size());
-    std::memcpy(joined.data(), sender.data(), sender.size());
-    std::memcpy(joined.data() + sender.size(), destination.data(), destination.size());
-    std::memcpy(joined.data() + sender.size() + destination.size(), issuer.data(), issuer.size());
-    return lattice::decodeEncryption(joined, lattice::kSendParts);
-}
-
-}  // namespace
 
 bool
 ConfidentialMPTSend::checkExtraFeatures(PreflightContext const& ctx)
@@ -81,7 +60,11 @@ ConfidentialMPTSend::preflight(PreflightContext const& ctx)
         // The total length decodeEncryption checks fixes the sender's length.
         if (ctx.tx[sfDestinationEncryptedAmount].size() != kLatticePartLength ||
             ctx.tx[sfIssuerEncryptedAmount].size() != kLatticePartLength ||
-            !latticeSendEncryption(ctx.tx))
+            !readLatticeEncryption(
+                ctx.tx,
+                {&sfSenderEncryptedAmount,
+                 &sfDestinationEncryptedAmount,
+                 &sfIssuerEncryptedAmount}))
             return temBAD_CIPHERTEXT;
 
         if (!isLatticeProofLength(ctx.tx[sfZKProof]))
@@ -177,7 +160,9 @@ verifyLatticeSend(
         destinationMPToken[~sfConfidentialAdds].value_or(0) >= kLatticeMaxAdds)
         return tecLIMIT_EXCEEDED;
 
-    auto const send = latticeSendEncryption(ctx.tx);
+    auto const send = readLatticeEncryption(
+        ctx.tx,
+        {&sfSenderEncryptedAmount, &sfDestinationEncryptedAmount, &sfIssuerEncryptedAmount});
     if (!send)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -438,7 +423,9 @@ ConfidentialMPTSend::doApply()
 
     if (view().rules().enabled(featureConfidentialTransferLattice))
     {
-        auto const send = latticeSendEncryption(ctx_.tx);
+        auto const send = readLatticeEncryption(
+            ctx_.tx,
+            {&sfSenderEncryptedAmount, &sfDestinationEncryptedAmount, &sfIssuerEncryptedAmount});
         auto const spending =
             readLatticeCiphertext(*sleSenderMPToken, sfConfidentialBalanceSpending);
         auto const senderMirror =

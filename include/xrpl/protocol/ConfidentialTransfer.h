@@ -391,6 +391,19 @@ std::optional<lattice::Ciphertext>
 readLatticeCiphertext(STObject const& object, SF_VL const& field);
 
 /**
+ * @brief Reads a lattice encryption from the fields that carry it, under
+ * ConfidentialTransferLattice.
+ *
+ * @param object The transaction.
+ * @param fields The fields in order: the first holds c and the first part,
+ *               each other field one part.
+ * @return The encryption with one part a field, or nothing when the joined
+ *         fields do not decode.
+ */
+std::optional<lattice::Encryption>
+readLatticeEncryption(STObject const& object, std::initializer_list<SF_VL const*> fields);
+
+/**
  * @brief Writes a lattice ciphertext to a field.
  *
  * @param object     The ledger entry.
