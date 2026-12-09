@@ -193,7 +193,6 @@ public:
             isOffer(env, alice, XRP(300), usd(100)) && !isOffer(env, alice, XRP(500), usd(100)));
 
         // Test canceling non-existent offer.
-        //      auto const offer3Seq = env.seq (alice);
 
         env(offer(alice, XRP(400), usd(200)),
             Json(jss::OfferSequence, offer1Seq),
@@ -592,7 +591,6 @@ public:
 
             // alice places an offer that crosses carol's; depending on
             // "crossBothOffers" it may cross bob's as well
-            // Whatever
             auto const aliceTakerGets = crossBothOffers ? eur(0.2) : eur(0.1);
             env(offer(alice, usd(1), aliceTakerGets));
             env.close();
@@ -2159,7 +2157,6 @@ public:
         env(pay(gw, bob, bob["USD"](500)));
 
         env(offer(bob, XRP(200), usd(200)), Json(jss::Flags, tfSell));
-        // Alice has 350 + fees - a reserve of 50 = 250 reserve = 100 available.
         // Alice has 350 + fees - a reserve of 50 = 250 reserve = 100 available.
         // Ask for more than available to prove reserve works.
         env(offer(alice, usd(200), XRP(200)), Json(jss::Flags, tfSell));
@@ -5062,7 +5059,6 @@ public:
         env(offer(bob, usd(50), XRP(50)));
         env.close();
 
-        // Verify that the third offer alice created was consumed.
         {
             auto const offers = sortedOffersOnAccount(env, alice);
             BEAST_EXPECT(offers.empty());

@@ -29,11 +29,6 @@
 
 namespace xrpl {
 
-//
-// Transactions should be constructed in JSON with. Use STObject::parseJson to
-// obtain a binary version.
-//
-
 class Application;
 class Rules;
 

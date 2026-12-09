@@ -290,7 +290,6 @@ class NFTokenBurn_test : public beast::unit_test::Suite
         BEAST_EXPECT(ownerCount(env, becky) == 424);
         BEAST_EXPECT(ownerCount(env, minter) == 424);
 
-        // Now each of the 270 NFTs has six offers associated with it.
         // Randomly select an NFT out of the pile and burn it.  Continue
         // the process until all NFTs are burned.
         AcctStat* const stats[3] = {&alice, &becky, &minter};
@@ -897,7 +896,6 @@ class NFTokenBurn_test : public beast::unit_test::Suite
             BEAST_EXPECT(ownerCount(env, becky) == 0);
         }
 
-        // Test that up to 500 buy offers are removed when NFT is burned.
         {
             Env env{*this, features};
 
