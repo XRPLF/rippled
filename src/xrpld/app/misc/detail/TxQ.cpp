@@ -187,6 +187,26 @@ getLastLedgerSequence(STTx const& tx)
     return tx.getFieldU32(sfLastLedgerSequence);
 }
 
+/**
+ * The last ledger in which a queued tx can succeed: its LastLedgerSequence, or for a
+ * tfAllOrNothing Batch the earliest LastLedgerSequence of the outer tx and its inner txs, since an
+ * expired inner tx fails the whole Batch after the outer fee is charged.
+ */
+static std::optional<LedgerIndex>
+getTxLastValid(STTx const& tx)
+{
+    auto lastValid = getLastLedgerSequence(tx);
+    if (tx.getTxnType() != ttBATCH || !tx.isFlag(tfAllOrNothing))
+        return lastValid;
+
+    for (auto const& inner : tx.getBatchTransactions())
+    {
+        if (auto const innerLastValid = getLastLedgerSequence(*inner))
+            lastValid = lastValid ? std::min(*lastValid, *innerLastValid) : innerLastValid;
+    }
+    return lastValid;
+}
+
 static FeeLevel64
 increase(FeeLevel64 level, std::uint32_t increasePercent)
 {
@@ -1433,7 +1453,7 @@ TxQ::MaybeTx::MaybeTx(
     , feeLevel(feeLevel)
     , txID(txId)
     , account(txn->getAccountID(sfAccount))
-    , lastValid(getLastLedgerSequence(*txn))
+    , lastValid(getTxLastValid(*txn))
     , seqProxy(txn->getSeqProxy())
     , flags(flags)
     , pfResult(pfResult)

@@ -262,7 +262,8 @@ public:
          */
         FeeLevel64 feeLevel;
         /**
-         * LastValidLedger field of the queued transaction, if any
+         * LastValidLedger field of the queued transaction, if any. For a
+         * tfAllOrNothing Batch, the earliest one of the outer and inner txs.
          */
         std::optional<LedgerIndex> lastValid;
         /**
@@ -620,7 +621,8 @@ private:
         AccountID const account;
         /**
          * Expiration ledger for the transaction
-         * (`sfLastLedgerSequence` field).
+         * (`sfLastLedgerSequence` field). For a tfAllOrNothing Batch, the
+         * earliest one of the outer and inner txs.
          */
         std::optional<LedgerIndex> const lastValid;
         /**

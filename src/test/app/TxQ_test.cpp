@@ -6762,6 +6762,130 @@ public:
         }
     }
 
+    // Helper for testBatchInnerExpiry. Under congestion, alice queues a Batch
+    // with no LastLedgerSequence on the outer, an alice inner, and a bob inner
+    // whose LastLedgerSequence is two ledgers ahead. Higher-fee queued txs from
+    // carol keep the Batch waiting until bob's inner has expired.
+    void
+    testBatchInnerExpiryCase(std::uint32_t mode)
+    {
+        using namespace jtx;
+
+        Env env(
+            *this,
+            makeConfig({
+                {Keys::kMinimumTxnInLedgerStandalone, "2"},
+                {Keys::kLedgersInQueue, "3"},
+                {Keys::kMaximumTxnPerAccount, "20"},
+            }));
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const carol = Account("carol");
+        auto const filler = Account("filler");
+
+        env.fund(XRP(10000), alice);
+        env.close();
+        env.fund(XRP(10000), bob);
+        env.close();
+        env.fund(XRP(10000), carol);
+        env.close();
+        env.fund(XRP(10000), filler);
+        env.close();
+
+        fillQueue(env, filler);
+
+        auto const& txQ = env.app().getTxQ();
+        auto const aliceSeq = env.seq(alice);
+        auto const bobSeq = env.seq(bob);
+        auto const preAlice = env.balance(alice);
+        auto const innerLastValid = env.current()->header().seq + 2;
+        auto const batchFee = batch::calcBatchFee(env, 1, 2);
+
+        auto bobInner = batch::Inner(noop(bob), bobSeq);
+        bobInner[jss::LastLedgerSequence] = innerLastValid;
+        auto const jt = env.jt(
+            batch::outer(alice, aliceSeq, batchFee, mode),
+            batch::Inner(noop(alice), aliceSeq + 1),
+            bobInner,
+            batch::Sig(bob));
+
+        // Queue it as a tx from a peer. A tx submitted locally is resubmitted
+        // from LocalTxs after it leaves the queue.
+        env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal j) {
+            auto const result = env.app().getTxQ().apply(env.app(), view, jt.stx, TapNone, j);
+            BEAST_EXPECT(result.ter == terQUEUED);
+            return result.applied;
+        });
+
+        bool const allOrNothing = mode == tfAllOrNothing;
+        {
+            // For tfAllOrNothing the queue lifetime is the inner's deadline.
+            auto const aliceQueue = txQ.getAccountTxs(alice.id());
+            if (!BEAST_EXPECT(aliceQueue.size() == 2))
+                return;
+            BEAST_EXPECT(
+                aliceQueue.front().lastValid ==
+                (allOrNothing ? std::optional<LedgerIndex>(innerLastValid) : std::nullopt));
+        }
+
+        // Keep the Batch waiting until the ledger at bob's inner's deadline
+        // has closed: fill each open ledger, and queue more carol txs at a
+        // higher fee level than the Batch than the next ledger expects (at
+        // most the number of txs in the ledger being closed).
+        auto const baseFee = env.current()->fees().base;
+        auto carolSeq = env.seq(carol);
+        while (env.closed()->header().seq < innerLastValid)
+        {
+            fillQueue(env, filler);
+            auto const count = txQ.getMetrics(*env.current()).txInLedger + 1;
+            for (std::size_t i = 0; i < count; ++i)
+                env(noop(carol), Seq(carolSeq++), Fee(baseFee * 2), Ter(terQUEUED));
+            env.close();
+            BEAST_EXPECT(env.seq(alice) == aliceSeq);
+        }
+
+        // A tfAllOrNothing Batch expired with bob's inner and was removed from
+        // every account. Another mode stays queued.
+        BEAST_EXPECT(txQ.getAccountTxs(alice.id()).empty() == allOrNothing);
+        BEAST_EXPECT(txQ.getAccountTxs(bob.id()).empty() == allOrNothing);
+
+        for (int i = 0; i < 4; ++i)
+            env.close();
+        BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == 0);
+        // bob's inner expired either way.
+        BEAST_EXPECT(env.seq(bob) == bobSeq);
+        if (allOrNothing)
+        {
+            // Alice was never charged.
+            BEAST_EXPECT(env.seq(alice) == aliceSeq);
+            BEAST_EXPECT(env.balance(alice) == preAlice);
+        }
+        else
+        {
+            // The outer and alice's inner applied.
+            BEAST_EXPECT(env.seq(alice) == aliceSeq + 2);
+            BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
+        }
+    }
+
+    void
+    testBatchInnerExpiry()
+    {
+        testcase("batch inner expiry");
+
+        // Inner txs are not in byFee_, so only the outer's lastValid is checked
+        // for expiry. For tfAllOrNothing it is the earliest deadline of the
+        // outer and inner txs: an expired inner fails the whole Batch after
+        // the outer fee is charged.
+        // 1) tfAllOrNothing expires with its inner.
+        testBatchInnerExpiryCase(tfAllOrNothing);
+
+        // 2) tfIndependent keeps the outer's deadline, and its other inner
+        //    still applies.
+        testBatchInnerExpiryCase(tfIndependent);
+    }
+
     void
     testBatchDirectCollision()
     {
@@ -7192,6 +7316,7 @@ public:
         testBatchClearQueue();
         testBatchStaleInner();
         testBatchSharedSlot();
+        testBatchInnerExpiry();
         testBatchDirectCollision();
         testBatchInnerCreates();
         testBatchBlocker();
