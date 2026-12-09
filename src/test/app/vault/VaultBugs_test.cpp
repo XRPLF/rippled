@@ -78,14 +78,6 @@ class VaultBugs_test : public VaultTestBase
             : " (post-fixCleanup3_4_0, pre-fixLendingProtocolV1_2)";
     }
 
-    // The result of a withdrawal to a third party: refused post-fixLendingProtocolV1_2, as before
-    // without it.
-    static TER
-    thirdPartyResult(FeatureBitset const& features, TER ter)
-    {
-        return features[fixLendingProtocolV1_2] ? TER{tecNO_PERMISSION} : ter;
-    }
-
 private:
     // Bug: the equality check (vault outflow == destination inflow) was
     // skipped whenever the destination delta rounded to zero at localMinScale,
@@ -172,12 +164,6 @@ private:
                 "bug: VaultWithdraw to destination at IOU precision boundary succeeds "
                 "when destroyed amount is sub-ULP (post-fixCleanup3_2_0)");
             runScenario(post340PreLendingFix_, tesSUCCESS);
-        }
-        {
-            testcase(
-                "VaultWithdraw to destination at IOU precision boundary is refused "
-                "(fixLendingProtocolV1_2)");
-            runScenario(cashBasisAll_, tecNO_PERMISSION);
         }
     }
 
@@ -788,11 +774,6 @@ private:
         }
         {
             testcase(
-                "VaultWithdraw to third-party at IOU edge is refused (fixLendingProtocolV1_2)");
-            runScenario(cashBasisAll_, DestKind::ThirdParty, tecNO_PERMISSION);
-        }
-        {
-            testcase(
                 "bug: VaultWithdraw to self at IOU edge fires invariant "
                 "(pre-fixCleanup3_2_0)");
             runScenario(cashBasisAll_ - fixCleanup3_2_0, DestKind::Self, tecINVARIANT_FAILED);
@@ -1129,16 +1110,11 @@ private:
         using namespace test::jtx;
         testcase("Bug6 - limit bypass with share-denominated withdrawal");
 
-        auto const allAmendments = cashBasisAll_ | featureSingleAssetVault;
+        // Both payouts go to a third party, which fixLendingProtocolV1_2 refuses.
+        auto const allAmendments = post340PreLendingFix_ | featureSingleAssetVault;
 
-        for (auto const& features : {
-                 allAmendments - fixLendingProtocolV1_2,
-                 allAmendments - fixCleanup3_1_3 - fixLendingProtocolV1_2,
-                 allAmendments,
-             })
+        for (auto const& features : {allAmendments, allAmendments - fixCleanup3_1_3})
         {
-            // Post-fixLendingProtocolV1_2 both payouts to charlie are refused
-            // before the trust line limit is checked.
             bool const withFix = features[fixCleanup3_1_3];
 
             Env env{*this, withoutFixedPrecision(features)};
@@ -1188,7 +1164,7 @@ private:
                 auto withdrawTx =
                     vault.withdraw({.depositor = depositor, .id = keylet.key, .amount = asset(10)});
                 withdrawTx[sfDestination] = charlie.human();
-                env(withdrawTx, Ter{thirdPartyResult(features, tecNO_LINE)});
+                env(withdrawTx, Ter{tecNO_LINE});
                 env.close();
             }
             auto const charlieBalanceBefore = env.balance(charlie, asset.raw().get<Issue>());
@@ -1205,13 +1181,11 @@ private:
                     .amount = STAmount(share, 10'000'000),
                 });
                 withdrawTx[sfDestination] = charlie.human();
-                TER const expected =
-                    thirdPartyResult(features, withFix ? TER{tecNO_LINE} : TER{tesSUCCESS});
-                env(withdrawTx, Ter{expected});
+                env(withdrawTx, Ter{withFix ? TER{tecNO_LINE} : TER{tesSUCCESS}});
                 env.close();
 
                 auto const charlieBalanceAfter = env.balance(charlie, asset.raw().get<Issue>());
-                if (!isTesSuccess(expected))
+                if (withFix)
                 {
                     // Post-fix: charlie's balance is unchanged — the withdrawal
                     // was correctly rejected despite being share-denominated.
@@ -2284,7 +2258,7 @@ private:
                 auto destTx =
                     vault.withdraw({.depositor = alice, .id = vaultKeylet.key, .amount = usd(50)});
                 destTx[sfDestination] = bob.human();
-                env(destTx, Ter(thirdPartyResult(features, tesSUCCESS)));
+                env(destTx);
                 env.close();
             }
         };
@@ -2496,7 +2470,6 @@ private:
             "bug: VaultWithdraw to self succeeds after issuer clears "
             "asfDefaultRipple when the trust line exists (post-fixCleanup3_4_0)");
         runExistingLine(post340PreLendingFix_, tesSUCCESS);
-        runExistingLine(cashBasisAll_, tesSUCCESS);
 
         testcase(
             "bug: VaultWithdraw to self with an existing line still gets "
@@ -2646,11 +2619,6 @@ private:
             "bug: sponsored XRP withdrawal to a distinct destination succeeds "
             "(post-fixCleanup3_4_0)");
         runScenario(post340PreLendingFix_, tesSUCCESS);
-
-        testcase(
-            "sponsored XRP withdrawal to a distinct destination is refused "
-            "(fixLendingProtocolV1_2)");
-        runScenario(cashBasisAll_, tecNO_PERMISSION);
     }
 
     // Bug 2: a co-signed fee sponsor named as the withdrawal's own
@@ -2731,11 +2699,6 @@ private:
             "bug: co-signed sponsor named as withdrawal destination succeeds "
             "(post-fixCleanup3_4_0)");
         runScenario(post340PreLendingFix_, tesSUCCESS);
-
-        testcase(
-            "co-signed sponsor named as withdrawal destination is refused "
-            "(fixLendingProtocolV1_2)");
-        runScenario(cashBasisAll_, tecNO_PERMISSION);
     }
 
     // Pre-funded fee sponsorship draws the fee from ltSponsorship.sfFeeAmount,
@@ -2845,12 +2808,6 @@ private:
             "bug: pre-funded sponsor named as withdrawal destination receives "
             "the full payout (post-fixCleanup3_4_0)");
         runScenario(post340PreLendingFix_, tesSUCCESS, true);
-
-        testcase(
-            "pre-funded fee XRP withdrawal to another account is refused "
-            "(fixLendingProtocolV1_2)");
-        runScenario(cashBasisAll_, tecNO_PERMISSION, false);
-        runScenario(cashBasisAll_, tecNO_PERMISSION, true);
     }
 
     // Unsponsored third-party XRP withdrawal: the sender's AccountRoot moves

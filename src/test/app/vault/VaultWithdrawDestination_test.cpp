@@ -348,6 +348,44 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
         }
     }
 
+    // The refusal comes before the checks on the destination itself: an
+    // account that does not exist, one that cannot hold the asset, and a
+    // pseudo-account. LoanBrokerCoverWithdraw checks for a pseudo-account
+    // first, so it still reports tecPSEUDO_ACCOUNT.
+    void
+    testRefusedBeforeDestinationChecks()
+    {
+        using namespace test::jtx;
+
+        for (auto const kind : kAssetKinds)
+        {
+            for (auto const payout : {Payout::Vault, Payout::Cover})
+            {
+                testcase << payoutName(payout) << " " << getAssetKindName(kind)
+                         << " refused before destination checks";
+
+                Env env{*this, features()};
+                Accounts const a;
+                PrettyAsset const asset = setupAsset(env, kind, a, {});
+                Source const src = setupSource(env, payout, a, asset);
+
+                Account const missing{"missing"};
+                Account const stranger{"stranger"};
+                env.fund(XRP(1'000), stranger);
+                env.close();
+                Account const pseudo{"pseudo", env.le(src.vaultKeylet)->at(sfAccount)};
+
+                Number const sourceBefore = sourceBalance(env, src);
+                env(payoutTx(src, 10, missing), Ter(tecNO_PERMISSION));
+                env(payoutTx(src, 10, stranger), Ter(tecNO_PERMISSION));
+                env(payoutTx(src, 10, pseudo),
+                    Ter(payout == Payout::Cover ? TER{tecPSEUDO_ACCOUNT} : TER{tecNO_PERMISSION}));
+                env.close();
+                BEAST_EXPECT(sourceBalance(env, src) == sourceBefore);
+            }
+        }
+    }
+
     // The issuer holds shares or cover in its own asset. With the fix it can
     // withdraw only to itself. Without it, it pays a third party without a
     // transfer fee.
@@ -705,6 +743,7 @@ public:
     run() override
     {
         testThirdPartyRefused();
+        testRefusedBeforeDestinationChecks();
         testIssuerSubmitter();
         testIssuerDestination();
         testSelfDestination();

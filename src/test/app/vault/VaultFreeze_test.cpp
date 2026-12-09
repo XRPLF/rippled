@@ -31,13 +31,9 @@ namespace xrpl {
 class VaultFreeze_test : public VaultTestBase
 {
 private:
-    // Post-fixLendingProtocolV1_2 a withdrawal to a third party is refused
-    // before any freeze check.
-    static TER
-    thirdPartyResult(FeatureBitset const& features, TER ter)
-    {
-        return features[fixLendingProtocolV1_2] ? TER{tecNO_PERMISSION} : ter;
-    }
+    // The withdrawal freeze tests pay third parties, which
+    // fixLendingProtocolV1_2 refuses before any freeze check.
+    FeatureBitset const withoutLendingFix_{all_ - fixLendingProtocolV1_2};
 
     void
     testVaultDepositFreezeIOU()
@@ -264,16 +260,14 @@ private:
     }
 
     void
-    testVaultWithdrawFreezeIOU(FeatureBitset const& features)
+    testVaultWithdrawFreezeIOU()
     {
         using namespace test::jtx;
-        testcase(
-            std::string{"VaultWithdraw IOU freeze checks"} +
-            (features[fixLendingProtocolV1_2] ? "" : " without fixLendingProtocolV1_2"));
+        testcase("VaultWithdraw IOU freeze checks");
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
-        Env env{*this, features};
+        Env env{*this, withoutLendingFix_};
         Vault const vault{env};
 
         env.fund(XRP(100'000), issuer, owner);
@@ -310,7 +304,7 @@ private:
                 auto withdrawToCharlie =
                     vault.withdraw({.depositor = owner, .id = keylet.key, .amount = asset(1)});
                 withdrawToCharlie[sfDestination] = charlie.human();
-                env(withdrawToCharlie, Ter(thirdPartyResult(features, tecFROZEN)));
+                env(withdrawToCharlie, Ter(tecFROZEN));
 
                 env(fclear(issuer, asfGlobalFreeze));
             }
@@ -344,7 +338,7 @@ private:
                 auto withdrawToCharlie =
                     vault.withdraw({.depositor = owner, .id = keylet.key, .amount = asset(1)});
                 withdrawToCharlie[sfDestination] = charlie.human();
-                env(withdrawToCharlie, Ter(thirdPartyResult(features, terExpected)));
+                env(withdrawToCharlie, Ter(terExpected));
 
                 trustSet[jss::Flags] = tfClearFreeze;
                 env(trustSet);
@@ -369,9 +363,7 @@ private:
                 // Post-fix: submitter freeze blocks withdraw to 3rd party
                 // Pre-fix: submitter's IOU freeze not checked, but checkFrozen(depositor,
                 // share) triggers tecLOCKED
-                env(withdrawTo3rd,
-                    Ter(thirdPartyResult(
-                        features, fix330Enabled ? TER(tecFROZEN) : TER(tecLOCKED))));
+                env(withdrawTo3rd, Ter(fix330Enabled ? TER(tecFROZEN) : TER(tecLOCKED)));
 
                 env(trust(issuer, asset(0), owner, tfClearFreeze));
                 // Replenish what was withdrawn
@@ -408,9 +400,7 @@ private:
 
                 // Post-fix: freeze on dst allowed
                 // Pre-fix: checkFrozen(dst, iou) catches it
-                TER const toCharlie =
-                    thirdPartyResult(features, fix330Enabled ? TER(tesSUCCESS) : TER(tecFROZEN));
-                env(withdrawToCharlie, Ter(toCharlie));
+                env(withdrawToCharlie, Ter(fix330Enabled ? TER(tesSUCCESS) : TER(tecFROZEN)));
 
                 env(trust(issuer, asset(0), charlie, tfClearFreeze));
 
@@ -418,7 +408,7 @@ private:
                 env(vault.deposit({
                     .depositor = owner,
                     .id = keylet.key,
-                    .amount = asset(isTesSuccess(toCharlie) ? 2 : 1),
+                    .amount = asset(fix330Enabled ? 2 : 1),
                 }));
                 env.close();
             }
@@ -432,7 +422,7 @@ private:
                 auto withdrawToCharlie =
                     vault.withdraw({.depositor = owner, .id = keylet.key, .amount = asset(1)});
                 withdrawToCharlie[sfDestination] = charlie.human();
-                env(withdrawToCharlie, Ter(thirdPartyResult(features, tecFROZEN)));
+                env(withdrawToCharlie, Ter(tecFROZEN));
 
                 // Destination deep freeze → self-withdraw unaffected
                 env(vault.withdraw({.depositor = owner, .id = keylet.key, .amount = asset(1)}));
@@ -463,16 +453,14 @@ private:
     }
 
     void
-    testVaultWithdrawFreezeMPT(FeatureBitset const& features)
+    testVaultWithdrawFreezeMPT()
     {
         using namespace test::jtx;
-        testcase(
-            std::string{"VaultWithdraw MPT lock checks"} +
-            (features[fixLendingProtocolV1_2] ? "" : " without fixLendingProtocolV1_2"));
+        testcase("VaultWithdraw MPT lock checks");
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
-        Env env{*this, features};
+        Env env{*this, withoutLendingFix_};
         Vault vault{env};
 
         env.fund(XRP(100'000), issuer, owner);
@@ -558,7 +546,7 @@ private:
                     auto withdrawToCharlie =
                         vault.withdraw({.depositor = owner, .id = keylet.key, .amount = mpt(1)});
                     withdrawToCharlie[sfDestination] = charlie.human();
-                    env(withdrawToCharlie, Ter(thirdPartyResult(features, tecLOCKED)));
+                    env(withdrawToCharlie, Ter(tecLOCKED));
                 }
 
                 // Depositor lock → withdraw to issuer
@@ -588,7 +576,7 @@ private:
                     auto withdrawToCharlie =
                         vault.withdraw({.depositor = owner, .id = keylet.key, .amount = mpt(1)});
                     withdrawToCharlie[sfDestination] = charlie.human();
-                    env(withdrawToCharlie, Ter{thirdPartyResult(features, tecLOCKED)});
+                    env(withdrawToCharlie, Ter{tecLOCKED});
                 }
                 // 3rd party lock → self-withdraw unaffected
                 env(vault.withdraw({.depositor = owner, .id = keylet.key, .amount = mpt(1)}));
@@ -628,18 +616,16 @@ private:
     // Post-fixCleanup3_3_0: checkWithdrawFreeze skips the submitter freeze
     // check when submitter == destination, so self-withdrawal succeeds.
     void
-    testVaultSelfWithdrawWhileFrozen(FeatureBitset const& features)
+    testVaultSelfWithdrawWhileFrozen()
     {
-        testcase(
-            std::string{"VaultWithdraw IOU self-withdrawal while individually frozen"} +
-            (features[fixLendingProtocolV1_2] ? "" : " without fixLendingProtocolV1_2"));
+        testcase("VaultWithdraw IOU self-withdrawal while individually frozen");
 
         using namespace test::jtx;
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
         Account const charlie{"charlie"};
-        Env env{*this, features};
+        Env env{*this, withoutLendingFix_};
         Vault vault{env};
 
         env.fund(XRP(100'000), issuer, owner, charlie);
@@ -680,9 +666,7 @@ private:
                 withdrawToCharlie[sfDestination] = charlie.human();
                 // Post-fix: tecFROZEN (checkIndividualFrozen on submitter).
                 // Pre-fix: tecLOCKED (isFrozen on the vault share).
-                env(withdrawToCharlie,
-                    Ter(thirdPartyResult(
-                        features, fix330Enabled ? TER(tecFROZEN) : TER(tecLOCKED))));
+                env(withdrawToCharlie, Ter(fix330Enabled ? TER(tecFROZEN) : TER(tecLOCKED)));
             }
 
             env(trust(issuer, asset(0), owner, tfClearFreeze));
@@ -701,12 +685,9 @@ public:
     {
         testVaultDepositFreezeIOU();
         testVaultDepositFreezeMPT();
-        for (auto const& features : {all_ - fixLendingProtocolV1_2, all_})
-        {
-            testVaultWithdrawFreezeIOU(features);
-            testVaultWithdrawFreezeMPT(features);
-            testVaultSelfWithdrawWhileFrozen(features);
-        }
+        testVaultWithdrawFreezeIOU();
+        testVaultWithdrawFreezeMPT();
+        testVaultSelfWithdrawWhileFrozen();
     }
 };
 

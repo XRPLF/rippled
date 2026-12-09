@@ -4263,133 +4263,126 @@ class InvariantsVault_test : public InvariantsBase
             TxAccount::A1);
     }
 
-    // A third-party withdrawal of an IOU with a transfer fee. Without
-    // fixLendingProtocolV1_2 it must deliver the net amount. The sub-ULP
-    // exemption is switched off on that path, so the comparison of the expected
-    // and the actual destination delta is the only check that catches a wrong
-    // payout: hand the destination the gross amount on a trust line coarser than
-    // the vault's and expect a rejection. With fixLendingProtocolV1_2 preclaim
-    // refuses that withdrawal, so no withdrawal pays the fee and the destination
-    // must get the whole outflow: hand it the net amount and expect a rejection.
+    // Without fixLendingProtocolV1_2, a third-party withdrawal of an IOU with a
+    // transfer fee must deliver the net amount. The sub-ULP exemption is
+    // switched off on that path, so the comparison of the expected and the
+    // actual destination delta is the only check that catches a wrong payout.
+    // Hand the destination the gross amount on a trust line coarser than the
+    // vault's and expect a rejection. With fixLendingProtocolV1_2 no withdrawal
+    // pays the fee, so the destination must get the whole outflow: hand it the
+    // net amount and expect a rejection.
     void
-    testVaultWithdrawRejectsGrossWithTransferFee()
+    testVaultWithdrawRejectsGrossWithTransferFee(bool lendingFixEnabled)
     {
+        testcase(
+            lendingFixEnabled
+                ? "vault withdrawal to a third party: net payout is rejected"
+                : "vault withdrawal with transfer fee: gross payout to a coarser trust line is "
+                  "rejected without fixLendingProtocolV1_2");
         using namespace test::jtx;
 
-        for (bool const lendingFixEnabled : {false, true})
-        {
-            testcase(
-                lendingFixEnabled
-                    ? std::string{"vault withdrawal to a third party: net payout is rejected"}
-                    : std::string{
-                          "vault withdrawal with transfer fee: gross payout to a coarser trust "
-                          "line is rejected without fixLendingProtocolV1_2"});
+        Account const issuer{"issuer"};
+        Account const charlie{"charlie"};
+        PrettyAsset const asset = issuer["IOU"];
+        Keylet vaultKeylet = keylet::vault(uint256{});
 
-            Account const issuer{"issuer"};
-            Account const charlie{"charlie"};
-            PrettyAsset const asset = issuer["IOU"];
-            Keylet vaultKeylet = keylet::vault(uint256{});
+        auto const preclose = [&](Account const& owner, Account const&, Env& env) -> bool {
+            env.fund(XRP(1000), issuer, charlie);
+            env.close();
 
-            auto const preclose = [&](Account const& owner, Account const&, Env& env) -> bool {
-                env.fund(XRP(1000), issuer, charlie);
-                env.close();
+            // Charlie's balance uses all 16 mantissa digits, so any inflow moves the
+            // trust line to a grid of 10 while the vault stays on a much finer one.
+            env.trust(asset(1'000), owner);
+            env.trust(asset(100'000'000'000'000'000), charlie);
+            env(pay(issuer, owner, asset(1'000)));
+            env(pay(issuer, charlie, asset(9'999'999'999'999'995)));
+            env.close();
 
-                // Charlie's balance uses all 16 mantissa digits, so any inflow moves the
-                // trust line to a grid of 10 while the vault stays on a much finer one.
-                env.trust(asset(1'000), owner);
-                env.trust(asset(100'000'000'000'000'000), charlie);
-                env(pay(issuer, owner, asset(1'000)));
-                env(pay(issuer, charlie, asset(9'999'999'999'999'995)));
-                env.close();
+            // The issuer charges a 25% transfer fee, so 500 gross delivers 400 net.
+            env(rate(issuer, 1.25));
+            env.close();
 
-                // The issuer charges a 25% transfer fee, so 500 gross delivers 400 net.
-                env(rate(issuer, 1.25));
-                env.close();
+            Vault const vault{env};
+            auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
+            env(tx);
+            env(vault.deposit({.depositor = owner, .id = keylet.key, .amount = asset(1'000)}));
+            vaultKeylet = keylet;
+            return true;
+        };
 
-                Vault const vault{env};
-                auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
-                env(tx);
-                env(vault.deposit({.depositor = owner, .id = keylet.key, .amount = asset(1'000)}));
-                vaultKeylet = keylet;
-                return true;
-            };
+        doInvariantCheck(
+            makeEnv(lendingFixEnabled ? all_ : all_ - fixLendingProtocolV1_2),
+            {"withdrawal must change vault and destination balance by equal amount"},
+            [&](Account const& owner, Account const&, ApplyContext& ac) -> bool {
+                auto const sleVault = ac.view().peek(vaultKeylet);
+                if (!sleVault)
+                {
+                    return false;
+                }
+                AccountID const pseudoId = sleVault->at(sfAccount);
 
-            doInvariantCheck(
-                makeEnv(lendingFixEnabled ? all_ : all_ - fixLendingProtocolV1_2),
-                {"withdrawal must change vault and destination balance by equal amount"},
-                [&](Account const& owner, Account const&, ApplyContext& ac) -> bool {
-                    auto const sleVault = ac.view().peek(vaultKeylet);
-                    if (!sleVault)
-                    {
-                        return false;
-                    }
-                    AccountID const pseudoId = sleVault->at(sfAccount);
+                // The vault gives up 500 and the owner burns the matching shares
+                // (1:1 initial price at the default IOU share scale of 6).
+                STAmount const gross = asset(500);
+                STAmount const shares{MPTIssue{sleVault->at(sfShareMPTID)}, Number{500'000'000}};
+                if (!isTesSuccess(adjustVaultCash(sleVault, -gross, ac.journal)))
+                {
+                    return false;
+                }
+                ac.view().update(sleVault);
+                if (!isTesSuccess(accountSend(
+                        ac.view(),
+                        owner.id(),
+                        pseudoId,
+                        shares,
+                        ac.journal,
+                        {},
+                        WaiveTransferFee::Yes)))
+                {
+                    return false;
+                }
 
-                    // The vault gives up 500 and the owner burns the matching shares
-                    // (1:1 initial price at the default IOU share scale of 6).
-                    STAmount const gross = asset(500);
-                    STAmount const net = asset(400);
-                    STAmount const shares{
-                        MPTIssue{sleVault->at(sfShareMPTID)}, Number{500'000'000}};
-                    if (!isTesSuccess(adjustVaultCash(sleVault, -gross, ac.journal)))
-                    {
-                        return false;
-                    }
-                    ac.view().update(sleVault);
-                    if (!isTesSuccess(accountSend(
-                            ac.view(),
-                            owner.id(),
-                            pseudoId,
-                            shares,
-                            ac.journal,
-                            {},
-                            WaiveTransferFee::Yes)))
-                    {
-                        return false;
-                    }
-
-                    // Both wrong payouts are 10 units of charlie's grid away from the
-                    // expected value, well outside the one-unit tolerance.
-                    if (!lendingFixEnabled)
-                    {
-                        // Waiving the fee hands charlie the whole 500 instead of the
-                        // 400 net.
-                        return isTesSuccess(accountSend(
-                            ac.view(),
-                            pseudoId,
-                            charlie.id(),
-                            gross,
-                            ac.journal,
-                            {},
-                            WaiveTransferFee::Yes));
-                    }
-
-                    // Charlie gets the 400 net and the fee goes back to the issuer.
+                // Both wrong payouts are 10 units of charlie's grid away from the
+                // expected value, well outside the one-unit tolerance.
+                if (!lendingFixEnabled)
+                {
+                    // Waiving the fee hands charlie the whole 500 instead of the 400 net.
                     return isTesSuccess(accountSend(
-                               ac.view(),
-                               pseudoId,
-                               charlie.id(),
-                               net,
-                               ac.journal,
-                               {},
-                               WaiveTransferFee::Yes)) &&
-                        isTesSuccess(accountSend(
-                            ac.view(),
-                            pseudoId,
-                            issuer.id(),
-                            gross - net,
-                            ac.journal,
-                            {},
-                            WaiveTransferFee::Yes));
-                },
-                XRPAmount{},
-                STTx{
-                    ttVAULT_WITHDRAW,
-                    [&](STObject& tx) { tx.setAccountID(sfDestination, charlie.id()); }},
-                {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
-                preclose,
-                TxAccount::A1);
-        }
+                        ac.view(),
+                        pseudoId,
+                        charlie.id(),
+                        gross,
+                        ac.journal,
+                        {},
+                        WaiveTransferFee::Yes));
+                }
+
+                // Charlie gets the 400 net and the fee goes back to the issuer.
+                STAmount const net = asset(400);
+                return isTesSuccess(accountSend(
+                           ac.view(),
+                           pseudoId,
+                           charlie.id(),
+                           net,
+                           ac.journal,
+                           {},
+                           WaiveTransferFee::Yes)) &&
+                    isTesSuccess(accountSend(
+                        ac.view(),
+                        pseudoId,
+                        issuer.id(),
+                        gross - net,
+                        ac.journal,
+                        {},
+                        WaiveTransferFee::Yes));
+            },
+            XRPAmount{},
+            STTx{
+                ttVAULT_WITHDRAW,
+                [&](STObject& tx) { tx.setAccountID(sfDestination, charlie.id()); }},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            preclose,
+            TxAccount::A1);
     }
 
     void
@@ -4402,7 +4395,8 @@ class InvariantsVault_test : public InvariantsBase
         testVaultAssetsDeployedInvariants();
         testVaultYieldUnrealizedInvariants();
         testVaultAvailableOffByOneSubUnit();
-        testVaultWithdrawRejectsGrossWithTransferFee();
+        testVaultWithdrawRejectsGrossWithTransferFee(false);
+        testVaultWithdrawRejectsGrossWithTransferFee(true);
     }
 };
 
