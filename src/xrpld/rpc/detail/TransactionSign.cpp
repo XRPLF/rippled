@@ -58,6 +58,7 @@
 #include <cstdint>
 #include <exception>
 #include <expected>
+#include <format>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -864,9 +865,10 @@ getCurrentNetworkFee(
 
     if (fee > *limit)
     {
-        std::stringstream ss;
-        ss << "Fee of " << fee << " exceeds the requested tx limit of " << *limit;
-        return rpc::makeError(RpcHighFee, ss.str());
+        return rpc::makeError(
+            RpcHighFee,
+            std::format(
+                "Fee of {} exceeds the requested tx limit of {}", fee.drops(), limit->drops()));
     }
 
     return fee.jsonClipped();
