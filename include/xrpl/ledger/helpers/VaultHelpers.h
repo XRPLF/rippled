@@ -572,7 +572,7 @@ getVaultDefaultVersion(Rules const& rules);
  * @return true only on a FixedPrecision Vault under fixLendingProtocolV1_2.
  */
 [[nodiscard]] bool
-fixedPrecisionEnabled(Rules const& rules, SLE::ConstRef vault);
+fixLending12OnFixedPrecision(Rules const& rules, SLE::ConstRef vault);
 
 /**
  * Resolves the VaultKind of a vault SLE. Returns VaultKind::ClosedEnded when

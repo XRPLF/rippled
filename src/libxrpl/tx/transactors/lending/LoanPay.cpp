@@ -445,7 +445,8 @@ LoanPay::doApply()
     // fixLendingProtocolV1_2 keeps an impaired loan on a FixedPrecision vault impaired through the
     // payment, and lowers the paper loss once the payment is known. See lossReleased below.
     bool const wasImpaired = loanSle->isFlag(lsfLoanImpaired);
-    bool const impairedDuringPayment = wasImpaired && fixedPrecisionEnabled(view.rules(), vaultSle);
+    bool const impairedDuringPayment =
+        wasImpaired && fixLending12OnFixedPrecision(view.rules(), vaultSle);
 
     // Otherwise unimpair the loan before the payment is attempted, so the original values can
     // be used. If the payment fails, this change will be discarded.
@@ -555,7 +556,7 @@ LoanPay::doApply()
     // credit can floor to zero. A late Loan accepts only late payments of one installment each, so
     // round it up to one unit; the excess (under one unit) is the Vault's gain. This includes a
     // late final payment. Credits of one unit or more floor as usual.
-    bool const lateCreditRoundedUp = fixedPrecisionEnabled(view.rules(), vaultSle) &&
+    bool const lateCreditRoundedUp = fixLending12OnFixedPrecision(view.rules(), vaultSle) &&
         paymentType == LoanPaymentType::Late && flooredCredit == beast::kZero &&
         totalPaidToVaultRaw > beast::kZero;
     STAmount const totalPaidToVaultRounded = lateCreditRoundedUp
