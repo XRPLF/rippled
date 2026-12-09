@@ -1564,7 +1564,6 @@ class InvariantsMPT_test : public InvariantsBase
         };
 
         doInvariantCheck(
-            makeEnv(all_),
             {
                 "MPToken has encrypted fields but Issuance does not have "
                 "lsfMPTCanHoldConfidentialBalance "
@@ -1784,7 +1783,6 @@ class InvariantsMPT_test : public InvariantsBase
 
         // Baseline: a single funded MPToken erased on its own.
         doInvariantCheck(
-            makeEnv(all_),
             {{"MPToken deleted with non-zero balance"}},
             eraseSingle,
             XRPAmount{},
@@ -1810,7 +1808,6 @@ class InvariantsMPT_test : public InvariantsBase
             };
 
             doInvariantCheck(
-                makeEnv(all_),
                 {{"MPToken deleted with non-zero balance"}},
                 eraseBoth,
                 XRPAmount{},
