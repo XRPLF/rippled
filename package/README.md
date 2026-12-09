@@ -86,7 +86,7 @@ Release builds with one sanitizer each and asserts on. A sanitizer variant
 names the compiler, the build type and the sanitizer of its build, because a
 different compiler or build type reports different findings. There is no call
 for them on RHEL-based distributions, and `build_pkg.py` refuses a sanitizer
-variant as an RPM, because `xrpld.spec` does not install the suppression files
+variant as an RPM, because `xrpld.spec` does not require the two packages
 described below. The ASan and UBSan packages are built where the plain
 packages are, except on a tag: in the merge queue, on a push, for a pull request
 labeled "Ready to merge" or "Merge CI", nightly and on a manual run of the
@@ -96,72 +96,18 @@ weekday schedule and on a manual run of it. The nightly run publishes it to the
 `develop` channel. A tag builds and publishes the three packages in a chain of
 its own, see [Publishing packages](#publishing-packages).
 
-A sanitizer binary has the default options of its sanitizer compiled in, from
-the option files in [`sanitizers/suppressions`](../sanitizers/suppressions)
-that CI runs the tests with, so the service and a command from a shell run with
-them and need no environment variable. One of those options names the
-suppression file of the sanitizer, in a directory that is fixed when the build
-is configured (`-Dsanitizer_suppressions_dir`; see
-`cmake/XrplSanitizers.cmake`). A sanitizer stops the process at startup when it
-cannot read that file, so three things have to agree, and each has a check:
+A sanitizer binary has the options and the suppressions of
+[`sanitizers/suppressions`](../sanitizers/suppressions) compiled in, so its
+package installs no file for them. The install test runs
+[`test_sanitizer_install.sh`](test_sanitizer_install.sh) on each sanitizer
+package.
 
-- A packaged config passes
-  `-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers`, which the matrix
-  generator requires.
-- `build_pkg.py` refuses a binary that does not name that directory, and ships
-  the suppression files of the sanitizer there. `SANITIZER_SUPPRESSIONS` lists
-  them, and `test_build_pkg.py` compares that list with what the build job
-  passes and with what the build compiles in.
-- The install test runs `xrpld --version` and starts the server of each
-  sanitizer package with no sanitizer variable set. A command must print no
-  report, and the server must stop with status 0, or with 66 for TSan, whose
-  findings cannot fail a job yet. A sanitizer that catches a fatal signal
-  prints a `DEADLYSIGNAL` line, and can also exit with 66. The test reads the
-  output of the server, and that line fails it for every sanitizer.
-
-Most entries of `tsan.supp` and both entries of `lsan.supp` name a function or
-a source file. A sanitizer can only match them when it can name the functions
-and the source files of a report itself, which takes the debug info of the
-binary and a symbolizer program. `dh_strip` moves the debug info out of the
-binary into the `-dbgsym` package. So a sanitizer package depends on two more
-packages, which `build_pkg.py` renders into `@SANITIZER_DEPENDS@` of
-`debian/control.in`:
-
-- Its own `-dbgsym` package, at its own version. The debug file is installed
-  under `/usr/lib/debug/.build-id`, where `llvm-symbolizer` finds it.
-- `llvm`, which installs `llvm-symbolizer` on `PATH` on every distribution
-  that the install test covers. Every sanitizer uses it without an option. A
-  versioned package, such as `llvm-19`, only installs `llvm-symbolizer-19`,
-  which a sanitizer does not find. `addr2line` of binutils is not sufficient:
-  on Debian 11, Ubuntu 20.04 and Ubuntu 22.04 it cannot read the line tables
-  that clang writes, so a suppression with a source file does not match there,
-  and ASan and LSan only use it with `allow_addr2line=1`.
-
+A sanitizer package depends on its own `-dbgsym` package and on `llvm`, which
+`build_pkg.py` renders into `@SANITIZER_DEPENDS@` of `debian/control.in`. A
+sanitizer needs both to name functions and source files, see
+[the sanitizer documentation](../docs/build/sanitizers.md#self-test-of-a-sanitizer-build).
 The install test installs the `-dbgsym` package from the `<config>-pkg-debug`
-artifact together with the package, and then checks the symbols with
-`xrpld --sanitizer`. Only a sanitizer build has that option. It causes one
-finding of the sanitizer in a known function of
-`src/xrpld/app/main/SanitizerSelfTest.cpp`: a leak for ASan, a data race for
-TSan and a signed integer overflow for UBSan (see
-[the sanitizer documentation](../docs/build/sanitizers.md#self-test-of-a-sanitizer-build)).
-For each sanitizer package:
-
-- The report must have a frame with that function, that source file and a
-  line. The test repeats a run without that frame twice at most, because
-  ThreadSanitizer did not report the race in 2 of about 30000 runs when the test
-  was written.
-- With a suppression that names the function there must be no report, and
-  with one that names the source file. The test adds the suppression to a copy
-  of the packaged suppression file, because a file in the environment variable
-  replaces the one that is compiled in.
-
-`test_generate.py` checks that the names in the install test are those of the
-source file, and that no suppression file and no ignorelist entry matches them.
-
-`build_pkg.py` itself runs the binary before the package is installed, so it
-names the suppression files of the source tree in the environment for that
-probe. An operator changes an option the same way: the environment variable of
-a sanitizer replaces the options that are compiled in.
+artifact.
 
 `docs/build/sanitizers.md` describes what the binaries report and how to read
 it. A TSan binary re-executes itself with ASLR disabled when the kernel's address
@@ -307,9 +253,7 @@ sanitizer adds to the version its binary reports, since its name already
 carries the sanitizer and the stable channel would reject the metadata. The
 metadata of a tag stays. `build_pkg.py` fails when the sanitizer at the end of
 that version is not the one the variant names, or when a plain or `assert`
-package gets a sanitizer binary. Configure a sanitizer build that is to be
-packaged with `-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers`, or
-`build_pkg.py` refuses its binary.
+package gets a sanitizer binary.
 
 ## Publishing packages
 

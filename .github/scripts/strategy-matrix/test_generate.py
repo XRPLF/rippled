@@ -34,7 +34,7 @@ INSTALL_WORKFLOW = (
 SRC_DIR = g.THIS_DIR.parents[2]
 BUILD_PKG = SRC_DIR / "package" / "build_pkg.py"
 SUPPRESSIONS_DIR = SRC_DIR / "sanitizers" / "suppressions"
-MAIN_SOURCE = SRC_DIR / "src" / "xrpld" / "app" / "main" / "Main.cpp"
+INSTALL_TEST = SRC_DIR / "package" / "test_sanitizer_install.sh"
 
 
 def downloaded_by_name() -> set[str]:
@@ -209,27 +209,12 @@ def test_images_name_the_distro() -> None:
     assert not accepted(IMAGES.build, "ghcr.io/xrplf/xrpld/packaging-debian:tag")
 
 
-def test_packaged_sanitizer_config_builds_for_the_installed_files() -> None:
-    sanitized = {
-        "compiler": ["clang"],
-        "events": [g.Event.PUSH],
-        "sanitizers": ["address"],
-    }
-    assert rejected(package={}, **sanitized, **WITH_VALIDATOR_KEYS)
-    assert not rejected(
-        package={},
-        **sanitized,
-        extra_cmake_args=f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
-    )
-    assert not rejected(**sanitized)
-
-
 def test_sanitizer_build_packages_as_its_own_variant() -> None:
     sanitized = {
         "compiler": ["clang"],
         "events": [g.Event.TAG],
         "sanitizers": ["address", "thread"],
-        "extra_cmake_args": f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}",
+        **WITH_VALIDATOR_KEYS,
     }
     assert rejected(package={"variant": "asan"}, **sanitized)
     assert rejected(package={}, **{**sanitized, "compiler": ["gcc", "clang"]})
@@ -256,13 +241,10 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
 def test_package_names_are_unique_per_format() -> None:
     asan = {"compiler": ["clang"], "build_type": ["Release"], "sanitizers": ["address"]}
     # The asserts and the suffix are not in a sanitizer package's name.
-    packaged = f"{g.VALIDATOR_KEYS_ARG} {g.SANITIZER_DIR_ARG}"
     asserted = linux_config(
-        package={}, extra_cmake_args=f"{packaged} -Dassert=ON", **asan
+        package={}, extra_cmake_args=f"{g.VALIDATOR_KEYS_ARG} -Dassert=ON", **asan
     )
-    unasserted = linux_config(
-        package={}, suffix="plain", extra_cmake_args=packaged, **asan
-    )
+    unasserted = linux_config(package={}, suffix="plain", **WITH_VALIDATOR_KEYS, **asan)
     assert packaging({"debian": [asserted, unasserted]}) is None
     assert packaging({"debian": [asserted], "rhel": [unasserted]}) is not None
 
@@ -270,7 +252,6 @@ def test_package_names_are_unique_per_format() -> None:
 def test_build_pkg_accepts_every_generated_variant() -> None:
     build_pkg = load_build_pkg()
     assert g.BASE_NAME == build_pkg.BASE_NAME
-    assert g.SANITIZER_DIR_ARG == build_pkg.SANITIZER_DIR_ARG
     assert {
         g.sanitizer_variant(compiler, "Release", sanitizer)
         for compiler in ("gcc", "clang")
@@ -329,52 +310,22 @@ def suppression_matches(template: str, text: str) -> bool:
     return re.search(pattern, text) is not None
 
 
-def macros_around(source: str, wanted: str) -> list[str] | None:
-    """List the macros of the '#ifdef' blocks that enclose a line of a source text.
-
-    @param source The source text.
-    @param wanted The line to find.
-    @return The macros, outermost first, or None if the text does not have the line.
-    """
-    macros: list[str] = []
-    for line in source.splitlines():
-        if line == wanted:
-            return macros
-        if line.startswith("#ifdef "):
-            macros.append(line.split()[1])
-        elif line.startswith("#endif"):
-            macros.pop()
-    return None
-
-
-def test_install_test_names_the_self_test_of_a_sanitizer_build() -> None:
-    # No compiled-in suppression may hide the function or the file that the
-    # install test looks for in the report of 'xrpld --sanitizer'.
-    install = INSTALL_WORKFLOW.read_text()
-    assert "xrpld --sanitizer " in install
-    assert re.search(r'\(\s*"sanitizer",', MAIN_SOURCE.read_text())
-    path = re.search(r"^\s*source_file=(\S+)$", install, re.MULTILINE)
+def test_no_suppression_hides_the_self_test_of_a_sanitizer_build() -> None:
+    install = INSTALL_TEST.read_text()
+    path = re.search(r"^source_file=(\S+)$", install, re.MULTILINE)
     assert path
-    assert (SRC_DIR / path.group(1)).is_file(), path.group(1)
     source = (SRC_DIR / path.group(1)).read_text()
-    build_pkg = load_build_pkg()
-    assert f'"{build_pkg.SANITIZER_DIR}/${{packaged}}"' in install
-
-    cases = re.findall(
-        r"^\s*(\w+)\)\s+function=(\w+) type=[\w-]+ variable=(\w+) packaged=(\S+)",
-        install,
-        re.MULTILINE,
-    )
-    # The package keys its files by the name of the case in capitals.
-    assert {case[0].upper() for case in cases} == set(build_pkg.SANITIZER_SUPPRESSIONS)
+    functions = re.findall(r"\bfunction=(\w+)", install)
+    assert functions
+    for function in functions:
+        assert f"\n{function}()\n" in source, function
     # A sanitizer sees the source file with its absolute path.
-    names = [path.group(1), str(SRC_DIR / path.group(1)), "runSanitizerSelfTest"]
-    for sanitizer, function, variable, packaged in cases:
-        shipped = build_pkg.SANITIZER_SUPPRESSIONS[sanitizer.upper()]
-        assert shipped.get(variable) == packaged, (sanitizer, variable, packaged)
-        macros = macros_around(source, f"{function}()")
-        assert macros == ["SANITIZERS", f"XRPL_{sanitizer.upper()}"], function
-        names.append(function)
+    names = [
+        path.group(1),
+        str(SRC_DIR / path.group(1)),
+        "runSanitizerSelfTest",
+        *functions,
+    ]
 
     for file in sorted(SUPPRESSIONS_DIR.glob("*.supp")):
         for line in file.read_text().splitlines():
@@ -457,8 +408,7 @@ def test_pull_request_builds_part_of_what_the_merge_events_build() -> None:
 def test_merge_events_build_the_same_matrix() -> None:
     def packages(event: g.Event) -> list[g.PackagingEntry]:
         # Only a push publishes, so that field is left out of the comparison.
-        entries = g.expand_linux_packaging(LINUX, event)
-        return [dataclasses.replace(e, publish=False) for e in entries]
+        return [dataclasses.replace(e, publish=False) for e in packaged(event)]
 
     for event in MERGE_EVENTS:
         assert set(build_names(event)) == set(build_names(g.Event.MERGE_GROUP)), event

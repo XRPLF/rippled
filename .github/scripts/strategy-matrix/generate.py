@@ -36,10 +36,6 @@ _BASE_CMAKE_ARGS = [
 
 VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
 
-# Makes a packaged sanitizer build read its suppression files from where its
-# package installs them. Has to match build_pkg.py's SANITIZER_DIR_ARG.
-SANITIZER_DIR_ARG = "-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers"
-
 # The package format that the configs of each packaged distro build, each with
 # its own install-test job in reusable-package.yml.
 PACKAGE_TYPES = {"debian": "deb", "rhel": "rpm"}
@@ -235,12 +231,6 @@ class LinuxConfig:
         assert VALIDATOR_KEYS_ARG in self.extra_cmake_args.split(), (
             f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
             f"got {self.extra_cmake_args!r}."
-        )
-        assert (
-            not self.sanitizers or SANITIZER_DIR_ARG in self.extra_cmake_args.split()
-        ), (
-            f"a config with a 'package' map and a sanitizer must pass "
-            f"{SANITIZER_DIR_ARG}; got {self.extra_cmake_args!r}."
         )
 
 
