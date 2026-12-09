@@ -24,6 +24,13 @@ struct CheckSignatureWithoutFalcon : testing::Test, WasmLedger
     }
 };
 
+struct CheckSignatureWithoutShrincs : testing::Test, WasmLedger
+{
+    CheckSignatureWithoutShrincs() : WasmLedger(allFeatures() - featureQuantumShrincs)
+    {
+    }
+};
+
 TEST_F(CheckSignatureImpl, valid_signature)
 {
     auto const kp = generateKeyPair(KeyType::Secp256k1, randomSeed());
@@ -100,6 +107,24 @@ TEST_F(CheckSignatureImpl, falcon_signature_with_quantum_falcon)
 TEST_F(CheckSignatureWithoutFalcon, falcon_key_without_quantum_falcon)
 {
     auto const msg = signMessage("hello signature", KeyType::Falcon);
+
+    auto const result = makeHost()->checkSignature(
+        makeSlice(msg.message), makeSlice(msg.signature), makeSlice(msg.publicKey));
+    expectError(result, HostFunctionError::InvalidParams);
+}
+
+TEST_F(CheckSignatureImpl, shrincs_signature_with_quantum_shrincs)
+{
+    auto const msg = signMessage("hello signature", KeyType::Shrincs);
+
+    auto const result = makeHost()->checkSignature(
+        makeSlice(msg.message), makeSlice(msg.signature), makeSlice(msg.publicKey));
+    expectValue(result, std::int32_t{1});
+}
+
+TEST_F(CheckSignatureWithoutShrincs, shrincs_key_without_quantum_shrincs)
+{
+    auto const msg = signMessage("hello signature", KeyType::Shrincs);
 
     auto const result = makeHost()->checkSignature(
         makeSlice(msg.message), makeSlice(msg.signature), makeSlice(msg.publicKey));

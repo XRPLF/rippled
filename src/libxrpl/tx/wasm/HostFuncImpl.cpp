@@ -44,6 +44,9 @@ WasmHostFunctionsImpl::checkSignature(
     // A Falcon key is not a valid key type until QuantumFalcon is enabled.
     if (keyType == KeyType::Falcon && !ctx_.view().rules().enabled(featureQuantumFalcon))
         return std::unexpected(HostFunctionError::InvalidParams);
+    // A SHRINCS key is not a valid key type until QuantumShrincs is enabled.
+    if (keyType == KeyType::Shrincs && !ctx_.view().rules().enabled(featureQuantumShrincs))
+        return std::unexpected(HostFunctionError::InvalidParams);
 
     PublicKey const pk(pubkey);
     return verify(pk, message, signature);
