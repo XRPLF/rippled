@@ -8,13 +8,12 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/PaymentSandbox.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/OfferEntry.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
-#include <xrpl/ledger/helpers/OfferHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Concepts.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/IOUAmount.h>
-#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/MPTAmount.h>
 #include <xrpl/protocol/Quality.h>
 #include <xrpl/protocol/QualityFunction.h>
@@ -876,8 +875,8 @@ flow(
                 // never seen restored and sb can be read at any later time.
                 if (!checkFunds || !isRemovalCausedByPriorPasses(baseView, sb, o, j))
                     ofrsToRmOnFail.insert(o);
-                if (auto const ok = sb.peek(keylet::offer(o)))
-                    offerDelete(sb, ok, j);
+                if (auto ok = OfferEntryW(o, sb, j))
+                    ok.removeFromLedger();
             }
         }
 
