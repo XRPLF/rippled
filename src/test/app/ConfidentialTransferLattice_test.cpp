@@ -1,3 +1,4 @@
+#include <test/app/ConfidentialTransferLatticeVectors.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/LatticeConfidential.h>
@@ -11,6 +12,7 @@
 
 #include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
@@ -37,6 +39,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace xrpl {
@@ -994,6 +997,55 @@ class ConfidentialTransferLattice_test : public beast::unit_test::Suite
         BEAST_EXPECT(s.value(s.bob, s.bobKey) == 10);
     }
 
+    // Test 17b. Red: verifyRegister accepts every proof. gen17b checks each
+    // proof with the verifier of the register relation before C2.4.
+    void
+    testKeyErrorRefused()
+    {
+        testcase("a key with a large error is refused");
+        using namespace test::jtx;
+        Env env{*this, all_};
+        Lattice s{env, false};
+
+        // Submit the key and proof of a vector; its context must be the
+        // context of the transaction.
+        auto const submit = [&](std::string_view vector, TxType type, Account const& account) {
+            auto const bytes = base64Decode(vector);
+            if (bytes.size() <= uint256::size() + kLatticePublicKeyLength)
+                Throw<std::runtime_error>("lattice test: short key-error vector");
+            auto const context = s.registerContext(type, account);
+            BEAST_EXPECTS(uint256::fromVoid(bytes.data()) == context, to_string(context));
+            auto const key = strHex(bytes.substr(uint256::size(), kLatticePublicKeyLength));
+            auto const proof = strHex(bytes.substr(uint256::size() + kLatticePublicKeyLength));
+            json::Value jv;
+            if (type == ttMPTOKEN_ISSUANCE_SET)
+            {
+                jv = s.base(jss::MPTokenIssuanceSet, account);
+                jv[sfIssuerEncryptionKey.jsonName] = key;
+            }
+            else
+            {
+                jv = s.base(jss::ConfidentialMPTConvert, account);
+                jv[sfMPTAmount.jsonName] = "10";
+                jv[sfHolderEncryptionKey.jsonName] = key;
+            }
+            jv[sfZKProof.jsonName] = proof;
+            env(jv, Ter(tecBAD_PROOF));
+            env.close();
+        };
+
+        submit(test::kIssuerSmallKeyErrorVector, ttMPTOKEN_ISSUANCE_SET, s.alice);
+        submit(test::kIssuerLargeKeyErrorVector, ttMPTOKEN_ISSUANCE_SET, s.alice);
+        auto const issuance = env.le(keylet::mptokenIssuance(s.id()));
+        BEAST_EXPECT(issuance && !issuance->isFieldPresent(sfIssuerEncryptionKey));
+
+        env(s.issuerKey(s.issuer));
+        env.close();
+        submit(test::kHolderSmallKeyErrorVector, ttCONFIDENTIAL_MPT_CONVERT, s.bob);
+        submit(test::kHolderLargeKeyErrorVector, ttCONFIDENTIAL_MPT_CONVERT, s.bob);
+        BEAST_EXPECT(!s.token(s.bob)->isFieldPresent(sfHolderEncryptionKey));
+    }
+
     // Test 18. Red: drop the refusal.
     void
     testKeyRotationRefused()
@@ -1074,6 +1126,7 @@ public:
         testClawback();
         testIssuerKey();
         testHolderKey();
+        testKeyErrorRefused();
         testKeyRotationRefused();
         testSimulate();
     }
