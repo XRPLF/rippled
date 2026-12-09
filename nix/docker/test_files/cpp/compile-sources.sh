@@ -46,6 +46,8 @@ declare -A sanitize=(
     [asan]="-fsanitize=address"
     [tsan]="-fsanitize=thread"
     [ubsan]="-fsanitize=undefined -fno-sanitize-recover=all"
+    # Suppressions only apply to recoverable checks.
+    [ubsan_suppressions]="-fsanitize=undefined"
 
     # The flags of a SANITIZERS=memory build. -nostdinc++ also makes the Nix
     # clang wrapper drop its libstdc++ include paths.
@@ -64,15 +66,16 @@ if ! nm --undefined-only "${msan_libcxx_archive}" | grep -c '__msan_' >/dev/null
 fi
 
 for compiler in g++ clang++; do
-    for name in regular asan tsan ubsan msan; do
+    for name in regular asan tsan ubsan ubsan_suppressions msan; do
         # Only clang implements MemorySanitizer.
         if [ "${name}" = "msan" ] && [ "${compiler}" != "clang++" ]; then
             continue
         fi
         san_flag="${sanitize[${name}]}"
-        # Link the sanitizer runtime statically, as xrpld does. Clang does it by default.
+        # Link the runtime statically, as xrpld does. Clang does it by default.
+        # A name's part before any '_' is its sanitizer.
         if [ "${compiler}" = "g++" ] && [ -n "${san_flag}" ]; then
-            san_flag+=" -static-lib${name}"
+            san_flag+=" -static-lib${name%%_*}"
         fi
         compile "${compiler}" "${name}" "${san_flag}"
     done

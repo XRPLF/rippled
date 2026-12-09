@@ -1,4 +1,5 @@
 #!/bin/bash
+# cspell:words seccomp
 # Run pre-compiled sanitizer binaries and confirm each emits its expected diagnostic.
 # Binaries must already exist in <bins_dir> with the layout:
 # <name>-<compiler>, for each name and compiler of the loop below.
@@ -60,6 +61,7 @@ declare -A expect=(
     [asan]="heap-use-after-free"
     [tsan]="data race"
     [ubsan]="signed integer overflow"
+    [ubsan_suppressions]="Suppressed overflow"
 
     # The first line is kLibraryUsePassed of msan.cpp. A false report in the
     # libc++ part stops the binary before it prints that line.
@@ -67,7 +69,7 @@ declare -A expect=(
 )
 
 for compiler in g++ clang++; do
-    for name in regular asan tsan ubsan msan; do
+    for name in regular asan tsan ubsan ubsan_suppressions msan; do
         # Only clang implements MemorySanitizer.
         if [ "${name}" = "msan" ] && [ "${compiler}" != "clang++" ]; then
             continue
@@ -83,7 +85,7 @@ for compiler in g++ clang++; do
             continue
         fi
 
-        if [ "${name}" = "regular" ]; then
+        if [ "${name}" = "regular" ] || [ "${name}" = "ubsan_suppressions" ]; then
             expected_rc=0
         else
             expected_rc=nonzero

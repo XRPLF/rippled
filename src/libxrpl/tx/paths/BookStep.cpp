@@ -704,9 +704,6 @@ limitOfferIn(
     // rounding down the ceil_in() result.  By rounding down we guarantee
     // that the quality of an offer left in the ledger is as good or
     // better than the quality of the containing order book page.
-    //
-    // This adjustment changes transaction outcomes, so it must be made
-    // under an amendment.
     ofrAmt = offer.limitIn(ofrAmt, inLmt, /* roundUp */ false);
     stpAmt.out = ofrAmt.out;
     // Round up for MPT output so the offer owner pays the full
@@ -931,8 +928,7 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
                 stpAmt.out = mulRatio(ownerGives, QUALITY_ONE, ofrOutRate, /*roundUp*/ false);
 
                 // It turns out we can prevent order book blocking by (strictly)
-                // rounding down the ceil_out() result.  This adjustment changes
-                // transaction outcomes, so it must be made under an amendment.
+                // rounding down the ceil_out() result.
                 ofrAmt = offer.limitOut(ofrAmt, stpAmt.out, /*roundUp*/ false);
 
                 stpAmt.in = mulRatio(amtIn(ofrAmt.in), ofrInRate, QUALITY_ONE, /*roundUp*/ true);
@@ -1314,7 +1310,7 @@ BookStep<TIn, TOut, TDerived>::revImp(
     bool const checkIOU = sb.rules().enabled(fixCleanup3_5_0);
 
     /* amt fed will be adjusted by owner funds (and may differ from the offer's
-      amounts - tho always <=)
+      amounts - though always <=)
       Return true to continue to receive offers, false to stop receiving offers.
     */
     auto eachOffer = [&](auto& offer,
@@ -1438,7 +1434,7 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
     bool const checkIOU = sb.rules().enabled(fixCleanup3_5_0);
 
     // amt fed will be adjusted by owner funds (and may differ from the offer's
-    // amounts - tho always <=)
+    // amounts - though always <=)
     auto eachOffer = [&](auto& offer,
                          TAmounts<TIn, TOut> const& ofrAmt,
                          TAmounts<TIn, TOut> const& stpAmt,

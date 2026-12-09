@@ -403,8 +403,8 @@ public:
      * @param ticketIndex  ticketIndex is used to construct the ledger-entry ID of Ticket object.
      * @param j            the journal reference used to log messages.
      *
-     * @return the final TER after all invariant checks. `tefBAD_LEDGER` is returned if Ticket,
-     * Owner AccountRoot is not found in the apply-view ledger.
+     * @return `tesSUCCESS` on success. `tefBAD_LEDGER` if the Ticket or its
+     * owner's AccountRoot is not found in the apply-view ledger.
      */
     static TER
     ticketDelete(
@@ -478,7 +478,7 @@ protected:
      * @param baseFee The base fee of a candidate transaction
      * @see xrpl::calculateBaseFee
      * @param fees Fee settings from the current ledger
-     * @param flags Transaction processing fees
+     * @param flags Transaction processing flags
      */
     static XRPAmount
     minimumFee(ServiceRegistry& registry, XRPAmount baseFee, Fees const& fees, ApplyFlags flags);
