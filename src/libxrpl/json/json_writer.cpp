@@ -681,18 +681,6 @@ StyledStreamWriter::pushValue(std::string const& value)
 void
 StyledStreamWriter::writeIndent()
 {
-    /*
-      Some comments in this method would have been nice. ;-)
-
-     if ( !document_.empty() )
-     {
-        char last = document_[document_.length()-1];
-        if ( last == ' ' )     // already indented
-           return;
-        if ( last != '\n' )    // Comments may add new-line
-           *document_ << '\n';
-     }
-    */
     *document_ << '\n' << indentString_;
 }
 

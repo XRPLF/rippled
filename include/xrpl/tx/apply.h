@@ -96,7 +96,7 @@ forceValidity(HashRouter& router, UInt256 const& txid, Validity validity);
  * best effort to at least charge a fee if the
  * ledger is closed.
  *
- * @param app The current running `Application`.
+ * @param registry The service registry.
  * @param view The open ledger that the transaction
  *     will attempt to be applied to.
  * @param tx The transaction to be checked.

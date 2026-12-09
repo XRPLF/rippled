@@ -368,7 +368,6 @@ class AccountTx_test : public beast::unit_test::Suite
         }
 
         // Ledger index max/min/index all specified
-        // ERRORS out with invalid Parenthesis
         {
             jParams[jss::account] = "0xDEADBEEF";
             jParams[jss::account] = a1.human();

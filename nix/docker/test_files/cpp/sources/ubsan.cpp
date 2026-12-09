@@ -1,13 +1,13 @@
-#include <iostream>
 #include <limits>
+#include <print>
 
 int
 main()
 {
-    int maxInt = std::numeric_limits<int>::max();
-    int volatile one = 1;
-    std::cout << "Current max: " << maxInt << std::endl;
-    int overflowed = maxInt + one;
-    std::cout << "Overflowed result: " << overflowed << std::endl;
+    int const maxInt = std::numeric_limits<int>::max();
+    int const volatile one = 1;
+    std::println("Current max: {}", maxInt);
+    int const overflowed = maxInt + one;
+    std::println("Overflowed result: {}", overflowed);
     return 0;
 }

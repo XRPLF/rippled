@@ -379,7 +379,6 @@ class Transaction_test : public beast::unit_test::Suite
         // Find transactions outside of provided range.
         for (size_t i = 0; i < txns.size(); ++i)
         {
-            // auto const& tx = txns[i];
             auto const& meta = metas[i];
             uint32_t const txnIdx = meta->getFieldU32(sfTransactionIndex);
             auto const result = env.rpc(
