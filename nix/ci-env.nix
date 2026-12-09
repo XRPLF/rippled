@@ -7,10 +7,7 @@
   ...
 }:
 let
-  inherit (import ./packages.nix { inherit pkgs customGlibc; })
-    cacert
-    commonPackages
-    ;
+  inherit (import ./packages.nix { inherit pkgs customGlibc; }) cacert commonPackages;
 
   # Each forces something absent on the other platform, so both stay lazy.
   linux = import ./linux.nix { inherit pkgs customGlibc; };
@@ -55,8 +52,4 @@ in
       "/share"
     ];
   };
-}
-# A package of its own, so that the default package does not depend on it.
-// pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-  msan-libcxx = linux.msanLibcxx;
 }

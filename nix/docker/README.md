@@ -36,8 +36,7 @@ work without `ca-certificates` being installed in the base image.
 1. **`builder`** — On a `nixos/nix` builder, evaluate the flake and build the
    CI environment (`nix/ci-env.nix`). The resulting Nix store closure (the
    complete set of store paths the toolchain depends on) is copied into a
-   staging directory. The stage then builds the MSan-instrumented libc++ as a
-   second package.
+   staging directory.
 2. **`final`** — Start from `BASE_IMAGE`, copy in the Nix store closure and the
    `ci-env` symlink tree, and wire up `PATH` and the CA bundle. It then:
    - installs the dynamic linker if the base image lacks one (see
@@ -46,9 +45,8 @@ work without `ca-certificates` being installed in the base image.
      expected tool is present and runnable.
    - compiles the C++ test programs in
      [`test_files/cpp/sources/`](./test_files/cpp/sources) with both `g++` and
-     `clang++`, and sanitizers (their runtimes linked statically), including an
-     MSan program against the instrumented libc++ (see
-     [MSan libc++](#msan-libc)), and
+     `clang++`, and sanitizers (their runtimes linked statically), and an MSan
+     program with `msan-clang++` (see [MSan libc++](#msan-libc)), and
    - compiles the Rust test programs in
      [`test_files/rust/sources/`](./test_files/rust/sources) with `rustc`, and
      builds the [`test_files/rust/proc_macro/`](./test_files/rust/proc_macro)
@@ -88,31 +86,31 @@ go through the same pipeline: each is compiled in `final`, has its `PT_INTERP`
 patched to the target loader, and is then run in the clean `tester` stage to
 confirm it emits the expected diagnostic on a stock base image. The C++ programs
 are in `test_files/cpp/sources/` (a regular binary plus ASan/TSan/UBSan
-variants, and an MSan variant that also uses the instrumented libc++); the Rust programs are in
-`test_files/rust/sources/` (a hello binary
-plus panic and overflow-check variants), plus the `test_files/rust/proc_macro/`
+variants, and an MSan variant that also uses the instrumented libc++); the Rust
+programs are in `test_files/rust/sources/` (a hello binary plus panic and
+overflow-check variants), plus the `test_files/rust/proc_macro/`
 workspace — a crate whose compilation additionally loads a proc-macro dylib, and
 whose resulting binary is patched and run like the others.
 
 ## MSan libc++
 
 MemorySanitizer (MSan) reports a read of memory that uninstrumented code wrote,
-so a `SANITIZERS=memory` build needs an instrumented C++ standard library. Each
-image has one: libc++ with libc++abi, from the `msan-libcxx` flake package
-([`nix/msan-libcxx.nix`](../msan-libcxx.nix)). `MSAN_LIBCXX_DIR=/nix/msan-libcxx`
-is its install prefix, with `include/c++/v1` and `lib/libc++.a`. The
-`clang-msan` dev shell sets the variable to the same package.
+so a `SANITIZERS=memory` build needs an instrumented C++ standard library. The
+CI environment has one: libc++ with libc++abi
+([`nix/msan-libcxx.nix`](../msan-libcxx.nix)), built with MSan.
 
-The libc++ is a package of its own, not a part of the CI environment. The
-`builder` stage builds it and stages the store paths that the CI environment
-lacks, and the `final` stage adds them with one `COPY`. So it can move to a
-separate stage or image later.
+`msan-clang` and `msan-clang++` are `clang` and `clang++` with that libc++ as
+the C++ standard library. They add its headers, `-stdlib=libc++` and its
+library directory, so a build needs no flag or variable for it. The
+`clang-msan` dev shell has the same compiler as `clang` and `clang++`.
 
-The C++ test programs cover it:
+The checks:
 
-- `compile-sources.sh` fails unless `libc++.a` references the MSan runtime
-  (`__msan_*` symbols). It then builds
-  [`msan.cpp`](./test_files/cpp/sources/msan.cpp) with `clang++` against it.
+- The build of the libc++ fails unless `libc++.a` references the MSan runtime
+  (`__msan_*` symbols).
+- `compile-sources.sh` builds
+  [`msan.cpp`](./test_files/cpp/sources/msan.cpp) with `msan-clang++` and the
+  MSan flags only.
 - `run-binaries.sh` runs that binary in the `tester` stage. It expects the line
   that the program prints after it used the library, and the
   `use-of-uninitialized-value` report of MSan.

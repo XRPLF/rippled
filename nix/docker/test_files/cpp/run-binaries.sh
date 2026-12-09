@@ -62,19 +62,19 @@ declare -A expect=(
     [tsan]="data race"
     [ubsan]="signed integer overflow"
     [ubsan_suppressions]="Suppressed overflow"
-
     # The first line is kLibraryUsePassed of msan.cpp. A false report in the
     # libc++ part stops the binary before it prints that line.
     [msan]=$'libc++ use passed\nuse-of-uninitialized-value'
 )
 
-for compiler in g++ clang++; do
-    for name in regular asan tsan ubsan ubsan_suppressions msan; do
-        # Only clang implements MemorySanitizer.
-        if [ "${name}" = "msan" ] && [ "${compiler}" != "clang++" ]; then
-            continue
-        fi
+for compiler in g++ clang++ msan-clang++; do
+    names=(regular asan tsan ubsan ubsan_suppressions)
+    # msan-clang++ is the clang++ that uses the MSan-instrumented libc++.
+    if [ "${compiler}" = "msan-clang++" ]; then
+        names=(msan)
+    fi
 
+    for name in "${names[@]}"; do
         binary="${bins_dir}/${name}-${compiler}"
 
         if [ "${name}" = "tsan" ] && [ "${compiler}" = "g++" ] &&

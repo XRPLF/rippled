@@ -7,10 +7,11 @@
 // expects both.
 
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <format>
-#include <iostream>
 #include <memory>
+#include <print>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -89,14 +90,15 @@ main()
     {
         return EXIT_FAILURE;
     }
-    // Flushed, so that the line is out before the report stops the process.
-    std::cout << kLibraryUsePassed << std::endl;
+    std::println("{}", kLibraryUsePassed);
+    // A report stops the process without a flush, which would lose the line in a pipe.
+    std::fflush(stdout);
 
     // The deliberate defect: the values are never written.
     auto const values = std::make_unique_for_overwrite<int[]>(kNumValues);
     if (isPositive(values.get(), kNumValues / 2))
     {
-        std::cout << "The value is positive." << std::endl;
+        std::println("The value is positive.");
     }
 
     return EXIT_SUCCESS;

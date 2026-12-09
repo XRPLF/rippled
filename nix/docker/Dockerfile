@@ -33,22 +33,6 @@ RUN nix \
 RUN mkdir /tmp/nix-store-closure && \
     cp -R $(nix-store -qR result/) /tmp/nix-store-closure
 
-# Build the MemorySanitizer-instrumented libc++ as a package of its own, so
-# that it can move to a separate stage or image later.
-RUN nix \
-    --option filter-syscalls false \
-    build .#msan-libcxx --out-link result-msan-libcxx
-
-# Stage the libc++ as a tree that mirrors /nix: the store paths that the CI
-# environment lacks, and a link to the install prefix.
-RUN <<EOF
-set -eu
-mkdir -p /tmp/msan-libcxx/store
-nix-store -qR result/ >/tmp/ci-env-paths
-cp -R $(nix-store -qR result-msan-libcxx/ | grep -vxFf /tmp/ci-env-paths) /tmp/msan-libcxx/store/
-ln -s "$(readlink -f result-msan-libcxx)" /tmp/msan-libcxx/msan-libcxx
-EOF
-
 # Final image
 FROM ${BASE_IMAGE} AS final
 
@@ -69,11 +53,6 @@ COPY --from=builder /tmp/nix-store-closure /nix/store
 COPY --from=builder /tmp/build/result /nix/ci-env
 
 ENV PATH="/nix/ci-env/bin:${PATH}"
-
-# A SANITIZERS=memory build reads MSAN_LIBCXX_DIR to replace the
-# uninstrumented libstdc++ with this libc++.
-COPY --from=builder /tmp/msan-libcxx /nix
-ENV MSAN_LIBCXX_DIR="/nix/msan-libcxx"
 
 # Point HTTPS clients (git, curl, conan, ...) at the CA bundle shipped in the
 # Nix CI environment, so TLS verification works without ca-certificates being
@@ -104,8 +83,7 @@ EOF
 COPY bin/check-tools.sh /tmp/check-tools.sh
 RUN /tmp/check-tools.sh
 
-# Sanity-check that the g++/clang++ are able to build binaries, including sanitizer-instrumented ones,
-# and that the libc++ at MSAN_LIBCXX_DIR is instrumented.
+# Sanity-check that the g++/clang++ are able to build binaries, including sanitizer-instrumented ones.
 COPY nix/docker/test_files/cpp/ /tmp/test_files/cpp/
 RUN /tmp/test_files/cpp/compile-sources.sh /tmp/test_files/cpp/sources /tmp/cpp-bins
 

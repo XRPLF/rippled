@@ -102,7 +102,7 @@ let
       version ? null,
       versionedTools ? [ ],
       extraPackages ? [ ],
-      # More mkShell attributes, such as environment variables.
+      # More mkShell attributes.
       extraAttrs ? { },
       # The stock nixpkgs toolchain: warn that it doesn't match CI, keep the
       # clang tools off the custom toolchain, and opt out of PatchNixBinary.cmake
@@ -216,16 +216,17 @@ rec {
     plain = true;
   };
 
-  # The clang shell plus the MSan-instrumented libc++ that a SANITIZERS=memory
-  # build needs. A shell of its own, so that only this one builds the libc++.
+  # The clang shell with the MSan-instrumented libc++ as its C++ standard
+  # library, for a SANITIZERS=memory build. A shell of its own, so that only
+  # this one builds the libc++.
   clang-msan = makeShell {
     shellName = "clang-msan";
-    stdenv = customClangStdenv;
+    stdenv = linux.msanClangStdenv;
     compilerName = "clang";
     version = llvmVersion;
     versionedTools = clangVersionedTools;
+    extraPackages = [ linux.msanClangLinks ];
     extraAttrs = {
-      MSAN_LIBCXX_DIR = "${linux.msanLibcxx}";
       # MSan does not intercept the __*_chk functions of _FORTIFY_SOURCE, so the
       # memory they write would read as uninitialized. Disabling fortify also
       # disables fortify3.
