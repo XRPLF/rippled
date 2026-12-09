@@ -8,43 +8,112 @@
 #include <xrpl/beast/utility/rngfill.h>
 #include <xrpl/crypto/csprng.h>
 #include <xrpl/crypto/secure_erase.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/SecretKeyBytes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <boost/utility/string_view.hpp>
 
-#include <ed25519.h>
 #include <secp256k1.h>
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 
 namespace xrpl {
 
-SecretKey::~SecretKey()
+namespace detail {
+
+SecretKeyBytes::SecretKeyBytes(Slice const& bytes) : size_(bytes.size())
 {
-    secureErase(buf_, sizeof(buf_));
+    if (size_ <= kInlineSize)
+    {
+        // The data pointer of an empty slice can be null.
+        if (!bytes.empty())
+            std::memcpy(inline_, bytes.data(), size_);
+        return;
+    }
+
+    heap_ = std::make_unique_for_overwrite<std::uint8_t[]>(size_);
+    std::memcpy(heap_.get(), bytes.data(), size_);
 }
+
+SecretKeyBytes::SecretKeyBytes(SecretKeyBytes const& other)
+    : SecretKeyBytes(Slice{other.data(), other.size()})
+{
+}
+
+SecretKeyBytes&
+SecretKeyBytes::operator=(SecretKeyBytes const& other)
+{
+    if (this != &other)
+    {
+        // The copy is made first: if it throws, this object keeps its bytes.
+        SecretKeyBytes copy{other};
+        *this = std::move(copy);
+    }
+    return *this;
+}
+
+SecretKeyBytes::SecretKeyBytes(SecretKeyBytes&& other) noexcept
+    : heap_(std::move(other.heap_)), size_(other.size_)
+{
+    std::memcpy(inline_, other.inline_, kInlineSize);
+    secureErase(other.inline_, kInlineSize);
+    other.size_ = kInlineSize;
+}
+
+SecretKeyBytes&
+SecretKeyBytes::operator=(SecretKeyBytes&& other) noexcept
+{
+    if (this != &other)
+    {
+        if (heap_)
+            secureErase(heap_.get(), size_);
+        heap_ = std::move(other.heap_);
+        size_ = other.size_;
+        std::memcpy(inline_, other.inline_, kInlineSize);
+        secureErase(other.inline_, kInlineSize);
+        other.size_ = kInlineSize;
+    }
+    return *this;
+}
+
+SecretKeyBytes::~SecretKeyBytes()
+{
+    if (heap_)
+        secureErase(heap_.get(), size_);
+    secureErase(inline_, kInlineSize);
+}
+
+}  // namespace detail
 
 SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
+    : bytes_(Slice{key.data(), key.size()})
 {
-    std::memcpy(buf_, key.data(), key.size());
 }
 
-SecretKey::SecretKey(Slice const& slice)
+// Refuse a slice that is not a secret key before its bytes are copied.
+static Slice
+checkedSecretKey(Slice const& slice)
 {
-    if (slice.size() != sizeof(buf_))
+    if (!isSecretKeySize(slice.size()))
         logicError("SecretKey::SecretKey: invalid size");
-    std::memcpy(buf_, slice.data(), sizeof(buf_));
+    return slice;
+}
+
+SecretKey::SecretKey(Slice const& slice) : bytes_(checkedSecretKey(slice))
+{
 }
 
 std::string
@@ -207,67 +276,21 @@ public:
 Buffer
 signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 {
-    if (publicKeyType(pk.slice()) != KeyType::Secp256k1)
-        logicError("sign: secp256k1 required for digest signing");
+    auto const* const algorithm = keyAlgorithmOf(pk);
+    if (algorithm == nullptr || algorithm->operations->signDigest == nullptr)
+        logicError("signDigest: the algorithm of this key cannot sign a digest");
 
-    BOOST_ASSERT(sk.size() == 32);
-    secp256k1_ecdsa_signature sigImp;
-    if (secp256k1_ecdsa_sign(
-            secp256k1Context(),
-            &sigImp,
-            reinterpret_cast<unsigned char const*>(digest.data()),
-            reinterpret_cast<unsigned char const*>(sk.data()),
-            secp256k1_nonce_function_rfc6979,
-            nullptr) != 1)
-        logicError("sign: secp256k1_ecdsa_sign failed");
-
-    unsigned char sig[72];
-    size_t len = sizeof(sig);
-    if (secp256k1_ecdsa_signature_serialize_der(secp256k1Context(), sig, &len, &sigImp) != 1)
-        logicError("sign: secp256k1_ecdsa_signature_serialize_der failed");
-
-    return Buffer{sig, len};
+    return algorithm->operations->signDigest(sk, digest);
 }
 
 Buffer
 sign(PublicKey const& pk, SecretKey const& sk, Slice const& m)
 {
-    auto const type = publicKeyType(pk.slice());
-    if (!type)
+    auto const* const algorithm = keyAlgorithmOf(pk);
+    if (algorithm == nullptr || algorithm->operations->signMessage == nullptr)
         logicError("sign: invalid type");
-    switch (*type)
-    {
-        case KeyType::Ed25519: {
-            Buffer b(64);
-            ed25519_sign(m.data(), m.size(), sk.data(), pk.data() + 1, b.data());
-            return b;
-        }
-        case KeyType::Secp256k1: {
-            Sha512HalfHasher h;
-            h(m.data(), m.size());
-            auto const digest = Sha512HalfHasher::result_type(h);
 
-            secp256k1_ecdsa_signature sigImp;
-            if (secp256k1_ecdsa_sign(
-                    secp256k1Context(),
-                    &sigImp,
-                    reinterpret_cast<unsigned char const*>(digest.data()),
-                    reinterpret_cast<unsigned char const*>(sk.data()),
-                    secp256k1_nonce_function_rfc6979,
-                    nullptr) != 1)
-                logicError("sign: secp256k1_ecdsa_sign failed");
-
-            unsigned char sig[72];
-            size_t len = sizeof(sig);
-            if (secp256k1_ecdsa_signature_serialize_der(secp256k1Context(), sig, &len, &sigImp) !=
-                1)
-                logicError("sign: secp256k1_ecdsa_signature_serialize_der failed");
-
-            return Buffer{sig, len};
-        }
-        default:
-            logicError("sign: invalid type");
-    }
+    return algorithm->operations->signMessage(pk, sk, m);
 }
 
 SecretKey
@@ -305,33 +328,11 @@ generateSecretKey(KeyType type, Seed const& seed)
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk)
 {
-    switch (type)
-    {
-        case KeyType::Secp256k1: {
-            secp256k1_pubkey pubkeyImp;
-            if (secp256k1_ec_pubkey_create(
-                    secp256k1Context(),
-                    &pubkeyImp,
-                    reinterpret_cast<unsigned char const*>(sk.data())) != 1)
-                logicError("derivePublicKey: secp256k1_ec_pubkey_create failed");
+    auto const* const algorithm = keyAlgorithm(type);
+    if (algorithm == nullptr || algorithm->operations->derivePublic == nullptr)
+        logicError("derivePublicKey: bad key type");
 
-            unsigned char pubkey[33];
-            std::size_t len = sizeof(pubkey);
-            if (secp256k1_ec_pubkey_serialize(
-                    secp256k1Context(), pubkey, &len, &pubkeyImp, SECP256K1_EC_COMPRESSED) != 1)
-                logicError("derivePublicKey: secp256k1_ec_pubkey_serialize failed");
-
-            return PublicKey{Slice{pubkey, len}};
-        }
-        case KeyType::Ed25519: {
-            unsigned char buf[33];
-            buf[0] = 0xED;
-            ed25519_publickey(sk.data(), &buf[1]);
-            return PublicKey(Slice{buf, sizeof(buf)});
-        }
-        default:
-            logicError("derivePublicKey: bad key type");
-    };
+    return algorithm->operations->derivePublic(sk);
 }
 
 std::pair<PublicKey, SecretKey>

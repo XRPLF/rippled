@@ -4,6 +4,7 @@
 #include <xrpld/overlay/detail/TrafficCount.h>
 
 #include <xrpl/basics/ByteUtilities.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/server/Manifest.h>
 
@@ -31,9 +32,11 @@ constexpr std::size_t kManifestFramingBytes = 8;
 /**
  * Upper bound on the wire size of a TMManifests message.
  *
- * Allows both counts' worth of entries at @ref kMaxManifestBytes each, plus
+ * Allows both counts' worth of entries at @ref maxManifestBytes each, plus
  * framing per entry. Messages larger than this are dropped before parsing,
  * which bounds the work an oversized message can cause.
+ *
+ * @param enabled The algorithms a key of a manifest can have.
  *
  * @param trustedCount Trusted manifests per message.
  *
@@ -46,16 +49,22 @@ constexpr std::size_t kManifestFramingBytes = 8;
  *     is not recorded on either side.
  */
 constexpr std::size_t
-maximumManifestsMessageSize(std::size_t const trustedCount, std::size_t const untrustedCount)
+maximumManifestsMessageSize(
+    EnabledAlgorithms const enabled,
+    std::size_t const trustedCount,
+    std::size_t const untrustedCount)
 {
-    return (trustedCount + untrustedCount) * (kMaxManifestBytes + kManifestFramingBytes);
+    return (trustedCount + untrustedCount) * (maxManifestBytes(enabled) + kManifestFramingBytes);
 }
 
 // The message size the defaults imply must stay within the overall protocol
 // message limit. The same check for the largest configurable counts lives in
 // OverlayImpl.h, where the configured bound is visible.
 static_assert(
-    maximumManifestsMessageSize(kMaxTrustedCount, kMaxUntrustedCount) < kMaximumMessageSize);
+    maximumManifestsMessageSize(
+        EnabledAlgorithms::compiled(),
+        kMaxTrustedCount,
+        kMaxUntrustedCount) < kMaximumMessageSize);
 
 // packaging of messages into length/type-prepended buffers
 // ready for transmission.
