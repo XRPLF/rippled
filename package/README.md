@@ -85,8 +85,9 @@ Only the DEB packages carry a variant today, each from a `debian` config:
 Release builds with one sanitizer each and asserts on. A sanitizer variant
 names the compiler, the build type and the sanitizer of its build, because a
 different compiler or build type reports different findings. There is no call
-for them on RHEL-based distributions, but the RPM side works the same way if
-one is added. The ASan and UBSan packages are built wherever the plain
+for them on RHEL-based distributions, and `build_pkg.py` refuses a sanitizer
+variant as an RPM, because `xrpld.spec` does not require the two packages
+described below. The ASan and UBSan packages are built wherever the plain
 packages are: in the merge queue, on a push, for a pull request labeled "Ready
 to merge" or "Merge CI", nightly, on a manual run of the Trigger workflow and
 on a tag. They are published like the plain packages. The TSan package, the
