@@ -8,7 +8,6 @@ vanilla distro image that matches it.
 from __future__ import annotations
 
 import argparse
-import mmap
 import os
 import re
 import shutil
@@ -49,27 +48,7 @@ SANITIZER_VARIANTS = {
 # needs a config in linux.json to be built by CI. See package/README.md.
 VARIANTS = ("", "assert", *SANITIZER_VARIANTS)
 
-# The suppression file of each sanitizer in sanitizers/suppressions, keyed by
-# its build metadata and its environment variable. An ASan build runs
-# LeakSanitizer too.
-SANITIZER_SUPPRESSIONS = {
-    "ASAN": {"ASAN_OPTIONS": "asan.supp", "LSAN_OPTIONS": "lsan.supp"},
-    "UBSAN": {"UBSAN_OPTIONS": "ubsan.supp"},
-    "TSAN": {"TSAN_OPTIONS": "tsan.supp"},
-}
-
-# Where a sanitizer package installs those files, and the CMake argument that
-# makes its binary read them from there. debian/rules installs to this path.
-SANITIZER_DIR = f"/usr/share/{BASE_NAME}/sanitizers"
-SANITIZER_DIR_ARG = f"-Dsanitizer_suppressions_dir={SANITIZER_DIR}"
-
-# Where those files are in the source tree.
-SUPPRESSIONS_SRC_DIR = SRC_DIR / "sanitizers" / "suppressions"
-
-# The package with llvm-symbolizer, which a sanitizer needs to name functions
-# and source files. A versioned package such as 'llvm-19' installs only
-# 'llvm-symbolizer-19', which a sanitizer does not find, and addr2line cannot
-# read the line tables of clang on the older distributions.
+# The package that installs llvm-symbolizer under that name.
 SANITIZER_SYMBOLIZER = "llvm"
 
 # Files both packaging systems consume, staged under the same names.
@@ -102,21 +81,12 @@ def run(*command: object, cwd: Path | None = None) -> None:
     subprocess.run(argv, check=True, cwd=cwd)
 
 
-def capture(*command: object, env: dict[str, str] | None = None) -> str:
-    """Run a command and return its stdout, stripped.
-
-    @param command The command and its arguments.
-    @param env Variables to add to the environment of the command.
-    @return The standard output of the command, stripped.
-    """
+def capture(*command: object) -> str:
+    """Run a command and return its stdout, stripped."""
     argv = [str(part) for part in command]
     # stderr is left alone so a failing command explains itself.
     return subprocess.run(
-        argv,
-        stdout=subprocess.PIPE,
-        text=True,
-        check=True,
-        env={**os.environ, **(env or {})},
+        argv, stdout=subprocess.PIPE, text=True, check=True
     ).stdout.strip()
 
 
@@ -197,15 +167,9 @@ def package_name(variant: str) -> str:
     return f"{BASE_NAME}-{variant}" if variant else BASE_NAME
 
 
-def read_version(xrpld: Path, variant: str) -> str:
-    """Read the version from the binary that is about to be packaged.
-
-    @param xrpld The binary.
-    @param variant The variant that the package is built as.
-    @return The version that the binary reports.
-    """
-    env = sanitizer_environment(variant) if variant in SANITIZER_VARIANTS else {}
-    fields = capture(xrpld, "--version", env=env).partition("\n")[0].split()
+def read_version(xrpld: Path) -> str:
+    """Read the version from the binary that is about to be packaged."""
+    fields = capture(xrpld, "--version").partition("\n")[0].split()
     assert len(fields) >= 3, f"cannot read a version from {xrpld} --version"
     return fields[2]
 
@@ -238,87 +202,16 @@ def strip_sanitizers(reported: str, variant: str) -> str:
     return f"{version}+{'.'.join(tokens)}" if tokens else version
 
 
-def sanitizer_suppressions(variant: str) -> dict[str, str]:
-    """The suppression files of a sanitizer variant.
-
-    @param variant The sanitizer variant that the package is built as.
-    @return The name of each suppression file, by environment variable.
-    """
-    return SANITIZER_SUPPRESSIONS[SANITIZER_VARIANTS[variant]]
-
-
-def suppressions_option(path: Path | str) -> str:
-    """The sanitizer option that names a suppression file. The path is quoted,
-    because a sanitizer ends an unquoted value at a space.
-
-    @param path The path of the suppression file.
-    @return The option, in the format of the environment variable.
-    """
-    assert "'" not in str(path), f"{path} cannot contain a single quote."
-    return f"suppressions='{path}'"
-
-
-def sanitizer_environment(variant: str) -> dict[str, str]:
-    """The environment that lets the binary of a sanitizer variant run here.
-
-    The compiled-in paths exist only once the package is installed, so each
-    variable names the file in the source tree.
-
-    @param variant The sanitizer variant that the package is built as.
-    @return The option that names the suppression file, by environment variable.
-    """
-    source = SUPPRESSIONS_SRC_DIR
-    return {
-        variable: suppressions_option(source / name)
-        for variable, name in sanitizer_suppressions(variant).items()
-    }
-
-
-def check_sanitizer_dir(xrpld: Path, variant: str) -> None:
-    """Fail unless the binary reads its suppression files from SANITIZER_DIR.
-
-    Otherwise the installed binary would stop at startup.
-
-    @param xrpld The binary that is about to be packaged.
-    @param variant The sanitizer variant that the package is built as.
-    @return None. Raises an AssertionError when a file is read from elsewhere.
-    """
-    with (
-        xrpld.open("rb") as binary,
-        mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as content,
-    ):
-        for name in sanitizer_suppressions(variant).values():
-            option = suppressions_option(f"{SANITIZER_DIR}/{name}")
-            assert content.find(option.encode()) != -1, (
-                f"{xrpld} does not read {SANITIZER_DIR}/{name}: "
-                f"configure the build with {SANITIZER_DIR_ARG}."
-            )
-
-
 def sanitizer_depends(name: str) -> str:
     """The lines that a sanitizer package adds to the Depends field of control.in.
 
-    A sanitizer needs the debug symbols, which dh_strip moves into the -dbgsym
-    package, and a symbolizer to name functions and source files.
-
     @param name The name of the package.
-    @return The lines for its -dbgsym package and SANITIZER_SYMBOLIZER.
+    @return The lines for its -dbgsym package and SANITIZER_SYMBOLIZER, or
+            nothing for a package without a sanitizer.
     """
+    if name.removeprefix(f"{BASE_NAME}-") not in SANITIZER_VARIANTS:
+        return ""
     return f" {name}-dbgsym (= ${{binary:Version}}),\n {SANITIZER_SYMBOLIZER},"
-
-
-def stage_sanitizer_suppressions(dest: Path, variant: str) -> None:
-    """Stage the suppression files of the variant's sanitizer in dest/sanitizers.
-
-    @param dest The staging directory of the package.
-    @param variant The sanitizer variant that the package is built as.
-    @return None.
-    """
-    staged = dest / "sanitizers"
-    staged.mkdir(parents=True, exist_ok=True)
-    source = SUPPRESSIONS_SRC_DIR
-    for name in sanitizer_suppressions(variant).values():
-        shutil.copy2(source / name, staged / name)
 
 
 def check_binaries(build_dir: Path) -> None:
@@ -416,14 +309,8 @@ def build_rpm(build_dir: Path, *, version: str, pkg_release: str, variant: str) 
     )
 
 
-def stage_debian(dest: Path, name: str, variant: str) -> None:
-    """Stage the debian directory for the package name and the variant being built.
-
-    @param dest The debian directory in the staging directory.
-    @param name The name of the package.
-    @param variant The variant that the package is built as.
-    @return None.
-    """
+def stage_debian(dest: Path, name: str) -> None:
+    """Stage the debian directory for the package name being built."""
     source = SRC_DIR / "package" / "debian"
     shutil.copytree(
         source, dest, ignore=shutil.ignore_patterns("*.in", *DEBIAN_PKG_FILES)
@@ -432,9 +319,7 @@ def stage_debian(dest: Path, name: str, variant: str) -> None:
     values = {
         "PKG": name,
         "VARIANT_FIELDS": "" if name == BASE_NAME else DEB_VARIANT_FIELDS,
-        "SANITIZER_DEPENDS": (
-            sanitizer_depends(name) if variant in SANITIZER_VARIANTS else ""
-        ),
+        "SANITIZER_DEPENDS": sanitizer_depends(name),
     }
     render(source / "control.in", dest / "control", values)
     render(source / "lintian-overrides.in", dest / f"{name}.lintian-overrides", values)
@@ -452,25 +337,11 @@ def build_deb(
     channel: str,
     epoch: int,
     name: str,
-    variant: str,
 ) -> None:
-    """Stage the debian directory and its sources, then build the binary DEBs.
-
-    @param build_dir The directory with the binaries, in which the package is built.
-    @param version The version of the package.
-    @param reported The version that the binary reports, for the changelog.
-    @param pkg_release The release number of the package.
-    @param channel The release channel of the package.
-    @param epoch The time for the timestamps of the package.
-    @param name The name of the package.
-    @param variant The variant that the package is built as.
-    @return None.
-    """
+    """Stage the debian directory and its sources, then build the binary DEBs."""
     staging = build_dir / "debbuild" / "source"
     stage_common(build_dir, staging)
-    stage_debian(staging / "debian", name, variant)
-    if variant in SANITIZER_VARIANTS:
-        stage_sanitizer_suppressions(staging, variant)
+    stage_debian(staging / "debian", name)
 
     # Prefixed whether it is a variant's name or not: debian/rules names them
     # explicitly either way.
@@ -536,17 +407,15 @@ def main() -> None:
     )
 
     assert package_type == "deb" or variant not in SANITIZER_VARIANTS, (
-        f"the {variant} variant can only be packaged as a DEB: "
-        "xrpld.spec does not install the suppression files of a sanitizer."
+        f"the {variant} variant can only be packaged as a DEB: xrpld.spec does "
+        "not require the debug symbols and a symbolizer."
     )
 
     check_binaries(build_dir)
-    reported = read_version(build_dir / "xrpld", variant)
+    reported = read_version(build_dir / "xrpld")
     # Only the package version drops the sanitizer's metadata: the changelog
     # still records the version the binary reports.
     version = package_version(strip_sanitizers(reported, variant), channel)
-    if variant in SANITIZER_VARIANTS:
-        check_sanitizer_dir(build_dir / "xrpld", variant)
     epoch = source_date_epoch()
 
     # rpmbuild and dpkg-buildpackage both honour this for file timestamps.
@@ -568,7 +437,6 @@ def main() -> None:
             channel=channel,
             epoch=epoch,
             name=name,
-            variant=variant,
         )
     else:
         build_rpm(build_dir, version=version, pkg_release=pkg_release, variant=variant)

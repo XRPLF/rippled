@@ -80,13 +80,13 @@ repos:
         name: test the strategy matrix generator
         entry: ./.github/scripts/strategy-matrix/test_generate.py
         language: python
-        files: ^(\.github/(scripts/strategy-matrix/|workflows/reusable-package(-test-install)?\.yml$)|package/build_pkg\.py$|sanitizers/suppressions/|src/xrpld/app/main/(Main|SanitizerSelfTest)\.cpp$)
+        files: ^(\.github/|package/|sanitizers/|src/xrpld/app/main/)
         pass_filenames: false
       - id: test-build-pkg
         name: test build_pkg.py
         entry: ./package/test_build_pkg.py
         language: python
-        files: ^(package/(test_)?build_pkg\.py|package/debian/.*|cmake/XrplSanitizers\.cmake|\.github/workflows/reusable-build-test-config\.yml|sanitizers/suppressions/.*)$
+        files: ^(package/|cmake/)
         pass_filenames: false
 
   - repo: https://github.com/pre-commit/mirrors-clang-format

@@ -1,4 +1,5 @@
 #include <xrpld/app/main/Application.h>
+#include <xrpld/app/main/SanitizerSelfTest.h>
 #include <xrpld/core/Config.h>
 #include <xrpld/core/TimeKeeper.h>
 #include <xrpld/rpc/RPCCall.h>
@@ -45,10 +46,6 @@
 
 #include <xrpl/beast/unit_test/match.h>
 #endif  // ENABLE_TESTS
-
-#ifdef SANITIZERS
-#include <xrpld/app/main/SanitizerSelfTest.h>
-#endif  // SANITIZERS
 
 #include <google/protobuf/stubs/common.h>
 
