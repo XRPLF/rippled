@@ -94,8 +94,6 @@ public:
      *             variable is overwritten.
      * @param hash The 256-bit hash of the payload data.
      * @param ledgerSeq The sequence of the ledger the object belongs to.
-     *
-     * @return `true` if the object was stored?
      */
     virtual void
     store(NodeObjectType type, Blob&& data, UInt256 const& hash, std::uint32_t ledgerSeq) = 0;
@@ -139,10 +137,8 @@ public:
 
     /**
      * Fetch an object without waiting.
-     * If I/O is required to determine whether or not the object is present,
-     * `false` is returned. Otherwise, `true` is returned and `object` is set
-     * to refer to the object, or `nullptr` if the object is not present.
-     * If I/O is required, the I/O is scheduled and `true` is returned
+     * The read is queued, and `callback` is called with the object, or with
+     * `nullptr` if the object is not found.
      *
      * @note This can be called concurrently.
      * @note The callback must not throw. It runs on a read thread, or on the
@@ -168,7 +164,7 @@ public:
     /**
      * Gather statistics pertaining to read and write activities.
      *
-     * @param obj Json object reference into which to place counters.
+     * @return The number of objects stored.
      */
     std::uint64_t
     getStoreCount() const

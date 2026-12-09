@@ -60,7 +60,10 @@ cdirNext(
 }
 
 void
-forEachItem(ReadView const& view, Keylet const& root, std::function<void(SLE::ConstRef)> const& f)
+forEachItem(
+    ReadView const& view,
+    Keylet const& root,
+    std::function<void(SLE::ConstRef)> const& func)
 {
     XRPL_ASSERT(root.type == ltDIR_NODE, "xrpl::forEachItem : valid root type");
 
@@ -75,7 +78,7 @@ forEachItem(ReadView const& view, Keylet const& root, std::function<void(SLE::Co
         if (!sle)
             return;
         for (auto const& key : sle->getFieldV256(sfIndexes))
-            f(view.read(keylet::child(key)));
+            func(view.read(keylet::child(key)));
         auto const next = sle->getFieldU64(sfIndexNext);
         if (next == 0u)
             return;
@@ -90,7 +93,7 @@ forEachItemAfter(
     UInt256 const& after,
     std::uint64_t const hint,
     unsigned int limit,
-    std::function<bool(SLE::ConstRef)> const& f)
+    std::function<bool(SLE::ConstRef)> const& func)
 {
     XRPL_ASSERT(root.type == ltDIR_NODE, "xrpl::forEachItemAfter : valid root type");
 
@@ -130,7 +133,7 @@ forEachItemAfter(
                     if (key == after)
                         found = true;
                 }
-                else if (f(view.read(keylet::child(key))) && limit-- <= 1)
+                else if (func(view.read(keylet::child(key))) && limit-- <= 1)
                 {
                     return found;
                 }
@@ -151,7 +154,7 @@ forEachItemAfter(
                 return true;
             for (auto const& key : ownerDir->getFieldV256(sfIndexes))
             {
-                if (f(view.read(keylet::child(key))) && limit-- <= 1)
+                if (func(view.read(keylet::child(key))) && limit-- <= 1)
                     return true;
             }
             auto const uNodeNext = ownerDir->getFieldU64(sfIndexNext);

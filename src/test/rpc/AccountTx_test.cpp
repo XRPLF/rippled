@@ -370,7 +370,6 @@ class AccountTx_test : public beast::unit_test::Suite
         }
 
         // Ledger index max/min/index all specified
-        // ERRORS out with invalid Parenthesis
         {
             jParams[jss::account] = "0xDEADBEEF";
             jParams[jss::account] = a1.human();
@@ -677,7 +676,6 @@ class AccountTx_test : public beast::unit_test::Suite
                 payChanClaim[jss::Flags] = tfClose;
                 payChanClaim[jss::Account] = gw.human();
                 payChanClaim[sfChannel.jsonName] = payChanIndex;
-                payChanClaim[sfPublicKey.jsonName] = strHex(alice.pk().slice());
                 env(payChanClaim);
                 env.close();
             }

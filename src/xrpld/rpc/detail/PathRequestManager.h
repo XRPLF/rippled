@@ -44,6 +44,15 @@ public:
     void
     updateAll(std::shared_ptr<ReadView const> const& ledger);
 
+    /**
+     * Mark every contained PathRequest for recomputation on the next
+     * updateAll pass, even if the ledger has not advanced. Called after a
+     * full order book rebuild, which can change the paths available at the
+     * current ledger.
+     */
+    void
+    forceUpdateAll();
+
     bool
     requestsPending() const;
 
@@ -102,7 +111,6 @@ private:
     // Track all requests
     std::vector<PathRequest::Wptr> requests_;
 
-    // Use a AssetCache
     std::weak_ptr<AssetCache> assetCache_;
 
     std::atomic<int> lastIdentifier_;

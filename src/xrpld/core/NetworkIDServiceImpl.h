@@ -6,7 +6,6 @@
 
 namespace xrpl {
 
-// Forward declaration
 class Config;
 
 /**

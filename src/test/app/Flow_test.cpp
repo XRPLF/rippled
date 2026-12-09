@@ -730,8 +730,6 @@ struct Flow_test : public beast::unit_test::Suite
         // In this test case the new flow code mis-computes the amount
         // of money to move.  Fortunately the new code's re-execute
         // check catches the problem and throws out the transaction.
-        //
-        // The old payment code handles the payment correctly.
         using namespace jtx;
 
         auto const gw1 = Account("gw1");
@@ -1027,8 +1025,6 @@ struct Flow_test : public beast::unit_test::Suite
         env(trust(bob, gw["USD"](10000), tfSetNoRipple));
         env.trust(gw["USD"](10000), bob);
         env.close();
-
-        // set no ripple between bob and the gateway
 
         env(pay(gw, alice, gw["USD"](1000)));
         env.close();
