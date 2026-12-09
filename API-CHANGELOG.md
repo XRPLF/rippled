@@ -45,6 +45,7 @@ These transaction changes take effect once the `fixLendingProtocolV1_2` amendmen
 - `LoanPay` transaction: A payment covers only the installments whose total stays within the size limit at the loan's scale. The first installment is always covered.
 - `LoanPay` transaction: An installment that is all management fee can be paid. Previously it returned `tecPRECISION_LOSS`.
 - `LoanPay` transaction: On a FixedPrecision vault, a late payment whose vault credit rounds to zero is credited one unit of the vault's grid, and `Amount` must cover it. Previously it returned `tecPRECISION_LOSS`.
+- `LoanPay` transaction: On a FixedPrecision vault, late interest is charged once for each overdue second on the principal outstanding at that second; previously each late payment charged the whole `PrincipalOutstanding` from its own due date, so a catch-up of several overdue installments charged overlapping periods again. Late interest left to the next payment is not collected if the loan defaults first.
 - `LoanPay` transaction: A deep-frozen LoanBroker pseudo-account fails a payment only when a nonzero fee would go to it.
 - `LoanPay` transaction: On a FixedPrecision vault, a payment on an impaired loan clears `lsfLoanImpaired` only when the loan is no longer late afterwards. Otherwise the loan stays impaired and the vault's `LossUnrealized` drops by the principal repaid. Previously any payment cleared the impairment.
 - `LoanManage` transaction: `tfLoanUnimpair` on a loan whose next payment is overdue returns `tecNO_PERMISSION`. Previously it succeeded.

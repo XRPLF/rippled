@@ -563,6 +563,18 @@ decodeVaultVersion(std::optional<std::uint8_t> leVersion);
 getVaultDefaultVersion(Rules const& rules);
 
 /**
+ * Whether the fixLendingProtocolV1_2 behaviour of a FixedPrecision Vault applies: the amendment
+ * is enabled and the Vault is FixedPrecision.
+ *
+ * @param rules The ledger rules, checked for fixLendingProtocolV1_2.
+ * @param vault The Vault SLE, checked for its version.
+ *
+ * @return true only on a FixedPrecision Vault under fixLendingProtocolV1_2.
+ */
+[[nodiscard]] bool
+fixLending12OnFixedPrecision(Rules const& rules, SLE::ConstRef vault);
+
+/**
  * Resolves the VaultKind of a vault SLE. Returns VaultKind::ClosedEnded when
  * sfVaultKind is present and equal to that value; anything else (including an
  * absent field or an unrecognised value) is treated as VaultKind::OpenEnded.
