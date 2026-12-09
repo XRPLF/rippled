@@ -242,7 +242,10 @@ checkPayment(
     if (!txJson.isMember(jss::Destination))
         return rpc::missingFieldError("tx_json.Destination");
 
-    auto const dstAccountID = parseBase58<AccountID>(txJson[jss::Destination].asString());
+    auto const& destinationJson = txJson[jss::Destination];
+    auto const dstAccountID = destinationJson.isString()
+        ? parseBase58<AccountID>(destinationJson.asString())
+        : std::nullopt;
     if (!dstAccountID)
         return rpc::invalidFieldError("tx_json.Destination");
 
@@ -378,7 +381,9 @@ checkTxJsonFields(
         return ret;
     }
 
-    auto const srcAddressID = parseBase58<AccountID>(txJson[jss::Account].asString());
+    auto const& accountJson = txJson[jss::Account];
+    auto const srcAddressID =
+        accountJson.isString() ? parseBase58<AccountID>(accountJson.asString()) : std::nullopt;
 
     if (!srcAddressID)
     {

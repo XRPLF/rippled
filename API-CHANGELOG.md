@@ -29,6 +29,7 @@ Version 3.6.0 is not yet released.
 ### Bugfixes in 3.6.0
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
+- `sign`, `sign_for`, `submit`, `submit_multisigned`: A `tx_json.Account` that is an array or an object now returns `srcActMalformed`, and a Payment's `tx_json.Destination` that is an array or an object now returns `invalidParams`, instead of causing an internal error. ([#8817](https://github.com/XRPLF/rippled/pull/8817))
 
 ## XRP Ledger server version 3.5.0
 
