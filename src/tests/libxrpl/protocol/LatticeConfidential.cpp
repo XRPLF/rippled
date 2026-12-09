@@ -618,6 +618,14 @@ TEST(LatticeConfidential, message_value_at_its_extremes)
     auto bottom = zero;
     bottom[0] = 22;
     EXPECT_EQ(messageValue(bottom), -1);
+
+    // A coefficient over 2t, in the value part or after it.
+    for (std::size_t const index : {0, 63})
+    {
+        auto over = zero;
+        over[index] = 47;
+        EXPECT_FALSE(messageValue(over).has_value()) << "2t + 1 at " << index;
+    }
 }
 
 TEST(LatticeConfidential, trivial_zeros)

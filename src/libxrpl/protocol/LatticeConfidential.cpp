@@ -9,6 +9,7 @@
 
 #include <lether.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -265,9 +266,11 @@ decodeMessage(Slice data)
     return message;
 }
 
-std::int64_t
+std::optional<std::int64_t>
 messageValue(Poly const& message)
 {
+    if (std::ranges::any_of(message, [](auto c) { return c > 2 * kMaxAdds; }))
+        return std::nullopt;
     std::int64_t value = 0;
     for (std::size_t j = 0; j < kAmountBits; ++j)
         value += (std::int64_t{1} << j) *
