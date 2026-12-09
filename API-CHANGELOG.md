@@ -30,6 +30,7 @@ Version 3.6.0 is not yet released.
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
 - `Payment`: With `fixCleanup3_6_0` enabled, a payment can no longer add an issuer's IOU to a trust line that the issuer has not authorized while the issuer requires authorization. Before, only an empty line was refused, so a line that held a balance could keep growing, and a payment could cross zero into an unauthorized holding. Such a payment now fails with `tecPATH_DRY` or `tecPATH_PARTIAL`. Returning the IOU to its issuer still works. ([#8650](https://github.com/XRPLF/rippled/pull/8650))
+- `ripple_path_find`, `path_find`: With the `fixCleanup3_6_0` amendment enabled and `MPTokensV2` not enabled, a request where `source_account` and `destination_account` are the same and `source_currencies` names the MPT of `destination_amount` returns no alternatives for that MPT. ([#8848](https://github.com/XRPLF/rippled/pull/8848))
 
 ## XRP Ledger server version 3.5.0
 
