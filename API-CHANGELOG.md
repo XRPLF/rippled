@@ -29,6 +29,7 @@ Version 3.6.0 is not yet released.
 ### Bugfixes in 3.6.0
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
+- `sign`, `sign_for`, `submit`, `submit_multisigned`, `simulate`, `path_find`, `ripple_path_find`: An amount given as an object or array whose `value` is a JSON integer from 2147483648 to 4294967295 (for example `"value": 3000000000`) is now accepted. It was previously rejected with `invalidParams`, or with `dstAmtMalformed` / `sendMaxMalformed` for the path-finding methods. The same value given as a string was already accepted. ([#8633](https://github.com/XRPLF/rippled/pull/8633))
 
 ## XRP Ledger server version 3.5.0
 
