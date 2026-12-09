@@ -31,7 +31,7 @@ on:
         type: string
         default: https://packages-upload.xrplf.org
       event:
-        description: "The matrix event to package, in place of the GitHub event that triggered the run."
+        description: "The matrix event to package, in place of the GitHub event of the run."
         required: false
         type: string
 
@@ -237,7 +237,6 @@ jobs:
 
   docker:
     needs: [generate-matrix, test-install]
-    # The images are built from the plain DEB.
     if: ${{ needs.generate-matrix.outputs.docker == 'true' }}
     strategy:
       fail-fast: false

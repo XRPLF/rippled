@@ -64,12 +64,20 @@ def build_names(event: g.Event) -> list[str]:
 
 
 def packaged(event: g.Event) -> list[g.PackagingEntry]:
-    """Generate the packaging matrix of linux.json for an event."""
+    """Generate the packaging matrix of linux.json for an event.
+
+    @param event The event.
+    @return The entries of the matrix.
+    """
     return g.expand_linux_packaging(LINUX, event)
 
 
 def published(event: g.Event) -> set[str]:
-    """Name the packages of linux.json that an event can publish."""
+    """Name the packages of linux.json that an event can publish.
+
+    @param event The event.
+    @return The names of the packages.
+    """
     return {e.package_name for e in packaged(event) if e.publish}
 
 
@@ -272,7 +280,6 @@ def test_install_test_finds_the_debug_symbols_of_a_sanitizer_package() -> None:
     for event in EVENTS:
         entries = g.expand_linux_packaging(LINUX, event)
         for entry in entries:
-            # Only a sanitizer package states a sanitizer.
             is_sanitizer_variant = entry.package_variant in sanitizer_variants
             assert bool(entry.sanitizer) == is_sanitizer_variant, (event, entry)
             if not entry.sanitizer:
@@ -415,7 +422,6 @@ def test_each_package_is_published_by_a_push_or_by_the_nightly_run() -> None:
     def names(event: g.Event) -> set[str]:
         return {e.package_name for e in packaged(event)}
 
-    # A push publishes all that it packages, and the nightly run the rest.
     assert published(g.Event.PUSH) == names(g.Event.PUSH)
     assert published(g.Event.SCHEDULE) == names(g.Event.SCHEDULE) - names(g.Event.PUSH)
     publishing = (g.Event.PUSH, g.Event.SCHEDULE, *TAG_EVENTS)
@@ -452,9 +458,8 @@ def test_tag_sanitizers_builds_and_publishes_the_packaged_sanitizer_configs() ->
 
 
 def test_tag_chains_share_no_artifact_and_no_package() -> None:
-    # Both chains are in one run, so they share its artifacts: a config in both
-    # would upload one artifact twice, and a package in both would be published
-    # twice and could be installed in place of the other.
+    # Both chains are in one run and share its artifacts, so a config or a
+    # package in both would be uploaded or published twice.
     release, sanitizers = TAG_EVENTS
     assert not set(build_names(release)) & set(build_names(sanitizers))
     names = [

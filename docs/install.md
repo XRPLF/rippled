@@ -166,7 +166,7 @@ A sanitizer build runs slower than `xrpld` and uses more memory.
 A sanitizer package also installs its debug symbols, which are the `-dbgsym` package of the same
 name and version, and the `llvm` package.
 The sanitizer needs both to name the functions and the source files in a report.
-To leave out the packages that `llvm` recommends, install `llvm` first:
+To save disk space, install `llvm` first without the packages that it recommends:
 
 ```bash
 sudo apt -y install --no-install-recommends llvm

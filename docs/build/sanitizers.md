@@ -81,7 +81,8 @@ no environment variable is set.
 - An option in `ASAN_OPTIONS`, `LSAN_OPTIONS`, `TSAN_OPTIONS` or `UBSAN_OPTIONS` replaces the one
   that is compiled in. A `suppressions=<file>` there adds to the compiled-in suppressions.
 - Only the UBSan runtime of Clang 23 and later reads compiled-in suppressions. With another
-  compiler, a UBSan binary reads `ubsan.supp` from the source tree at run time.
+  compiler, a UBSan binary reads `ubsan.supp` from the source tree and stops when the file is not
+  there. `suppressions=<file>` in `UBSAN_OPTIONS` then replaces that file.
 
 The commands below set the same options through the environment, and show how to change one.
 
@@ -118,10 +119,8 @@ export TSAN_OPTIONS="include=sanitizers/suppressions/runtime-tsan-options.txt:su
 More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCppManual).
 
 > [!IMPORTANT]
-> The `debian-clang-release-amd64-tsan` CI config lists only the `schedule`,
-> `tag_sanitizers` and `workflow_dispatch` events, so TSan runs on the Trigger
-> workflow's weekday schedule, on a manual run of it and in the sanitizer chain
-> of a tag, not on a pull request or in the merge queue. A finding cannot fail
+> TSan runs on the weekday schedule of the Trigger workflow, on a manual run of it and in the
+> sanitizer chain of a tag, not on a pull request or in the merge queue. A finding cannot fail
 > the job yet:
 > `halt_on_error=false` continues past it, and the workflow adds `exitcode=0`
 > to `TSAN_OPTIONS`. The job counts the findings into a warning annotation and
@@ -130,7 +129,7 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 > findings are known and stable, drop `exitcode=0` so a new one fails the job,
 > and suppress the rest.
 >
-> The other TSan configs run in the Weekly workflow, on Sunday.
+> The other TSan configs run in the Weekly workflow and on a manual run of the Trigger workflow.
 
 > [!IMPORTANT]
 > Check lock order on Linux, where TSan reports
@@ -170,11 +169,11 @@ More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html)
 The `xrpld` binary of a sanitizer build has the hidden option `--sanitizer`. With it, `xrpld`
 causes one finding for each sanitizer of the build, in this order, and then exits:
 
-| Sanitizer                  | Finding                                            | Function                    |
-| -------------------------- | -------------------------------------------------- | --------------------------- |
-| ThreadSanitizer            | a data race                                        | `sanitizerSelfTestRace`     |
-| AddressSanitizer           | a memory leak, which LeakSanitizer reports at exit | `sanitizerSelfTestLeak`     |
-| UndefinedBehaviorSanitizer | a signed integer overflow                          | `sanitizerSelfTestOverflow` |
+| Sanitizer                  | Finding                                            | Function                    | Suppression               |
+| -------------------------- | -------------------------------------------------- | --------------------------- | ------------------------- |
+| ThreadSanitizer            | a data race                                        | `sanitizerSelfTestRace`     | `race`                    |
+| AddressSanitizer           | a memory leak, which LeakSanitizer reports at exit | `sanitizerSelfTestLeak`     | `leak`, in `LSAN_OPTIONS` |
+| UndefinedBehaviorSanitizer | a signed integer overflow                          | `sanitizerSelfTestOverflow` | `signed-integer-overflow` |
 
 Use it to see if a report names functions and source files, and if a suppression matches them:
 
@@ -189,8 +188,6 @@ TSAN_OPTIONS=suppressions=/tmp/test.supp ./xrpld --sanitizer
 - UndefinedBehaviorSanitizer stops the process at its finding, and LeakSanitizer then reports
   nothing. A build with `address,undefinedbehavior` shows the leak only with
   `UBSAN_OPTIONS=halt_on_error=false`.
-- The install test of the sanitizer packages looks for these functions, so no suppression and no
-  ignorelist entry may match them.
 
 A sanitizer names a function or a file, and applies a suppression that names one, only with the
 debug info of the binary and a symbolizer on `PATH`. Without them, a frame of a report reads
@@ -201,6 +198,10 @@ debug info of the binary and a symbolizer on `PATH`. Without them, a frame of a 
 - `addr2line` is the alternative. ThreadSanitizer uses it by default, AddressSanitizer and
   LeakSanitizer only with `allow_addr2line=1` in `ASAN_OPTIONS`. The `addr2line` of binutils 2.38
   and older cannot read the line tables that clang writes.
+
+## Suppression Files
+
+[!NOTE] Attached files contain more details.
 
 ### [`asan.supp`](../../sanitizers/suppressions/asan.supp)
 
