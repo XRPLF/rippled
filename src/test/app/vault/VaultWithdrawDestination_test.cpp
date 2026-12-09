@@ -386,6 +386,54 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
         }
     }
 
+    // The refusal also comes before the credential checks, so a refused payout
+    // leaves the submitter's expired credential in place. Without the fix the
+    // payout fails with tecEXPIRED and deletes the credential.
+    void
+    testExpiredCredentialKept()
+    {
+        using namespace test::jtx;
+        using namespace std::chrono_literals;
+
+        for (bool const fix : {true, false})
+        {
+            for (auto const kind : kAssetKinds)
+            {
+                for (auto const payout : {Payout::Vault, Payout::Cover})
+                {
+                    testcase << payoutName(payout) << " " << getAssetKindName(kind)
+                             << " third-party destination, expired credential" << fixSuffix(fix);
+
+                    Env env{*this, featuresWith(fix)};
+                    Accounts const a;
+                    PrettyAsset const asset = setupAsset(env, kind, a, {});
+                    Source const src = setupSource(env, payout, a, asset);
+
+                    std::string const credType = "expiring";
+                    auto jv = credentials::create(src.submitter, a.credIssuer, credType);
+                    jv[sfExpiration.jsonName] =
+                        env.current()->header().parentCloseTime.time_since_epoch().count() + 100;
+                    env(jv);
+                    env(credentials::accept(src.submitter, a.credIssuer, credType));
+                    env.close();
+                    env.close(150s);
+
+                    Keylet const credKeylet =
+                        credentials::keylet(src.submitter, a.credIssuer, credType);
+                    BEAST_EXPECT(env.le(credKeylet));
+
+                    Number const sourceBefore = sourceBalance(env, src);
+                    env(payoutTx(src, 10, a.dest),
+                        credentials::Ids({to_string(credKeylet.key)}),
+                        Ter(thirdPartyResult(fix, tecEXPIRED)));
+                    env.close();
+                    BEAST_EXPECT(sourceBalance(env, src) == sourceBefore);
+                    BEAST_EXPECT(static_cast<bool>(env.le(credKeylet)) == fix);
+                }
+            }
+        }
+    }
+
     // The issuer holds shares or cover in its own asset. With the fix it can
     // withdraw only to itself. Without it, it pays a third party without a
     // transfer fee.
@@ -744,6 +792,7 @@ public:
     {
         testThirdPartyRefused();
         testRefusedBeforeDestinationChecks();
+        testExpiredCredentialKept();
         testIssuerSubmitter();
         testIssuerDestination();
         testSelfDestination();
