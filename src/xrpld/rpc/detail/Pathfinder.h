@@ -37,7 +37,7 @@ class Pathfinder : public CountedObject<Pathfinder>
 {
 public:
     /**
-     * Construct a pathfinder without an issuer.
+     * Construct a pathfinder.
      */
     Pathfinder(
         std::shared_ptr<AssetCache> const& cache,

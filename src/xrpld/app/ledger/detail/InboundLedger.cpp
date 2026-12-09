@@ -1105,7 +1105,7 @@ InboundLedger::takeAsRootNode(std::string_view data, SHAMapAddNode& san)
 }
 
 /**
- * Process AS root node received from a peer
+ * Process TX root node received from a peer
  * Call with a lock
  */
 bool

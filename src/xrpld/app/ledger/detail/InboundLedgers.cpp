@@ -169,17 +169,6 @@ public:
         return ret;
     }
 
-    /*
-    This gets called when
-        "We got some data from an inbound ledger"
-
-    inboundLedgerTrigger:
-      "What do we do with this partial data?"
-      Figures out what to do with the responses to our requests for information.
-
-    */
-    // means "We got some data from an inbound ledger"
-
     // VFALCO TODO Remove the dependency on the Peer object.
     bool
     gotLedgerData(

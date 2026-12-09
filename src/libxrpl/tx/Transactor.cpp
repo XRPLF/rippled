@@ -510,8 +510,6 @@ Transactor::checkSponsor(ReadView const& view, STTx const& tx)
 XRPAmount
 Transactor::calculateBaseFee(ReadView const& view, STTx const& tx)
 {
-    // Returns the fee in fee units.
-
     // The computation has two parts:
     //  * The base fee, which is the same for most transactions.
     //  * The additional cost of each multisignature on the transaction.
@@ -543,7 +541,6 @@ Transactor::calculateBaseFee(
     return calculateBaseFee(view, tx) + view.fees().base * extraBaseFeeMultiplier;
 }
 
-// Returns the fee in fee units, not scaled for load.
 XRPAmount
 Transactor::calculateOwnerReserveFee(ReadView const& view, STTx const& tx)
 {
@@ -942,7 +939,6 @@ Transactor::ticketDelete(
 
     std::uint32_t const ticketSeq{(*sleTicket)[sfTicketSequence]};
 
-    // Remove Ticket from ledger.
     view.erase(sleTicket);
 
     // Once the Ticket is gone, a TransactionProposal keyed to it can never
@@ -1684,8 +1680,7 @@ Transactor::operator()()
     JLOG(j_.trace()) << "apply: " << ctx_.tx.getTransactionID();
 
     // These global updates really should have been for every Transaction
-    // step: preflight, preclaim, and doApply. And even calculateBaseFee. See
-    // with_txn_type().
+    // step: preflight, preclaim, and doApply. And even calculateBaseFee.
     //
     // raii classes for the current ledger rules.
     CurrentTransactionRulesGuard const currentTransactionRulesGuard(view().rules());
