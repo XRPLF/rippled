@@ -34,29 +34,17 @@
 namespace xrpl {
 
 /**
- * Thrown when a value lies outside the range the asset can represent, e.g.
- * XRP above `STAmount::kMaxNativeN`, or an XRP or MPT product that exceeds the
- * asset's maximum.
+ * Thrown when a value exceeds an asset's protocol limit (e.g., XRP above
+ * `STAmount::kMaxNativeN`, or an MPT with an exponent above 18).
  *
- * This is a protocol limit rather than an arithmetic one. `Number` and the
- * fixed width amount types throw `std::overflow_error` when the computation
- * itself overflows.
+ * Unlike `std::overflow_error` (which signals arithmetic or `std::int64_t`
+ * conversion overflow), this exception enforces asset-specific bounds.
+ * However, because `std::int64_t` conversions often run before protocol range
+ * checks, an out-of-range value may throw either exception depending on which
+ * check triggers first (for example, `kMaxMpTokenAmount` equals `INT64_MAX`).
  *
- * The exception type alone does not tell the two apart. A value that does not
- * fit the asset can throw either one, depending on which check it reaches
- * first:
- *
- * 1. `AmountOutOfRange` comes from the range checks in
- *    `STAmount::canonicalize`, e.g. XRP above `kMaxNativeN` or an MPT with an
- *    exponent above 18, and from the XRP and MPT fast paths in `multiply` and
- *    `mulRound`.
- * 2. `std::overflow_error` comes from the conversion to `std::int64_t`, which
- *    runs before some of those range checks. XRP above the `std::int64_t`
- *    limit can throw it. So can an MPT above `kMaxMpTokenAmount` assigned from
- *    a `Number`, because the MPT limit is the `std::int64_t` limit.
- *
- * A caller that must handle every value that does not fit the asset should
- * catch both types. `catch (std::runtime_error)` also handles both.
+ * Callers catching all out-of-range asset values should catch both
+ * `AmountOutOfRange` and `std::overflow_error` (or `std::runtime_error`).
  */
 class AmountOutOfRange : public std::runtime_error
 {

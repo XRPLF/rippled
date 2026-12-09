@@ -3222,21 +3222,10 @@ private:
         }
     }
 
-    // VaultWithdraw converts a share-denominated amount into the vault asset
-    // before it compares the request with the holder's balance. An XRP vault
-    // mints one share per drop, so a request above 1e17 shares converts to
-    // more drops than XRP has. Building that STAmount throws
-    // AmountOutOfRange, which the transactor's catch (std::overflow_error)
-    // does not match, so the exception escaped to the framework: the
-    // transaction failed as tefEXCEPTION and every node that evaluated it
-    // logged a FATAL line. An MPT vault in the same position overflows the
-    // Number conversion instead, which the transactor does catch, so the two
-    // asset types gave different results for the same mistake.
-    //
-    // Post-fixLendingProtocolV1_2: the exact conversion (mulDivRound) reports
-    // an out-of-range payout as std::overflow_error, which the transactor
-    // catches, and the transaction fails with tecPATH_DRY, the same result as
-    // the MPT vault.
+    // Withdrawing more than 1e17 shares of an XRP vault converts to more drops
+    // than XRP can hold. Pre-fixLendingProtocolV1_2 the conversion throws
+    // AmountOutOfRange, which VaultWithdraw does not catch: tefEXCEPTION.
+    // Post-fix it throws std::overflow_error, which is caught: tecPATH_DRY.
     void
     testBugShareWithdrawAboveXrpRange()
     {
