@@ -4414,6 +4414,9 @@ class InvariantsVault_test : public InvariantsBase
         Keylet vaultKeylet = keylet::vault(uint256{});
         // Shares of an IOU vault at the default scale are 1e6 per unit of the asset.
         static constexpr std::int64_t kSharesPerUsd = 1'000'000;
+        // The issuer's transfer rate, set once the vault is funded so that only the booked
+        // transaction pays it.
+        double transferRate = 1.0;
     };
 
     static bool
@@ -4440,23 +4443,31 @@ class InvariantsVault_test : public InvariantsBase
         // 1e18 + 1000 on top of A1's remaining 90 rounds back to exactly 1e18 + 1000.
         env(pay(f.issuer, a1, f.coarseBalance));
         env.close();
+        if (f.transferRate != 1.0)
+        {
+            env(rate(f.issuer, f.transferRate));
+            env.close();
+        }
         f.vaultKeylet = keylet;
         return env.le(keylet) != nullptr && env.balance(a1, f.usd).value() == f.coarseBalance;
     }
 
     // Books a withdrawal by A2 to A1 by hand: the vault's trust line and both asset totals go
     // down by `vaultOutflow` USD, the matching shares are burnt, and A1's coarse trust line
-    // goes up by `destinationInflow` USD, which need not agree with the outflow.
+    // goes up by `destinationInflow` USD, which need not agree with the outflow. With a
+    // `transferRate` above parity the issuer keeps its fee out of the outflow.
     void
     checkWithdrawalToCoarseLine(
         FeatureBitset features,
         Number const& vaultOutflow,
         Number const& destinationInflow,
         std::vector<std::string> const& expectLogs,
-        std::initializer_list<TER> ters)
+        std::initializer_list<TER> ters,
+        double transferRate = 1.0)
     {
         using namespace test::jtx;
         CoarseLineVault f;
+        f.transferRate = transferRate;
         doInvariantCheck(
             makeEnv(features),
             expectLogs,
@@ -4620,6 +4631,48 @@ class InvariantsVault_test : public InvariantsBase
         {
             checkWithdrawalToCoarseLine(features, 490, 1000, {}, {tesSUCCESS, tesSUCCESS});
         }
+    }
+
+    void
+    testVaultWithdrawCoarseDestinationGainOverNetOutflow(FeatureBitset features)
+    {
+        testcase(
+            "vault withdrawal with a transfer fee: destination on a coarse grid gains a unit for "
+            "less than half a unit net of the fee, " +
+            amendmentSuffix(features));
+        // At a 1.25 transfer rate the vault pays 600 USD, of which the destination may get 480
+        // after the issuer's fee. A whole unit of A1's grid is more than 480 can round to, but
+        // 600 would round to it, so the bound must use the net outflow to catch it.
+        if (features[fixLendingProtocolV1_2])
+        {
+            checkWithdrawalToCoarseLine(
+                features,
+                600,
+                1000,
+                {
+                    "withdrawal must not increase destination balance by more than vault balance "
+                    "decreased",
+                },
+                {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+                1.25);
+        }
+        else
+        {
+            checkWithdrawalToCoarseLine(features, 600, 1000, {}, {tesSUCCESS, tesSUCCESS}, 1.25);
+        }
+    }
+
+    void
+    testVaultWithdrawCoarseDestinationRoundingNetOfFee(FeatureBitset features)
+    {
+        testcase(
+            "vault withdrawal with a transfer fee: destination on a coarse grid rounds the net "
+            "outflow up to its unit, " +
+            amendmentSuffix(features));
+        // At a 1.25 transfer rate the vault pays 750 USD and the destination gets 600 after the
+        // issuer's fee, which A1's line rounds to the nearest 1000. Both sides of the gate
+        // accept it.
+        checkWithdrawalToCoarseLine(features, 750, 1000, {}, {tesSUCCESS, tesSUCCESS}, 1.25);
     }
 
     void
@@ -4801,6 +4854,10 @@ class InvariantsVault_test : public InvariantsBase
         testVaultWithdrawCoarseDestinationRoundedTwice(all_ - fixLendingProtocolV1_2);
         testVaultWithdrawCoarseDestinationBelowHalfUnit(all_);
         testVaultWithdrawCoarseDestinationBelowHalfUnit(all_ - fixLendingProtocolV1_2);
+        testVaultWithdrawCoarseDestinationGainOverNetOutflow(all_);
+        testVaultWithdrawCoarseDestinationGainOverNetOutflow(all_ - fixLendingProtocolV1_2);
+        testVaultWithdrawCoarseDestinationRoundingNetOfFee(all_);
+        testVaultWithdrawCoarseDestinationRoundingNetOfFee(all_ - fixLendingProtocolV1_2);
         testVaultDepositCoarseVaultGain(all_);
         testVaultDepositCoarseVaultGain(all_ - fixLendingProtocolV1_2);
         testVaultDepositCoarseDepositorRounding(all_);
