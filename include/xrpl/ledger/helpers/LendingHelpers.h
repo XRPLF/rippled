@@ -128,9 +128,25 @@ creditToPosteriorBrokerCoverScale(
  * check enforces (see getVaultOpenLimit for the other uncapped inflows). Once that happens, every
  * subsequent LoanBrokerCoverDeposit returns tecLIMIT_EXCEEDED until the owner withdraws cover back
  * under the limit; LoanBrokerCoverWithdraw and LoanBrokerCoverClawback are unaffected.
+ *
+ * The check runs before the depositor's balance is looked at, so CoverAvailable
+ * plus the amount can pass the largest amount an XRP or MPT asset is able to
+ * hold. Post-fixLendingProtocolV1_2 such an inflow is rejected with
+ * tecLIMIT_EXCEEDED. Before it, AmountOutOfRange or std::overflow_error is
+ * thrown.
+ *
+ * @param rules The rules of the ledger the transaction applies to.
+ * @param vault The vault SLE.
+ * @param broker The LoanBroker SLE.
+ * @param amount The inflow to check. Must be in the Vault's asset and not
+ *               negative.
  */
 [[nodiscard]] TER
-checkOptionalBrokerCoverInflow(SLE::ConstRef vault, SLE::ConstRef broker, STAmount const& amount);
+checkOptionalBrokerCoverInflow(
+    Rules const& rules,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    STAmount const& amount);
 
 // Lending protocol has dependencies, so capture them here.
 bool
@@ -760,6 +776,9 @@ operator+(LoanState const& lhs, detail::LoanStateDeltas const& rhs);
 /**
  * Scheduled TotalValueOutstanding: periodicPayment * paymentsRemaining on loanScale,
  * rounded as LoanSet does (upward with interest, to nearest when periodicRate == 0).
+ *
+ * Post-fixLendingProtocolV1_2 a new zero-interest loan does not take its value from this product:
+ * computeLoanProperties sets it to the principal, which the product can miss by a unit.
  *
  * @param asset The loan asset.
  * @param periodicPayment The unrounded payment due each period.

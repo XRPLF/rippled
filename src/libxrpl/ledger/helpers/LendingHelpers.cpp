@@ -162,7 +162,11 @@ debitToPosteriorBrokerCoverScale(
 }
 
 [[nodiscard]] TER
-checkOptionalBrokerCoverInflow(SLE::ConstRef vault, SLE::ConstRef broker, STAmount const& amount)
+checkOptionalBrokerCoverInflow(
+    Rules const& rules,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    STAmount const& amount)
 {
     XRPL_ASSERT(
         vault && vault->getType() == ltVAULT,
@@ -182,10 +186,20 @@ checkOptionalBrokerCoverInflow(SLE::ConstRef vault, SLE::ConstRef broker, STAmou
     // again as a standalone delta could hide a crossing.
     STAmount const& rounded = amount;
     int const baseScale = getVaultBaseScale(vault);
+    // This runs before the depositor's balance is checked, so CoverAvailable
+    // plus the amount can pass the largest amount an XRP or MPT asset is able
+    // to hold. getPosteriorBrokerCoverScale throws when it converts such a sum
+    // to the asset. The Open limit of an XRP or MPT Vault is below that
+    // maximum, so such an inflow is over the limit.
+    // Pre-fixLendingProtocolV1_2: the exception escaped the transactor and the
+    // framework reported tefEXCEPTION. Kept so ledger replay matches.
+    auto const maybePosteriorScale = computeIfRepresentable(rules, fixLendingProtocolV1_2, [&] {
+        return detail::getPosteriorBrokerCoverScale(vault, broker, rounded);
+    });
     // Keep this explicit even though the Open-limit capacity check below rejects
     // every coarsening transition too. The protocol defines both conditions
     // independently.
-    if (detail::getPosteriorBrokerCoverScale(vault, broker, rounded) != baseScale)
+    if (!maybePosteriorScale || *maybePosteriorScale != baseScale)
         return tecLIMIT_EXCEEDED;
 
     Number const posterior = [&] {
@@ -2862,12 +2876,29 @@ computeLoanProperties(
     auto const periodicPayment =
         detail::loanPeriodicPayment(rules, principalOutstanding, periodicRate, paymentsRemaining);
 
+    // fixLendingProtocolV1_2: a zero-interest loan is worth exactly its principal. The periodic
+    // payment is principal / paymentsRemaining rounded to 19 digits, so multiplying it back can
+    // land a unit above or below a principal that needs all 19, and above the largest amount
+    // the asset is able to hold.
+    // Pre-fixLendingProtocolV1_2: the value is that product. A unit above the principal fails
+    // LoanSet with tecINTERNAL in checkLoanGuards, and a unit below it is stored as negative
+    // interest. Kept so ledger replay matches.
+    bool const valueIsPrincipal =
+        periodicRate == beast::kZero && rules.enabled(fixLendingProtocolV1_2);
+
     auto const loanScale = [&] {
         // Use STAmount's internal rounding instead of roundToAsset, because
         // we're going to use this result to determine the scale for all the
         // other rounding.
-        STAmount const amount =
-            unroundedScheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining);
+        STAmount const amount = [&] {
+            if (!valueIsPrincipal)
+            {
+                return unroundedScheduledValue(
+                    asset, periodicPayment, periodicRate, paymentsRemaining);
+            }
+            NumberRoundModeGuard const mg(scheduledValueRounding(periodicRate));
+            return STAmount{asset, principalOutstanding};
+        }();
 
         // Base the loan scale on the total value, since that's going to be
         // the biggest number involved (barring unusual parameters for late,
@@ -2881,15 +2912,16 @@ computeLoanProperties(
         return loanScale;
     }();
 
-    // We may need to truncate the total value because of the minimum scale
-    auto const totalValueOutstanding =
-        scheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining, loanScale);
-
     // Since we just figured out the loan scale, we haven't been able to
     // validate that the principal fits in it, so to allow this function to
     // succeed, round it here, and let the caller do the validation.
     auto const roundedPrincipalOutstanding =
         roundToAsset(asset, principalOutstanding, loanScale, Number::RoundingMode::ToNearest);
+
+    // We may need to truncate the total value because of the minimum scale
+    auto const totalValueOutstanding = valueIsPrincipal
+        ? roundedPrincipalOutstanding
+        : scheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining, loanScale);
 
     // Equation (31) from XLS-66 spec, Section A-2 Equation Glossary
     auto const totalInterestOutstanding = totalValueOutstanding - roundedPrincipalOutstanding;

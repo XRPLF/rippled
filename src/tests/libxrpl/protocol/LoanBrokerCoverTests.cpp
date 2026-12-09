@@ -18,8 +18,10 @@
 #include <helpers/Account.h>
 #include <protocol/VaultTestHelpers.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 
 namespace xrpl {
 namespace {
@@ -81,18 +83,25 @@ TEST(LoanBrokerCover, broker_cover_optional_inflow_boundaries)
     auto const fixedIou = makeVault(iou, Number{0}, VaultVersion::FixedPrecision, 10);
     auto const iouBroker = makeBroker(iou, Number{9, 5});
     STAmount const iouUnit{iou, Number{1, -10}};
-    EXPECT_EQ(checkOptionalBrokerCoverInflow(fixedIou, iouBroker, STAmount{iou}), tesSUCCESS);
-    EXPECT_EQ(checkOptionalBrokerCoverInflow(fixedIou, iouBroker, iouUnit), tecLIMIT_EXCEEDED);
+    EXPECT_EQ(
+        checkOptionalBrokerCoverInflow(getLendingFixRules(), fixedIou, iouBroker, STAmount{iou}),
+        tesSUCCESS);
+    EXPECT_EQ(
+        checkOptionalBrokerCoverInflow(getLendingFixRules(), fixedIou, iouBroker, iouUnit),
+        tecLIMIT_EXCEEDED);
 
     auto const legacy = makeVault(iou, Number{0}, VaultVersion::CashBasis, 10);
-    EXPECT_EQ(checkOptionalBrokerCoverInflow(legacy, iouBroker, iouUnit), tesSUCCESS);
+    EXPECT_EQ(
+        checkOptionalBrokerCoverInflow(getLendingFixRules(), legacy, iouBroker, iouUnit),
+        tesSUCCESS);
 
     for (Asset const asset : {Asset{xrpIssue()}, Asset{MPTIssue{makeMptID(1, issuer.id())}}})
     {
         auto const vault = makeVault(asset, Number{0}, VaultVersion::FixedPrecision, 0);
         auto const broker = makeBroker(asset, Number{9, 15});
         EXPECT_EQ(
-            checkOptionalBrokerCoverInflow(vault, broker, STAmount{asset, std::uint64_t{1}}),
+            checkOptionalBrokerCoverInflow(
+                getLendingFixRules(), vault, broker, STAmount{asset, std::uint64_t{1}}),
             tecLIMIT_EXCEEDED);
     }
 }
@@ -110,7 +119,105 @@ TEST(LoanBrokerCover, broker_cover_optional_inflow_scale_mismatch)
     auto const vault = makeVault(iou, Number{0}, VaultVersion::FixedPrecision, 6);
     auto const broker = makeBroker(iou, Number{2, 10});
     STAmount const amount{iou, Number{1, -5}};
-    EXPECT_EQ(checkOptionalBrokerCoverInflow(vault, broker, amount), tecLIMIT_EXCEEDED);
+    EXPECT_EQ(
+        checkOptionalBrokerCoverInflow(getLendingFixRules(), vault, broker, amount),
+        tecLIMIT_EXCEEDED);
+}
+
+// A cover deposit is checked before the depositor's balance, so CoverAvailable
+// plus the deposit can pass the largest amount an XRP or MPT asset is able to
+// hold: 10^17 drops, or 2^63 - 1 units. cover + toLargest is that amount, and
+// cover + pastLargest is above it.
+struct CoverAboveAssetRangeRow
+{
+    char const* name = nullptr;
+    Asset asset;
+    Number cover;
+    STAmount toLargest;
+    STAmount pastLargest;
+};
+
+std::array<CoverAboveAssetRangeRow, 2>
+makeCoverAboveAssetRangeRows(Asset const& mpt)
+{
+    Asset const xrp{xrpIssue()};
+    return {
+        CoverAboveAssetRangeRow{
+            .name = "XRP",
+            .asset = xrp,
+            .cover = Number{10'000'000},
+            .toLargest = STAmount{xrp, std::uint64_t{99'999'999'990'000'000ULL}},
+            .pastLargest = STAmount{xrp, std::uint64_t{99'999'999'990'000'001ULL}},
+        },
+        CoverAboveAssetRangeRow{
+            .name = "MPT",
+            .asset = mpt,
+            .cover = Number{2},
+            .toLargest = STAmount{mpt, std::uint64_t{9'223'372'036'854'775'805ULL}},
+            .pastLargest = STAmount{mpt, std::uint64_t{9'223'372'036'854'775'807ULL}},
+        },
+    };
+}
+
+// Post-fixLendingProtocolV1_2 a deposit that takes the cover past the asset's
+// range is over the Open limit, the same as one that takes it to the largest
+// amount.
+TEST(LoanBrokerCover, broker_cover_optional_inflow_above_asset_range_rejected)
+{
+    test::Account const issuer{"issuer"};
+
+    for (auto const& row : makeCoverAboveAssetRangeRows(MPTIssue{makeMptID(1, issuer.id())}))
+    {
+        SCOPED_TRACE(row.name);
+        auto const vault = makeVault(row.asset, Number{0}, VaultVersion::FixedPrecision, 0);
+        auto const broker = makeBroker(row.asset, row.cover);
+
+        EXPECT_EQ(
+            checkOptionalBrokerCoverInflow(getLendingFixRules(), vault, broker, row.toLargest),
+            tecLIMIT_EXCEEDED);
+        EXPECT_EQ(
+            checkOptionalBrokerCoverInflow(getLendingFixRules(), vault, broker, row.pastLargest),
+            tecLIMIT_EXCEEDED);
+
+        // A Legacy or CashBasis Vault has no Open limit and does not build the sum.
+        auto const cashBasis = makeVault(row.asset, Number{0}, VaultVersion::CashBasis, 0);
+        EXPECT_EQ(
+            checkOptionalBrokerCoverInflow(
+                getLendingFixRules(), cashBasis, broker, row.pastLargest),
+            tesSUCCESS);
+    }
+}
+
+// Pre-fixLendingProtocolV1_2 the same check throws, which a transactor reports as
+// tefEXCEPTION. An XRP sum fails the range check and an MPT sum overflows the
+// conversion to an integer.
+TEST(LoanBrokerCover, broker_cover_optional_inflow_above_asset_range_throws_before_the_fix)
+{
+    test::Account const issuer{"issuer"};
+    auto const rows = makeCoverAboveAssetRangeRows(MPTIssue{makeMptID(1, issuer.id())});
+    CoverAboveAssetRangeRow const& xrpRow = rows[0];
+    CoverAboveAssetRangeRow const& mptRow = rows[1];
+    auto const xrpVault = makeVault(xrpRow.asset, Number{0}, VaultVersion::FixedPrecision, 0);
+    auto const xrpBroker = makeBroker(xrpRow.asset, xrpRow.cover);
+    auto const mptVault = makeVault(mptRow.asset, Number{0}, VaultVersion::FixedPrecision, 0);
+    auto const mptBroker = makeBroker(mptRow.asset, mptRow.cover);
+
+    EXPECT_EQ(
+        checkOptionalBrokerCoverInflow(
+            getPreLendingFixRules(), xrpVault, xrpBroker, xrpRow.toLargest),
+        tecLIMIT_EXCEEDED);
+    EXPECT_EQ(
+        checkOptionalBrokerCoverInflow(
+            getPreLendingFixRules(), mptVault, mptBroker, mptRow.toLargest),
+        tecLIMIT_EXCEEDED);
+    EXPECT_THROW(
+        (void)checkOptionalBrokerCoverInflow(
+            getPreLendingFixRules(), xrpVault, xrpBroker, xrpRow.pastLargest),
+        AmountOutOfRange);
+    EXPECT_THROW(
+        (void)checkOptionalBrokerCoverInflow(
+            getPreLendingFixRules(), mptVault, mptBroker, mptRow.pastLargest),
+        std::overflow_error);
 }
 
 TEST(LoanBrokerCover, credit_to_posterior_broker_cover_scale_at_to_nearest_carry_cusp)
