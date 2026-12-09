@@ -1,5 +1,5 @@
-#include <iostream>
 #include <limits>
+#include <print>
 
 // UBSan reads both hooks at startup.
 extern "C" char const*
@@ -17,8 +17,8 @@ __ubsan_default_suppressions()
 int
 main()
 {
-    int maxInt = std::numeric_limits<int>::max();
-    int volatile one = 1;
-    std::cout << "Suppressed overflow: " << maxInt + one << std::endl;
+    int const maxInt = std::numeric_limits<int>::max();
+    int const volatile one = 1;
+    std::println("Suppressed overflow: {}", maxInt + one);
     return 0;
 }
