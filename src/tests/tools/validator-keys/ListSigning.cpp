@@ -270,7 +270,7 @@ TEST_F(ListSigningTest, unsigned_list_edges)
 
     // A manifest of exactly the most base64 characters a list's bound allows is read,
     // one more is not
-    auto const maxBase64 = base64::encodedSize(maxListedValidatorManifestBytes(true));
+    auto const maxBase64 = base64::encodedSize(maxListedValidatorManifestBytes(true, true, true));
     auto const entryWith = [&](std::string const& manifest) {
         return head + R"(, "validators": [{"validation_public_key": ")" + strHex(key) +
             R"(", "manifest": ")" + manifest + "\"}]}";
@@ -294,6 +294,39 @@ TEST_F(ListSigningTest, falcon_manifest_at_the_listed_bound)
     EXPECT_EQ(base64Decode(token.manifest).size(), 3274u);
     EXPECT_EQ(token.manifest.size(), 4368u);
     EXPECT_LE(3274u, maxListedValidatorManifestBytes(true));
+
+    // A list carries it, and its signature verifies
+    auto const parsed = parseUnsignedList(unsignedListText({token}, 1, now_ + 100));
+    ASSERT_EQ(parsed.validators.size(), 1u);
+    EXPECT_EQ(parsed.validators[0], keys.publicKey());
+    auto const doc = makeSignedList(
+        publisher_.token.manifest,
+        publisher_.manifest.masterKey,
+        parsed,
+        signList(parsed, publisher_.signingKey, publisher_.token.validationSecret),
+        1,
+        std::nullopt,
+        now_);
+    auto const report = verifyList(doc, parsed, publisher_.keys.publicKey(), now_);
+    EXPECT_TRUE(report["ok"].asBool()) << to_string(report);
+}
+
+TEST_F(ListSigningTest, shrincs_manifest_within_the_listed_bound)
+{
+    // The largest SHRINCS manifest the tool makes: a SHRINCS master and
+    // signing key, both signatures stateless (5777 bytes; a master key with no
+    // counter directory signs stateless) and a 128-character domain, above the
+    // bound a server with Quantum enabled reads in a list and within the one
+    // with QuantumShrincs
+    SigningKeys keys(KeyType::Shrincs);
+    keys.domain(std::string(63, 'a') + "." + std::string(60, 'b') + ".com");
+    auto const token = keys.createToken(KeyType::Shrincs);
+    auto const m = required(deserializeManifest(base64Decode(token.manifest)));
+    EXPECT_EQ(m.getMasterSignature().size(), 5777u);
+    EXPECT_EQ(required(m.getSignature()).size(), 5777u);
+    auto const bytes = base64Decode(token.manifest).size();
+    EXPECT_GT(bytes, maxListedValidatorManifestBytes(true));
+    EXPECT_LE(bytes, maxListedValidatorManifestBytes(true, true, true));
 
     // A list carries it, and its signature verifies
     auto const parsed = parseUnsignedList(unsignedListText({token}, 1, now_ + 100));

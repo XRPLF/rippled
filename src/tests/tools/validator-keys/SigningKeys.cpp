@@ -13,14 +13,17 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
 #include <gtest/gtest.h>
+#include <rs_shrincs_cxxbridge/lib.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <tools/validator-keys/OwnerOnlyFile.h>
+#include <tools/validator-keys/ShrincsState.h>
 
 #include <Fixtures.h>
 #include <dirent.h>
@@ -41,6 +44,7 @@
 #include <filesystem>
 #include <limits>
 #include <map>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -460,6 +464,167 @@ TEST_F(SigningKeysTest, falcon_key_file)
     auto bad = baseKeyFile(randomSecretKey());
     bad["key_type"] = "falcon";
     EXPECT_EQ(loadError(bad), invalidField("secret_key"));
+}
+
+namespace {
+
+// The values the reference SHRINCS/shrincs-bip f6ec72b impl/shrincs.py and
+// Python's hashlib give, apart from the tool, for the seed
+// shUwVw52ofnCUX5m7kPTKzJdr4HEH (6B7FA21303260BBCAF45FE584AB6C782).
+constexpr char const* kReferenceSeed = "shUwVw52ofnCUX5m7kPTKzJdr4HEH";
+// The validator master key: role tag "XRPL SHRINCS validator master", an
+// unbalanced tree of depth 31.
+constexpr char const* kReferenceMasterKey =
+    "F7DDEC3C95048974650FC7C62D712F4BA06A83BD6EA9790103C4C78C5C260C20F78A3E8501F178D12B334FA0"
+    "3A71CE4EF3";
+// The SHA-256 of its stateful signatures at counters 0 (548 bytes) and 1 (564
+// bytes) of SHA512-Half("SHRINCS tool").
+constexpr char const* kReferenceSignature0 =
+    "2EB24F3B4882FF2996176079901DD71715453804605609EC972160232B0F64E3";
+constexpr char const* kReferenceSignature1 =
+    "FC350102D822F3D666171BDBFF2330D21E9A3405254C7C6CAE2CAEB7AB50797B";
+// The validator signing key: role tag "XRPL SHRINCS validator signing", depth
+// 0; its SHRINCS seed, which the token holds, and its public key.
+constexpr char const* kReferenceTokenSeed =
+    "5654716B05104352642343A883283285814AB5AE374B21968C2D8D2E8B2CEBCB439F5C5A1EC5D836F576D0D7"
+    "049AFDFC";
+constexpr char const* kReferenceSigningKey =
+    "F7439F5C5A1EC5D836F576D0D7049AFDFC9864573E8C9C49F138937FBB10739313103CC30E26F9C295457E72"
+    "FEBCAB4722";
+
+std::string
+sha256Hex(Blob const& bytes)
+{
+    Sha256Hasher h;
+    h(bytes.data(), bytes.size());
+    auto const digest = static_cast<Sha256Hasher::result_type>(h);
+    return strHex(digest.begin(), digest.end());
+}
+
+}  // namespace
+
+TEST_F(SigningKeysTest, shrincs_master_key_reference)
+{
+    auto const seed = required(parseBase58<Seed>(kReferenceSeed));
+    SigningKeys keys(KeyType::Shrincs, shrincsMasterSecretKey(seed), 0);
+    EXPECT_EQ(strHex(keys.publicKey()), kReferenceMasterKey);
+
+    // With its counter file, the master key signs stateful: counter 0, then 1
+    TempDir const temp;
+    std::filesystem::path const state = temp.path();
+    createShrincsCounter(state, shrincsKeyOf(keys.publicKey()), kShrincsMasterStructure);
+    std::ostringstream notes;
+    keys.useShrincsState(state, notes);
+    auto const first = required(strUnHex(keys.sign("SHRINCS tool")));
+    auto const second = required(strUnHex(keys.sign("SHRINCS tool")));
+    EXPECT_EQ(first.size(), 548u);
+    EXPECT_EQ(sha256Hex(first), kReferenceSignature0);
+    EXPECT_EQ(second.size(), 564u);
+    EXPECT_EQ(sha256Hex(second), kReferenceSignature1);
+    for (auto const& sig : {first, second})
+    {
+        EXPECT_TRUE(
+            verify(keys.publicKey(), makeSlice(std::string("SHRINCS tool")), makeSlice(sig)));
+    }
+    EXPECT_EQ(
+        notes.str(),
+        "SHRINCS master signature: stateful, counter 0 of 32\n"
+        "SHRINCS master signature: stateful, counter 1 of 32\n");
+
+    // The crate's stateful signer refuses a counter past the tree, where
+    // shrincs-rs would sign stateless instead
+    auto const secret = shrincsMasterSecretKey(seed);
+    auto const digest = sha512Half(makeSlice(std::string("SHRINCS tool")));
+    Blob buf(5777);
+    EXPECT_EQ(
+        rs::shrincs::sign_stateful(
+            {digest.data(), digest.size()},
+            {secret.data(), secret.size()},
+            0,
+            {buf.data(), buf.size()}),
+        548u);
+    EXPECT_EQ(sha256Hex(Blob(buf.begin(), buf.begin() + 548)), kReferenceSignature0);
+    EXPECT_EQ(
+        rs::shrincs::sign_stateful(
+            {digest.data(), digest.size()},
+            {secret.data(), secret.size()},
+            32,
+            {buf.data(), buf.size()}),
+        0u);
+
+    // shrincsKeyOf names only a SHRINCS key
+    EXPECT_THROW(
+        static_cast<void>(shrincsKeyOf(SigningKeys(KeyType::Ed25519).publicKey())),
+        std::invalid_argument);
+}
+
+TEST_F(SigningKeysTest, shrincs_token_reference)
+{
+    // A token holds the 48-byte SHRINCS seed of its signing key, as 96 hex
+    // characters, and xrpld makes the reference key from it
+    auto const seed = required(parseBase58<Seed>(kReferenceSeed));
+    ValidatorToken const token{
+        .manifest = "manifest",
+        .validationSecret = generateValidatorSecretKey(KeyType::Shrincs, seed),
+    };
+    auto const base64 = tokenToBase64(token);
+    json::Value jv;
+    ASSERT_TRUE(json::Reader().parse(base64Decode(base64), jv));
+    EXPECT_EQ(jv["validation_secret_key"].asString(), kReferenceTokenSeed);
+    auto const loaded = required(loadValidatorToken({base64}));
+    EXPECT_EQ(
+        strHex(derivePublicKey(KeyType::Shrincs, loaded.validationSecret)), kReferenceSigningKey);
+}
+
+TEST_F(SigningKeysTest, shrincs_key_file)
+{
+    // A shrincs key file reads back the same, and signs stateless without a
+    // counter directory
+    SigningKeys const shrincs(KeyType::Shrincs);
+    shrincs.writeToFile(keyFile_);
+    auto const loaded = SigningKeys::makeSigningKeys(keyFile_);
+    EXPECT_EQ(loaded.publicKey(), shrincs.publicKey());
+    auto const sig = required(strUnHex(loaded.sign("data")));
+    EXPECT_EQ(sig.size(), 5777u);
+    EXPECT_TRUE(verify(shrincs.publicKey(), makeSlice(std::string("data")), makeSlice(sig)));
+
+    // A secret of another key type's size is refused under shrincs, and the
+    // 82-byte shrincs secret under every other type
+    auto const shrincsSecret = keyFileJson()["secret_key"];
+    for (auto const* type : {"ed25519", "secp256k1", "falcon", "dilithium"})
+    {
+        auto bad = baseKeyFile(randomSecretKey());
+        bad["key_type"] = type;
+        bad["secret_key"] = shrincsSecret;
+        EXPECT_EQ(loadError(bad), invalidField("secret_key")) << type;
+    }
+    auto bad = baseKeyFile(randomSecretKey());
+    bad["key_type"] = "shrincs";
+    EXPECT_EQ(loadError(bad), invalidField("secret_key"));
+}
+
+TEST_F(SigningKeysTest, shrincs_pending_token_secret)
+{
+    // A shrincs token started under a shrincs master key keeps its generated
+    // signing secret, 82 bytes, until finish_token, across a reload
+    SigningKeys keys(KeyType::Shrincs);
+    auto const bytes = required(strUnHex(keys.startToken(KeyType::Shrincs)));
+    keys.writeToFile(keyFile_);
+    auto const pendingSecret = required(
+        parseBase58<SecretKey>(
+            TokenType::NodePrivate, keyFileJson()["pending_token_secret"].asString()));
+    EXPECT_EQ(pendingSecret.size(), SecretKey::kShrincsSize);
+    EXPECT_EQ(keyFileJson()["pending_key_type"].asString(), "shrincs");
+
+    auto loaded = SigningKeys::makeSigningKeys(keyFile_);
+    auto const pending = required(loaded.pendingSigningKey());
+    EXPECT_EQ(publicKeyType(pending), KeyType::Shrincs);
+    auto const finished =
+        loaded.finishToken(required(strUnHex(loaded.signHex(strHex(makeSlice(bytes))))));
+    auto const m = required(deserializeManifest(base64Decode(finished.manifest)));
+    EXPECT_TRUE(m.verify());
+    EXPECT_EQ(required(m.signingKey), pending);
+    EXPECT_EQ(required(m.getSignature()).size(), 5777u);
 }
 
 TEST_F(SigningKeysTest, write_past_file_size_limit)

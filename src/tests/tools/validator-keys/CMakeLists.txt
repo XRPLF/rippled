@@ -5,6 +5,7 @@ add_executable(
     Commands.cpp
     Fixtures.cpp
     ListSigning.cpp
+    ShrincsState.cpp
     SigningKeys.cpp
     "${CMAKE_SOURCE_DIR}/src/tests/libxrpl/main.cpp"
 )

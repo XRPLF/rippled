@@ -4,6 +4,7 @@
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
@@ -24,11 +25,13 @@
 #include <xrpl/server/Manifest.h>
 
 #include <tools/validator-keys/ListSigning.h>
+#include <tools/validator-keys/ShrincsState.h>
 #include <tools/validator-keys/SigningKeys.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -405,6 +408,92 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
     }
 
     void
+    testShrincsToolToken()
+    {
+        testcase("SHRINCS tool token");
+        jtx::Env const env(*this);
+
+        SigningKeys keys(KeyType::Shrincs);
+        auto const token = keys.createToken(KeyType::Shrincs);
+        {
+            // The token holds the 48-byte SHRINCS seed; xrpld makes the key again
+            Config config;
+            config.section(Sections::kValidatorToken).append(tokenToBase64(token));
+            config.section(Sections::kValidatorKeyType).append("shrincs");
+            ValidatorKeys const loaded(config, env.journal);
+            BEAST_EXPECT(!loaded.configInvalid());
+            BEAST_EXPECT(loaded.keys && loaded.keys->masterPublicKey == keys.publicKey());
+            BEAST_EXPECT(
+                loaded.keys &&
+                publicKeyType(loaded.keys->publicKey) == std::optional{KeyType::Shrincs});
+            BEAST_EXPECT(
+                loaded.keys &&
+                loaded.keys->publicKey ==
+                    required(deserializeManifest(base64Decode(token.manifest))).signingKey);
+        }
+        {
+            // Without [validator_key_type] the token's secret is not a secp256k1 key
+            Config config;
+            config.section(Sections::kValidatorToken).append(tokenToBase64(token));
+            ValidatorKeys const loaded(config, env.journal);
+            BEAST_EXPECT(loaded.configInvalid());
+        }
+    }
+
+    void
+    testShrincsToolSignedList()
+    {
+        testcase("SHRINCS tool-signed list");
+        jtx::Env env(*this);
+        auto const now = nowOf(env);
+
+        // The publisher's master key signs its manifest on the stateful path,
+        // with a counter in a test directory
+        TempDir const state;
+        SigningKeys publisher(KeyType::Shrincs);
+        tools::createShrincsCounter(
+            state.path(), shrincsKeyOf(publisher.publicKey()), kShrincsMasterStructure);
+        std::ostringstream notes;
+        publisher.useShrincsState(state.path(), notes);
+        auto const signer = signerOf(publisher.createToken(KeyType::Shrincs));
+        BEAST_EXPECT(notes.str().find("stateful, counter 0 of 32") != std::string::npos);
+        BEAST_EXPECT(
+            required(deserializeManifest(base64Decode(signer.manifest)))
+                .getMasterSignature()
+                .size() < 5777);
+
+        auto const master = publisher.publicKey();
+        std::vector<ValidatorToken> validators;
+        SigningKeys shrincsValidator(KeyType::Shrincs);
+        validators.push_back(shrincsValidator.createToken(KeyType::Shrincs));
+        SigningKeys falconValidator(KeyType::Falcon);
+        validators.push_back(falconValidator.createToken(KeyType::Falcon));
+        auto const list = parseUnsignedList(listText(entriesOf(validators), 1, now + 3600));
+        auto const doc = signedList(signer, master, list, 1, std::nullopt, now);
+        BEAST_EXPECT(verifyList(doc, list, master, now)["ok"].asBool());
+
+        // Accepted with QuantumShrincs and QuantumFalcon enabled
+        {
+            Server server(env, master);
+            BEAST_EXPECT(server.loaded);
+            auto const stats = apply(server.trusted, doc, env.current()->rules());
+            BEAST_EXPECT(stats.bestDisposition() == ListDisposition::Accepted);
+            for (auto const& v : validators)
+                BEAST_EXPECT(server.trusted.listed(masterOf(v)));
+        }
+
+        // Refused before QuantumShrincs, as a node with no validated ledger and no [features]
+        // refuses it
+        {
+            Server server(env, master);
+            BEAST_EXPECT(server.loaded);
+            auto const stats =
+                apply(server.trusted, doc, Rules(std::unordered_set<UInt256, beast::Uhash<>>{}));
+            BEAST_EXPECT(stats.bestDisposition() != ListDisposition::Accepted);
+        }
+    }
+
+    void
     testUovToolSignedList()
     {
         testcase("UOV tool-signed list");
@@ -647,6 +736,8 @@ public:
         testToolSignedLists();
         testDilithiumToolSignedList();
         testFalconToolSignedList();
+        testShrincsToolToken();
+        testShrincsToolSignedList();
         testUovToolSignedList();
         testVerifyListAgreement();
     }

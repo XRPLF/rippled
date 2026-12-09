@@ -23,6 +23,7 @@
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <tools/validator-keys/ListSigning.h>
+#include <tools/validator-keys/ShrincsState.h>
 #include <tools/validator-keys/SigningKeys.h>
 
 #ifdef __APPLE__
@@ -66,7 +67,7 @@ constexpr std::string_view kExhausted =
     "Revoke validator keys if previous token has been compromised.";
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads secp256k1, dilithium, uov and falcon validator tokens only";
+    "xrpld loads secp256k1, dilithium, uov, falcon and shrincs validator tokens only";
 constexpr std::string_view kFalconConfig =
     "This token's signing key is falcon: xrpld loads it only with\n\n"
     "[validator_key_type]\nfalcon\n\n"
@@ -75,6 +76,16 @@ constexpr std::string_view kFalconConfig =
 constexpr std::size_t kFalconPublicKeySize = 897;
 constexpr std::size_t kFalconSecretKeySize = 1281;
 constexpr std::size_t kFalconSignatureSize = 666;
+constexpr std::string_view kShrincsConfig =
+    "This token's signing key is shrincs: xrpld loads it only with\n\n"
+    "[validator_key_type]\nshrincs\n\n"
+    "in xrpld.cfg.";
+// The sizes of a SHRINCS key (0xF7 and 48 bytes), its secret, its smallest
+// stateful signature and its stateless signature.
+constexpr std::size_t kShrincsPublicKeySize = 49;
+constexpr std::size_t kShrincsSecretKeySize = 82;
+constexpr std::size_t kShrincsMinSignatureSize = 548;
+constexpr std::size_t kShrincsStatelessSize = 5777;
 constexpr std::string_view kUpdateConfig = "Update xrpld.cfg";
 constexpr std::string_view kAlsoUpdateConfig = "You also need to update the xrpld.cfg file";
 
@@ -214,6 +225,64 @@ runBinary(TempDir const& dir, std::vector<std::string> const& args)
         .err = readFile(errFile),
     };
 }
+
+// The SHRINCS paths the tool notes, in order: "stateful, counter N of 32" or
+// "stateless: why", one for each master signature.
+std::vector<std::string>
+shrincsNotes(std::string const& err)
+{
+    std::vector<std::string> notes;
+    constexpr std::string_view kNote = "SHRINCS master signature: ";
+    for (auto at = err.find(kNote); at != std::string::npos; at = err.find(kNote, at + 1))
+    {
+        auto const start = at + kNote.size();
+        notes.push_back(err.substr(start, err.find('\n', start) - start));
+    }
+    return notes;
+}
+
+// The first line of a command's output: a signature or the bytes to sign.
+std::string
+firstLine(std::string const& out)
+{
+    return out.substr(0, out.find('\n'));
+}
+
+// Sets HOME, or unsets it, for its lifetime; the previous value is restored
+// even when an expectation throws.
+class HomeEnvironment
+{
+    std::optional<std::string> previous_;
+
+public:
+    explicit HomeEnvironment(std::optional<std::string> const& home)
+    {
+        if (auto const* old = std::getenv("HOME"))
+            previous_ = old;
+        if (home)
+        {
+            ::setenv("HOME", home->c_str(), 1);
+        }
+        else
+        {
+            ::unsetenv("HOME");
+        }
+    }
+    ~HomeEnvironment()
+    {
+        if (previous_)
+        {
+            ::setenv("HOME", previous_->c_str(), 1);
+        }
+        else
+        {
+            ::unsetenv("HOME");
+        }
+    }
+    HomeEnvironment(HomeEnvironment const&) = delete;
+    HomeEnvironment&
+    operator=(HomeEnvironment const&) = delete;
+};
 
 }  // namespace
 
@@ -782,12 +851,12 @@ TEST_F(CommandsTest, listed_validator_manifest_bound)
     ASSERT_EQ(run("create_token", {}, listed).rc, EXIT_SUCCESS);
     auto const listedToken = loadTokenFile(*listed.outFile);
     auto const bytes = base64Decode(listedToken.manifest);
-    ASSERT_GT(bytes.size(), maxListedValidatorManifestBytes(true));
+    ASSERT_GT(bytes.size(), maxListedValidatorManifestBytes(true, true, true));
     EXPECT_TRUE(required(deserializeManifest(bytes)).verify());
     EXPECT_FALSE(deserializeManifest(
         bytes,
         beast::Journal(beast::Journal::getNullSink()),
-        maxListedValidatorManifestBytes(true)));
+        maxListedValidatorManifestBytes(true, true, true)));
 
     auto const master = strHex(keys(listed).publicKey());
     auto const withUovManifest = file("uov-manifest.json");
@@ -994,10 +1063,427 @@ TEST_F(CommandsTest, falcon_on_the_command_line)
             text += space ? ' ' : c;
     }
     EXPECT_NE(
-        text.find("or falcon (peers accept a falcon key only once the QuantumFalcon"),
+        text.find("falcon (peers accept a falcon key only once the QuantumFalcon"),
         std::string::npos)
         << help.err;
     EXPECT_NE(text.find("the default under a falcon master key)"), std::string::npos) << help.err;
+}
+
+TEST_F(CommandsTest, shrincs_master_keys)
+{
+    auto const state = file("shrincs-state");
+    options_.keyType = KeyType::Shrincs;
+    options_.shrincsState = state;
+    auto const created = run("create_keys", {}, options_);
+    ASSERT_EQ(created.rc, EXIT_SUCCESS) << created.out;
+    options_.keyType.reset();
+
+    // The key file holds a shrincs master key, 0xF7 and 48 bytes, with its
+    // 82-byte secret, and its counter file starts at 0
+    json::Value written;
+    ASSERT_TRUE(json::Reader().parse(readFile(options_.keyFile), written));
+    EXPECT_EQ(written["key_type"].asString(), "shrincs");
+    auto const master = keys(options_).publicKey();
+    EXPECT_EQ(master.size(), kShrincsPublicKeySize);
+    EXPECT_EQ(master.data()[0], 0xF7);
+    EXPECT_EQ(publicKeyType(master), KeyType::Shrincs);
+    EXPECT_EQ(
+        required(parseBase58<SecretKey>(TokenType::NodePrivate, written["secret_key"].asString()))
+            .size(),
+        kShrincsSecretKeySize);
+    auto const shrincsKey = shrincsKeyOf(master);
+    auto const counterFile = state / strHex(shrincsKey.begin(), shrincsKey.end());
+    EXPECT_NE(readFile(counterFile).find("structure=001F\nnext_counter=0\n"), std::string::npos);
+    EXPECT_NE(created.out.find("SHRINCS counter file made in " + state.string()), std::string::npos)
+        << created.out;
+
+    // A token without --token-key-type: a shrincs signing key (stateless, no
+    // counter), the master's signature stateful at counter 0, and the token
+    // holds the 48-byte SHRINCS seed as 96 hex characters
+    auto const token = run("create_token", {}, options_);
+    ASSERT_EQ(token.rc, EXIT_SUCCESS) << token.err;
+    EXPECT_NE(token.out.find(kShrincsConfig), std::string::npos) << token.out;
+    auto const body = blockBody(token.out, "validator_token");
+    json::Value tokenJson;
+    ASSERT_TRUE(json::Reader().parse(base64Decode(body), tokenJson));
+    EXPECT_EQ(tokenJson["validation_secret_key"].asString().size(), 96u);
+    auto const loaded = required(loadValidatorToken({body}));
+    auto const m = required(deserializeManifest(base64Decode(loaded.manifest)));
+    EXPECT_TRUE(m.verify());
+    EXPECT_EQ(m.masterKey, master);
+    EXPECT_EQ(required(m.signingKey), derivePublicKey(KeyType::Shrincs, loaded.validationSecret));
+    EXPECT_LT(m.getMasterSignature().size(), kShrincsStatelessSize);
+    EXPECT_EQ(required(m.getSignature()).size(), kShrincsStatelessSize);
+    EXPECT_LE(loaded.manifest.size(), kMaxManifestBase64);
+
+    // sign, sign_hex, set_domain, attest_domain, the master signature of a
+    // started token and revoke_keys each take the next counter; no counter
+    // is used twice
+    auto const signed_ = run("sign", {"data"}, options_);
+    auto const signature = required(strUnHex(firstLine(signed_.out)));
+    EXPECT_GE(signature.size(), kShrincsMinSignatureSize);
+    EXPECT_LT(signature.size(), kShrincsStatelessSize);
+    EXPECT_TRUE(verify(master, makeSlice(std::string("data")), makeSlice(signature)));
+    auto const signedHex = run("sign_hex", {"0102"}, options_);
+    EXPECT_TRUE(verify(
+        master,
+        makeSlice(required(strUnHex(std::string("0102")))),
+        makeSlice(required(strUnHex(firstLine(signedHex.out))))));
+    auto const set = run("set_domain", {"validator.example.com"}, options_);
+    ASSERT_EQ(set.rc, EXIT_SUCCESS) << set.out;
+    EXPECT_NE(set.out.find(kShrincsConfig), std::string::npos) << set.out;
+    auto const attested = run("attest_domain", {}, options_);
+    ASSERT_EQ(attested.rc, EXIT_SUCCESS) << attested.out;
+    // start_token and finish_token sign nothing with the master key, so they
+    // take no --shrincs-state
+    ToolOptions twoStep = options_;
+    twoStep.shrincsState.reset();
+    auto const started = run("start_token", {}, twoStep);
+    ASSERT_EQ(started.rc, EXIT_SUCCESS) << started.err;
+    auto const startBytes = firstLine(started.out);
+    auto const startSig = run("sign_hex", {startBytes}, options_);
+    auto const finished = run("finish_token", {firstLine(startSig.out)}, twoStep);
+    ASSERT_EQ(finished.rc, EXIT_SUCCESS) << finished.err;
+    EXPECT_NE(finished.out.find(kShrincsConfig), std::string::npos) << finished.out;
+    auto const finishedToken =
+        required(loadValidatorToken({blockBody(finished.out, "validator_token")}));
+    EXPECT_EQ(
+        publicKeyType(required(
+            required(deserializeManifest(base64Decode(finishedToken.manifest))).signingKey)),
+        KeyType::Shrincs);
+    auto const revoked = run("revoke_keys", {}, options_);
+    ASSERT_EQ(revoked.rc, EXIT_SUCCESS) << revoked.out;
+    auto const revocation = required(
+        deserializeManifest(base64Decode(blockBody(revoked.out, "validator_key_revocation"))));
+    EXPECT_TRUE(revocation.verify());
+    EXPECT_TRUE(revocation.revoked());
+
+    // One master signature for each command, except set_domain, which signs
+    // its token's manifest and then the attestation, and start_token and
+    // finish_token, which sign nothing with the master key
+    std::vector<std::string> notes;
+    for (auto const& [r, count] : std::vector<std::pair<test::Run const*, std::size_t>>{
+             {&token, 1},
+             {&signed_, 1},
+             {&signedHex, 1},
+             {&set, 2},
+             {&attested, 1},
+             {&started, 0},
+             {&startSig, 1},
+             {&finished, 0},
+             {&revoked, 1}})
+    {
+        auto const more = shrincsNotes(r->err);
+        EXPECT_EQ(more.size(), count) << r->err;
+        notes.insert(notes.end(), more.begin(), more.end());
+    }
+    EXPECT_EQ(
+        notes,
+        (std::vector<std::string>{
+            "stateful, counter 0 of 32",
+            "stateful, counter 1 of 32",
+            "stateful, counter 2 of 32",
+            "stateful, counter 3 of 32",
+            "stateful, counter 4 of 32",
+            "stateful, counter 5 of 32",
+            "stateful, counter 6 of 32",
+            "stateful, counter 7 of 32",
+        }));
+    EXPECT_NE(readFile(counterFile).find("next_counter=8\n"), std::string::npos);
+}
+
+TEST_F(CommandsTest, shrincs_master_key_needs_a_counter_directory)
+{
+    options_.keyType = KeyType::Shrincs;
+    {
+        // No --shrincs-state and no HOME: no directory to make the counter in
+        HomeEnvironment const noHome(std::nullopt);
+        EXPECT_EQ(
+            commandError("create_keys", {}, options_),
+            "A shrincs master key needs --shrincs-state");
+    }
+    EXPECT_FALSE(std::filesystem::exists(options_.keyFile));
+
+    // A key file whose counter file is elsewhere signs stateless, and says why
+    options_.shrincsState = file("made-here");
+    ASSERT_EQ(run("create_keys", {}, options_).rc, EXIT_SUCCESS);
+    options_.keyType.reset();
+    auto const emptyHome = file("empty-home");
+    HomeEnvironment const home(emptyHome.string());
+    for (auto const& other :
+         {std::optional<std::filesystem::path>{}, std::optional{file("elsewhere")}})
+    {
+        ToolOptions moved = options_;
+        moved.shrincsState = other;
+        auto const r = run("sign", {"data"}, moved);
+        auto const sig = required(strUnHex(firstLine(r.out)));
+        EXPECT_EQ(sig.size(), kShrincsStatelessSize);
+        EXPECT_TRUE(
+            verify(keys(options_).publicKey(), makeSlice(std::string("data")), makeSlice(sig)));
+        auto const notes = shrincsNotes(r.err);
+        ASSERT_EQ(notes.size(), 1u) << r.err;
+        EXPECT_TRUE(notes[0].starts_with("stateless: ")) << notes[0];
+    }
+}
+
+TEST_F(CommandsTest, shrincs_counter_directory_under_home)
+{
+    // Without --shrincs-state the counter directory is
+    // $HOME/.xrplf-alphanet/shrincs-state
+    options_.keyType = KeyType::Shrincs;
+    options_.shrincsState = file("made-here");
+    ASSERT_EQ(run("create_keys", {}, options_).rc, EXIT_SUCCESS);
+    options_.keyType.reset();
+    options_.shrincsState.reset();
+    auto const master = keys(options_).publicKey();
+    auto const home = std::filesystem::path(file("home"));
+    auto const homeState = home / ".xrplf-alphanet" / "shrincs-state";
+    std::filesystem::create_directories(homeState);
+    createShrincsCounter(homeState, shrincsKeyOf(master), kShrincsMasterStructure);
+    HomeEnvironment const guard(home.string());
+    auto const r = run("sign", {"data"}, options_);
+    EXPECT_EQ(shrincsNotes(r.err), std::vector<std::string>{"stateful, counter 0 of 32"});
+}
+
+TEST_F(CommandsTest, shrincs_exhausted_master_signs_stateless)
+{
+    auto const state = file("shrincs-state");
+    options_.keyType = KeyType::Shrincs;
+    options_.shrincsState = state;
+    ASSERT_EQ(run("create_keys", {}, options_).rc, EXIT_SUCCESS);
+    options_.keyType.reset();
+    auto const master = keys(options_).publicKey();
+
+    // Counters 0 to 30 used elsewhere; the tool takes 31, the last, then the
+    // store refuses every later one and the master key signs stateless
+    for (int i = 0; i < 31; ++i)
+    {
+        ASSERT_TRUE(
+            takeShrincsCounter(state, shrincsKeyOf(master), kShrincsMasterStructure).counter());
+    }
+    auto const last = run("sign", {"data"}, options_);
+    EXPECT_EQ(shrincsNotes(last.err), std::vector<std::string>{"stateful, counter 31 of 32"});
+    auto const shrincsKey = shrincsKeyOf(master);
+    EXPECT_NE(
+        readFile(std::filesystem::path(state) / strHex(shrincsKey.begin(), shrincsKey.end()))
+            .find("next_counter=32\nexhausted=true\n"),
+        std::string::npos);
+    for (int i = 0; i < 2; ++i)
+    {
+        auto const r = run("sign", {"data"}, options_);
+        auto const sig = required(strUnHex(firstLine(r.out)));
+        EXPECT_EQ(sig.size(), kShrincsStatelessSize);
+        EXPECT_TRUE(verify(master, makeSlice(std::string("data")), makeSlice(sig)));
+        auto const notes = shrincsNotes(r.err);
+        ASSERT_EQ(notes.size(), 1u);
+        EXPECT_NE(notes[0].find("every counter"), std::string::npos) << notes[0];
+    }
+}
+
+TEST_F(CommandsTest, shrincs_external_publisher)
+{
+    // xrpld-publisher holds a SHRINCS master and signing key and signs with
+    // its own counters; the tool takes their 49-byte keys and signatures in
+    // create_external, start_token, finish_token, start_sign_list,
+    // finish_sign_list and verify_list. The holders stand in for the
+    // publisher, with their counters in a test directory.
+    auto const state = std::filesystem::path(file("publisher-state"));
+    std::filesystem::create_directories(state);
+    std::ostringstream publisherNotes;
+    SigningKeys masterHolder(KeyType::Shrincs);
+    SigningKeys signingHolder(KeyType::Shrincs);
+    for (auto* holder : {&masterHolder, &signingHolder})
+    {
+        createShrincsCounter(state, shrincsKeyOf(holder->publicKey()), kShrincsMasterStructure);
+        holder->useShrincsState(state, publisherNotes);
+    }
+    auto const masterKey = masterHolder.publicKey();
+    auto const signingKey = signingHolder.publicKey();
+    ASSERT_EQ(masterKey.size(), kShrincsPublicKeySize);
+
+    // create_external takes the 49-byte key as base58, hex and base64
+    for (auto const& encoded :
+         {toBase58(TokenType::NodePublic, masterKey),
+          strHex(masterKey),
+          base64Encode(masterKey.data(), masterKey.size())})
+    {
+        ToolOptions const opts = optionsFor(file("external-" + std::to_string(encoded.size())));
+        ASSERT_EQ(run("create_external", {encoded}, opts).rc, EXIT_SUCCESS) << encoded;
+        EXPECT_EQ(keys(opts).publicKey(), masterKey);
+    }
+    ToolOptions const publisher =
+        optionsFor(file("external-" + std::to_string(strHex(masterKey).size())));
+    json::Value written;
+    ASSERT_TRUE(json::Reader().parse(readFile(publisher.keyFile), written));
+    EXPECT_EQ(written["key_type"].asString(), "shrincs");
+    EXPECT_EQ(written["secret_key"].asString(), "external");
+
+    // start_token and finish_token: the manifest for the 49-byte signing key,
+    // both signatures stateful
+    ToolOptions delegate = publisher;
+    delegate.signingKey = parsePublicKey(strHex(signingKey));
+    auto const start = run("start_token", {}, delegate);
+    ASSERT_EQ(start.rc, EXIT_SUCCESS) << start.err;
+    auto const bytes = firstLine(start.out);
+    auto const masterSig = masterHolder.signHex(bytes);
+    auto const signingSig = signingHolder.signHex(bytes);
+    ToolOptions manifestOut = publisher;
+    manifestOut.outFile = file("manifest.txt");
+    EXPECT_EQ(
+        commandError("finish_token", {masterSig, masterSig}, manifestOut),
+        "Manifest is not properly signed");
+    auto const finished = run("finish_token", {masterSig, signingSig}, manifestOut);
+    ASSERT_EQ(finished.rc, EXIT_SUCCESS) << finished.err;
+    auto const manifest = loadManifestFile(*manifestOut.outFile);
+    EXPECT_TRUE(manifest.verify());
+    EXPECT_EQ(manifest.masterKey, masterKey);
+    EXPECT_EQ(required(manifest.signingKey), signingKey);
+    EXPECT_GE(manifest.getMasterSignature().size(), kShrincsMinSignatureSize);
+    EXPECT_LT(manifest.getMasterSignature().size(), kShrincsStatelessSize);
+    EXPECT_LT(required(manifest.getSignature()).size(), kShrincsStatelessSize);
+
+    // start_sign_list and finish_sign_list with the signing key's stateful
+    // signature; the master key's is refused
+    auto const validators = makeValidators(2);
+    auto const unsignedList = file("unsigned.json");
+    writeFile(unsignedList, unsignedListText(validators, 2026120801, netClockNow() + 3600));
+    ToolOptions hardware = publisher;
+    hardware.manifestFile = manifestOut.outFile;
+    auto const toSign = run("start_sign_list", {unsignedList.string()}, hardware);
+    ASSERT_EQ(toSign.rc, EXIT_SUCCESS) << toSign.err;
+    auto const listBytes = firstLine(toSign.out);
+    hardware.outFile = file("vl.json");
+    EXPECT_EQ(
+        commandError(
+            "finish_sign_list", {masterHolder.signHex(listBytes), unsignedList.string()}, hardware),
+        "The signature does not verify under the manifest's signing key");
+    auto const listSig = signingHolder.signHex(listBytes);
+    ASSERT_EQ(run("finish_sign_list", {listSig, unsignedList.string()}, hardware).rc, EXIT_SUCCESS);
+    json::Value doc;
+    ASSERT_TRUE(json::Reader().parse(readFile(*hardware.outFile), doc));
+    EXPECT_EQ(doc[jss::public_key].asString(), strHex(masterKey));
+    EXPECT_LT(required(strUnHex(doc[jss::signature].asString())).size(), kShrincsStatelessSize);
+    EXPECT_EQ(
+        shrincsNotes(publisherNotes.str()),
+        (std::vector<std::string>{
+            "stateful, counter 0 of 32",
+            "stateful, counter 0 of 32",
+            "stateful, counter 1 of 32",
+            "stateful, counter 1 of 32"}));
+
+    // A stateless signature of the signing key is taken too
+    ToolOptions stateless = hardware;
+    stateless.outFile = file("vl-stateless.json");
+    SigningKeys counterless = signingHolder;
+    std::ostringstream counterlessNotes;
+    counterless.useShrincsState(std::nullopt, counterlessNotes);
+    auto const statelessSig = counterless.signHex(listBytes);
+    EXPECT_EQ(required(strUnHex(statelessSig)).size(), kShrincsStatelessSize);
+    ASSERT_EQ(
+        run("finish_sign_list", {statelessSig, unsignedList.string()}, stateless).rc, EXIT_SUCCESS);
+
+    // verify_list with the 49-byte master key as --expected-key, and refused
+    // under another SHRINCS key
+    for (auto const& out : {*hardware.outFile, *stateless.outFile})
+    {
+        ToolOptions verifier = optionsFor(publisher.keyFile);
+        verifier.validatorsFile = unsignedList;
+        for (auto const& encoded : {toBase58(TokenType::NodePublic, masterKey), strHex(masterKey)})
+        {
+            verifier.expectedKey = parsePublicKey(encoded);
+            auto const r = run("verify_list", {out.string()}, verifier);
+            EXPECT_EQ(r.rc, EXIT_SUCCESS) << r.out;
+        }
+        verifier.expectedKey = SigningKeys(KeyType::Shrincs).publicKey();
+        auto const wrong = run("verify_list", {out.string()}, verifier);
+        EXPECT_EQ(wrong.rc, EXIT_FAILURE);
+        EXPECT_NE(wrong.out.find("the master key is not the expected key"), std::string::npos)
+            << wrong.out;
+    }
+}
+
+TEST_F(CommandsTest, shrincs_list_signing_with_a_token)
+{
+    // A shrincs publisher token signs a list stateless, and lists a SHRINCS
+    // validator beside a Falcon one
+    auto const state = file("shrincs-state");
+    ToolOptions publisher = optionsFor(file("publisher.json"));
+    publisher.keyType = KeyType::Shrincs;
+    publisher.shrincsState = state;
+    ASSERT_EQ(run("create_keys", {}, publisher).rc, EXIT_SUCCESS);
+    publisher.keyType.reset();
+    ToolOptions tokenOut = publisher;
+    tokenOut.outFile = file("publisher-token.txt");
+    ASSERT_EQ(run("create_token", {}, tokenOut).rc, EXIT_SUCCESS);
+    auto const master = keys(publisher).publicKey();
+
+    SigningKeys shrincsValidator(KeyType::Shrincs);
+    SigningKeys falconValidator(KeyType::Falcon);
+    std::vector<ValidatorToken> validators = makeValidators(1);
+    validators.push_back(shrincsValidator.createToken(KeyType::Shrincs));
+    validators.push_back(falconValidator.createToken(KeyType::Falcon));
+    auto const unsignedList = file("unsigned.json");
+    writeFile(unsignedList, unsignedListText(validators, 1, netClockNow() + 3600));
+
+    ToolOptions signer = optionsFor(publisher.keyFile);
+    signer.tokenFile = tokenOut.outFile;
+    signer.outFile = file("vl.json");
+    ASSERT_EQ(run("sign_list", {unsignedList.string()}, signer).rc, EXIT_SUCCESS);
+    json::Value doc;
+    ASSERT_TRUE(json::Reader().parse(readFile(*signer.outFile), doc));
+    EXPECT_EQ(required(strUnHex(doc[jss::signature].asString())).size(), kShrincsStatelessSize);
+    ToolOptions verifier = optionsFor(publisher.keyFile);
+    verifier.validatorsFile = unsignedList;
+    verifier.expectedKey = master;
+    auto const r = run("verify_list", {signer.outFile->string()}, verifier);
+    EXPECT_EQ(r.rc, EXIT_SUCCESS) << r.out;
+}
+
+TEST_F(CommandsTest, shrincs_on_the_command_line)
+{
+    auto const keyFile = file("cli-shrincs.json");
+    auto const state = file("cli-state");
+    auto const created = runBinary(
+        dir_,
+        {"--keyfile",
+         keyFile.string(),
+         "--key-type",
+         "shrincs",
+         "--shrincs-state",
+         state.string(),
+         "create_keys"});
+    EXPECT_EQ(created.rc, EXIT_SUCCESS) << created.err;
+    auto const master = keys(optionsFor(keyFile)).publicKey();
+    EXPECT_EQ(publicKeyType(master), KeyType::Shrincs);
+    auto const signedCli = runBinary(
+        dir_, {"--keyfile", keyFile.string(), "--shrincs-state", state.string(), "sign", "data"});
+    EXPECT_EQ(signedCli.rc, EXIT_SUCCESS) << signedCli.err;
+    EXPECT_EQ(shrincsNotes(signedCli.err), std::vector<std::string>{"stateful, counter 0 of 32"});
+
+    // --shrincs-state applies only to commands that sign with a master key
+    auto const refused =
+        runBinary(dir_, {"--shrincs-state", state.string(), "verify_list", "none.json"});
+    EXPECT_EQ(refused.rc, EXIT_FAILURE);
+    EXPECT_NE(refused.err.find("--shrincs-state does not apply to verify_list"), std::string::npos)
+        << refused.err;
+
+    // The help names shrincs for both key type options and the counter
+    // directory; the help wraps its lines, so runs of white space are read as
+    // one space
+    auto const help = runBinary(dir_, {"--help"});
+    std::string text;
+    for (char const c : help.err)
+    {
+        bool const space = c == ' ' || c == '\n';
+        if (!space || (!text.empty() && text.back() != ' '))
+            text += space ? ' ' : c;
+    }
+    EXPECT_NE(
+        text.find("or shrincs (peers accept a shrincs key only once the QuantumShrincs"),
+        std::string::npos)
+        << help.err;
+    EXPECT_NE(text.find("the default under a shrincs master key)"), std::string::npos) << help.err;
+    EXPECT_NE(text.find("--shrincs-state"), std::string::npos) << help.err;
 }
 
 TEST_F(CommandsTest, create_external)
