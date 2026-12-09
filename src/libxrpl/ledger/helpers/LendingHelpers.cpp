@@ -383,30 +383,6 @@ isPaymentLate(ReadView const& view, SLE::ConstRef loanSle)
                                               : ExpiryComparison::Inclusive);
 }
 
-[[nodiscard]] bool
-keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle)
-{
-    return rules.enabled(fixLendingProtocolV1_2) &&
-        getVaultVersion(vaultSle) == VaultVersion::FixedPrecision;
-}
-
-[[nodiscard]] bool
-vaultFavourRounding(ReadView const& view, SLE::ConstRef brokerSle)
-{
-    XRPL_ASSERT(
-        brokerSle && brokerSle->getType() == ltLOAN_BROKER,
-        "xrpl::vaultFavourRounding : valid broker");
-    if (!brokerSle)
-        return false;  // LCOV_EXCL_LINE
-    // The same rule as keepsLateLoanImpaired. Checking the amendment first skips the vault read.
-    if (!view.rules().enabled(fixLendingProtocolV1_2))
-        return false;
-
-    auto const vaultSle = view.read(keylet::vault(brokerSle->at(sfVaultID)));
-    XRPL_ASSERT(vaultSle, "xrpl::vaultFavourRounding : vault exists");
-    return vaultSle && keepsLateLoanImpaired(view.rules(), vaultSle);
-}
-
 namespace instant_recognition {
 
 AccountingDeltas
@@ -975,52 +951,31 @@ loanLatePaymentInterest(
         principalRepaid >= beast::kZero && principalRepaid <= principalOutstanding,
         "xrpl::detail::loanLatePaymentInterest : valid principal repaid");
 
-    if (principalOutstanding == beast::kZero)
+    auto const now = parentCloseTime.time_since_epoch().count();
+    if (principalOutstanding == beast::kZero || lateInterestRate == TenthBips32{0} ||
+        now <= nextPaymentDueDate)
         return kNumZero;
 
-    if (lateInterestRate == TenthBips32{0})
-        return kNumZero;
-
-    // Signed 64-bit, so that the due date plus the interval cannot wrap and
-    // a payment less than one interval late gives a negative excess.
-    std::int64_t const now = parentCloseTime.time_since_epoch().count();
-    std::int64_t const dueDate = nextPaymentDueDate;
-    std::int64_t const interval = paymentInterval;
-
-    if (now <= dueDate)
-        return kNumZero;
-
+    auto const secondsOverdue = now - nextPaymentDueDate;
     Number lateInterest;
-    if (principalRepaid == principalOutstanding)
+    // Repaying all the principal, or paying within one interval, charges all of it every overdue
+    // second. Otherwise all of it is charged for one interval, and the repaid part for the rest.
+    if (principalRepaid == principalOutstanding || secondsOverdue <= paymentInterval)
     {
-        // A payment that repays the whole principal charges it for every
-        // overdue second, which is the single-term formula. Use it, so the
-        // result is the same to the last digit.
         lateInterest = loanLatePaymentInterest(
             principalOutstanding, lateInterestRate, parentCloseTime, nextPaymentDueDate);
     }
     else
     {
-        std::int64_t const secondsOverdue = now - dueDate;
-        std::int64_t const secondsOnOutstanding = std::min(secondsOverdue, interval);
-        std::int64_t const secondsOnRepaid = std::max<std::int64_t>(0, secondsOverdue - interval);
-
-        // Both durations are at most now - dueDate, which fits in 32 bits.
-        lateInterest = principalOutstanding *
-            loanPeriodicRate(lateInterestRate, static_cast<std::uint32_t>(secondsOnOutstanding));
-        if (secondsOnRepaid > 0)
-        {
-            lateInterest += principalRepaid *
-                loanPeriodicRate(lateInterestRate, static_cast<std::uint32_t>(secondsOnRepaid));
-        }
+        lateInterest = principalOutstanding * loanPeriodicRate(lateInterestRate, paymentInterval) +
+            principalRepaid * loanPeriodicRate(lateInterestRate, secondsOverdue - paymentInterval);
     }
 
     // The payment is late, and both the rate and the principal outstanding are
-    // above zero (the early returns above), so P x min(now - d, I) > 0.
+    // above zero, so the late interest is too.
     XRPL_ASSERT(
         lateInterest > beast::kZero,
         "xrpl::detail::loanLatePaymentInterest : positive late interest");
-
     return lateInterest;
 }
 
@@ -1587,7 +1542,7 @@ computeLatePayment(
     ExtendedPaymentComponents const& periodic,
     STAmount const& amount,
     TenthBips16 managementFeeRate,
-    bool favourVault,
+    Number const& principalRepaid,
     beast::Journal j)
 {
     std::int32_t const nextDueDate = loan->at(sfNextPaymentDueDate);
@@ -1602,25 +1557,13 @@ computeLatePayment(
         return std::unexpected(tecTOO_SOON);
 
     // Calculate the penalty interest based on how long the payment is overdue.
-    auto const latePaymentInterest = [&] {
-        if (!favourVault)
-        {
-            return loanLatePaymentInterest(
-                loan->at(sfPrincipalOutstanding),
-                TenthBips32{loan->at(sfLateInterestRate)},
-                view.parentCloseTime(),
-                nextDueDate);
-        }
-        // Charge each overdue second once over a catch-up of several late
-        // instalments.
-        return loanLatePaymentInterest(
-            loan->at(sfPrincipalOutstanding),
-            periodic.trackedPrincipalDelta,
-            TenthBips32{loan->at(sfLateInterestRate)},
-            view.parentCloseTime(),
-            loan->at(sfNextPaymentDueDate),
-            loan->at(sfPaymentInterval));
-    }();
+    auto const latePaymentInterest = loanLatePaymentInterest(
+        loan->at(sfPrincipalOutstanding),
+        principalRepaid,
+        TenthBips32{loan->at(sfLateInterestRate)},
+        view.parentCloseTime(),
+        nextDueDate,
+        loan->at(sfPaymentInterval));
 
     // Round the late interest and split it between the vault (net interest)
     // and the broker (management fee portion).
@@ -2316,15 +2259,18 @@ makeLatePayment(
         "xrpl::detail::makeLatePayment",
         "regular payment valid principal");
 
+    // fixLendingProtocolV1_2 on a FixedPrecision vault charges the principal left after this
+    // payment for at most one interval. Otherwise the whole principal is charged for every
+    // overdue second, as if this payment repaid all of it.
+    auto const vaultSle = view.read(keylet::vault(brokerSle->at(sfVaultID)));
+    if (!vaultSle)
+        return std::unexpected(tefBAD_LEDGER);  // LCOV_EXCL_LINE
+    Number const principalRepaid = fixedPrecisionEnabled(view.rules(), vaultSle)
+        ? Number{periodic.trackedPrincipalDelta}
+        : Number{loan->at(sfPrincipalOutstanding)};
+
     auto const latePaymentComponents = computeLatePayment(
-        asset,
-        view,
-        loan,
-        periodic,
-        amount,
-        managementFeeRate,
-        vaultFavourRounding(view, brokerSle),
-        j);
+        asset, view, loan, periodic, amount, managementFeeRate, principalRepaid, j);
 
     // computeLatePayment only ever fails with a genuine error TER (never
     // tesSUCCESS), so there is no separate "no-op" outcome to handle here.

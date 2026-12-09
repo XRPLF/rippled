@@ -877,6 +877,13 @@ getVaultDefaultVersion(Rules const& rules)
     return VaultVersion::Legacy;
 }
 
+[[nodiscard]] bool
+fixedPrecisionEnabled(Rules const& rules, SLE::ConstRef vault)
+{
+    return rules.enabled(fixLendingProtocolV1_2) &&
+        getVaultVersion(vault) == VaultVersion::FixedPrecision;
+}
+
 [[nodiscard]] VaultKind
 getVaultKind(SLE::ConstRef vault)
 {

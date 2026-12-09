@@ -207,7 +207,7 @@ ValidLoan::finalize(
                 }
                 // On a FixedPrecision Vault the impairment of a late loan must not be cleared,
                 // neither by the broker nor by a payment. This matches LoanPay.
-                if (wasImpaired && !isImpaired && keepsLateLoanImpaired(view.rules(), vaultSle) &&
+                if (wasImpaired && !isImpaired && fixedPrecisionEnabled(view.rules(), vaultSle) &&
                     isPaymentLate(view, after))
                 {
                     JLOG(j.fatal()) << "Invariant failed: lsfLoanImpaired cleared "

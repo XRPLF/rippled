@@ -3,7 +3,6 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
-#include <xrpl/beast/utility/Zero.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -59,14 +58,6 @@ Number
 wholePrincipalLateInterest(Number const& principal, std::uint32_t now, std::uint32_t dueDate)
 {
     return detail::loanLatePaymentInterest(principal, kLateRate, at(now), dueDate);
-}
-
-// |a - b| <= tolerance.
-bool
-withinTolerance(Number const& a, Number const& b, Number const& tolerance)
-{
-    Number const difference = a - b;
-    return (difference < beast::kZero ? -difference : difference) <= tolerance;
 }
 
 }  // namespace
@@ -142,21 +133,16 @@ TEST(LendingHelpers, late_interest_of_a_catch_up_charges_each_overdue_second_onc
 {
     std::uint32_t const firstDue = 1'000'000;
     std::uint32_t const now = firstDue + (2 * kMonth) + kDay;
-    Number const tolerance{1, -12};
 
     Number const first = lateInterest(Number{1'200}, Number{100}, now, firstDue, kMonth);
     Number const second = lateInterest(Number{1'100}, Number{100}, now, firstDue + kMonth, kMonth);
     Number const third =
         lateInterest(Number{1'000}, Number{100}, now, firstDue + (2 * kMonth), kMonth);
 
-    EXPECT_TRUE(withinTolerance(first, Number{12'854'794'520'547LL, -12}, tolerance)) << first;
-    EXPECT_TRUE(withinTolerance(second, Number{10'882'191'780'822LL, -12}, tolerance)) << second;
-    EXPECT_TRUE(withinTolerance(third, Number{328'767'123'288LL, -12}, tolerance)) << third;
-    EXPECT_TRUE(withinTolerance(
-        first + second + third,
-        wholePrincipalLateInterest(Number{1'200}, now, firstDue),
-        tolerance))
-        << first + second + third;
+    EXPECT_EQ(first, Number(1'285'479'452'054'794'521LL, -17));
+    EXPECT_EQ(second, Number(1'088'219'178'082'191'781LL, -17));
+    EXPECT_EQ(third, Number(3'287'671'232'876'712'329LL, -19));
+    EXPECT_EQ(first + second + third, Number(2'406'575'342'465'753'425LL, -17));
 }
 
 // The final instalment repays all the principal, so it pays the whole principal for every overdue

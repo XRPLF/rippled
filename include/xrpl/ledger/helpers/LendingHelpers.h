@@ -420,28 +420,6 @@ computeFullPaymentInterest(
 [[nodiscard]] bool
 isPaymentLate(ReadView const& view, SLE::ConstRef loanSle);
 
-/**
- * Whether LoanPay keeps an impaired loan impaired through the payment while the loan is late.
- * Otherwise LoanPay unimpairs the loan before the payment.
- *
- * @param rules The ledger rules, checked for fixLendingProtocolV1_2.
- * @param vaultSle The loan's Vault, checked for its version.
- * @return true only on a FixedPrecision Vault under fixLendingProtocolV1_2.
- */
-[[nodiscard]] bool
-keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle);
-
-/**
- * Whether a late loan payment charges late interest once per overdue second, on the principal
- * outstanding at that second. The same rule as keepsLateLoanImpaired, read through the broker.
- *
- * @param view The ledger view, checked for fixLendingProtocolV1_2 and read for the broker's Vault.
- * @param brokerSle The loan's LoanBroker; must not be null.
- * @return true only on a FixedPrecision Vault under fixLendingProtocolV1_2.
- */
-[[nodiscard]] bool
-vaultFavourRounding(ReadView const& view, SLE::ConstRef brokerSle);
-
 // Deltas applied to Vault.AssetsTotal and LoanBroker.DebtTotal at a single
 // accounting touch point (origination, payment, impair/unimpair/default).
 struct AccountingDeltas
