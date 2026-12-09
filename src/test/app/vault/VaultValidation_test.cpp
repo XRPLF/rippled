@@ -1261,8 +1261,10 @@ public:
         testVaultDeleteMemoData();
         testVaultCreateLEVersion();
 
-        testVaultWithdrawPseudoAccountDestination(all_ - fixCleanup3_4_0);
-        testVaultWithdrawPseudoAccountDestination(all_);
+        // A pseudo-account destination is a third party, which
+        // fixLendingProtocolV1_2 refuses before either check.
+        testVaultWithdrawPseudoAccountDestination(all_ - fixCleanup3_4_0 - fixLendingProtocolV1_2);
+        testVaultWithdrawPseudoAccountDestination(all_ - fixLendingProtocolV1_2);
 
         testAssetsMaximumOutOfRange(all_ - fixCleanup3_5_0);
         testAssetsMaximumOutOfRange(withoutFixedPrecision(all_ - fixCleanup3_5_0));

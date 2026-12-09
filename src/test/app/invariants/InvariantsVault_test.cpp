@@ -4264,17 +4264,22 @@ class InvariantsVault_test : public InvariantsBase
             TxAccount::A1);
     }
 
-    // A third-party withdrawal of an IOU with a transfer fee must deliver the
-    // net amount. The sub-ULP exemption is switched off on that path, so the
-    // comparison of the expected and the actual destination delta is the only
-    // check that catches a wrong payout. Hand the destination the gross amount
-    // on a trust line coarser than the vault's and expect a rejection.
+    // Without fixLendingProtocolV1_2, a third-party withdrawal of an IOU with a
+    // transfer fee must deliver the net amount. The sub-ULP exemption is
+    // switched off on that path, so the comparison of the expected and the
+    // actual destination delta is the only check that catches a wrong payout.
+    // Hand the destination the gross amount on a trust line coarser than the
+    // vault's and expect a rejection. With fixLendingProtocolV1_2 no withdrawal
+    // pays the fee, so the destination must get the whole outflow: hand it the
+    // net amount and expect a rejection.
     void
-    testVaultWithdrawRejectsGrossWithTransferFee()
+    testVaultWithdrawRejectsGrossWithTransferFee(bool fixLending12Enabled)
     {
         testcase(
-            "vault withdrawal with transfer fee: gross payout to a coarser trust line is "
-            "rejected");
+            fixLending12Enabled
+                ? "vault withdrawal to a third party: net payout is rejected"
+                : "vault withdrawal with transfer fee: gross payout to a coarser trust line is "
+                  "rejected without fixLendingProtocolV1_2");
         using namespace test::jtx;
 
         Account const issuer{"issuer"};
@@ -4307,6 +4312,7 @@ class InvariantsVault_test : public InvariantsBase
         };
 
         doInvariantCheck(
+            makeEnv(fixLending12Enabled ? all_ : all_ - fixLendingProtocolV1_2),
             {"withdrawal must change vault and destination balance by equal amount"},
             [&](Account const& owner, Account const&, ApplyContext& ac) -> bool {
                 auto const sleVault = ac.view().peek(vaultKeylet);
@@ -4337,17 +4343,39 @@ class InvariantsVault_test : public InvariantsBase
                     return false;
                 }
 
-                // Waiving the fee hands charlie the whole 500 instead of the 400 net.
-                // That is 10 units of charlie's grid away from the expected value,
-                // well outside the one-unit tolerance.
+                // Both wrong payouts are 10 units of charlie's grid away from the
+                // expected value, well outside the one-unit tolerance.
+                if (!fixLending12Enabled)
+                {
+                    // Waiving the fee hands charlie the whole 500 instead of the 400 net.
+                    return isTesSuccess(accountSend(
+                        ac.view(),
+                        pseudoId,
+                        charlie.id(),
+                        gross,
+                        ac.journal,
+                        {},
+                        WaiveTransferFee::Yes));
+                }
+
+                // Charlie gets the 400 net and the fee goes back to the issuer.
+                STAmount const net = asset(400);
                 return isTesSuccess(accountSend(
-                    ac.view(),
-                    pseudoId,
-                    charlie.id(),
-                    gross,
-                    ac.journal,
-                    {},
-                    WaiveTransferFee::Yes));
+                           ac.view(),
+                           pseudoId,
+                           charlie.id(),
+                           net,
+                           ac.journal,
+                           {},
+                           WaiveTransferFee::Yes)) &&
+                    isTesSuccess(accountSend(
+                        ac.view(),
+                        pseudoId,
+                        issuer.id(),
+                        gross - net,
+                        ac.journal,
+                        {},
+                        WaiveTransferFee::Yes));
             },
             XRPAmount{},
             STTx{
@@ -4845,7 +4873,8 @@ class InvariantsVault_test : public InvariantsBase
         testVaultAssetsDeployedInvariants();
         testVaultYieldUnrealizedInvariants();
         testVaultAvailableOffByOneSubUnit();
-        testVaultWithdrawRejectsGrossWithTransferFee();
+        testVaultWithdrawRejectsGrossWithTransferFee(false);
+        testVaultWithdrawRejectsGrossWithTransferFee(true);
         testVaultWithdrawCoarseDestinationGain(all_);
         testVaultWithdrawCoarseDestinationGain(all_ - fixLendingProtocolV1_2);
         testVaultWithdrawCoarseDestinationRounding(all_);

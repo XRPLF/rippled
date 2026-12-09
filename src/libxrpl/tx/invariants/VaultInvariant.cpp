@@ -591,7 +591,7 @@ ValidVault::finalize(
     bool const enforce = view.rules().enabled(featureSingleAssetVault);
     bool const fix340Enabled = view.rules().enabled(fixCleanup3_4_0);
     bool const fix350Enabled = view.rules().enabled(fixCleanup3_5_0);
-    bool const lendingFixEnabled = view.rules().enabled(fixLendingProtocolV1_2);
+    bool const fixLending12Enabled = view.rules().enabled(fixLendingProtocolV1_2);
 
     if (!isTesSuccess(ret))
         return true;  // Do not perform checks
@@ -1207,7 +1207,7 @@ ValidVault::finalize(
                     // vault inflow by the exact depositor outflow instead.
                     // Pre-fixLendingProtocolV1_2: not checked.
                     // Post-fixLendingProtocolV1_2: rejected.
-                    bool const vaultGainPaidFor = !lendingFixEnabled ||
+                    bool const vaultGainPaidFor = !fixLending12Enabled ||
                         gainIsPaidFor(
                             exactVaultDeltaAssets,
                             computeCoarsestScale({*maybeVaultDeltaAssets}),
@@ -1313,7 +1313,7 @@ ValidVault::finalize(
                 // Post-fixLendingProtocolV1_2: only a vault that holds nothing qualifies. A fully
                 // impaired vault still holds its loans, which back the shares if they recover.
                 // The stored AssetsTotal is zero exactly when AssetsAvailable + AssetsDeployed is.
-                bool const nothingBacksShares = lendingFixEnabled
+                bool const nothingBacksShares = fixLending12Enabled
                     ? beforeVault.assetsTotal == kZero
                     : beforeVault.assetsTotal == beforeVault.lossUnrealized;
                 bool const zeroDeltaIsLegitimate = !maybeVaultDeltaAssets &&
@@ -1436,30 +1436,20 @@ ValidVault::finalize(
                         auto const localPseudoDeltaAssets =
                             roundToAsset(vaultAsset, vaultPseudoDeltaAssets, localMinScale);
                         auto const rate = transferRate(view, vaultAsset);
-                        bool const feeAdjustedWithdrawal = fix350Enabled && distinctDestination &&
-                            !vaultAsset.native() && tx[sfAccount] != vaultAsset.getIssuer() &&
-                            rate != kParityRate;
+                        // Only fixCleanup3_5_0 charges the transfer fee. fixLendingProtocolV1_2
+                        // refuses a distinct, non-issuer destination in preclaim, so with it no
+                        // withdrawal pays the fee and the destination receives the full outflow.
+                        bool const feeAdjustedWithdrawal = fix350Enabled && !fixLending12Enabled &&
+                            distinctDestination && !vaultAsset.native() &&
+                            tx[sfAccount] != vaultAsset.getIssuer() && rate != kParityRate;
                         auto expectedDestinationDelta = localPseudoDeltaAssets * -1;
-                        // Without fixCleanup3_5_0 the transfer fee stays waived, whatever
-                        // fixLendingProtocolV1_2 says.
                         if (feeAdjustedWithdrawal)
                         {
-                            // fixLendingProtocolV1_2: subtract the fee from the exact vault
-                            // outflow, as VaultWithdraw does, and only then round to the
-                            // destination grid. The expected value must sit on the same grid as the
-                            // rounded destination delta; rounding before taking off the fee leaves
-                            // it off the grid, so the two can differ by more than one unit.
-                            expectedDestinationDelta = lendingFixEnabled
-                                ? roundToAsset(
-                                      vaultAsset,
-                                      subtractTransferFee(
-                                          STAmount{vaultAsset, -vaultDeltaAssets.delta}, rate)
-                                          .value(),
-                                      localMinScale)
-                                // 3.5.0: fee taken off the rounded outflow.
-                                : subtractTransferFee(
-                                      STAmount{vaultAsset, expectedDestinationDelta}, rate)
-                                      .value();
+                            // The fee is taken off the rounded outflow.
+                            expectedDestinationDelta =
+                                subtractTransferFee(
+                                    STAmount{vaultAsset, expectedDestinationDelta}, rate)
+                                    .value();
                         }
                         // For IOU assets near a precision boundary the destination's STAmount
                         // exponent can shift, making part of the sent value unrepresentable at
@@ -1498,7 +1488,7 @@ ValidVault::finalize(
                         // the transfer fee when one applies.
                         // Pre-fixLendingProtocolV1_2: not checked.
                         // Post-fixLendingProtocolV1_2: rejected.
-                        if (lendingFixEnabled)
+                        if (fixLending12Enabled)
                         {
                             auto exactExpectedDestinationDelta = vaultDeltaAssets.delta * -1;
                             if (feeAdjustedWithdrawal)
