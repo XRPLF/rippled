@@ -31,6 +31,7 @@ struct Sections
     static constexpr auto kNetworkId = "network_id";
     static constexpr auto kNetworkQuorum = "network_quorum";
     static constexpr auto kNodeDatabase = "node_db";
+    static constexpr auto kNodeKeyType = "node_key_type";
     static constexpr auto kNodeSeed = "node_seed";
     static constexpr auto kNodeSize = "node_size";
     static constexpr auto kOverlay = "overlay";

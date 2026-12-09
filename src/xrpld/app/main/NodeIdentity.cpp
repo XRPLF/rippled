@@ -44,13 +44,38 @@ getNodeIdentity(Application& app, boost::program_options::variables_map const& c
         }
     }
 
-    auto const keyType = configuredValidatorKeyType(app.config());
-    if (!keyType)
-        Throw<std::runtime_error>(keyType.error());
+    auto const nodeKeyType = [&app, &seed] {
+        // [node_key_type] sets the node identity's key type, whatever [validator_key_type] says.
+        if (app.config().exists(Sections::kNodeKeyType))
+        {
+            auto const& lines = app.config().section(Sections::kNodeKeyType).lines();
+            auto const type = lines.empty() ? std::nullopt : keyTypeFromString(lines.front());
+            if (!type || (*type != KeyType::Secp256k1 && *type != KeyType::Falcon))
+            {
+                Throw<std::runtime_error>(std::format(
+                    "Invalid key type specified in [{}]: it must be secp256k1 or falcon",
+                    Sections::kNodeKeyType));
+            }
+            // The wallet database returns the pair it stores, of any type, so a Falcon node
+            // identity needs a seed.
+            if (*type == KeyType::Falcon && !seed)
+            {
+                Throw<std::runtime_error>(std::format(
+                    "[{}] falcon needs [{}] or --nodeid",
+                    Sections::kNodeKeyType,
+                    Sections::kNodeSeed));
+            }
+            return *type;
+        }
 
-    // A node signs a handshake for each peer connection, and a stateless SHRINCS signature takes
-    // about 0.1 to 0.5 seconds, so a SHRINCS validator keeps a secp256k1 node identity.
-    auto const nodeKeyType = *keyType == KeyType::Shrincs ? KeyType::Secp256k1 : *keyType;
+        auto const keyType = configuredValidatorKeyType(app.config());
+        if (!keyType)
+            Throw<std::runtime_error>(keyType.error());
+
+        // A node signs a handshake for each peer connection, and a stateless SHRINCS signature
+        // takes about 0.1 to 0.5 seconds, so a SHRINCS validator keeps a secp256k1 node identity.
+        return *keyType == KeyType::Shrincs ? KeyType::Secp256k1 : *keyType;
+    }();
 
     if (seed)
     {

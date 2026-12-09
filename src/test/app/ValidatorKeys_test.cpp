@@ -438,6 +438,44 @@ private:
                 "Invalid key type specified in [validator_key_type]: it names more than one key "
                 "type (the validators file's section is added to the main file's)",
             error);
+
+        // [node_key_type] needs an application whose config never had the section: a section
+        // cannot be removed from a config.
+        test::jtx::Env env{*this, test::jtx::envconfig(), nullptr, beast::Severity::Disabled};
+        auto& nodeConfig = env.app().config();
+        auto const startError = [&env, &cmdline] {
+            try
+            {
+                [[maybe_unused]] auto const identity = getNodeIdentity(env.app(), cmdline);
+            }
+            catch (std::runtime_error const& e)
+            {
+                return std::string(e.what());
+            }
+            return std::string();
+        };
+
+        // falcon with no [node_seed] and no --nodeid stops the start.
+        nodeConfig.legacy(Sections::kNodeKeyType, to_string(KeyType::Falcon));
+        error = startError();
+        BEAST_EXPECTS(error == "[node_key_type] falcon needs [node_seed] or --nodeid", error);
+
+        // A key type other than secp256k1 or falcon stops the start.
+        nodeConfig.legacy(Sections::kNodeKeyType, "ed25519");
+        error = startError();
+        BEAST_EXPECTS(
+            error ==
+                "Invalid key type specified in [node_key_type]: it must be secp256k1 or falcon",
+            error);
+
+        // [node_key_type] falcon gives the seed's Falcon node identity to a SHRINCS validator.
+        nodeConfig.legacy(Sections::kNodeSeed, toBase58(seed));
+        nodeConfig.legacy(Sections::kValidatorKeyType, to_string(KeyType::Shrincs));
+        nodeConfig.legacy(Sections::kNodeKeyType, to_string(KeyType::Falcon));
+        auto const [pk, sk] = getNodeIdentity(env.app(), cmdline);
+        BEAST_EXPECT(
+            pk == derivePublicKey(KeyType::Falcon, generateSecretKey(KeyType::Falcon, seed)));
+        BEAST_EXPECT(pk == derivePublicKey(KeyType::Falcon, sk));
     }
 
     void
