@@ -30,8 +30,9 @@ let
   # the existing gcc binary but links against the custom glibc, so the
   # resulting compiler ships runtime libraries that only reference symbols
   # available in that glibc.
-  # The patch backports UBSan's __ubsan_default_suppressions() hook.
-  # TODO: drop it with GCC 17.
+  # The patch backports UBSan's __ubsan_default_suppressions() hook from
+  # https://github.com/llvm/llvm-project/commit/aec3ce0ac5bd.
+  # GCC 17 has it, so drop the patch when we update to GCC 17.
   customGccCc =
     (gccPackage.cc.override {
       stdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv (
