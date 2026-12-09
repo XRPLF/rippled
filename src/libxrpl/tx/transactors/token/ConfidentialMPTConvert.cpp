@@ -10,19 +10,109 @@
 #include <xrpl/protocol/ConfidentialTransfer.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/LatticeConfidential.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <utility>
 
 namespace xrpl {
+
+namespace {
+
+// Under ConfidentialTransferLattice: the confidential supply cap, the counter
+// and the key registration. The amount is public, so no ciphertext comes
+// with the transaction.
+TER
+latticePreclaim(PreclaimContext const& ctx, SLE const& issuance, SLE const& mptoken)
+{
+    auto const amount = ctx.tx[sfMPTAmount];
+
+    // With the supply of an issuance within 32 bits, no holder's balance
+    // passes what a proof can show.
+    if (issuance[~sfConfidentialOutstandingAmount].value_or(0) + amount > kLatticeMaxAmount)
+        return tecLIMIT_EXCEEDED;
+
+    if (!readLatticeKey(issuance, sfIssuerEncryptionKey))
+        return tecNO_PERMISSION;
+
+    if (mptoken.isFieldPresent(sfConfidentialBalanceInbox))
+    {
+        if (!readLatticeCiphertext(mptoken, sfConfidentialBalanceInbox) ||
+            !readLatticeCiphertext(mptoken, sfIssuerEncryptedBalance))
+            return tecNO_PERMISSION;
+
+        if (mptoken[~sfConfidentialAdds].value_or(0) >= kLatticeMaxAdds)
+            return tecLIMIT_EXCEEDED;
+    }
+
+    if (!ctx.tx.isFieldPresent(sfHolderEncryptionKey))
+        return tesSUCCESS;
+
+    auto const key = readLatticeKey(ctx.tx, sfHolderEncryptionKey);
+    auto const context = getRegisterContextHash(
+        ttCONFIDENTIAL_MPT_CONVERT,
+        ctx.tx[sfAccount],
+        ctx.tx[sfMPTokenIssuanceID],
+        ctx.tx.getSeqProxy().value());
+    if (!key || !lattice::verifyRegister(ctx.tx[sfZKProof], context, *key))
+        return tecBAD_PROOF;
+
+    return tesSUCCESS;
+}
+
+// Under ConfidentialTransferLattice: add the noiseless encryption of the
+// public amount to the inbox and the mirror.
+TER
+latticeApply(Rules const& rules, SLE& issuance, SLE& mptoken, std::uint64_t amount)
+{
+    auto const added = lattice::trivial(lattice::amountMessage(static_cast<std::uint32_t>(amount)));
+
+    if (!mptoken.isFieldPresent(sfConfidentialBalanceInbox))
+    {
+        // The mirror is a balance message, which holds t on every coefficient.
+        writeLatticeCiphertext(mptoken, sfConfidentialBalanceSpending, lattice::zeroBalance());
+        writeLatticeCiphertext(mptoken, sfConfidentialBalanceInbox, added);
+        writeLatticeCiphertext(
+            mptoken, sfIssuerEncryptedBalance, lattice::add(lattice::zeroBalance(), added));
+        mptoken[sfConfidentialBalanceVersion] = 0;
+        mptoken[sfConfidentialAdds] = 1;
+
+        if (rules.enabled(featureConfidentialMPTKeyRotation))
+            setMirrorsCurrent(issuance, mptoken);
+        return tesSUCCESS;
+    }
+
+    auto const inbox = readLatticeCiphertext(mptoken, sfConfidentialBalanceInbox);
+    auto const mirror = readLatticeCiphertext(mptoken, sfIssuerEncryptedBalance);
+    if (!inbox || !mirror)
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE(
+            "xrpl::ConfidentialMPTConvert::doApply : preclaim already decoded the inbox and "
+            "the mirror");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
+
+    writeLatticeCiphertext(mptoken, sfConfidentialBalanceInbox, lattice::add(*inbox, added));
+    writeLatticeCiphertext(mptoken, sfIssuerEncryptedBalance, lattice::add(*mirror, added));
+    mptoken[sfConfidentialAdds] =
+        static_cast<std::uint8_t>(mptoken[~sfConfidentialAdds].valueOr(0) + 1);
+    return tesSUCCESS;
+}
+
+}  // namespace
 
 NotTEC
 ConfidentialMPTConvert::preflight(PreflightContext const& ctx)
@@ -39,12 +129,31 @@ ConfidentialMPTConvert::preflight(PreflightContext const& ctx)
         if (ctx.tx[sfMPTAmount] > kLatticeMaxAmount)
             return temBAD_AMOUNT;
 
-        // The key proof comes with the first registration of a key only.
+        if (auto const ter = refuseFields(
+                ctx.tx,
+                {&sfHolderEncryptedAmount,
+                 &sfIssuerEncryptedAmount,
+                 &sfAuditorEncryptedAmount,
+                 &sfBlindingFactor});
+            !isTesSuccess(ter))
+            return ter;
+
+        // The register proof comes with the first registration of a key only.
         if (ctx.tx.isFieldPresent(sfHolderEncryptionKey) != ctx.tx.isFieldPresent(sfZKProof))
             return temMALFORMED;
 
-        return checkLatticeFieldLengths(ctx.tx);
+        if (ctx.tx.isFieldPresent(sfHolderEncryptionKey) &&
+            (!readLatticeKey(ctx.tx, sfHolderEncryptionKey) ||
+             !isLatticeProofLength(ctx.tx[sfZKProof])))
+            return temMALFORMED;
+
+        return tesSUCCESS;
     }
+
+    if (auto const ter = requireFields(
+            ctx.tx, {&sfHolderEncryptedAmount, &sfIssuerEncryptedAmount, &sfBlindingFactor});
+        !isTesSuccess(ter))
+        return ter;
 
     if (ctx.tx.isFieldPresent(sfHolderEncryptionKey))
     {
@@ -175,6 +284,9 @@ ConfidentialMPTConvert::preclaim(PreclaimContext const& ctx)
     if (hasHolderKeyOnLedger && hasHolderKeyInTx)
         return tecDUPLICATE;
 
+    if (ctx.view.rules().enabled(featureConfidentialTransferLattice))
+        return latticePreclaim(ctx, *sleIssuance, *sleMptoken);
+
     // Run all verifications before returning any error to prevent timing attacks
     // that could reveal which proof failed.
     bool valid = true;
@@ -273,6 +385,16 @@ ConfidentialMPTConvert::doApply()
 
     (*sleMptoken)[sfMPTAmount] = amt - amtToConvert;
     (*sleIssuance)[sfConfidentialOutstandingAmount] = currentCOA + amtToConvert;
+
+    if (view().rules().enabled(featureConfidentialTransferLattice))
+    {
+        if (auto const ter = latticeApply(view().rules(), *sleIssuance, *sleMptoken, amtToConvert);
+            !isTesSuccess(ter))
+            return ter;  // LCOV_EXCL_LINE
+        view().update(sleIssuance);
+        view().update(sleMptoken);
+        return tesSUCCESS;
+    }
 
     auto const holderEc = ctx_.tx[sfHolderEncryptedAmount];
     auto const issuerEc = ctx_.tx[sfIssuerEncryptedAmount];

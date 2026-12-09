@@ -1,5 +1,6 @@
 #include <xrpl/tx/transactors/token/ConfidentialMPTSend.h>
 
+#include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -10,6 +11,7 @@
 #include <xrpl/protocol/ConfidentialTransfer.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/LatticeConfidential.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
@@ -17,11 +19,32 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
+#include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <utility>
 
 namespace xrpl {
+
+namespace {
+
+// The Send's encryption from its three fields: c and the sender's part, then
+// the destination's part, then the issuer's part.
+std::optional<lattice::Encryption>
+latticeSendEncryption(STTx const& tx)
+{
+    auto const sender = tx[sfSenderEncryptedAmount];
+    auto const destination = tx[sfDestinationEncryptedAmount];
+    auto const issuer = tx[sfIssuerEncryptedAmount];
+    Buffer joined(sender.size() + destination.size() + issuer.size());
+    std::memcpy(joined.data(), sender.data(), sender.size());
+    std::memcpy(joined.data() + sender.size(), destination.data(), destination.size());
+    std::memcpy(joined.data() + sender.size() + destination.size(), issuer.data(), issuer.size());
+    return lattice::decodeEncryption(joined, lattice::kSendParts);
+}
+
+}  // namespace
 
 bool
 ConfidentialMPTSend::checkExtraFeatures(PreflightContext const& ctx)
@@ -49,7 +72,27 @@ ConfidentialMPTSend::preflight(PreflightContext const& ctx)
         return temMALFORMED;
 
     if (ctx.rules.enabled(featureConfidentialTransferLattice))
-        return checkLatticeFieldLengths(ctx.tx);
+    {
+        if (auto const ter = refuseFields(
+                ctx.tx, {&sfAuditorEncryptedAmount, &sfAmountCommitment, &sfBalanceCommitment});
+            !isTesSuccess(ter))
+            return ter;
+
+        if (ctx.tx[sfSenderEncryptedAmount].size() != kLatticeCiphertextLength ||
+            ctx.tx[sfDestinationEncryptedAmount].size() != kLatticePartLength ||
+            ctx.tx[sfIssuerEncryptedAmount].size() != kLatticePartLength ||
+            !latticeSendEncryption(ctx.tx))
+            return temBAD_CIPHERTEXT;
+
+        if (!isLatticeProofLength(ctx.tx[sfZKProof]))
+            return temMALFORMED;
+
+        return credentials::checkFields(ctx.tx, ctx.rules, ctx.j);
+    }
+
+    if (auto const ter = requireFields(ctx.tx, {&sfAmountCommitment, &sfBalanceCommitment});
+        !isTesSuccess(ter))
+        return ter;
 
     // Check the length of the encrypted amounts
     if (ctx.tx[sfSenderEncryptedAmount].length() != kEcGamalEncryptedTotalLength ||
@@ -95,10 +138,67 @@ ConfidentialMPTSend::preflight(PreflightContext const& ctx)
 XRPAmount
 ConfidentialMPTSend::calculateBaseFee(ReadView const& view, STTx const& tx)
 {
-    return Transactor::calculateBaseFee(view, tx, kConfidentialFeeMultiplier);
+    return Transactor::calculateBaseFee(
+        view,
+        tx,
+        view.rules().enabled(featureConfidentialTransferLattice) ? kLatticeFeeMultiplier
+                                                                 : kConfidentialFeeMultiplier);
 }
 
 namespace detail {
+
+// Under ConfidentialTransferLattice: the deposit rule, the counters, and the
+// proof that the three parts encrypt one amount and the sender's spending
+// plus its part decrypts to a balance of 32 bits.
+static TER
+verifyLatticeSend(
+    PreclaimContext const& ctx,
+    SLE const& destinationAccount,
+    SLE const& senderMPToken,
+    SLE const& destinationMPToken,
+    SLE const& issuance)
+{
+    // A destination cannot refuse a confidential amount once it arrives, so
+    // it must have opted in to payments it authorises.
+    if (!destinationAccount.isFlag(lsfDepositAuth))
+        return tecNO_PERMISSION;
+
+    auto const senderKey = readLatticeKey(senderMPToken, sfHolderEncryptionKey);
+    auto const destinationKey = readLatticeKey(destinationMPToken, sfHolderEncryptionKey);
+    auto const issuerKey = readLatticeKey(issuance, sfIssuerEncryptionKey);
+    auto const spending = readLatticeCiphertext(senderMPToken, sfConfidentialBalanceSpending);
+    if (!senderKey || !destinationKey || !issuerKey || !spending ||
+        !readLatticeCiphertext(senderMPToken, sfIssuerEncryptedBalance) ||
+        !readLatticeCiphertext(destinationMPToken, sfConfidentialBalanceInbox) ||
+        !readLatticeCiphertext(destinationMPToken, sfIssuerEncryptedBalance))
+        return tecNO_PERMISSION;
+
+    if (senderMPToken[~sfConfidentialAdds].value_or(0) >= kLatticeMaxAdds ||
+        destinationMPToken[~sfConfidentialAdds].value_or(0) >= kLatticeMaxAdds)
+        return tecLIMIT_EXCEEDED;
+
+    auto const send = latticeSendEncryption(ctx.tx);
+    if (!send)
+        return tecINTERNAL;  // LCOV_EXCL_LINE
+
+    auto const contextHash = getSendContextHash(
+        ctx.tx[sfAccount],
+        ctx.tx[sfMPTokenIssuanceID],
+        ctx.tx.getSeqProxy().value(),
+        ctx.tx[sfDestination],
+        senderMPToken[~sfConfidentialBalanceVersion].value_or(0));
+    if (!lattice::verifySend(
+            ctx.tx[sfZKProof],
+            contextHash,
+            *senderKey,
+            *destinationKey,
+            *issuerKey,
+            *spending,
+            *send))
+        return tecBAD_PROOF;
+
+    return tesSUCCESS;
+}
 
 static TER
 verifySendProofs(
@@ -299,6 +399,12 @@ ConfidentialMPTSend::preclaim(PreclaimContext const& ctx)
     if (!isTesSuccess(preauthErr))
         return preauthErr;
 
+    if (ctx.view.rules().enabled(featureConfidentialTransferLattice))
+    {
+        return detail::verifyLatticeSend(
+            ctx, *sleDst, *sleSenderMPToken, *sleDestinationMPToken, *sleIssuance);
+    }
+
     return detail::verifySendProofs(ctx, sleSenderMPToken, sleDestinationMPToken, sleIssuance);
 }
 
@@ -329,6 +435,57 @@ ConfidentialMPTSend::doApply()
     if (auto err = cleanupExpiredCredentials(ctx_.tx, ctx_.view(), ctx_.journal);
         !isTesSuccess(err))
         return err;
+
+    if (view().rules().enabled(featureConfidentialTransferLattice))
+    {
+        auto const send = latticeSendEncryption(ctx_.tx);
+        auto const spending =
+            readLatticeCiphertext(*sleSenderMPToken, sfConfidentialBalanceSpending);
+        auto const senderMirror =
+            readLatticeCiphertext(*sleSenderMPToken, sfIssuerEncryptedBalance);
+        auto const inbox =
+            readLatticeCiphertext(*sleDestinationMPToken, sfConfidentialBalanceInbox);
+        auto const destinationMirror =
+            readLatticeCiphertext(*sleDestinationMPToken, sfIssuerEncryptedBalance);
+        if (!send || !spending || !senderMirror || !inbox || !destinationMirror)
+        {
+            // LCOV_EXCL_START
+            UNREACHABLE(
+                "xrpl::ConfidentialMPTSend::doApply : preclaim already decoded the encryption "
+                "and the balances");
+            return tecINTERNAL;
+            // LCOV_EXCL_STOP
+        }
+
+        // The sender's part encrypts -m, so it is added to the spending.
+        auto const issuerPart = lattice::partOf(*send, 2);
+        writeLatticeCiphertext(
+            *sleSenderMPToken,
+            sfConfidentialBalanceSpending,
+            lattice::add(*spending, lattice::partOf(*send, 0)));
+        writeLatticeCiphertext(
+            *sleSenderMPToken,
+            sfIssuerEncryptedBalance,
+            lattice::subtract(*senderMirror, issuerPart));
+        writeLatticeCiphertext(
+            *sleDestinationMPToken,
+            sfConfidentialBalanceInbox,
+            lattice::add(*inbox, lattice::partOf(*send, 1)));
+        writeLatticeCiphertext(
+            *sleDestinationMPToken,
+            sfIssuerEncryptedBalance,
+            lattice::add(*destinationMirror, issuerPart));
+        for (auto const& sle : {sleSenderMPToken, sleDestinationMPToken})
+        {
+            (*sle)[sfConfidentialAdds] =
+                static_cast<std::uint8_t>((*sle)[~sfConfidentialAdds].valueOr(0) + 1);
+        }
+        incrementConfidentialVersion(*sleSenderMPToken);
+
+        view().update(sleSenderMPToken);
+        view().update(sleDestinationMPToken);
+        return tesSUCCESS;
+    }
 
     auto const senderEc = ctx_.tx[sfSenderEncryptedAmount];
     auto const destEc = ctx_.tx[sfDestinationEncryptedAmount];

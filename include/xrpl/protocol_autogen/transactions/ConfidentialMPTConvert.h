@@ -96,25 +96,55 @@ public:
     }
 
     /**
-     * @brief Get sfHolderEncryptedAmount (SoeRequired)
-     * @return The field value.
+     * @brief Get sfHolderEncryptedAmount (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
      */
     [[nodiscard]]
-    SF_VL::type::value_type
+    protocol_autogen::Optional<SF_VL::type::value_type>
     getHolderEncryptedAmount() const
     {
-        return this->tx_->at(sfHolderEncryptedAmount);
+        if (hasHolderEncryptedAmount())
+        {
+            return this->tx_->at(sfHolderEncryptedAmount);
+        }
+        return std::nullopt;
     }
 
     /**
-     * @brief Get sfIssuerEncryptedAmount (SoeRequired)
-     * @return The field value.
+     * @brief Check if sfHolderEncryptedAmount is present.
+     * @return True if the field is present, false otherwise.
      */
     [[nodiscard]]
-    SF_VL::type::value_type
+    bool
+    hasHolderEncryptedAmount() const
+    {
+        return this->tx_->isFieldPresent(sfHolderEncryptedAmount);
+    }
+
+    /**
+     * @brief Get sfIssuerEncryptedAmount (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_VL::type::value_type>
     getIssuerEncryptedAmount() const
     {
-        return this->tx_->at(sfIssuerEncryptedAmount);
+        if (hasIssuerEncryptedAmount())
+        {
+            return this->tx_->at(sfIssuerEncryptedAmount);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfIssuerEncryptedAmount is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasIssuerEncryptedAmount() const
+    {
+        return this->tx_->isFieldPresent(sfIssuerEncryptedAmount);
     }
 
     /**
@@ -144,14 +174,29 @@ public:
     }
 
     /**
-     * @brief Get sfBlindingFactor (SoeRequired)
-     * @return The field value.
+     * @brief Get sfBlindingFactor (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
      */
     [[nodiscard]]
-    SF_UINT256::type::value_type
+    protocol_autogen::Optional<SF_UINT256::type::value_type>
     getBlindingFactor() const
     {
-        return this->tx_->at(sfBlindingFactor);
+        if (hasBlindingFactor())
+        {
+            return this->tx_->at(sfBlindingFactor);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfBlindingFactor is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasBlindingFactor() const
+    {
+        return this->tx_->isFieldPresent(sfBlindingFactor);
     }
 
     /**
@@ -196,23 +241,17 @@ public:
      * @param account The account initiating the transaction.
      * @param mPTokenIssuanceID The sfMPTokenIssuanceID field value.
      * @param mPTAmount The sfMPTAmount field value.
-     * @param holderEncryptedAmount The sfHolderEncryptedAmount field value.
-     * @param issuerEncryptedAmount The sfIssuerEncryptedAmount field value.
-     * @param blindingFactor The sfBlindingFactor field value.
      * @param sequence Optional sequence number for the transaction.
      * @param fee Optional fee for the transaction.
      */
     ConfidentialMPTConvertBuilder(SF_ACCOUNT::type::value_type account,
-                     std::decay_t<typename SF_UINT192::type::value_type> const& mPTokenIssuanceID,                     std::decay_t<typename SF_UINT64::type::value_type> const& mPTAmount,                     std::decay_t<typename SF_VL::type::value_type> const& holderEncryptedAmount,                     std::decay_t<typename SF_VL::type::value_type> const& issuerEncryptedAmount,                     std::decay_t<typename SF_UINT256::type::value_type> const& blindingFactor,                    std::optional<SF_UINT32::type::value_type> sequence = std::nullopt,
+                     std::decay_t<typename SF_UINT192::type::value_type> const& mPTokenIssuanceID,                     std::decay_t<typename SF_UINT64::type::value_type> const& mPTAmount,                    std::optional<SF_UINT32::type::value_type> sequence = std::nullopt,
                     std::optional<SF_AMOUNT::type::value_type> fee = std::nullopt
 )
         : TransactionBuilderBase<ConfidentialMPTConvertBuilder>(ttCONFIDENTIAL_MPT_CONVERT, account, sequence, fee)
     {
         setMPTokenIssuanceID(mPTokenIssuanceID);
         setMPTAmount(mPTAmount);
-        setHolderEncryptedAmount(holderEncryptedAmount);
-        setIssuerEncryptedAmount(issuerEncryptedAmount);
-        setBlindingFactor(blindingFactor);
     }
 
     /**
@@ -267,7 +306,7 @@ public:
     }
 
     /**
-     * @brief Set sfHolderEncryptedAmount (SoeRequired)
+     * @brief Set sfHolderEncryptedAmount (SoeOptional)
      * @return Reference to this builder for method chaining.
      */
     ConfidentialMPTConvertBuilder&
@@ -278,7 +317,7 @@ public:
     }
 
     /**
-     * @brief Set sfIssuerEncryptedAmount (SoeRequired)
+     * @brief Set sfIssuerEncryptedAmount (SoeOptional)
      * @return Reference to this builder for method chaining.
      */
     ConfidentialMPTConvertBuilder&
@@ -300,7 +339,7 @@ public:
     }
 
     /**
-     * @brief Set sfBlindingFactor (SoeRequired)
+     * @brief Set sfBlindingFactor (SoeOptional)
      * @return Reference to this builder for method chaining.
      */
     ConfidentialMPTConvertBuilder&
