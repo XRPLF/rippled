@@ -60,6 +60,11 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > through the runtime's `__*_default_options()` and `__*_default_suppressions()` hooks,
    > so it runs with them without these variables. A variable overrides a compiled-in option.
 
+   > [!WARNING]
+   > Stock GCC before 17 does not call `__ubsan_default_suppressions()`, so its UBSan builds lose the compiled-in suppressions
+   > while still halting on a report. The Nix `.#gcc` toolchain is patched to call it (see [nix.md](./nix.md#choosing-a-different-compiler));
+   > with any other GCC, set `UBSAN_OPTIONS=suppressions=sanitizers/suppressions/ubsan.supp`.
+
 ---
 
 ### Build steps:
@@ -87,11 +92,7 @@ Proceed with the rest of the build instructions as mentioned in [BUILD.md](../..
 
 **IMPORTANT**: ASAN with Boost produces many false positives,
 so `runtime-asan-options.txt` turns some checks off.
-The binary has those options compiled in:
-
-```bash
-./xrpld --unittest --unittest-jobs=5
-```
+The binary has those options compiled in.
 
 **Why `detect_container_overflow=0`?**
 
@@ -103,10 +104,6 @@ The binary has those options compiled in:
 - More such flags are detailed [here](https://github.com/google/sanitizers/wiki/AddressSanitizerFlags)
 
 ### ThreadSanitizer (TSan)
-
-```bash
-./xrpld --unittest --unittest-jobs=5
-```
 
 More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCppManual).
 
@@ -145,10 +142,6 @@ export ASAN_OPTIONS="detect_leaks=0"
 More details [here](https://github.com/google/sanitizers/wiki/AddressSanitizerLeakSanitizer).
 
 ### UndefinedBehaviorSanitizer (UBSan)
-
-```bash
-./xrpld --unittest --unittest-jobs=5
-```
 
 More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html).
 

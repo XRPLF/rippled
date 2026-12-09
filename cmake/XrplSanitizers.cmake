@@ -56,11 +56,11 @@ target_compile_options(
 target_link_options(common INTERFACE ${sanitizers_linker_flags})
 
 # This module appends -fsanitize-ignorelist=<path> for Clang builds.
-# The ignorelist path contains CMAKE_SOURCE_DIR, so it must be set here, rather than in the Conan profile.
+# The ignorelist path contains PROJECT_SOURCE_DIR, so it must be set here, rather than in the Conan profile.
 # GCC does not support -fsanitize-ignorelist.
 if(is_any_clang)
     set(ignorelist_path
-        "${CMAKE_SOURCE_DIR}/sanitizers/suppressions/sanitizer-ignorelist.txt"
+        "${PROJECT_SOURCE_DIR}/sanitizers/suppressions/sanitizer-ignorelist.txt"
     )
     if(NOT EXISTS "${ignorelist_path}")
         message(
@@ -116,7 +116,7 @@ if(enable_ubsan)
     list(APPEND hook_names ubsan)
 endif()
 
-set(suppressions_dir "${CMAKE_SOURCE_DIR}/sanitizers/suppressions")
+set(suppressions_dir "${PROJECT_SOURCE_DIR}/sanitizers/suppressions")
 foreach(name IN LISTS hook_names)
     set(options_file "${suppressions_dir}/runtime-${name}-options.txt")
     set(suppressions_file "${suppressions_dir}/${name}.supp")
@@ -133,7 +133,7 @@ foreach(name IN LISTS hook_names)
     list(JOIN options ":" options)
     file(READ "${suppressions_file}" suppressions)
 
-    set(hooks_file "${CMAKE_BINARY_DIR}/sanitizer_hooks_${name}.cpp")
+    set(hooks_file "${PROJECT_BINARY_DIR}/sanitizer_hooks_${name}.cpp")
     configure_file(
         "${CMAKE_CURRENT_LIST_DIR}/SanitizerHooks.cpp.in"
         "${hooks_file}"
