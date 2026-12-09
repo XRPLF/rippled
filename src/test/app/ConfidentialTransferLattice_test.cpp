@@ -488,7 +488,7 @@ class ConfidentialTransferLattice_test : public beast::unit_test::Suite
         {
             auto jv = s.base(jss::ConfidentialMPTSend, s.bob);
             jv[jss::Destination] = s.carol.human();
-            jv[sfSenderEncryptedAmount.jsonName] = filled(kLatticeCiphertextLength);
+            jv[sfSenderEncryptedAmount.jsonName] = filled(lattice::kCiphertextBytes);
             jv[sfDestinationEncryptedAmount.jsonName] = filled(kLatticePartLength);
             jv[sfIssuerEncryptedAmount.jsonName] = filled(kLatticePartLength);
             jv[sfZKProof.jsonName] = proof;
@@ -522,7 +522,7 @@ class ConfidentialTransferLattice_test : public beast::unit_test::Suite
             jv[sfZKProof.jsonName] = filled(100);
             return jv;
         };
-        auto constexpr c = kLatticeCiphertextLength;
+        auto constexpr c = lattice::kCiphertextBytes;
         auto constexpr p = kLatticePartLength;
 
         // The last two have the right total, so only the length of each
@@ -546,7 +546,7 @@ class ConfidentialTransferLattice_test : public beast::unit_test::Suite
         }
 
         // A key is 8,800 bytes exactly.
-        for (auto const size : {kLatticePublicKeyLength - 1, kLatticePublicKeyLength + 1})
+        for (auto const size : {lattice::kPublicKeyBytes - 1, lattice::kPublicKeyBytes + 1})
         {
             auto jv = s.convert(s.bob, 10, &s.bobKey);
             jv[sfHolderEncryptionKey.jsonName] = filled(size);
@@ -938,9 +938,9 @@ class ConfidentialTransferLattice_test : public beast::unit_test::Suite
         // 8,799 bytes, and an unreduced coefficient.
         {
             auto jv = s.issuerKey(s.issuer);
-            jv[sfIssuerEncryptionKey.jsonName] = filled(kLatticePublicKeyLength - 1);
+            jv[sfIssuerEncryptionKey.jsonName] = filled(lattice::kPublicKeyBytes - 1);
             env(jv, Ter(temMALFORMED));
-            jv[sfIssuerEncryptionKey.jsonName] = filled(kLatticePublicKeyLength, 0xFF);
+            jv[sfIssuerEncryptionKey.jsonName] = filled(lattice::kPublicKeyBytes, 0xFF);
             env(jv, Ter(temMALFORMED));
         }
         // An auditor key.
@@ -1011,12 +1011,12 @@ class ConfidentialTransferLattice_test : public beast::unit_test::Suite
         // context of the transaction.
         auto const submit = [&](std::string_view vector, TxType type, Account const& account) {
             auto const bytes = base64Decode(vector);
-            if (bytes.size() <= uint256::size() + kLatticePublicKeyLength)
+            if (bytes.size() <= uint256::size() + lattice::kPublicKeyBytes)
                 Throw<std::runtime_error>("lattice test: short key-error vector");
             auto const context = s.registerContext(type, account);
             BEAST_EXPECTS(uint256::fromVoid(bytes.data()) == context, to_string(context));
-            auto const key = strHex(bytes.substr(uint256::size(), kLatticePublicKeyLength));
-            auto const proof = strHex(bytes.substr(uint256::size() + kLatticePublicKeyLength));
+            auto const key = strHex(bytes.substr(uint256::size(), lattice::kPublicKeyBytes));
+            auto const proof = strHex(bytes.substr(uint256::size() + lattice::kPublicKeyBytes));
             json::Value jv;
             if (type == ttMPTOKEN_ISSUANCE_SET)
             {

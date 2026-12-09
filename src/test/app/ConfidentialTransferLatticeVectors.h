@@ -5,7 +5,7 @@
 /**
  * Test vectors of the ConfidentialTransferLattice suite, base64. Each is the
  * register context of one transaction of testKeyErrorRefused (32 bytes), a
- * key A^T s + e with a large error (kLatticePublicKeyLength bytes) and a
+ * key A^T s + e with a large error (xrpl::lattice::kPublicKeyBytes bytes) and a
  * proof of the register relation before C2.4 for that context. The verifier
  * of that relation accepts each proof; the exact relation refuses it.
  * Small: e is binary except one coefficient of 2. Large: e is 120 or -120 on

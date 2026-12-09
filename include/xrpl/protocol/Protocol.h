@@ -593,18 +593,6 @@ constexpr std::uint8_t kLatticeMaxAdds = 23;
 constexpr std::uint64_t kLatticeMaxAmount = std::numeric_limits<std::uint32_t>::max();
 
 /**
- * Under ConfidentialTransferLattice, the length of an encryption key: 25
- * polynomials of 352 bytes.
- */
-constexpr std::size_t kLatticePublicKeyLength = 8'800;
-
-/**
- * Under ConfidentialTransferLattice, the length of an encrypted amount field
- * that holds c and one part: 29 polynomials of 352 bytes.
- */
-constexpr std::size_t kLatticeCiphertextLength = 10'208;
-
-/**
  * Under ConfidentialTransferLattice, the length of an encrypted amount field
  * that holds one part only, the c being in another field: one polynomial.
  */

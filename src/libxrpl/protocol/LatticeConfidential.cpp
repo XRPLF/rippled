@@ -38,8 +38,6 @@ static_assert(kCiphertextBytes == 10'208);
 static_assert(kLatticeMaxAdds == kMaxAdds);
 static_assert(kLatticeMaxAmount == std::numeric_limits<std::uint32_t>::max());
 static_assert(kAmountBits == 32);
-static_assert(kLatticePublicKeyLength == kPublicKeyBytes);
-static_assert(kLatticeCiphertextLength == kCiphertextBytes);
 static_assert(kLatticePartLength == kPolyBytes);
 static_assert(kLatticeMessageLength == kMessageBytes);
 static_assert(kLatticeMaxProofLength == kMaxProofBytes);
@@ -278,32 +276,12 @@ messageValue(Poly const& message)
 }
 
 Buffer
-encode(PublicKey const& key)
-{
-    Buffer out(kPublicKeyBytes);
-    for (std::size_t i = 0; i < kRandomnessRank; ++i)
-        pack(key.b[i], out.data() + (i * kPolyBytes));
-    return out;
-}
-
-Buffer
 encode(Ciphertext const& ciphertext)
 {
     Buffer out(kCiphertextBytes);
     for (std::size_t i = 0; i < kKeyRank; ++i)
         pack(ciphertext.u[i], out.data() + (i * kPolyBytes));
     pack(ciphertext.v, out.data() + (kKeyRank * kPolyBytes));
-    return out;
-}
-
-Buffer
-encode(Encryption const& encryption)
-{
-    Buffer out((kKeyRank + encryption.parts.size()) * kPolyBytes);
-    for (std::size_t i = 0; i < kKeyRank; ++i)
-        pack(encryption.c[i], out.data() + (i * kPolyBytes));
-    for (std::size_t i = 0; i < encryption.parts.size(); ++i)
-        pack(encryption.parts[i], out.data() + ((kKeyRank + i) * kPolyBytes));
     return out;
 }
 
