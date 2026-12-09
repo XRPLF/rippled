@@ -156,9 +156,8 @@ def _check_disabled(disabled: object) -> None:
 # either 'schedule' or 'weekly', so a manual run builds every config, and the
 # nightly run and the weekly run build every config between them.
 #
-# A tag builds in two chains. 'tag' is the release chain, and lists no config
-# with a sanitizer. 'tag_sanitizers' is the chain of the packaged sanitizer
-# configs, which cannot delay a release. No config lists both.
+# 'tag' and 'tag_sanitizers' are the two chains of on-tag.yml. No config lists
+# both.
 #
 # Configs may also opt into 'benchmark' to smoke-run the benchmarks, or carry a
 # 'package' map to be packaged as well. Either applies to every entry a config
