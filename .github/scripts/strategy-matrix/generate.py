@@ -90,7 +90,7 @@ class Event(StrEnum):
     # The events derived from context: a labeled pull request and the push of a tag.
     READY_TO_MERGE = "ready_to_merge"
     TAG = "tag"
-    # The event that on-weekly.yml passes in place of its GitHub event.
+    # The events that a workflow passes in place of its GitHub event.
     WEEKLY = "weekly"
 
 
