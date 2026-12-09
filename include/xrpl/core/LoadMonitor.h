@@ -14,7 +14,6 @@ namespace xrpl {
 
 // VFALCO TODO Rename this. Having both LoadManager and LoadMonitor is
 // confusing.
-//
 class LoadMonitor
 {
 public:
@@ -32,7 +31,6 @@ public:
     bool
     isOverTarget(std::chrono::milliseconds avg, std::chrono::milliseconds peak);
 
-    // VFALCO TODO make this return the values in a struct.
     struct Stats
     {
         Stats();

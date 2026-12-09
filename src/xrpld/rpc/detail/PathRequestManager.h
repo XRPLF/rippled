@@ -111,7 +111,6 @@ private:
     // Track all requests
     std::vector<PathRequest::Wptr> requests_;
 
-    // Use a AssetCache
     std::weak_ptr<AssetCache> assetCache_;
 
     std::atomic<int> lastIdentifier_;

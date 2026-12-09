@@ -13,7 +13,6 @@ class ReadView;
 namespace detail {
 
 // A type-erased ForwardIterator
-//
 template <class T>
 class ReadViewFwdIter
 {
@@ -43,7 +42,6 @@ public:
 };
 
 // A range using type-erased ForwardIterator
-//
 template <class T>
 class ReadViewFwdRange
 {

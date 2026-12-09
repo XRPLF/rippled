@@ -403,8 +403,8 @@ public:
      * @param ticketIndex  ticketIndex is used to construct the ledger-entry ID of Ticket object.
      * @param j            the journal reference used to log messages.
      *
-     * @return the final TER after all invariant checks. `tefBAD_LEDGER` is returned if Ticket,
-     * Owner AccountRoot is not found in the apply-view ledger.
+     * @return `tesSUCCESS` on success. `tefBAD_LEDGER` if the Ticket or its
+     * owner's AccountRoot is not found in the apply-view ledger.
      */
     static TER
     ticketDelete(
@@ -478,7 +478,7 @@ protected:
      * @param baseFee The base fee of a candidate transaction
      * @see xrpl::calculateBaseFee
      * @param fees Fee settings from the current ledger
-     * @param flags Transaction processing fees
+     * @param flags Transaction processing flags
      */
     static XRPAmount
     minimumFee(ServiceRegistry& registry, XRPAmount baseFee, Fees const& fees, ApplyFlags flags);
@@ -572,6 +572,14 @@ private:
     reset(XRPAmount fee);
 
     /**
+     * Reset the view like reset(), but keep `result` unless the reset itself fails.
+     *
+     * @return `result` (or the reset error) and the fee actually charged.
+     */
+    std::pair<TER, XRPAmount>
+    resetKeepResult(TER result, XRPAmount fee);
+
+    /**
      * Roll the transaction's effects back to a fee claim for `result` and
      * re-check the protocol invariants against it.
      *
@@ -596,6 +604,9 @@ private:
 
     std::tuple<TER, XRPAmount, bool>
     processPersistentChanges(TER result, XRPAmount fee);
+
+    std::tuple<TER, XRPAmount, bool>
+    replayPersistentDeletes(TER result, XRPAmount fee);
 
     void trapTransaction(UInt256) const;
 

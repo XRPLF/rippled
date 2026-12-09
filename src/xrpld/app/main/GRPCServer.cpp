@@ -514,7 +514,6 @@ GRPCServerImpl::handleRpcs()
                 // object to handle additional requests
                 auto const cloned = ptr->clone();
                 requests.push_back(cloned);
-                // process the request
                 ptr->process();
             }
             else

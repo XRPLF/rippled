@@ -84,7 +84,8 @@ isXRP(Currency const& c)
 }
 
 /**
- * Returns "", "XRP", or three letter ISO code.
+ * Returns "XRP", "1" for noCurrency(), the three letter ISO code, or
+ * the currency code as hex.
  */
 std::string
 to_string(Currency const& c);

@@ -128,7 +128,6 @@ private:
     beast::ip::Endpoint const remoteAddress_;
 
     // These are up here to prevent warnings about order of initializations
-    //
     OverlayImpl& overlay_;
     bool const inbound_;
 
@@ -144,7 +143,6 @@ private:
     std::shared_mutex mutable nameMutex_;
 
     // The indices of the smallest and largest ledgers this peer has available
-    //
     LedgerIndex minLedger_ = 0;
     LedgerIndex maxLedger_ = 0;
     UInt256 closedLedgerHash_;
@@ -353,7 +351,6 @@ public:
     /**
      * Create outgoing, handshaked peer.
      */
-    // VFALCO legacyPublicKey should be implied by the Slot
     template <class Buffers>
     PeerImp(
         Application& app,

@@ -1,3 +1,4 @@
+// cspell:words overcredits
 #include <test/app/vault/VaultTestBase.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/CaptureLogs.h>
@@ -999,7 +1000,6 @@ private:
             //   - preclaim sees 100 + 1000 = 1100, passes (>= 500)
             //   - doApply transfers 500, depositor's trust-line balance
             //     becomes -400
-            //   - sanity check at VaultDeposit.cpp:256 fires
             //   - tx returns tefINTERNAL (BUG — should be tesSUCCESS.
             auto const depositTx =
                 vault.deposit({.depositor = depositor, .id = keylet.key, .amount = usd(500)});

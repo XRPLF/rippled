@@ -607,7 +607,6 @@ struct PayChan_test : public beast::unit_test::Suite
     void
     testDisallowXRP(FeatureBitset features)
     {
-        // auth amount defaults to balance if not present
         testcase("Disallow XRP");
         using namespace jtx;
         using namespace std::literals::chrono_literals;
@@ -644,11 +643,9 @@ struct PayChan_test : public beast::unit_test::Suite
     void
     testDstTag(FeatureBitset features)
     {
-        // auth amount defaults to balance if not present
         testcase("Dst Tag");
         using namespace jtx;
         using namespace std::literals::chrono_literals;
-        // Create a channel where dst disallows XRP
         Env env{*this, features};
         auto const alice = Account("alice");
         auto const bob = Account("bob");
@@ -961,7 +958,6 @@ struct PayChan_test : public beast::unit_test::Suite
     void
     testMultiple(FeatureBitset features)
     {
-        // auth amount defaults to balance if not present
         testcase("Multiple channels to the same account");
         using namespace jtx;
         using namespace std::literals::chrono_literals;
@@ -1808,9 +1804,6 @@ struct PayChan_test : public beast::unit_test::Suite
         BEAST_EXPECT(g.waitFor(5s));
         // Signature must verify correctly
         BEAST_EXPECT(result[jss::signature_verified].asBool());
-        // KEY ASSERTION: loadType must be kFEE_HEAVY_BURDEN_RPC after the fix
-        // Before fix: this will FAIL because loadType stays kFEE_REFERENCE_RPC (20)
-        // After fix:  this will PASS because loadType is kFEE_HEAVY_BURDEN_RPC (3000)
         BEAST_EXPECT(context.loadType == resource::kFeeHeavyBurdenRpc);
         // Confirm the charge is 150x heavier than the current (broken) default
         BEAST_EXPECT(context.loadType.cost() == resource::kFeeHeavyBurdenRpc.cost());  // 3000
@@ -1880,9 +1873,6 @@ struct PayChan_test : public beast::unit_test::Suite
         // Must return a valid signature
         BEAST_EXPECT(result.isMember(jss::signature));
         BEAST_EXPECT(!result[jss::signature].asString().empty());
-        // KEY ASSERTION: loadType must be kFEE_HEAVY_BURDEN_RPC after the fix
-        // Before fix: FAILS — stays at kFEE_REFERENCE_RPC (charge=20)
-        // After fix:  PASSES — set to kFEE_HEAVY_BURDEN_RPC (charge=3000)
         BEAST_EXPECT(context.loadType == resource::kFeeHeavyBurdenRpc);
     }
 
@@ -1998,11 +1988,8 @@ struct PayChan_test : public beast::unit_test::Suite
         }
 
         {
-            // Test removing paychans created before adding to the recipient's
-            // owner directory
             Env env(*this, features);
             env.fund(XRP(10000), alice, bob);
-            // create the channel before the amendment activates
             env(create(alice, bob, XRP(1000), settleDelay, pk));
             env.close();
             auto const [chan, chanSle] = channelKeyAndSle(*env.current(), alice, bob);

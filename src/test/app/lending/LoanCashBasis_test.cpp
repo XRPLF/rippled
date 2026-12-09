@@ -33,14 +33,6 @@
 namespace xrpl::test {
 
 // LendingProtocolV1_1 ("cash-basis" accounting) dedicated coverage.
-//
-// Existing tests never enable featureLendingProtocolV1_1 (see `all_`
-// above), so these are the only tests in this file that exercise the
-// amendment. They are called once, directly, from
-// runAmendmentIndependent() -- not looped through
-// runAmendmentSensitive()/amendmentCombinations(), since doing so would
-// require re-deriving instant-recognition-specific expected values for ~15
-// unrelated regression tests.
 class LoanCashBasis_test : public LoanTestBase
 {
 private:

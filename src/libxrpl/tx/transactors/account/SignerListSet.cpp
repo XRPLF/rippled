@@ -401,7 +401,6 @@ SignerListSet::writeSignersToSLE(SLE::Pointer const& ledgerEntry, std::uint32_t 
             obj.setFieldH256(sfWalletLocator, *entry.tag);
     }
 
-    // Assign the SignerEntries.
     ledgerEntry->setFieldArray(sfSignerEntries, toLedger);
 }
 

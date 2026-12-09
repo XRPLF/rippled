@@ -54,7 +54,7 @@ public:
 
     /**
      * Set the account that is sending the transaction.
-     * @param value Account address (typically as a string)
+     * @param value Account ID
      * @return Reference to the derived builder for method chaining.
      */
     Derived&
@@ -66,7 +66,7 @@ public:
 
     /**
      * Set the transaction fee.
-     * @param value Fee in drops (typically as a string or number)
+     * @param value Fee in drops
      * @return Reference to the derived builder for method chaining.
      */
     Derived&
@@ -140,7 +140,7 @@ public:
 
     /**
      * Set the account transaction ID.
-     * @param value Account transaction ID (typically as a hex string)
+     * @param value Account transaction ID
      * @return Reference to the derived builder for method chaining.
      */
     Derived&
@@ -246,7 +246,6 @@ protected:
     Derived&
     sign(PublicKey const& publicKey, SecretKey const& secretKey)
     {
-        // Set the signing public key
         object_.setFieldVL(sfSigningPubKey, publicKey.slice());
 
         // Build the signing data: HashPrefix::TxSign + serialized object
@@ -255,7 +254,6 @@ protected:
         s.add32(HashPrefix::TxSign);
         object_.addWithoutSigningFields(s);
 
-        // Sign and set the signature
         auto const sig = xrpl::sign(publicKey, secretKey, s.slice());
         object_.setFieldVL(sfTxnSignature, sig);
 

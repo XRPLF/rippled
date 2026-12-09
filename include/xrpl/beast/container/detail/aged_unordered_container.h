@@ -970,13 +970,11 @@ public:
     insert(ValueType const& value) -> Iterator
         requires MaybeMulti;
 
-    // map, set
     template <bool MaybeMulti = IsMulti, bool MaybeMap = IsMap>
     auto
     insert(ValueType&& value) -> std::pair<Iterator, bool>
         requires(!MaybeMulti && !MaybeMap);
 
-    // multimap, multiset
     template <bool MaybeMulti = IsMulti, bool MaybeMap = IsMap>
     auto
     insert(ValueType&& value) -> Iterator
@@ -2249,7 +2247,6 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     return Iterator(iter);
 }
 
-// map, set
 template <
     bool IsMulti,
     bool IsMap,
@@ -2279,7 +2276,6 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     return std::make_pair(Iterator(result.first), false);
 }
 
-// multimap, multiset
 template <
     bool IsMulti,
     bool IsMap,

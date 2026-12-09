@@ -1,3 +1,4 @@
+// cspell:words rngcpy
 #pragma once
 
 #include <xrpl/basics/Blob.h>
@@ -32,7 +33,6 @@
 #include <vector>
 
 // Shared helpers for the NodeStore benchmarks.
-//
 namespace xrpl::node_store {
 
 // Fill `bytes` of memory at `buffer` with random bits drawn from `g`.

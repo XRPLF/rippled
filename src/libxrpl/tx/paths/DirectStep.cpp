@@ -392,7 +392,26 @@ DirectIOfferCrossingStep::quality(ReadView const&, QualityDirection qDir)
 std::pair<IOUAmount, DebtDirection>
 DirectIPaymentStep::maxFlow(ReadView const& sb, IOUAmount const&) const
 {
-    return maxPaymentFlow(sb);
+    auto const flow = maxPaymentFlow(sb);
+
+    // DirectIPaymentStep::check() runs once, when the strand is built, and only
+    // refuses an unauthorized line that is empty. It allows the step when src_
+    // holds dst_'s IOU, even if dst_ is not authorized, because redeeming needs
+    // no authorization. While the payment flows, that balance can run out, and
+    // the step would then start issuing src_'s own IOU to dst_. A line where
+    // dst_ already holds src_'s IOU passes check() too, and would keep growing.
+    // Either way dst_ would then hold src_'s IOU without authorization, so the
+    // step returns zero and goes dry.
+    // Pseudo-accounts, such as an AMM account, are treated as authorized, as in
+    // requireAuth.
+    if (issues(flow.second) && sb.rules().enabled(fixCleanup3_6_0) &&
+        !isTesSuccess(requireAuth(sb, Issue{currency_, src_}, dst_, AuthType::StrongAuth)) &&
+        !isPseudoAccount(sb, dst_))
+    {
+        return {IOUAmount(beast::kZero), DebtDirection::Issues};
+    }
+
+    return flow;
 }
 
 std::pair<IOUAmount, DebtDirection>

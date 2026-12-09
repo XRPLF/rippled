@@ -27,10 +27,6 @@ namespace xrpl::peer_finder {
  *     A signed integer which represents the number of successful
  *     consecutive connection attempts when positive, and the number of
  *     failed consecutive connection attempts when negative.
- *
- * When choosing addresses from the boot cache for the purpose of
- * establishing outgoing connections, addresses are ranked in decreasing
- * order of high uptime, with valence as the tie breaker.
  */
 class Bootcache
 {
@@ -149,7 +145,7 @@ public:
     insert(beast::ip::Endpoint const& endpoint);
 
     /**
-     * Add a staticallyconfigured address to the cache.
+     * Add a statically configured address to the cache.
      */
     bool
     insertStatic(beast::ip::Endpoint const& endpoint);

@@ -32,7 +32,6 @@ namespace xrpl {
 class LedgerData_test : public beast::unit_test::Suite
 {
 public:
-    // test helper
     static bool
     checkMarker(json::Value const& val)
     {

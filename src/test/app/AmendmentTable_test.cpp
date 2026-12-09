@@ -509,7 +509,6 @@ public:
         MajorityAmendmentsT& majority)
     {
         // Do a round at the specified time
-        // Returns the amendments we voted for
 
         // Parameters:
         // table:      Our table of known and vetoed amendments
@@ -1097,7 +1096,7 @@ public:
         testcase("validatorFlapping");
 
         // We run a test where a validator flaps on and off every 23 hours
-        // and another one one where it flaps on and off every 25 hours.
+        // and another one where it flaps on and off every 25 hours.
         //
         // Since the local validator vote record expires after 24 hours,
         // with 23 hour flapping the amendment will go live.  But with 25

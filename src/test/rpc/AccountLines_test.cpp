@@ -512,7 +512,7 @@ public:
         env.close();
 
         // Get all account objects for alice and verify that her
-        // signerlist is first.  This is only a (reliable) coincidence of
+        // SignerList is first.  This is only a (reliable) coincidence of
         // object naming.  So if any of alice's objects are renamed this
         // may fail.
         json::Value aliceObjectsParams;
@@ -600,7 +600,6 @@ public:
         env(trust(cheri, eur(200)));
         env.close();
 
-        // becky gets 100 USD from gw1.
         env(pay(gw2, becky, eur(100)));
         env.close();
 
@@ -612,7 +611,7 @@ public:
         env(offer(becky, XRP(100), eur(100)));
         env.close();
 
-        // Get account_lines for alice.  Limit at 1, so we get a marker.
+        // Get account_lines for alice.
         json::Value linesBegParams;
         linesBegParams[jss::account] = alice.human();
         linesBegParams[jss::limit] = 2;
@@ -802,9 +801,9 @@ public:
 
         // Offers, one where alice is the owner, and one where alice is the
         // issuer
-        auto const usDalice = alice["USD"];
+        auto const usdAlice = alice["USD"];
         env(offer(alice, eur(10), XRP(100)));
-        env(offer(becky, usDalice(10), XRP(100)));
+        env(offer(becky, usdAlice(10), XRP(100)));
 
         // Tickets
         env(ticket::create(alice, 2));
@@ -1148,8 +1147,6 @@ public:
         testAccountLinesHistory(alice, ledger58Info, 52);
 
         {
-            // Surprisingly, it's valid to specify both index and hash, in
-            // which case the hash wins.
             json::Value params;
             params[jss::account] = alice.human();
             params[jss::ledger_hash] = to_string(ledger4Info.hash);
@@ -1423,7 +1420,6 @@ public:
         env(trust(cheri, eur(200)));
         env.close();
 
-        // becky gets 100 EUR from gw1.
         env(pay(gw2, becky, eur(100)));
         env.close();
 
@@ -1435,7 +1431,7 @@ public:
         env(offer(becky, XRP(100), eur(100)));
         env.close();
 
-        // Get account_lines for alice.  Limit at 1, so we get a marker.
+        // Get account_lines for alice.
         json::Value linesBegParams;
         linesBegParams[jss::account] = alice.human();
         linesBegParams[jss::limit] = 2;
@@ -1450,7 +1446,6 @@ public:
         BEAST_EXPECT(hasEnvelope2(linesBeg));
         BEAST_EXPECT(linesBeg.isMember(jss::id) && linesBeg[jss::id] == 5);
 
-        // alice pays 100 USD to cheri.
         env(pay(alice, cheri, eur(100)));
         env.close();
 

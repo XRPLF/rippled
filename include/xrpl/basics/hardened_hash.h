@@ -27,8 +27,6 @@ makeSeedPair() noexcept
         StateT() : gen(rng())
         {
         }
-        // state_t(state_t const&) = delete;
-        // state_t& operator=(state_t const&) = delete;
     };
     static StateT kState;
     std::scoped_lock const lock(kState.mutex);

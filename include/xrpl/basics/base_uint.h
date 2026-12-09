@@ -435,7 +435,6 @@ public:
     BaseUInt&
     operator++()
     {
-        // prefix operator
         for (int i = kWidth - 1; i >= 0; --i)
         {
             data_[i] = boost::endian::native_to_big(boost::endian::big_to_native(data_[i]) + 1);
@@ -449,7 +448,6 @@ public:
     BaseUInt
     operator++(int)
     {
-        // postfix operator
         BaseUInt const ret = *this;
         ++(*this);
 
@@ -474,7 +472,6 @@ public:
     BaseUInt
     operator--(int)
     {
-        // postfix operator
         BaseUInt const ret = *this;
         --(*this);
 

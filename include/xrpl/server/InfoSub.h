@@ -1,3 +1,4 @@
+// cspell:words isplistener
 #pragma once
 
 #include <xrpl/basics/CountedObject.h>
@@ -20,9 +21,6 @@
 #include <string>
 
 namespace xrpl {
-
-// Operations that clients may wish to perform against the network
-// Master operational handler, server sequencer, network tracker
 
 /**
  * Maximum number of subscriptions a single client connection may hold at once.
