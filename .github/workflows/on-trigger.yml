@@ -123,9 +123,9 @@ jobs:
     needs: build-test
     uses: ./.github/workflows/reusable-package.yml
     with:
-      # Packages are built on every trigger; only develop pushes in XRPLF/rippled
-      # publish them, matching upload-recipe above.
-      publish: ${{ github.repository == 'XRPLF/rippled' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+      # The nightly run is here for the packages that no push builds. The
+      # packaging matrix says which packages each event publishes.
+      publish: ${{ github.repository == 'XRPLF/rippled' && github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     secrets:
       remote_username: ${{ secrets.NEXUS_REMOTE_USERNAME }}
       remote_password: ${{ secrets.NEXUS_REMOTE_PASSWORD }}

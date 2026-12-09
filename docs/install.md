@@ -140,6 +140,62 @@ Switching stops the service, since it is a removal and an installation rather th
 and APT starts it again.
 Install `xrpld` the same way to switch back.
 
+### Optional: the sanitizer builds
+
+For diagnosing a problem on a non-production server, there are also DEB packages
+built with clang in Release mode, with assertions enabled and one sanitizer each:
+
+| Package                     | Sanitizer                  | Reports                           | Channels       |
+| --------------------------- | -------------------------- | --------------------------------- | -------------- |
+| `xrpld-clang-release-asan`  | AddressSanitizer           | memory errors and leaks           | every channel  |
+| `xrpld-clang-release-ubsan` | UndefinedBehaviorSanitizer | undefined behavior                | every channel  |
+| `xrpld-clang-release-tsan`  | ThreadSanitizer            | data races, lock order inversions | `develop` only |
+
+Each installs the same files as `xrpld` and replaces it, in the same way as `xrpld-assert`:
+
+```bash
+sudo apt -y install xrpld-clang-release-asan # APT removes xrpld itself
+```
+
+A sanitizer build runs slower than `xrpld` and uses more memory.
+
+The binary of a sanitizer package has the runtime options of its sanitizer built in,
+and the package installs the suppressions of that sanitizer in `/usr/share/xrpld/sanitizers`.
+These are the options and the suppressions that CI runs the tests with.
+The service and a command that you run from a shell, such as `xrpld server_info`, both use them.
+With them, the UndefinedBehaviorSanitizer build stops at the first finding that is not suppressed.
+
+The sanitizer writes its reports to the standard error of the process.
+For the service, that is the journal:
+
+```bash
+journalctl -u xrpld.service
+```
+
+See [Sanitizer Configuration for Xrpld](./build/sanitizers.md) for how to read a report.
+
+To change an option, set the environment variable of the sanitizer:
+`ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` or `TSAN_OPTIONS`.
+An option in the variable replaces the one that is built in, and the other options stay.
+This example lets the service of the UndefinedBehaviorSanitizer build continue after a finding:
+
+```bash
+sudo install -d -m 0755 /etc/systemd/system/xrpld.service.d
+sudo tee /etc/systemd/system/xrpld.service.d/sanitizer.conf >/dev/null <<'EOF'
+[Service]
+Environment=UBSAN_OPTIONS=halt_on_error=false
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart xrpld.service
+```
+
+> [!NOTE]
+> The ThreadSanitizer build starts itself again with address space layout randomization
+> disabled when the kernel's address layout does not suit it.
+> A sandbox that blocks the `personality()` system call, such as Docker's default seccomp profile,
+> stops it.
+> Run such a container with `--security-opt seccomp=unconfined`.
+
 ## The xrpld service
 
 Both package managers install a systemd unit and enable it, so `xrpld` starts on boot.

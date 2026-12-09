@@ -36,6 +36,10 @@ _BASE_CMAKE_ARGS = [
 
 VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
 
+# Makes a packaged sanitizer build read its suppression files from where its
+# package installs them. Has to match build_pkg.py's SANITIZER_DIR_ARG.
+SANITIZER_DIR_ARG = "-Dsanitizer_suppressions_dir=/usr/share/xrpld/sanitizers"
+
 # The package format that the configs of each packaged distro build, each with
 # its own install-test job in reusable-package.yml.
 PACKAGE_TYPES = {"debian": "deb", "rhel": "rpm"}
@@ -172,10 +176,6 @@ class PackageConfig:
     # because the compiler, the build type and the sanitizer of an entry name
     # its variant.
     variant: str = ""
-    # If false, the publish job only lists the uploads it would make, on every
-    # event. Such a config cannot list 'tag', which builds only what it
-    # publishes.
-    publish: bool = True
 
 
 @dataclasses.dataclass
@@ -217,13 +217,20 @@ class LinuxConfig:
             f"a config with a sanitizer gets its package variant from its "
             f"compiler, build type and sanitizer; remove {self.package.variant!r}."
         )
+        assert not (self.sanitizers and "gcc" in self.compiler), (
+            "a gcc sanitizer build cannot be packaged: the package would "
+            "not depend on the sanitizer runtime that CI links."
+        )
         assert VALIDATOR_KEYS_ARG in self.extra_cmake_args.split(), (
             f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
             f"got {self.extra_cmake_args!r}."
         )
         assert (
-            self.package.publish or Event.TAG not in self.events
-        ), "a config whose package is not published cannot list 'tag'."
+            not self.sanitizers or SANITIZER_DIR_ARG in self.extra_cmake_args.split()
+        ), (
+            f"a config with a 'package' map and a sanitizer must pass "
+            f"{SANITIZER_DIR_ARG}; got {self.extra_cmake_args!r}."
+        )
 
 
 @dataclasses.dataclass
@@ -341,7 +348,7 @@ class PackagingEntry:
     package_type: str  # A value of PACKAGE_TYPES; drives the format-specific steps.
     package_variant: str  # Passed to build_pkg.py --variant; empty for xrpld.
     package_name: str  # The name it builds under, which the artifact globs use.
-    publish: bool  # If false, the publish job is a dry run on every event.
+    publish: bool  # If false, the publish job of this run is a dry run.
 
 
 # ---------------------------------------------------------------------------
@@ -401,6 +408,25 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
     return entries
 
 
+def publishes(cfg: LinuxConfig, event: Event) -> bool:
+    """Tell whether 'event' can publish the package of a packaged config.
+
+    A push and a tag can publish each package that they build. The nightly run
+    builds every package, but can publish only those that no push builds, so
+    that it does not publish a package again that a push published already.
+    For every other event the publish job is a dry run.
+
+    The calling workflow decides if the run publishes at all.
+
+    @param cfg The packaged config.
+    @param event The event that the packaging matrix is generated for.
+    @return True if the publish job of this run can upload the package.
+    """
+    if event == Event.SCHEDULE:
+        return Event.PUSH not in cfg.events
+    return event in (Event.PUSH, Event.TAG)
+
+
 def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntry]:
     """Generate the packaging matrix from the configs that carry a 'package' map
     and list 'event'.
@@ -448,7 +474,7 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
                     package_type=PACKAGE_TYPES[distro],
                     package_variant=variant,
                     package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
-                    publish=cfg.package.publish,
+                    publish=publishes(cfg, event),
                 )
                 key = (entry.package_type, entry.package_name)
                 assert key not in built_by, (
