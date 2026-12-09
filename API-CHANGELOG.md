@@ -29,6 +29,7 @@ Version 3.6.0 is not yet released.
 ### Bugfixes in 3.6.0
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
+- `OfferCreate`, `Payment`: With the `fixCleanup3_6_0` amendment enabled, a successful domain transaction can reach a hybrid offer whose owner is no longer in the domain. The transaction now removes that offer from the domain book only. The offer stays in the open book as a regular offer without `DomainID`, `AdditionalBooks` or `lsfHybrid`. The metadata shows it as modified instead of deleted.
 
 ## XRP Ledger server version 3.5.0
 
