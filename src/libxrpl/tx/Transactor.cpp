@@ -1593,10 +1593,6 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
     if (!isTecClaim(result))
         return {result, fee, false};
 
-    auto const typesToApply = typesForResult(result);
-    if (typesToApply.empty())
-        return {result, fee, true};
-
     std::size_t erased = 0;
     auto const viewJ = ctx_.registry.get().getJournal("View");
     for (auto const& key : keys)
@@ -1608,7 +1604,13 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
         // A recorded entry can be missing from the reset view: the
         // transaction can create and then erase it.
         auto const sle = view().peek(keylet::unchecked(key));
-        if (!sle || !typesToApply.contains(sle->getType()))
+        if (!sle)
+            continue;
+
+        // AMMWithdraw and AMMClawback also delete AMM trust lines, but only
+        // AMMDelete returns a tec result (tecINCOMPLETE) after it deletes
+        // them. Other tec results can follow a balance change.
+        if (sle->getType() == ltRIPPLE_STATE && result != tecINCOMPLETE)
             continue;
         ++erased;
 
