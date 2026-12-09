@@ -62,7 +62,6 @@ class HashRouter_test : public beast::unit_test::Suite
 
         ++stopwatch;
 
-        // t=3
         router.setFlags(ukey3, HashRouterFlags::PRIVATE3);  // force expiration
         BEAST_EXPECT(router.getFlags(ukey1) == HashRouterFlags::PRIVATE1);
         BEAST_EXPECT(router.getFlags(ukey2) == HashRouterFlags::UNDEFINED);

@@ -1116,7 +1116,6 @@ public:
     }
 
 private:
-    // The constraint prevents erase (reverse_iterator pos, now) from compiling
     template <bool IsConst, class Iterator>
     void
     touch(

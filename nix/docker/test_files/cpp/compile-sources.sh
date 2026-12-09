@@ -43,11 +43,25 @@ declare -A sanitize=(
     [asan]="-fsanitize=address"
     [tsan]="-fsanitize=thread"
     [ubsan]="-fsanitize=undefined -fno-sanitize-recover=all"
+    # Suppressions only apply to recoverable checks.
+    [ubsan_suppressions]="-fsanitize=undefined"
+    [msan]="-fsanitize=memory -fsanitize-memory-track-origins=2"
 )
 
-for name in regular asan tsan ubsan; do
-    san_flag="${sanitize[${name}]}"
-    for compiler in g++ clang++; do
+for compiler in g++ clang++ msan-clang++; do
+    names=(regular asan tsan ubsan ubsan_suppressions)
+    # msan-clang++ is the clang++ that uses the MSan-instrumented libc++.
+    if [ "${compiler}" = "msan-clang++" ]; then
+        names=(msan)
+    fi
+
+    for name in "${names[@]}"; do
+        san_flag="${sanitize[${name}]}"
+        # Link the runtime statically, as xrpld does; clang does it by default.
+        # A name's part before any '_' is its sanitizer.
+        if [ "${compiler}" = "g++" ] && [ -n "${san_flag}" ]; then
+            san_flag+=" -static-lib${name%%_*}"
+        fi
         compile "${compiler}" "${name}" "${san_flag}"
     done
 done

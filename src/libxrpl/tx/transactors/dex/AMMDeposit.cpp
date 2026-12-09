@@ -573,7 +573,6 @@ AMMDeposit::deposit(
     std::uint16_t tfee)
 {
     // Check account has sufficient funds.
-    // Return true if it does, false otherwise.
     auto const checkBalance = [&](auto const& depositAmount) -> TER {
         if (depositAmount <= beast::kZero)
             return temBAD_AMOUNT;

@@ -1382,13 +1382,6 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         checkVaultLoanSums(env, fixture, {coarseningLoanKeylet}, "already-coarsened rejection");
     }
 
-    // The next tests try to originate a loan whose interest would coarsen a
-    // FixedPrecision vault. The LoanSet Open-zone guard rejects it before that
-    // happens, so each asserts the rejection.
-
-    // A 100%-interest, single one-year-payment loan of principal would
-    // recognize about its principal again as interest, which the Open-zone guard
-    // rejects: the vault stays at its base scale with no debt.
     // The borrower's and the owner's trust lines round the same fee to 16 digits
     // independently, ties to even, so the debit and the credit can differ by a
     // unit. The payment still succeeds.
