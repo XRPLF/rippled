@@ -58,7 +58,6 @@ public:
      * underlying storage for the Blob is taken over by the NodeObject.
      *
      * @param type The type of object.
-     * @param ledgerIndex The ledger in which this object appears.
      * @param data A buffer containing the payload. The caller's variable
      *             is overwritten.
      * @param hash The 256-bit hash of the payload data.

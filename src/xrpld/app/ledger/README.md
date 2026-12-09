@@ -119,11 +119,8 @@ processed we can intelligently request only the additional data that we need
 to fill in the ledger. This reduces network traffic and minimizes the load
 on peers supplying the data.
 
-If we receive data for a ledger that is not currently under construction,
-we don't just throw the data away. In particular the AccountStateNodes
-may be useful, since they can be re-used across ledgers. This data is
-stashed in memory (not the database) where the acquire process can find
-it.
+Data received for a ledger that is not currently under construction is
+discarded.
 
 Peers deliver ledger data in the order in which the data can be validated.
 Data arrives in the following order:
@@ -218,7 +215,7 @@ of the permanent, public history.
 
 The most recent ledger that the server believes the network reached consensus
 on. Different servers can arrive at a different conclusion about the last
-closed ledger. This is a consequence of Byzantanine failure. The purpose of
+closed ledger. This is a consequence of Byzantine failure. The purpose of
 validations is to resolve the differences between servers and come to a common
 conclusion about which last closed ledger is authoritative.
 

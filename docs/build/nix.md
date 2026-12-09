@@ -62,10 +62,13 @@ A compiler can be chosen by providing its name with the `.#` prefix, e.g. `nix d
 On Linux, `.#gcc` and `.#clang` provide the exact toolchain CI uses:
 the compiler (pinned in [`nix/packages.nix`](../../nix/packages.nix))
 rebuilt against the pinned custom glibc (see [`nix/linux.nix`](../../nix/linux.nix)).
+Its GCC is also patched to support UBSan's `__ubsan_default_suppressions()` hook,
+which stock GCC lacks until version 17.
 Building that toolchain the first time is slow unless it is fetched from a Nix binary cache.
 If you don't need the custom glibc, the Linux-only `.#gcc-plain` and `.#clang-plain`
 give you the stock nixpkgs compilers of the same versions.
-On macOS there is no custom glibc, so `.#gcc` and `.#clang` are already the plain nixpkgs toolchain,
+On macOS there is no custom glibc, so `.#gcc` and `.#clang` are already the plain nixpkgs toolchain
+(except that `.#clang` uses the macOS 26 SDK's libc++, see [`nix/packages.nix`](../../nix/packages.nix)),
 and the `-plain` variants do not exist.
 
 Use `nix flake show` to see all the available development shells.

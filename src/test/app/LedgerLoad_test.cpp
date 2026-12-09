@@ -333,7 +333,6 @@ public:
         TempDir const td;
         auto const sd = setupLedger(td);
 
-        // test cases
         testLoad(sd);
         testBadFiles(sd);
         testLoadByHash(sd);
