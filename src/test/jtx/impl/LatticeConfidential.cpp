@@ -271,17 +271,36 @@ encrypt(Flat const& keys, std::size_t parts, Flat const& message, std::mt19937_6
     return out;
 }
 
+// The byte form of xrpl::lattice: each coefficient in kCoefficientBits bits,
+// little-endian.
+Buffer
+pack(std::vector<lattice::Poly> const& polys)
+{
+    Buffer out(polys.size() * lattice::kPolyBytes);
+    auto* data = out.data();
+    for (auto const& poly : polys)
+    {
+        std::uint64_t acc = 0;
+        std::size_t bits = 0;
+        for (auto const coefficient : poly)
+        {
+            acc |= coefficient << bits;
+            bits += lattice::kCoefficientBits;
+            for (; bits >= 8; bits -= 8, acc >>= 8)
+                *data++ = static_cast<std::uint8_t>(acc);
+        }
+    }
+    return out;
+}
+
 // The byte form of polynomials of a flat list, from first for count.
 Buffer
 packPolys(Flat const& flat, std::size_t first, std::size_t count)
 {
-    lattice::Encryption e;
-    for (std::size_t i = 0; i < kM; ++i)
-        e.c[i] = lattice::Poly{};
+    std::vector<lattice::Poly> polys;
     for (std::size_t i = 0; i < count; ++i)
-        e.parts.push_back(polyAt(flat, first + i));
-    auto const all = lattice::encode(e);
-    return Buffer(all.data() + (kM * lattice::kPolyBytes), count * lattice::kPolyBytes);
+        polys.push_back(polyAt(flat, first + i));
+    return pack(polys);
 }
 
 // c and one part: an encrypted amount field that carries c.
@@ -339,7 +358,7 @@ makeSecret(std::uint64_t seed, std::int64_t errorCoefficient)
     lether_public_key(out.s.data(), out.e.data(), pk.data());
     for (std::size_t i = 0; i < kN; ++i)
         out.key.b[i] = polyAt(pk, i);
-    out.keyBytes = lattice::encode(out.key);
+    out.keyBytes = pack({out.key.b.begin(), out.key.b.end()});
     return out;
 }
 

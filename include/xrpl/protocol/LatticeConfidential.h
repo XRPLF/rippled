@@ -186,15 +186,6 @@ decodeMessage(Slice data);
 messageValue(Poly const& message);
 
 /**
- * Write the byte form that decodePublicKey reads.
- *
- * @param key The key.
- * @return kPublicKeyBytes bytes.
- */
-[[nodiscard]] Buffer
-encode(PublicKey const& key);
-
-/**
  * Write the byte form that decodeCiphertext reads.
  *
  * @param ciphertext The ciphertext.
@@ -202,15 +193,6 @@ encode(PublicKey const& key);
  */
 [[nodiscard]] Buffer
 encode(Ciphertext const& ciphertext);
-
-/**
- * Write the byte form that decodeEncryption reads.
- *
- * @param encryption The encryption.
- * @return (kKeyRank + parts) * kPolyBytes bytes.
- */
-[[nodiscard]] Buffer
-encode(Encryption const& encryption);
 
 /**
  * The sum of two ciphertexts under one key. The message of the sum is the

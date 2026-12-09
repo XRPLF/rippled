@@ -2,6 +2,7 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/LatticeConfidential.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/UintTypes.h>
@@ -50,7 +51,7 @@ struct Fixture
     MPTID const issuance = makeMptID(1, issuer);
 };
 
-Bytes const kCiphertext(kLatticeCiphertextLength, 0x01);
+Bytes const kCiphertext(lattice::kCiphertextBytes, 0x01);
 Bytes const kPart(kLatticePartLength, 0x01);
 Bytes const kProof(kLatticeMaxProofLength, 0x03);
 Bytes const kProofOver(kLatticeMaxProofLength + 1, 0x03);
