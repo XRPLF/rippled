@@ -96,19 +96,27 @@ def test_pull_request_labels() -> None:
         event(g.Event.PULL_REQUEST, [g.MERGE_GROUP_LABEL], g.RefType.BRANCH)
         == g.Event.MERGE_GROUP
     )
+    assert (
+        event(g.Event.PULL_REQUEST, [g.FULL_CI_LABEL], g.RefType.BRANCH)
+        == g.Event.WORKFLOW_DISPATCH
+    )
     both = [g.READY_TO_MERGE_LABEL, g.MERGE_GROUP_LABEL]
     assert event(g.Event.PULL_REQUEST, both, g.RefType.BRANCH) == g.Event.MERGE_GROUP
     assert (
         event(g.Event.PULL_REQUEST, both[::-1], g.RefType.BRANCH) == g.Event.MERGE_GROUP
+    )
+    every = [g.READY_TO_MERGE_LABEL, g.FULL_CI_LABEL, g.MERGE_GROUP_LABEL]
+    assert (
+        event(g.Event.PULL_REQUEST, every, g.RefType.BRANCH)
+        == g.Event.WORKFLOW_DISPATCH
     )
 
 
 def test_other_events_ignore_labels() -> None:
     for event in g.GITHUB_EVENTS:
         if event != g.Event.PULL_REQUEST:
-            assert (
-                g.matrix_event(event, [g.MERGE_GROUP_LABEL], g.RefType.BRANCH) == event
-            )
+            for label in (g.MERGE_GROUP_LABEL, g.FULL_CI_LABEL):
+                assert g.matrix_event(event, [label], g.RefType.BRANCH) == event
 
 
 def test_push_of_a_tag() -> None:

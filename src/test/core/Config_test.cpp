@@ -1694,7 +1694,6 @@ r.ripple.com:51235
 
         testcase("overlay: diverged time");
 
-        // In bounds:
         auto const testDiverged = [](std::string value) -> std::optional<std::chrono::seconds> {
             try
             {
