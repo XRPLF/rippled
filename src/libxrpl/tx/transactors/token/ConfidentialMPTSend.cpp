@@ -48,6 +48,9 @@ ConfidentialMPTSend::preflight(PreflightContext const& ctx)
     if (ctx.tx[sfDestination] == issuer)
         return temMALFORMED;
 
+    if (ctx.rules.enabled(featureConfidentialTransferLattice))
+        return checkLatticeFieldLengths(ctx.tx);
+
     // Check the length of the encrypted amounts
     if (ctx.tx[sfSenderEncryptedAmount].length() != kEcGamalEncryptedTotalLength ||
         ctx.tx[sfDestinationEncryptedAmount].length() != kEcGamalEncryptedTotalLength ||

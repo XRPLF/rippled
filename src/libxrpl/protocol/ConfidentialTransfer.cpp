@@ -399,6 +399,34 @@ checkEncryptedAmountFormat(STObject const& object)
     return tesSUCCESS;
 }
 
+NotTEC
+checkLatticeFieldLengths(STObject const& object)
+{
+    auto const within = [&object](SF_VL const& field, std::size_t maximum) {
+        if (!object.isFieldPresent(field))
+            return true;
+        auto const size = object[field].size();
+        return size != 0 && size <= maximum;
+    };
+
+    if (!within(sfHolderEncryptionKey, kLatticePublicKeyLength) ||
+        !within(sfZKProof, kLatticeMaxProofLength))
+        return temMALFORMED;
+
+    for (auto const* field :
+         {&sfHolderEncryptedAmount,
+          &sfIssuerEncryptedAmount,
+          &sfAuditorEncryptedAmount,
+          &sfSenderEncryptedAmount,
+          &sfDestinationEncryptedAmount})
+    {
+        if (!within(*field, kLatticeMaxCiphertextLength))
+            return temBAD_CIPHERTEXT;
+    }
+
+    return tesSUCCESS;
+}
+
 bool
 isIssuerMirrorCurrent(SLE const& issuance, SLE const& mptoken)
 {

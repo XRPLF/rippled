@@ -33,6 +33,14 @@ ConfidentialMPTConvertBack::preflight(PreflightContext const& ctx)
     if (ctx.tx[sfMPTAmount] == 0 || ctx.tx[sfMPTAmount] > kMaxMpTokenAmount)
         return temBAD_AMOUNT;
 
+    if (ctx.rules.enabled(featureConfidentialTransferLattice))
+    {
+        if (ctx.tx[sfMPTAmount] > kLatticeMaxAmount)
+            return temBAD_AMOUNT;
+
+        return checkLatticeFieldLengths(ctx.tx);
+    }
+
     if (!isValidCompressedECPoint(ctx.tx[sfBalanceCommitment]))
         return temMALFORMED;
 

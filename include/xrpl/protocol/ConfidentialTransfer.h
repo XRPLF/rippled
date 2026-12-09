@@ -303,6 +303,21 @@ NotTEC
 checkEncryptedAmountFormat(STObject const& object);
 
 /**
+ * @brief Checks the lengths of the confidential fields of a transaction under
+ * ConfidentialTransferLattice.
+ *
+ * Each field present must not be empty and not be longer than its lattice
+ * maximum: the holder's key kLatticePublicKeyLength, an encrypted amount
+ * kLatticeMaxCiphertextLength, the proof kLatticeMaxProofLength.
+ *
+ * @param object The transaction object.
+ * @return tesSUCCESS, temMALFORMED for a key or a proof of a wrong length, or
+ *         temBAD_CIPHERTEXT for an encrypted amount of a wrong length.
+ */
+NotTEC
+checkLatticeFieldLengths(STObject const& object);
+
+/**
  * @brief Checks whether a holder's issuer mirror is encrypted under the
  * issuance's currently registered issuer key.
  *
