@@ -170,28 +170,16 @@ More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html)
 
 ### MemorySanitizer (MSan)
 
-MSan reports a read of uninitialized memory. It works only with Clang on Linux. The profile rejects
-GCC, Apple Clang and other systems. It cannot be combined with `address` or `thread`. It can be
-combined with `undefinedbehavior`.
+MSan reports a read of uninitialized memory. It works only with Clang on Linux, and not together
+with `address` or `thread`.
 
-MSan needs every library the program uses to be instrumented. A read of memory that uninstrumented
-code wrote is reported as uninitialized. That includes the C++ standard library. The Linux toolchain
-links Clang against GCC's libstdc++, which is not instrumented. So a trustworthy MSan build needs a
-libc++ built with MSan.
-
-The `sanitizers` profile handles the rest:
-
-- It instruments every Conan dependency, as for the other sanitizers.
-- It builds OpenSSL with `no-asm`. OpenSSL's assembly writes memory that MSan cannot see.
-- When `MSAN_LIBCXX_DIR` is set, it sets `compiler.libcxx=libc++` and points the C++ include and
-  library paths at that libc++. When it is unset, the build keeps libstdc++, and reports from
-  library code can be false.
-- It adds `-fsanitize-memory-track-origins=2`, so a report says where the uninitialized value came
-  from.
+MSan reports a read of memory that uninstrumented code wrote as uninitialized, so every library of
+the program must be instrumented. The `sanitizers` profile instruments the Conan dependencies and
+builds OpenSSL without its assembly. For the C++ standard library, it needs `MSAN_LIBCXX_DIR`: the
+install prefix of a libc++ that is built with MSan.
 
 On Linux, the Nix dev shell `clang-msan` has such a libc++ and sets `MSAN_LIBCXX_DIR` to it (see
-[nix.md](./nix.md#choosing-a-different-compiler)). It is the libc++ of the nix CI images, built from
-the LLVM release of the shell's Clang. Install the dependencies in that shell:
+[nix.md](./nix.md#choosing-a-different-compiler)). Install the dependencies in that shell:
 
 ```bash
 nix develop .#clang-msan
@@ -199,17 +187,12 @@ SANITIZERS=memory conan install .. --output-folder . \
     --build missing --settings build_type=Debug --profile:all sanitizers
 ```
 
-Without Nix, set `MSAN_LIBCXX_DIR` to the install prefix of a libc++ that you built from the LLVM
-release of your Clang, with `LLVM_USE_SANITIZER=MemoryWithOrigins`. xrpld links the C++ library
-statically, so the static libc++ has to carry libc++abi as well
-(`LIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON`).
+Without Nix, build libc++ from the LLVM release of your Clang with
+`LLVM_USE_SANITIZER=MemoryWithOrigins` and `LIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON`, because xrpld
+links the C++ library statically.
 
-The profile fails if `MSAN_LIBCXX_DIR` is set but is not an absolute path, contains
-whitespace, or has no `include/c++/v1` or no `lib` directory.
-
-MSan has no runtime suppressions file, and `MSAN_OPTIONS` needs no setting. By default, MSan stops
-at the first report and exits with an error. To skip instrumenting a file, add it under a `[memory]`
-section of [`sanitizer-ignorelist.txt`](#sanitizer-ignorelisttxt).
+MSan has no runtime suppressions file, and stops at the first report. To skip instrumenting a file,
+add it under a `[memory]` section of [`sanitizer-ignorelist.txt`](#sanitizer-ignorelisttxt).
 
 ```bash
 # Run tests
@@ -218,19 +201,9 @@ section of [`sanitizer-ignorelist.txt`](#sanitizer-ignorelisttxt).
 
 More details [here](https://clang.llvm.org/docs/MemorySanitizer.html).
 
-> [!IMPORTANT]
-> The `ubuntu-clang-debug-amd64-msan` and `ubuntu-clang-release-amd64-msan` CI configs build where
-> the `debian-clang-release-amd64-asan` package builds, except on a tag, which builds only packaged
-> configs. They build against libstdc++ for now, because the nix CI images that `linux.json` names
-> have no MSan-instrumented libc++. So a report from them can be false. To make them trustworthy:
->
-> - Move the image tag in `linux.json` to images that have the libc++. Those images set
->   `MSAN_LIBCXX_DIR`, so the workflows need no change.
-> - Deal with the Rust crate, as the note below says.
-
 > [!NOTE]
-> The `hello_world` Rust crate is not instrumented. The C++ test that reads the string it returns is
-> likely to report under MSan. Build the crate with MSan, or pass `-Drust=OFF` to the MSan configs.
+> The `hello_world` Rust crate is not instrumented, so the C++ test that reads the string it returns
+> is likely to report under MSan. Build the crate with MSan, or pass `-Drust=OFF`.
 
 ### Self-test of a sanitizer build
 

@@ -51,10 +51,6 @@ _SANITIZER_SUFFIX: dict[str, str] = {
     "memory": "msan",
 }
 
-# The sanitizers that gcc does not implement. conan/profiles/sanitizers
-# rejects any other compiler for them as well.
-CLANG_ONLY_SANITIZERS = ("memory",)
-
 
 def config_name(
     distro: str,
@@ -212,11 +208,6 @@ class LinuxConfig:
         assert all(s in _SANITIZER_SUFFIX for s in self.sanitizers), (
             f"unsupported sanitizers {self.sanitizers!r}: "
             f"use one or more of {', '.join(_SANITIZER_SUFFIX)}."
-        )
-        clang_only = [s for s in self.sanitizers if s in CLANG_ONLY_SANITIZERS]
-        assert not clang_only or self.compiler == ["clang"], (
-            f"a config with the sanitizers {clang_only} must list only the "
-            f"'clang' compiler; got {self.compiler}."
         )
         self.events = _read_events(self.events)
         if isinstance(self.package, dict):

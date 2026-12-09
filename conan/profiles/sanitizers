@@ -42,12 +42,11 @@ include(default)
         {{ "MemorySanitizer is incompatible with AddressSanitizer and ThreadSanitizer and cannot be enabled with them." }}
     {% endif %}
     {# MemorySanitizer needs an instrumented C++ library. MSAN_LIBCXX_DIR is the #}
-    {# install prefix of such a libc++; see docs/build/sanitizers.md. Unset, the #}
-    {# build keeps the uninstrumented libstdc++, and its reports can be false. #}
+    {# install prefix of such a libc++; see docs/build/sanitizers.md. #}
     {% set msan_libcxx_dir = os.getenv("MSAN_LIBCXX_DIR") %}
     {# Absolute, because every package builds in a directory of its own. Without #}
     {# whitespace, because the linker flags are joined into one string. #}
-    {% if msan_libcxx_dir and (not os.path.isabs(msan_libcxx_dir) or msan_libcxx_dir.split() | length != 1 or not os.path.isdir(msan_libcxx_dir ~ "/include/c++/v1") or not os.path.isdir(msan_libcxx_dir ~ "/lib")) %}
+    {% if not msan_libcxx_dir or not os.path.isabs(msan_libcxx_dir) or msan_libcxx_dir.split() | length != 1 or not os.path.isdir(msan_libcxx_dir ~ "/include/c++/v1") or not os.path.isdir(msan_libcxx_dir ~ "/lib") %}
         {{ "MSAN_LIBCXX_DIR must be the absolute install prefix of an MSan-instrumented libc++ (with include/c++/v1 and lib, and no whitespace); got '" ~ msan_libcxx_dir ~ "'." }}
     {% endif %}
 {% endif %}
@@ -121,7 +120,7 @@ include(default)
 
 {# C++ only: the C flags must not carry -nostdinc++, which a C compile warns is unused. #}
 {% set sanitizer_cxx_only_flags = [] %}
-{% if enable_msan and msan_libcxx_dir %}
+{% if enable_msan %}
     {# Replace the uninstrumented libstdc++ with the instrumented libc++. #}
     {# -nostdinc++ also makes the Nix clang wrapper drop its libstdc++ include paths. #}
     {% set _ = sanitizer_cxx_only_flags.append("-nostdinc++") %}
