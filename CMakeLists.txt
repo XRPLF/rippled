@@ -105,6 +105,7 @@ find_package(date REQUIRED)
 find_package(ed25519 REQUIRED)
 find_package(FastFloat REQUIRED)
 find_package(gRPC REQUIRED)
+find_package(lether REQUIRED)
 find_package(lz4 REQUIRED)
 find_package(mpt-crypto REQUIRED)
 find_package(nudb REQUIRED)
@@ -120,6 +121,7 @@ target_link_libraries(
     INTERFACE
         ed25519::ed25519
         FastFloat::fast_float
+        lether::lether
         lz4::lz4
         mpt-crypto::mpt-crypto
         OpenSSL::Crypto
