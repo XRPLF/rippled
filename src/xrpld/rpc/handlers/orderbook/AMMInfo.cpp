@@ -187,11 +187,14 @@ AMMInfoHandler::process(Input const& input) const
             auctionSlot[sfPrice].setJson(auction[jss::price]);
             auction[jss::discounted_fee] = auctionSlot[sfDiscountedFee];
             auction[jss::account] = to_string(auctionSlot.getAccountID(sfAccount));
-            // The UTC designator is written as "+0000" here. Every other
-            // ISO 8601 timestamp that the API returns ends in "Z".
+            // API versions 1 and 2 write the UTC designator as "+0000". From
+            // version 3 it is "Z", as in every other ISO 8601 timestamp that
+            // the API returns.
             auto const expiration =
                 NetClock::TimePoint{NetClock::Duration{auctionSlot[sfExpiration]}};
-            auction[jss::expiration] = std::format("{:%FT%T}+0000", expiration);
+            auction[jss::expiration] = context.apiVersion >= 3
+                ? toStringIso(expiration)
+                : std::format("{:%FT%T}+0000", expiration);
             if (auctionSlot.isFieldPresent(sfAuthAccounts))
             {
                 json::Value auth;
