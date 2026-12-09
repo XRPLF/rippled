@@ -124,6 +124,9 @@ public:
      * @return tesSUCCESS if everything is deleted. tecINCOMPLETE if trust
      *         lines remain; this entry and the AMM account then still exist.
      *         tecINTERNAL on an unexpected ledger state.
+     *
+     * @throws If this entry is empty. Callers must check that it holds an
+     *         entry first.
      */
     [[nodiscard]] TER
     deleteAccount()
