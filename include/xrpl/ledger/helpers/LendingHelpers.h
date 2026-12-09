@@ -137,6 +137,25 @@ bool
 checkLendingProtocolDependencies(Rules const& rules, STTx const& tx);
 
 /**
+ * The LoanBroker that a Loan belongs to, and the Vault that this LoanBroker lends from.
+ */
+struct LoanBrokerAndVault
+{
+    SLE::const_pointer broker;
+    SLE::const_pointer vault;
+};
+
+/**
+ * Reads the LoanBroker of a Loan and the Vault of that LoanBroker.
+ *
+ * @param view Ledger view to read the two entries from.
+ * @param loanSle The Loan ledger entry.
+ * @return The two entries. Each one is null when it cannot be found.
+ */
+[[nodiscard]] LoanBrokerAndVault
+readLoanBrokerAndVault(ReadView const& view, SLE::ConstRef loanSle);
+
+/**
  * The accounts and asset that LoanManage::defaultLoan's fixCleanup3_4_0
  * freeze/lock exemption applies to.
  *

@@ -262,6 +262,37 @@ removeEmptyHolding(
 
 //------------------------------------------------------------------------------
 //
+// Issuance references (MPT-specific)
+//
+//------------------------------------------------------------------------------
+
+/**
+ * Adds one to sfReferenceCount on the issuance of @p mptIssue.
+ *
+ * A ledger entry that needs the issuance while no account holds the MPT calls
+ * this. MPTokenIssuanceDestroy fails while the count is not zero.
+ *
+ * @param view Ledger view to modify.
+ * @param mptIssue MPT that the new entry depends on.
+ * @return tesSUCCESS, tecOBJECT_NOT_FOUND without the issuance, or tecINTERNAL on overflow.
+ */
+[[nodiscard]] TER
+addIssuanceReference(ApplyView& view, MPTIssue const& mptIssue);
+
+/**
+ * Takes one off sfReferenceCount on the issuance of @p mptIssue.
+ *
+ * Does nothing when the count is zero or the issuance is gone. That is the case for an
+ * entry created before fixLendingProtocolV1_2, which addIssuanceReference() never counted.
+ *
+ * @param view Ledger view to modify.
+ * @param mptIssue MPT that the entry no longer depends on.
+ */
+void
+removeIssuanceReference(ApplyView& view, MPTIssue const& mptIssue);
+
+//------------------------------------------------------------------------------
+//
 // Escrow operations (MPT-specific)
 //
 //------------------------------------------------------------------------------

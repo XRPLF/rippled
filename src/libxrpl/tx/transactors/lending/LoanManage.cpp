@@ -8,12 +8,14 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
+#include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -568,7 +570,17 @@ LoanManage::doApply()
         // Valid flag combinations are checked in preflight. No flags is valid -
         // just a noop.
         if (tx.isFlag(tfLoanDefault))
-            return defaultLoan(view, loanSle, brokerSle, vaultSle, j_);
+        {
+            if (auto const ter = defaultLoan(view, loanSle, brokerSle, vaultSle, j_);
+                !isTesSuccess(ter))
+                return ter;
+            // A defaulted loan no longer needs its MPT issuance. Release the count that LoanSet
+            // added.
+            Asset const asset = vaultAsset;
+            if (view.rules().enabled(fixLendingProtocolV1_2) && asset.holds<MPTIssue>())
+                removeIssuanceReference(view, asset.get<MPTIssue>());
+            return tesSUCCESS;
+        }
         if (tx.isFlag(tfLoanImpair))
             return impairLoan(view, loanSle, vaultSle, vaultAsset, j_);
         if (tx.isFlag(tfLoanUnimpair))

@@ -10,8 +10,10 @@
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
@@ -30,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace xrpl {
 
@@ -464,6 +467,156 @@ ValidMPTIssuance::finalize(
 
     return mptIssuancesCreated_ == 0 && mptIssuancesDeleted_ == 0 && mptokensCreated_ == 0 &&
         mptokensDeleted_ == 0;
+}
+
+void
+ValidMPTIssuanceReferenceCount::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
+{
+    if (after && after->getType() == ltMPTOKEN_ISSUANCE)
+    {
+        std::uint64_t const countBefore = before ? before->at(sfReferenceCount) : 0;
+        std::uint64_t const countAfter = after->at(sfReferenceCount);
+        if (isDelete)
+        {
+            // Check both counts, so that clearing or raising the count and
+            // erasing the issuance in the same transaction is caught as well.
+            if (countBefore != 0 || countAfter != 0)
+                referencedIssuanceDeleted_ = true;
+        }
+        else if (!before)
+        {
+            if (countAfter != 0)
+                countSetOnCreate_ = true;
+        }
+        else if (countAfter > countBefore)
+        {
+            if (countAfter - countBefore == 1)
+            {
+                increasedIssuances_.push_back(after->key());
+            }
+            else
+            {
+                countChangedByMoreThanOne_ = true;
+            }
+        }
+        else if (countAfter < countBefore)
+        {
+            if (countBefore - countAfter == 1)
+            {
+                decreasedIssuances_.push_back(after->key());
+            }
+            else
+            {
+                countChangedByMoreThanOne_ = true;
+            }
+        }
+    }
+    else if (after && after->getType() == ltLOAN)
+    {
+        if (isDelete)
+            return;
+
+        if (!before)
+        {
+            createdLoans_.push_back(after);
+        }
+        else if (before->at(sfPaymentRemaining) != 0 && after->at(sfPaymentRemaining) == 0)
+        {
+            endedLoans_.push_back(after);
+        }
+    }
+}
+
+bool
+ValidMPTIssuanceReferenceCount::finalize(
+    STTx const& tx,
+    TER const,
+    XRPAmount const,
+    ReadView const& view,
+    beast::Journal const& j)
+{
+    // Without the amendment the lending transactions leave the count alone, so
+    // creating or ending an MPT Loan would fail the matching checks below.
+    if (!view.rules().enabled(fixLendingProtocolV1_2))
+        return true;
+
+    if (countSetOnCreate_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: new MPTokenIssuance has a ReferenceCount";
+        return false;
+    }
+    if (countChangedByMoreThanOne_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: MPTokenIssuance ReferenceCount changed by more "
+                           "than one";
+        return false;
+    }
+    if (referencedIssuanceDeleted_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: MPTokenIssuance deleted with a non-zero "
+                           "ReferenceCount";
+        return false;
+    }
+
+    auto const txnType = tx.getTxnType();
+    if (increasedIssuances_.size() > (txnType == ttLOAN_SET ? 1u : 0u))
+    {
+        JLOG(j.fatal()) << "Invariant failed: ReferenceCount increased by something other than "
+                           "a single LoanSet";
+        return false;
+    }
+    bool const endsLoan = txnType == ttLOAN_PAY || txnType == ttLOAN_MANAGE;
+    if (decreasedIssuances_.size() > (endsLoan ? 1u : 0u))
+    {
+        JLOG(j.fatal()) << "Invariant failed: ReferenceCount decreased by something other than "
+                           "a single LoanPay or LoanManage";
+        return false;
+    }
+
+    // Collects the issuance of every loan that is denominated in an MPT. A
+    // loan in XRP or an IOU, or one whose broker or vault is gone, has none.
+    auto const collectLoanIssuances = [&view](std::vector<SLE::const_pointer> const& loans) {
+        std::vector<UInt256> issuances;
+        for (auto const& loan : loans)
+        {
+            auto const vault = readLoanBrokerAndVault(view, loan).vault;
+            if (!vault)
+                continue;
+            Asset const asset = vault->at(sfAsset);
+            if (asset.holds<MPTIssue>())
+                issuances.push_back(keylet::mptokenIssuance(asset.get<MPTIssue>().getMptID()).key);
+        }
+        return issuances;
+    };
+
+    // At most one issuance moved each way, so the order of the keys does not matter.
+    if (collectLoanIssuances(createdLoans_) != increasedIssuances_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: ReferenceCount increases do not match the MPT "
+                           "Loans created";
+        return false;
+    }
+
+    auto const endedIssuances = collectLoanIssuances(endedLoans_);
+    if (endedIssuances == decreasedIssuances_)
+        return true;
+
+    // A Loan created before the amendment was never counted. When it ends, the count is
+    // either zero and stays there, or it is above zero and must still drop.
+    bool const nothingToRelease = decreasedIssuances_.empty() &&
+        std::ranges::all_of(endedIssuances, [&view](UInt256 const& key) {
+                                      auto const issuance =
+                                          view.read(Keylet{ltMPTOKEN_ISSUANCE, key});
+                                      return !issuance || issuance->at(sfReferenceCount) == 0;
+                                  });
+    if (!nothingToRelease)
+    {
+        JLOG(j.fatal()) << "Invariant failed: ReferenceCount decreases do not match the MPT "
+                           "Loans paid off or defaulted";
+        return false;
+    }
+
+    return true;
 }
 
 void

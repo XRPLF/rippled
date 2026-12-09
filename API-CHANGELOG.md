@@ -50,6 +50,8 @@ These transaction changes take effect once the `fixLendingProtocolV1_2` amendmen
 - `LoanManage` transaction: `tfLoanUnimpair` on a loan whose next payment is overdue returns `tecNO_PERMISSION`. Previously it succeeded.
 - `LoanManage` transaction: On a FixedPrecision vault, the first-loss cover paid on a default rounds up to the vault's grid when the broker's `CoverAvailable` can pay it. Otherwise it rounds down as before.
 - `LoanBrokerCoverClawback` transaction: The amount clawed back rounds down, so `CoverAvailable` cannot drop below the minimum cover.
+- `MPTokenIssuanceDestroy` transaction: Destroying an issuance returns `tecHAS_OBLIGATIONS` while a loan denominated in that MPT still has payments remaining. Loans created before the amendment are not counted.
+- `ledger_entry`, `account_objects`: The `MPTokenIssuance` ledger entry has a new optional `ReferenceCount` field, the number of loans denominated in that MPT that are not yet paid off or defaulted. `LoanSet` adds one, and the `LoanPay` that pays the loan off or the `LoanManage` that defaults it takes one off. The field is present only while the count is above zero. The value is a hexadecimal string, like other 64-bit fields that are not amounts.
 
 ## XRP Ledger server version 3.5.0
 

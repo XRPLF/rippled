@@ -371,6 +371,38 @@ removeEmptyHolding(
 }
 
 [[nodiscard]] TER
+addIssuanceReference(ApplyView& view, MPTIssue const& mptIssue)
+{
+    auto const sleIssuance = view.peek(keylet::mptokenIssuance(mptIssue.getMptID()));
+    if (!sleIssuance)
+        return tecOBJECT_NOT_FOUND;  // LCOV_EXCL_LINE
+
+    std::uint64_t const referenceCount = sleIssuance->at(sfReferenceCount);
+    if (referenceCount == std::numeric_limits<std::uint64_t>::max())
+        return tecINTERNAL;  // LCOV_EXCL_LINE
+
+    sleIssuance->at(sfReferenceCount) = referenceCount + 1;
+    view.update(sleIssuance);
+    return tesSUCCESS;
+}
+
+void
+removeIssuanceReference(ApplyView& view, MPTIssue const& mptIssue)
+{
+    auto const sleIssuance = view.peek(keylet::mptokenIssuance(mptIssue.getMptID()));
+    if (!sleIssuance)
+        return;
+
+    std::uint64_t const referenceCount = sleIssuance->at(sfReferenceCount);
+    if (referenceCount == 0)
+        return;
+
+    // The field has a default of zero, so the proxy removes it when the count gets there.
+    sleIssuance->at(sfReferenceCount) = referenceCount - 1;
+    view.update(sleIssuance);
+}
+
+[[nodiscard]] TER
 requireAuth(
     ReadView const& view,
     MPTIssue const& mptIssue,

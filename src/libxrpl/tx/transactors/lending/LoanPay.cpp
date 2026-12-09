@@ -8,6 +8,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
+#include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -15,6 +16,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -501,6 +503,10 @@ LoanPay::doApply()
 
     // If the payment computation completed without error, the loanSle object has been modified.
     view.update(loanSle);
+
+    // A paid off loan no longer needs its MPT issuance. Release the count that LoanSet added.
+    if (lendingFixEnabled && loanSle->at(sfPaymentRemaining) == 0 && asset.holds<MPTIssue>())
+        removeIssuanceReference(view, asset.get<MPTIssue>());
 
     Number const scheduledInterestDelta =
         fixedPrecision ? scheduledInterest() - scheduledInterestBefore : kNumZero;
