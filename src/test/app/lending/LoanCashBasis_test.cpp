@@ -19,6 +19,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SeqProxy.h>
@@ -1256,6 +1257,352 @@ private:
         checkVaultBroker(99'025, 0, 0, 975, "after LoanManage(default)");
     }
 
+    // Broker settings for the tests below: no cover requirement, no debt
+    // limit and no management fee, so all of a loan's interest goes to the
+    // vault. The redemption offset only applies to the closed-ended vault a
+    // CashBasis broker needs, and leaves room for a payment that is more than
+    // 20 years late.
+    static BrokerParameters
+    makeUncoveredBrokerParameters(Number const& vaultDeposit)
+    {
+        return {
+            .vaultDeposit = vaultDeposit,
+            .debtMax = 0,
+            .coverRateMin = TenthBips32{0},
+            .coverDeposit = 0,
+            .managementFeeRate = TenthBips16{0},
+            .coverRateLiquidation = TenthBips32{0},
+            .redemptionOffset = 946'000'000,
+        };
+    }
+
+    // Opens a loan with one payment for borrower, countersigned by lender, and
+    // returns its keylet.
+    static Keylet
+    openSinglePaymentLoan(
+        jtx::Env& env,
+        BrokerInfo const& broker,
+        jtx::Account const& lender,
+        jtx::Account const& borrower,
+        Number const& principal,
+        TenthBips32 interestRate,
+        TenthBips32 lateInterestRate,
+        std::uint32_t paymentInterval)
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        Keylet const loanKeylet = keylet::loan(
+            broker.brokerID,
+            SeqProxy::rawSequence(env.le(broker.brokerKeylet())->at(sfLoanSequence)));
+        env(set(borrower, broker.brokerID, principal),
+            kInterestRate(interestRate),
+            kLateInterestRate(lateInterestRate),
+            kGracePeriod(60),
+            kPaymentInterval(paymentInterval),
+            kPaymentTotal(1),
+            Sig(sfCounterpartySignature, lender),
+            Fee(env.current()->fees().base * 2));
+        env.close();
+        return loanKeylet;
+    }
+
+    // A Legacy or CashBasis Vault stores AssetsTotal, and a late payment adds
+    // its late interest to that total. Here the borrower pays the late
+    // interest of the second loan partly with the XRP it borrowed in the third
+    // loan, so that XRP is counted both as cash and as lent out. The payment
+    // would take AssetsTotal above the largest XRP amount, 10^17 drops, while
+    // the vault itself holds less than that. The vault cannot store such a
+    // total.
+    //
+    // Pre-fixLendingProtocolV1_2: LoanPay throws when it rounds the stored total to
+    // the asset, and the transaction fails with tefEXCEPTION.
+    // Post-fixLendingProtocolV1_2: the transaction fails with tecLIMIT_EXCEEDED.
+    void
+    testLatePaymentTakesAssetsTotalAboveXrpRange()
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        auto const runScenario = [this](FeatureBitset const& features, TER expected) {
+            // Arrange: an XRP vault with 9 * 10^15 drops, all of it lent to
+            // the borrower in three loans with a LateInterestRate of 100%.
+            Env env(*this, withoutFixedPrecision(features));
+            Account const lender{"lender"};
+            Account const borrower{"borrower"};
+            env.fund(XRP(9'100'000'000LL), lender);
+            env.fund(XRP(90'000'000'000LL), borrower);
+            env.close();
+            PrettyAsset const asset{xrpIssue()};
+            BrokerInfo const broker = createVaultAndBrokerBeforeFix(
+                env,
+                features,
+                asset,
+                lender,
+                makeUncoveredBrokerParameters(Number{9'000'000'000'000'000LL}));
+            TenthBips32 const noInterest{0};
+            TenthBips32 const lateInterestRate{percentageToTenthBips(100)};
+            Keylet const firstLoan = openSinglePaymentLoan(
+                env,
+                broker,
+                lender,
+                borrower,
+                Number{100'000'000'000'000LL},
+                noInterest,
+                lateInterestRate,
+                120);
+            Keylet const secondLoan = openSinglePaymentLoan(
+                env,
+                broker,
+                lender,
+                borrower,
+                Number{4'400'000'000'000'000LL},
+                noInterest,
+                lateInterestRate,
+                120);
+            openSinglePaymentLoan(
+                env,
+                broker,
+                lender,
+                borrower,
+                Number{4'500'000'000'000'000LL},
+                noInterest,
+                lateInterestRate,
+                120);
+
+            // The loans are 20.5 years late. The first loan is paid with its
+            // late interest, about 2.15 * 10^15 drops in all. AssetsTotal is
+            // then about 1.1 * 10^16 drops.
+            std::uint32_t const dueDate = env.le(firstLoan)->at(sfNextPaymentDueDate);
+            std::chrono::seconds const late{646'488'000};
+            env.close(NetClock::time_point{NetClock::duration{dueDate}} + late);
+            env(
+                pay(borrower,
+                    firstLoan.key,
+                    asset(Number{3'000'000'000'000'000LL}).value(),
+                    tfLoanLatePayment));
+            env.close();
+
+            // Act and Assert: the second loan is due about 9.46 * 10^16 drops,
+            // which the borrower holds. About 9.02 * 10^16 drops of it is late
+            // interest, which would take AssetsTotal to about 1.01 * 10^17
+            // drops.
+            env(pay(borrower,
+                    secondLoan.key,
+                    asset(Number{95'000'000'000'000'000LL}).value(),
+                    tfLoanLatePayment),
+                Ter(expected));
+        };
+
+        for (bool const cashBasis : {false, true})
+        {
+            FeatureBitset const features = cashBasis ? all_ | featureLendingProtocolV1_1 : all_;
+            std::string const name = std::string(cashBasis ? "CashBasis" : "Legacy") +
+                " vault: LoanPay takes AssetsTotal above the largest XRP amount";
+            testcase(name + " (pre-fixLendingProtocolV1_2)");
+            runScenario(features - fixLendingProtocolV1_2, tefEXCEPTION);
+            testcase(name + " (post-fixLendingProtocolV1_2)");
+            runScenario(features, tecLIMIT_EXCEEDED);
+        }
+    }
+
+    // Creates a Legacy XRP vault with 6 * 10^15 drops and lends 1.6 * 10^15
+    // drops of it at 100% with one payment after 943,000,000 seconds. A Legacy
+    // Vault adds a loan's interest to AssetsTotal when the loan is made. This
+    // loan's interest is about 4.78 * 10^16 drops, so AssetsTotal is about
+    // 5.38 * 10^16 drops afterwards.
+    BrokerInfo
+    createLegacyVaultWithInterestCounted(
+        jtx::Env& env,
+        jtx::Account const& lender,
+        jtx::Account const& borrower)
+    {
+        using namespace jtx;
+
+        PrettyAsset const asset{xrpIssue()};
+        BrokerInfo const broker{
+            createVaultAndBroker(
+                env, asset, lender, makeUncoveredBrokerParameters(Number{6'000'000'000'000'000LL})),
+        };
+        openSinglePaymentLoan(
+            env,
+            broker,
+            lender,
+            borrower,
+            Number{1'600'000'000'000'000LL},
+            TenthBips32{percentageToTenthBips(100)},
+            TenthBips32{0},
+            943'000'000);
+        return broker;
+    }
+
+    // A Legacy Vault adds a loan's interest to AssetsTotal when the loan is
+    // made. With the interest of one loan already counted, a second loan takes
+    // AssetsTotal above the largest XRP amount, 10^17 drops. The second loan's
+    // own total value and the broker's DebtTotal both still fit. A CashBasis
+    // Vault adds nothing to AssetsTotal when a loan is made, so it has no such
+    // case.
+    //
+    // Pre-fixLendingProtocolV1_2: LoanSet throws when it rounds the stored total to
+    // the asset, and the transaction fails with tefEXCEPTION.
+    // Post-fixLendingProtocolV1_2: the transaction fails with tecLIMIT_EXCEEDED.
+    void
+    testLegacyLoanSetTakesAssetsTotalAboveXrpRange()
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        auto const runScenario = [this](FeatureBitset const& features, TER expected) {
+            // Arrange
+            Env env(*this, features);
+            Account const lender{"lender"};
+            Account const borrower{"borrower"};
+            env.fund(XRP(6'100'000'000LL), lender);
+            env.fund(XRP(1'000'000), borrower);
+            env.close();
+            BrokerInfo const broker = createLegacyVaultWithInterestCounted(env, lender, borrower);
+
+            // Act and Assert: a second loan on the same terms adds another
+            // 4.78 * 10^16 drops of interest, which would take AssetsTotal to
+            // about 1.017 * 10^17 drops. DebtTotal would be about
+            // 9.89 * 10^16 drops.
+            env(set(borrower, broker.brokerID, Number{1'600'000'000'000'000LL}),
+                kInterestRate(percentageToTenthBips(100)),
+                kGracePeriod(60),
+                kPaymentInterval(943'000'000),
+                kPaymentTotal(1),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 2),
+                Ter(expected));
+        };
+
+        testcase(
+            "Legacy vault: LoanSet takes AssetsTotal above the largest XRP amount "
+            "(pre-fixLendingProtocolV1_2)");
+        runScenario(all_ - fixLendingProtocolV1_2, tefEXCEPTION);
+        testcase(
+            "Legacy vault: LoanSet takes AssetsTotal above the largest XRP amount "
+            "(post-fixLendingProtocolV1_2)");
+        runScenario(all_, tecLIMIT_EXCEEDED);
+    }
+
+    // The DebtTotal of a Legacy Vault's broker counts the interest of every
+    // loan. With one loan already counted, a second loan takes DebtTotal above
+    // the largest XRP amount, 10^17 drops, while the second loan's own total
+    // value still fits. The broker's CoverRateMinimum is 100%, so the minimum
+    // cover is the new DebtTotal, and no cover the broker is able to hold can
+    // meet it.
+    //
+    // Pre-fixLendingProtocolV1_2: LoanSet throws when it rounds the minimum cover to
+    // the asset, and the transaction fails with tefEXCEPTION.
+    // Post-fixLendingProtocolV1_2: the transaction fails with tecINSUFFICIENT_FUNDS.
+    void
+    testLegacyLoanSetTakesMinimumCoverAboveXrpRange()
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        auto const runScenario = [this](FeatureBitset const& features, TER expected) {
+            // Arrange: a Legacy XRP vault with 6 * 10^15 drops, and a broker
+            // with a CoverRateMinimum of 100% that holds 5 * 10^16 drops of
+            // cover. The first loan lends 1.6 * 10^15 drops at 100% with one
+            // payment after 943,000,000 seconds. Its interest is about
+            // 4.78 * 10^16 drops, so DebtTotal is about 4.94 * 10^16 drops,
+            // which the cover meets.
+            Env env(*this, features);
+            Account const lender{"lender"};
+            Account const borrower{"borrower"};
+            env.fund(XRP(56'100'000'000LL), lender);
+            env.fund(XRP(1'000'000), borrower);
+            env.close();
+            PrettyAsset const asset{xrpIssue()};
+            BrokerParameters brokerParameters =
+                makeUncoveredBrokerParameters(Number{6'000'000'000'000'000LL});
+            brokerParameters.coverRateMin = TenthBips32{percentageToTenthBips(100)};
+            brokerParameters.coverRateLiquidation = TenthBips32{percentageToTenthBips(100)};
+            BrokerInfo const broker{createVaultAndBroker(env, asset, lender, brokerParameters)};
+            env(loan_broker::coverDeposit(
+                lender, broker.brokerID, asset(Number{50'000'000'000'000'000LL}).value()));
+            env.close();
+            openSinglePaymentLoan(
+                env,
+                broker,
+                lender,
+                borrower,
+                Number{1'600'000'000'000'000LL},
+                TenthBips32{percentageToTenthBips(100)},
+                TenthBips32{0},
+                943'000'000);
+
+            // Act and Assert: a second loan of 1.7 * 10^15 drops on the same
+            // terms has a total value of about 5.25 * 10^16 drops, which would
+            // take DebtTotal to about 1.02 * 10^17 drops.
+            env(set(borrower, broker.brokerID, Number{1'700'000'000'000'000LL}),
+                kInterestRate(percentageToTenthBips(100)),
+                kGracePeriod(60),
+                kPaymentInterval(943'000'000),
+                kPaymentTotal(1),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 2),
+                Ter(expected));
+        };
+
+        testcase(
+            "Legacy vault: LoanSet takes the minimum cover above the largest XRP amount "
+            "(pre-fixLendingProtocolV1_2)");
+        runScenario(all_ - fixLendingProtocolV1_2, tefEXCEPTION);
+        testcase(
+            "Legacy vault: LoanSet takes the minimum cover above the largest XRP amount "
+            "(post-fixLendingProtocolV1_2)");
+        runScenario(all_, tecINSUFFICIENT_FUNDS);
+    }
+
+    // A deposit adds its amount to the stored AssetsTotal of a Legacy Vault.
+    // With the interest of a loan already counted, a deposit that the
+    // depositor can pay for takes AssetsTotal above the largest XRP amount,
+    // 10^17 drops, while the vault itself would hold far less than that.
+    //
+    // Pre-fixLendingProtocolV1_2: VaultDeposit throws when it rounds the stored total
+    // to the asset, and the transaction fails with tefEXCEPTION.
+    // Post-fixLendingProtocolV1_2: the transaction fails with tecLIMIT_EXCEEDED.
+    void
+    testLegacyDepositTakesAssetsTotalAboveXrpRange()
+    {
+        using namespace jtx;
+
+        auto const runScenario = [this](FeatureBitset const& features, TER expected) {
+            // Arrange
+            Env env(*this, features);
+            Account const lender{"lender"};
+            Account const borrower{"borrower"};
+            Account const depositor{"depositor"};
+            env.fund(XRP(6'100'000'000LL), lender);
+            env.fund(XRP(1'000'000), borrower);
+            env.fund(XRP(48'000'000'000LL), depositor);
+            env.close();
+            BrokerInfo const broker = createLegacyVaultWithInterestCounted(env, lender, borrower);
+            Vault const vault{env};
+
+            // Act and Assert: a deposit of 4.7 * 10^16 drops would take
+            // AssetsTotal to about 1.008 * 10^17 drops.
+            env(vault.deposit({
+                    .depositor = depositor,
+                    .id = broker.vaultID,
+                    .amount = broker.asset(Number{47'000'000'000'000'000LL}),
+                }),
+                Ter(expected));
+        };
+
+        testcase(
+            "Legacy vault: VaultDeposit takes AssetsTotal above the largest XRP amount "
+            "(pre-fixLendingProtocolV1_2)");
+        runScenario(all_ - fixLendingProtocolV1_2, tefEXCEPTION);
+        testcase(
+            "Legacy vault: VaultDeposit takes AssetsTotal above the largest XRP amount "
+            "(post-fixLendingProtocolV1_2)");
+        runScenario(all_, tecLIMIT_EXCEEDED);
+    }
+
 public:
     void
     run() override
@@ -1267,6 +1614,10 @@ public:
         testCashBasisLoanManage();
         testLegacyVaultKeepsInstantRecognitionAfterAmendmentEnabled();
         testCashBasisEndToEndTrajectory();
+        testLatePaymentTakesAssetsTotalAboveXrpRange();
+        testLegacyLoanSetTakesAssetsTotalAboveXrpRange();
+        testLegacyLoanSetTakesMinimumCoverAboveXrpRange();
+        testLegacyDepositTakesAssetsTotalAboveXrpRange();
     }
 };
 

@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -88,7 +89,7 @@ protected:
     static void
     syncTotal(std::shared_ptr<SLE> const& vault)
     {
-        ASSERT_EQ(adjustVaultBalances(vault, {}, kNullJournal), tesSUCCESS);
+        ASSERT_EQ(adjustVaultBalances(getLendingFixRules(), vault, {}, kNullJournal), tesSUCCESS);
     }
 
     // Above coarsening the cached sfAssetsTotal (Downward, 16 digits) is a
@@ -112,13 +113,18 @@ protected:
             makeVault(asset, Number{0}, VaultVersion::FixedPrecision, 0, Number{500}, Number{100});
 
         ASSERT_EQ(
-            adjustVaultBalances(vault, {.cash = STAmount{asset, Number{25}}}, kNullJournal),
+            adjustVaultBalances(
+                getLendingFixRules(), vault, {.cash = STAmount{asset, Number{25}}}, kNullJournal),
             tesSUCCESS);
         EXPECT_EQ(vault->at(sfAssetsAvailable), Number{125});
         EXPECT_EQ(vault->at(sfAssetsTotal), getAssetsTotal(vault));
 
         EXPECT_EQ(
-            adjustVaultBalances(vault, {.cash = STAmount{asset, Number{-1'000}}}, kNullJournal),
+            adjustVaultBalances(
+                getLendingFixRules(),
+                vault,
+                {.cash = STAmount{asset, Number{-1'000}}},
+                kNullJournal),
             tefBAD_LEDGER);
     }
 };
@@ -268,7 +274,9 @@ TEST_F(VaultBalance, scale_and_open_include_assets_deployed)
     // Open capacity uses the derived total, so assetsDeployed counts against the
     // ceiling: with assetsDeployed filling most of Open, the inflow is rejected.
     auto const nearOpen = iouVault(Number{1, 9}, Number{8, 9});
-    EXPECT_EQ(checkOptionalVaultInflow(nearOpen, iouAmount(Number{1})), tecLIMIT_EXCEEDED);
+    EXPECT_EQ(
+        checkOptionalVaultInflow(getLendingFixRules(), nearOpen, iouAmount(Number{1})),
+        tecLIMIT_EXCEEDED);
 }
 
 // ---------------------------------------------------------------------------
@@ -281,14 +289,18 @@ TEST_F(VaultBalance, fixed_precision_adjust_balances)
     auto const vault = iouVault(assetsDeployed, Number{100}, Number{99});
 
     ASSERT_EQ(
-        adjustVaultBalances(vault, {.cash = iouAmount(Number{50})}, kNullJournal), tesSUCCESS);
+        adjustVaultBalances(
+            getLendingFixRules(), vault, {.cash = iouAmount(Number{50})}, kNullJournal),
+        tesSUCCESS);
     EXPECT_EQ(vault->at(sfAssetsAvailable), Number{150});
     EXPECT_EQ(vault->at(sfAssetsDeployed), assetsDeployed);
     EXPECT_EQ(vault->at(sfAssetsTotal), getAssetsTotal(vault));
     EXPECT_EQ(getAssetsTotal(vault), Number{450});
 
     ASSERT_EQ(
-        adjustVaultBalances(vault, {.cash = iouAmount(Number{-20})}, kNullJournal), tesSUCCESS);
+        adjustVaultBalances(
+            getLendingFixRules(), vault, {.cash = iouAmount(Number{-20})}, kNullJournal),
+        tesSUCCESS);
     EXPECT_EQ(vault->at(sfAssetsAvailable), Number{130});
     EXPECT_EQ(vault->at(sfAssetsDeployed), assetsDeployed);
     EXPECT_EQ(vault->at(sfAssetsTotal), getAssetsTotal(vault));
@@ -297,6 +309,7 @@ TEST_F(VaultBalance, fixed_precision_adjust_balances)
     // Clear both rails together, the way a final VaultWithdraw does.
     ASSERT_EQ(
         adjustVaultBalances(
+            getLendingFixRules(),
             vault,
             {.cash = iouAmount(Number{-130}), .deployed = -Number(assetsDeployed)},
             kNullJournal),
@@ -313,7 +326,9 @@ TEST_F(VaultBalance, fixed_precision_add_above_coarsening_syncs)
     auto const vault = iouVault(assetsDeployed, Number{9'999'999'999'999'990, -6});
 
     ASSERT_EQ(
-        adjustVaultBalances(vault, {.cash = iouAmount(Number{10, -6})}, kNullJournal), tesSUCCESS);
+        adjustVaultBalances(
+            getLendingFixRules(), vault, {.cash = iouAmount(Number{10, -6})}, kNullJournal),
+        tesSUCCESS);
     EXPECT_EQ(vault->at(sfAssetsDeployed), assetsDeployed);
     expectCacheFloorsExactTotal(vault);
 }
@@ -358,7 +373,9 @@ TEST_F(VaultBalance, trust_line_arithmetic_mirror)
         STAmount const expected{iou_, Number(balance) + Number(delta)};
 
         auto const vault = iouVault(Number{0}, row.balance, Number{0}, 9);
-        ASSERT_EQ(adjustVaultBalances(vault, {.cash = delta}, kNullJournal), tesSUCCESS);
+        ASSERT_EQ(
+            adjustVaultBalances(getLendingFixRules(), vault, {.cash = delta}, kNullJournal),
+            tesSUCCESS);
         EXPECT_EQ(Number(vault->at(sfAssetsAvailable)), Number(expected));
     }
 }
@@ -402,6 +419,7 @@ TEST_F(VaultBalance, fields_move)
         auto const vault = standardVault();
         ASSERT_EQ(
             adjustVaultBalances(
+                getLendingFixRules(),
                 vault,
                 {.cash = iouAmount(Number{row.cash}),
                  .deployed = Number{row.deployed},
@@ -459,6 +477,7 @@ TEST_F(VaultBalance, invalid_change_fails_atomically)
 
         EXPECT_EQ(
             adjustVaultBalances(
+                getLendingFixRules(),
                 vault,
                 {.cash = iouAmount(Number{row.cash}),
                  .deployed = Number{row.deployed},
@@ -472,7 +491,9 @@ TEST_F(VaultBalance, invalid_change_fails_atomically)
 TEST_F(VaultBalance, loss_at_assets_deployed_boundary_allowed)
 {
     auto const vault = standardVault();
-    EXPECT_EQ(adjustVaultBalances(vault, {.loss = Number{500}}, kNullJournal), tesSUCCESS);
+    EXPECT_EQ(
+        adjustVaultBalances(getLendingFixRules(), vault, {.loss = Number{500}}, kNullJournal),
+        tesSUCCESS);
     EXPECT_EQ(vault->at(sfLossUnrealized), Number{500});
 }
 
@@ -482,7 +503,9 @@ TEST_F(VaultBalance, negative_yield_unrealized_rejected)
     vault->at(sfYieldUnrealized) = Number{5};
     auto const before = BalanceSnapshot::of(vault);
 
-    EXPECT_EQ(adjustVaultBalances(vault, {.yield = Number{-20}}, kNullJournal), tefBAD_LEDGER);
+    EXPECT_EQ(
+        adjustVaultBalances(getLendingFixRules(), vault, {.yield = Number{-20}}, kNullJournal),
+        tefBAD_LEDGER);
     EXPECT_EQ(BalanceSnapshot::of(vault), before);
 }
 
@@ -512,6 +535,183 @@ TEST_F(VaultBalance, xrp_control)
 TEST_F(VaultBalance, mpt_control)
 {
     checkIntegralControl(MPTIssue{makeMptID(1, issuer_.id())});
+}
+
+// AssetsTotal is AssetsAvailable plus AssetsDeployed, so it counts the
+// principal that is lent out on top of the cash the Vault holds. It can pass
+// the largest amount an XRP or MPT asset is able to hold while each balance
+// still fits. The change is then refused and the Vault is left as it was.
+TEST_F(VaultBalance, total_above_asset_range_rejected)
+{
+    for (auto const& row : makeAboveAssetRangeRows(MPTIssue{makeMptID(1, issuer_.id())}))
+    {
+        SCOPED_TRACE(row.name);
+        auto const vault = makeVault(
+            row.asset,
+            Number{0},
+            VaultVersion::FixedPrecision,
+            0,
+            row.assetsDeployed,
+            row.assetsAvailable);
+        BalanceSnapshot const before = BalanceSnapshot::of(vault);
+
+        TER const result = adjustVaultBalances(
+            getLendingFixRules(), vault, {.cash = STAmount{row.asset, row.inflow}}, kNullJournal);
+
+        EXPECT_EQ(result, tecLIMIT_EXCEEDED);
+        EXPECT_EQ(BalanceSnapshot::of(vault), before);
+    }
+}
+
+// Pre-fixLendingProtocolV1_2 the same change throws, which a transactor reports as
+// tefEXCEPTION. An XRP total fails the range check and an MPT total overflows
+// the conversion to an integer.
+TEST_F(VaultBalance, total_above_asset_range_throws_before_the_fix)
+{
+    auto const rows = makeAboveAssetRangeRows(MPTIssue{makeMptID(1, issuer_.id())});
+    AboveAssetRangeRow const& xrpRow = rows[0];
+    AboveAssetRangeRow const& mptRow = rows[1];
+    auto const xrpVault = makeVault(
+        xrpRow.asset,
+        Number{0},
+        VaultVersion::FixedPrecision,
+        0,
+        xrpRow.assetsDeployed,
+        xrpRow.assetsAvailable);
+    auto const mptVault = makeVault(
+        mptRow.asset,
+        Number{0},
+        VaultVersion::FixedPrecision,
+        0,
+        mptRow.assetsDeployed,
+        mptRow.assetsAvailable);
+
+    EXPECT_THROW(
+        (void)adjustVaultBalances(
+            getPreLendingFixRules(),
+            xrpVault,
+            {.cash = STAmount{xrpRow.asset, xrpRow.inflow}},
+            kNullJournal),
+        AmountOutOfRange);
+    EXPECT_THROW(
+        (void)adjustVaultBalances(
+            getPreLendingFixRules(),
+            mptVault,
+            {.cash = STAmount{mptRow.asset, mptRow.inflow}},
+            kNullJournal),
+        std::overflow_error);
+}
+
+// A total of exactly the largest XRP amount, 10^17 drops, still fits.
+TEST_F(VaultBalance, total_at_xrp_range_allowed)
+{
+    // 9.4 * 10^16 + 1.5 * 10^15 + 4.5 * 10^15 = 10^17.
+    Number const largestXrp{100'000'000'000'000'000LL};
+    auto const vault = makeVault(
+        xrpIssue(),
+        Number{0},
+        VaultVersion::FixedPrecision,
+        0,
+        Number{4'500'000'000'000'000LL},
+        Number{94'000'000'000'000'000LL});
+
+    TER const result = adjustVaultBalances(
+        getLendingFixRules(),
+        vault,
+        {.cash = STAmount{xrpIssue(), Number{1'500'000'000'000'000LL}}},
+        kNullJournal);
+
+    EXPECT_EQ(result, tesSUCCESS);
+    EXPECT_EQ(vault->at(sfAssetsTotal), largestXrp);
+}
+
+// A Legacy or CashBasis Vault stores AssetsTotal, and that total counts what
+// is lent out on top of the cash the Vault holds. Each row's stored total is
+// its cash plus the amount lent out. A change that takes the total above the
+// largest amount the asset is able to hold is refused, and the Vault is left
+// as it was.
+TEST_F(VaultBalance, stored_total_above_asset_range_rejected)
+{
+    for (VaultVersion const version : {VaultVersion::Legacy, VaultVersion::CashBasis})
+    {
+        for (auto const& row : makeAboveAssetRangeRows(MPTIssue{makeMptID(1, issuer_.id())}))
+        {
+            SCOPED_TRACE(row.name);
+            SCOPED_TRACE(version == VaultVersion::Legacy ? "Legacy" : "CashBasis");
+            Number const totalBefore = row.assetsAvailable + row.assetsDeployed;
+            auto const vault =
+                makeVault(row.asset, totalBefore, version, 0, Number{0}, row.assetsAvailable);
+
+            TER const result = adjustVaultAvailableAndTotal(
+                getLendingFixRules(), vault, row.inflow, row.inflow, kNullJournal);
+
+            EXPECT_EQ(result, tecLIMIT_EXCEEDED);
+            EXPECT_EQ(vault->at(sfAssetsAvailable), row.assetsAvailable);
+            EXPECT_EQ(vault->at(sfAssetsTotal), totalBefore);
+        }
+    }
+}
+
+// Pre-fixLendingProtocolV1_2 the same change is stored unchecked. A transactor then
+// throws when it rounds the stored total to the asset, which is reported as
+// tefEXCEPTION.
+TEST_F(VaultBalance, stored_total_above_asset_range_stored_before_the_fix)
+{
+    auto const rows = makeAboveAssetRangeRows(MPTIssue{makeMptID(1, issuer_.id())});
+    AboveAssetRangeRow const& xrpRow = rows[0];
+    Number const totalBefore = xrpRow.assetsAvailable + xrpRow.assetsDeployed;
+    auto const vault = makeVault(
+        xrpRow.asset, totalBefore, VaultVersion::Legacy, 0, Number{0}, xrpRow.assetsAvailable);
+
+    TER const result = adjustVaultAvailableAndTotal(
+        getPreLendingFixRules(), vault, xrpRow.inflow, xrpRow.inflow, kNullJournal);
+
+    EXPECT_EQ(result, tesSUCCESS);
+    EXPECT_EQ(vault->at(sfAssetsAvailable), xrpRow.assetsAvailable + xrpRow.inflow);
+    EXPECT_EQ(vault->at(sfAssetsTotal), totalBefore + xrpRow.inflow);
+}
+
+// A stored total of exactly the largest XRP amount, 10^17 drops, still fits.
+TEST_F(VaultBalance, stored_total_at_xrp_range_allowed)
+{
+    // 9.85 * 10^16 + 1.5 * 10^15 = 10^17.
+    Number const largestXrp{100'000'000'000'000'000LL};
+    auto const vault = makeVault(
+        xrpIssue(),
+        Number{98'500'000'000'000'000LL},
+        VaultVersion::Legacy,
+        0,
+        Number{0},
+        Number{94'000'000'000'000'000LL});
+
+    TER const result = adjustVaultAvailableAndTotal(
+        getLendingFixRules(),
+        vault,
+        Number{1'500'000'000'000'000LL},
+        Number{1'500'000'000'000'000LL},
+        kNullJournal);
+
+    EXPECT_EQ(result, tesSUCCESS);
+    EXPECT_EQ(vault->at(sfAssetsAvailable), Number{95'500'000'000'000'000LL});
+    EXPECT_EQ(vault->at(sfAssetsTotal), largestXrp);
+}
+
+// adjustVaultCash sends a Legacy or CashBasis Vault through the same check,
+// so a deposit that takes the stored total above the asset's range is refused.
+TEST_F(VaultBalance, cash_above_asset_range_rejected_for_stored_total)
+{
+    auto const rows = makeAboveAssetRangeRows(MPTIssue{makeMptID(1, issuer_.id())});
+    AboveAssetRangeRow const& xrpRow = rows[0];
+    Number const totalBefore = xrpRow.assetsAvailable + xrpRow.assetsDeployed;
+    auto const vault = makeVault(
+        xrpRow.asset, totalBefore, VaultVersion::Legacy, 0, Number{0}, xrpRow.assetsAvailable);
+
+    TER const result = adjustVaultCash(
+        getLendingFixRules(), vault, STAmount{xrpRow.asset, xrpRow.inflow}, kNullJournal);
+
+    EXPECT_EQ(result, tecLIMIT_EXCEEDED);
+    EXPECT_EQ(vault->at(sfAssetsAvailable), xrpRow.assetsAvailable);
+    EXPECT_EQ(vault->at(sfAssetsTotal), totalBefore);
 }
 
 TEST_F(VaultBalance, credit_to_posterior_scale_ignores_ambient_rounding_mode)

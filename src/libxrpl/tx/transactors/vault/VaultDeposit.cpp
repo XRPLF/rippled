@@ -381,15 +381,20 @@ VaultDeposit::doApply()
         return tecPATH_DRY;
     }
 
-    if (auto const ter = checkOptionalVaultInflow(vault, assetsDeposited); !isTesSuccess(ter))
+    if (auto const ter = checkOptionalVaultInflow(view().rules(), vault, assetsDeposited);
+        !isTesSuccess(ter))
         return ter;
 
     XRPL_ASSERT(
         sharesCreated.asset() != assetsDeposited.asset(),
         "xrpl::VaultDeposit::doApply : assets are not shares");
 
-    if (auto const ter = adjustVaultCash(vault, assetsDeposited, j_); !isTesSuccess(ter))
-        return ter;  // LCOV_EXCL_LINE
+    // Reachable on a Legacy or CashBasis Vault, where AssetsTotal plus the
+    // deposit can pass the largest amount the asset is able to hold. A
+    // FixedPrecision Vault refuses such a deposit in checkOptionalVaultInflow.
+    if (auto const ter = adjustVaultCash(view().rules(), vault, assetsDeposited, j_);
+        !isTesSuccess(ter))
+        return ter;
     view().update(vault);
 
     // A deposit must not push the vault over its limit.

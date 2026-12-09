@@ -614,6 +614,7 @@ LoanPay::doApply()
         // AssetsDeployed drops by the principal paid in the Loan's own split, not debtTotalDelta.
         // The paper loss drops in the same call, so it is checked against the new AssetsDeployed.
         if (auto const ter = adjustVaultBalances(
+                view.rules(),
                 vaultSle,
                 {
                     .cash = totalPaidToVaultRounded,
@@ -627,8 +628,12 @@ LoanPay::doApply()
     }
     else
     {
-        vaultSle->at(sfAssetsAvailable) += totalPaidToVaultRounded;
-        vaultSle->at(sfAssetsTotal) += assetsTotalDelta;
+        // A late payment adds its late interest to AssetsTotal, which has no
+        // upper limit, so the new total may not fit the asset.
+        if (auto const ter = adjustVaultAvailableAndTotal(
+                view.rules(), vaultSle, totalPaidToVaultRounded, assetsTotalDelta, j_);
+            !isTesSuccess(ter))
+            return ter;
     }
 
     // Move funds

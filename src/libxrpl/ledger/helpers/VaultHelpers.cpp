@@ -270,7 +270,11 @@ getAssetsTotal(SLE::ConstRef vault)
 }
 
 [[nodiscard]] TER
-adjustVaultBalances(SLE::Ref vault, VaultBalanceChange const& change, beast::Journal j)
+adjustVaultBalances(
+    Rules const& rules,
+    SLE::Ref vault,
+    VaultBalanceChange const& change,
+    beast::Journal j)
 {
     XRPL_ASSERT(
         vault && vault->getType() == ltVAULT, "xrpl::adjustVaultBalances : valid Vault sle");
@@ -322,6 +326,26 @@ adjustVaultBalances(SLE::Ref vault, VaultBalanceChange const& change, beast::Jou
     if (lossUnrealizedAfter > assetsDeployedAfter)
         return tecLIMIT_EXCEEDED;
 
+    // AssetsTotal is AssetsAvailable plus AssetsDeployed, so it counts the
+    // principal that is lent out on top of the cash the Vault holds. It can
+    // pass the largest amount the asset is able to hold while each balance
+    // still fits, and syncAssetsTotal throws when it builds such a total.
+    // Build the same total here, with the same rounding, before anything is
+    // written, so the Vault stays unchanged when the change is refused.
+    // Pre-fixLendingProtocolV1_2: the exception escaped the transactor and the
+    // framework reported tefEXCEPTION. Kept so ledger replay matches.
+    auto const assetsTotalAfter = computeIfRepresentable(rules, fixLendingProtocolV1_2, [&] {
+        NumberRoundModeGuard const rg(Number::RoundingMode::Downward);
+        return STAmount{asset, Number(availableAfter) + assetsDeployedAfter};
+    });
+    if (!assetsTotalAfter)
+    {
+        JLOG(j.warn()) << "adjustVaultBalances: AssetsTotal would not fit the asset."
+                       << " AssetsAvailable: " << Number(availableAfter)
+                       << ", AssetsDeployed: " << assetsDeployedAfter;
+        return tecLIMIT_EXCEEDED;
+    }
+
     // Every caller derives principal from a Loan's own PrincipalOutstanding so the new total must
     // stay representable at the asset's own 16-digit precision too.
     XRPL_ASSERT(
@@ -344,14 +368,55 @@ adjustVaultBalances(SLE::Ref vault, VaultBalanceChange const& change, beast::Jou
 }
 
 [[nodiscard]] TER
-adjustVaultCash(SLE::Ref vault, STAmount const& delta, beast::Journal j)
+adjustVaultAvailableAndTotal(
+    Rules const& rules,
+    SLE::Ref vault,
+    Number const& availableDelta,
+    Number const& totalDelta,
+    beast::Journal j)
+{
+    XRPL_ASSERT(
+        vault && vault->getType() == ltVAULT,
+        "xrpl::adjustVaultAvailableAndTotal : valid Vault sle");
+    XRPL_ASSERT(
+        getVaultVersion(vault) != VaultVersion::FixedPrecision,
+        "xrpl::adjustVaultAvailableAndTotal : Legacy or CashBasis Vault");
+
+    // AssetsTotal counts what is lent out on top of the cash the Vault holds,
+    // so it can pass the largest amount the asset is able to hold while
+    // AssetsAvailable still fits. The transactor's associateAsset call rounds
+    // the stored total to the asset and throws on such a value. Check the new
+    // total here, before anything is written, so the Vault stays unchanged
+    // when the change is refused.
+    // Pre-fixLendingProtocolV1_2: the total was stored unchecked. The exception
+    // escaped the transactor later and the framework reported tefEXCEPTION,
+    // unless another check failed the transaction first. Kept so ledger
+    // replay matches.
+    if (rules.enabled(fixLendingProtocolV1_2))
+    {
+        Asset const asset = vault->at(sfAsset);
+        Number const assetsTotalAfter = Number(vault->at(sfAssetsTotal)) + totalDelta;
+        if (!isRepresentable(asset, assetsTotalAfter))
+        {
+            JLOG(j.warn()) << "adjustVaultAvailableAndTotal: AssetsTotal would not fit the asset."
+                           << " AssetsTotal: " << Number(vault->at(sfAssetsTotal))
+                           << ", change: " << totalDelta;
+            return tecLIMIT_EXCEEDED;
+        }
+    }
+
+    vault->at(sfAssetsAvailable) += availableDelta;
+    vault->at(sfAssetsTotal) += totalDelta;
+    return tesSUCCESS;
+}
+
+[[nodiscard]] TER
+adjustVaultCash(Rules const& rules, SLE::Ref vault, STAmount const& delta, beast::Journal j)
 {
     if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
-        return adjustVaultBalances(vault, {.cash = delta}, j);
+        return adjustVaultBalances(rules, vault, {.cash = delta}, j);
 
-    vault->at(sfAssetsTotal) += delta;
-    vault->at(sfAssetsAvailable) += delta;
-    return tesSUCCESS;
+    return adjustVaultAvailableAndTotal(rules, vault, delta, delta, j);
 }
 
 [[nodiscard]] int
@@ -441,7 +506,7 @@ getVaultOpenLimit(SLE::ConstRef vault)
 }
 
 [[nodiscard]] TER
-checkOptionalVaultInflow(SLE::ConstRef vault, STAmount const& amount)
+checkOptionalVaultInflow(Rules const& rules, SLE::ConstRef vault, STAmount const& amount)
 {
     XRPL_ASSERT(
         vault && vault->getType() == ltVAULT, "xrpl::checkOptionalVaultInflow : valid Vault sle");
@@ -457,10 +522,20 @@ checkOptionalVaultInflow(SLE::ConstRef vault, STAmount const& amount)
     STAmount const rounded =
         roundToPosteriorVaultScale(vault, amount, Number::RoundingMode::TowardsZero);
     int const baseScale = getVaultBaseScale(vault);
+    // AssetsTotal counts the principal that is lent out, so AssetsTotal plus
+    // the amount can pass the largest amount an XRP or MPT asset is able to
+    // hold. getPosteriorVaultScale throws when it converts such a sum to the
+    // asset. The Open limit of an XRP or MPT Vault is below that maximum, so
+    // such an inflow is over the limit.
+    // Pre-fixLendingProtocolV1_2: the exception escaped the transactor and the
+    // framework reported tefEXCEPTION. Kept so ledger replay matches.
+    auto const maybePosteriorScale = computeIfRepresentable(rules, fixLendingProtocolV1_2, [&] {
+        return detail::getPosteriorVaultScale(vault, rounded);
+    });
     // Keep this explicit even though a non-negative YieldUnrealized makes the
     // Open-zone capacity ceiling reject every coarsening transition too. The
     // protocol defines both conditions independently.
-    if (detail::getPosteriorVaultScale(vault, rounded) != baseScale)
+    if (!maybePosteriorScale || *maybePosteriorScale != baseScale)
         return tecLIMIT_EXCEEDED;
 
     if (vaultOpenZoneCapacity(vault, rounded) > getVaultOpenLimit(vault))

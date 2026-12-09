@@ -217,6 +217,7 @@ defaultLoanFixedPrecision(
 
     Number const loss = loanSle->isFlag(lsfLoanImpaired) ? -principalOutstanding : 0;
     if (auto const ter = adjustVaultBalances(
+            view.rules(),
             vaultSle,
             {
                 .cash = coverAmount,
@@ -435,7 +436,8 @@ LoanManage::impairLoan(
     {
         // adjustVaultBalances's own LU' > AD' check covers the comparison
         // against AssetsDeployed.
-        if (auto const ter = adjustVaultBalances(vaultSle, {.loss = lossUnrealized}, j);
+        if (auto const ter =
+                adjustVaultBalances(view.rules(), vaultSle, {.loss = lossUnrealized}, j);
             !isTesSuccess(ter))
         {
             // LCOV_EXCL_START
@@ -494,7 +496,8 @@ LoanManage::unimpairLoan(
     if (fixedPrecision)
     {
         // adjustVaultBalances's own LU' < 0 check covers the comparison.
-        if (auto const ter = adjustVaultBalances(vaultSle, {.loss = -lossReversed}, j);
+        if (auto const ter =
+                adjustVaultBalances(view.rules(), vaultSle, {.loss = -lossReversed}, j);
             !isTesSuccess(ter))
             return ter;  // LCOV_EXCL_LINE
     }
