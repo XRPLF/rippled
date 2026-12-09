@@ -88,10 +88,7 @@ roundToPosteriorBrokerCoverScale(
  * magnitude leaving CoverAvailable. Negates so the posterior is computed for
  * CoverAvailable minus amount, then negates the result back to a
  * non-negative magnitude, per roundToPosteriorBrokerCoverScale's outflow
- * rationale above. Magnitude in, magnitude out -- unlike the vault-side
- * outflow dispatcher (clampVaultOutflow), which takes and returns a negative
- * delta; callers on each side already hold the value in that side's native
- * form.
+ * rationale above.
  */
 [[nodiscard]] STAmount
 debitToPosteriorBrokerCoverScale(

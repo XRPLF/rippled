@@ -13,8 +13,9 @@
    the plain Nix dev shells set it, since their binaries link a newer glibc
    and must not be retargeted to the system loader.
 
-   Non-Nix builds (a system compiler, already using the system loader) and sanitizer builds
-   (runtime libraries resolved through the rpath) are skipped too.
+   Non-Nix builds (a system compiler, already using the system loader) are skipped too,
+   as are gcc builds combining sanitizers (shared runtimes, resolved through the rpath).
+   Other sanitizer builds link their runtimes statically, so they are patched like any other.
    Everywhere else `patch_nix_binary` is a no-op.
 
    The default loader is resolved by bin/nix/default-loader-path.sh.
@@ -27,9 +28,19 @@ include(CompilationEnv)
 # Resolves the system default ELF loader path for the current architecture.
 set(_loader_path_script "${CMAKE_SOURCE_DIR}/bin/nix/default-loader-path.sh")
 
+# gcc runtimes are shared unless conan/profiles/sanitizers adds -static-lib<san>.
+set(shared_sanitizer_runtimes FALSE)
+if(
+    SANITIZERS_ENABLED
+    AND is_gcc
+    AND NOT SANITIZERS_LINKER_FLAGS MATCHES "-static-lib(asan|tsan|ubsan)"
+)
+    set(shared_sanitizer_runtimes TRUE)
+endif()
+
 if(
     is_linux
-    AND NOT SANITIZERS_ENABLED
+    AND NOT shared_sanitizer_runtimes
     AND is_nix_compiler
     AND NOT DEFINED ENV{XRPLD_NO_PATCH_NIX_BINARY}
 )

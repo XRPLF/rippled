@@ -284,7 +284,6 @@ TEST(AccountSet, domain)
     EXPECT_FALSE(env.getAccountRoot(alice).hasDomain());
 
     // The upper limit on the length is 256 bytes
-    // (defined as DOMAIN_BYTES_MAX in SetAccount)
     // test the edge cases: 255, 256, 257.
     std::size_t const maxLength = 256;
     for (std::size_t len = maxLength - 1; len <= maxLength + 1; ++len)
