@@ -166,25 +166,55 @@ public:
     }
 
     /**
-     * @brief Get sfAmountCommitment (SoeRequired)
-     * @return The field value.
+     * @brief Get sfAmountCommitment (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
      */
     [[nodiscard]]
-    SF_VL::type::value_type
+    protocol_autogen::Optional<SF_VL::type::value_type>
     getAmountCommitment() const
     {
-        return this->tx_->at(sfAmountCommitment);
+        if (hasAmountCommitment())
+        {
+            return this->tx_->at(sfAmountCommitment);
+        }
+        return std::nullopt;
     }
 
     /**
-     * @brief Get sfBalanceCommitment (SoeRequired)
-     * @return The field value.
+     * @brief Check if sfAmountCommitment is present.
+     * @return True if the field is present, false otherwise.
      */
     [[nodiscard]]
-    SF_VL::type::value_type
+    bool
+    hasAmountCommitment() const
+    {
+        return this->tx_->isFieldPresent(sfAmountCommitment);
+    }
+
+    /**
+     * @brief Get sfBalanceCommitment (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_VL::type::value_type>
     getBalanceCommitment() const
     {
-        return this->tx_->at(sfBalanceCommitment);
+        if (hasBalanceCommitment())
+        {
+            return this->tx_->at(sfBalanceCommitment);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfBalanceCommitment is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasBalanceCommitment() const
+    {
+        return this->tx_->isFieldPresent(sfBalanceCommitment);
     }
 
     /**
@@ -233,13 +263,11 @@ public:
      * @param destinationEncryptedAmount The sfDestinationEncryptedAmount field value.
      * @param issuerEncryptedAmount The sfIssuerEncryptedAmount field value.
      * @param zKProof The sfZKProof field value.
-     * @param amountCommitment The sfAmountCommitment field value.
-     * @param balanceCommitment The sfBalanceCommitment field value.
      * @param sequence Optional sequence number for the transaction.
      * @param fee Optional fee for the transaction.
      */
     ConfidentialMPTSendBuilder(SF_ACCOUNT::type::value_type account,
-                     std::decay_t<typename SF_UINT192::type::value_type> const& mPTokenIssuanceID,                     std::decay_t<typename SF_ACCOUNT::type::value_type> const& destination,                     std::decay_t<typename SF_VL::type::value_type> const& senderEncryptedAmount,                     std::decay_t<typename SF_VL::type::value_type> const& destinationEncryptedAmount,                     std::decay_t<typename SF_VL::type::value_type> const& issuerEncryptedAmount,                     std::decay_t<typename SF_VL::type::value_type> const& zKProof,                     std::decay_t<typename SF_VL::type::value_type> const& amountCommitment,                     std::decay_t<typename SF_VL::type::value_type> const& balanceCommitment,                    std::optional<SF_UINT32::type::value_type> sequence = std::nullopt,
+                     std::decay_t<typename SF_UINT192::type::value_type> const& mPTokenIssuanceID,                     std::decay_t<typename SF_ACCOUNT::type::value_type> const& destination,                     std::decay_t<typename SF_VL::type::value_type> const& senderEncryptedAmount,                     std::decay_t<typename SF_VL::type::value_type> const& destinationEncryptedAmount,                     std::decay_t<typename SF_VL::type::value_type> const& issuerEncryptedAmount,                     std::decay_t<typename SF_VL::type::value_type> const& zKProof,                    std::optional<SF_UINT32::type::value_type> sequence = std::nullopt,
                     std::optional<SF_AMOUNT::type::value_type> fee = std::nullopt
 )
         : TransactionBuilderBase<ConfidentialMPTSendBuilder>(ttCONFIDENTIAL_MPT_SEND, account, sequence, fee)
@@ -250,8 +278,6 @@ public:
         setDestinationEncryptedAmount(destinationEncryptedAmount);
         setIssuerEncryptedAmount(issuerEncryptedAmount);
         setZKProof(zKProof);
-        setAmountCommitment(amountCommitment);
-        setBalanceCommitment(balanceCommitment);
     }
 
     /**
@@ -361,7 +387,7 @@ public:
     }
 
     /**
-     * @brief Set sfAmountCommitment (SoeRequired)
+     * @brief Set sfAmountCommitment (SoeOptional)
      * @return Reference to this builder for method chaining.
      */
     ConfidentialMPTSendBuilder&
@@ -372,7 +398,7 @@ public:
     }
 
     /**
-     * @brief Set sfBalanceCommitment (SoeRequired)
+     * @brief Set sfBalanceCommitment (SoeOptional)
      * @return Reference to this builder for method chaining.
      */
     ConfidentialMPTSendBuilder&

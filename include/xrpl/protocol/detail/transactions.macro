@@ -561,6 +561,7 @@ TRANSACTION(ttMPTOKEN_ISSUANCE_SET, 56, MPTokenIssuanceSet,
     {sfImmutableFlags, SoeOptional},
     {sfIssuerEncryptionKey, SoeOptional},
     {sfAuditorEncryptionKey, SoeOptional},
+    {sfZKProof, SoeOptional},
 }))
 
 /** This transaction type authorizes a MPToken instance */
@@ -936,10 +937,10 @@ TRANSACTION(ttCONFIDENTIAL_MPT_CONVERT, 85, ConfidentialMPTConvert,
     {sfMPTokenIssuanceID, SoeRequired},
     {sfMPTAmount, SoeRequired},
     {sfHolderEncryptionKey, SoeOptional},
-    {sfHolderEncryptedAmount, SoeRequired},
-    {sfIssuerEncryptedAmount, SoeRequired},
+    {sfHolderEncryptedAmount, SoeOptional},
+    {sfIssuerEncryptedAmount, SoeOptional},
     {sfAuditorEncryptedAmount, SoeOptional},
-    {sfBlindingFactor, SoeRequired},
+    {sfBlindingFactor, SoeOptional},
     {sfZKProof, SoeOptional},
 }))
 
@@ -951,6 +952,9 @@ TRANSACTION(ttCONFIDENTIAL_MPT_MERGE_INBOX, 86, ConfidentialMPTMergeInbox,
     ({.delegable = Delegation::Delegable, .amendment = featureConfidentialTransfer}),
     ({
     {sfMPTokenIssuanceID, SoeRequired},
+    {sfHolderEncryptedAmount, SoeOptional},
+    {sfIssuerEncryptedAmount, SoeOptional},
+    {sfZKProof, SoeOptional},
 }))
 
 /** This transaction type converts back into public MPT balance. */
@@ -962,12 +966,12 @@ TRANSACTION(ttCONFIDENTIAL_MPT_CONVERT_BACK, 87, ConfidentialMPTConvertBack,
     ({
     {sfMPTokenIssuanceID, SoeRequired},
     {sfMPTAmount, SoeRequired},
-    {sfHolderEncryptedAmount, SoeRequired},
-    {sfIssuerEncryptedAmount, SoeRequired},
+    {sfHolderEncryptedAmount, SoeOptional},
+    {sfIssuerEncryptedAmount, SoeOptional},
     {sfAuditorEncryptedAmount, SoeOptional},
-    {sfBlindingFactor, SoeRequired},
+    {sfBlindingFactor, SoeOptional},
     {sfZKProof, SoeRequired},
-    {sfBalanceCommitment, SoeRequired},
+    {sfBalanceCommitment, SoeOptional},
 }))
 
 #if TRANSACTION_INCLUDE
@@ -984,8 +988,8 @@ TRANSACTION(ttCONFIDENTIAL_MPT_SEND, 88, ConfidentialMPTSend,
     {sfIssuerEncryptedAmount, SoeRequired},
     {sfAuditorEncryptedAmount, SoeOptional},
     {sfZKProof, SoeRequired},
-    {sfAmountCommitment, SoeRequired},
-    {sfBalanceCommitment, SoeRequired},
+    {sfAmountCommitment, SoeOptional},
+    {sfBalanceCommitment, SoeOptional},
     {sfCredentialIDs, SoeOptional},
 }))
 

@@ -596,15 +596,34 @@ constexpr std::uint64_t kLatticeMaxAmount = std::numeric_limits<std::uint32_t>::
 constexpr std::size_t kLatticePublicKeyLength = 8'800;
 
 /**
- * Under ConfidentialTransferLattice, the largest encrypted amount field: one
- * ciphertext of 29 polynomials of 352 bytes.
+ * Under ConfidentialTransferLattice, the length of an encrypted amount field
+ * that holds c and one part: 29 polynomials of 352 bytes.
  */
-constexpr std::size_t kLatticeMaxCiphertextLength = 10'208;
+constexpr std::size_t kLatticeCiphertextLength = 10'208;
 
 /**
- * Under ConfidentialTransferLattice, the largest proof field.
+ * Under ConfidentialTransferLattice, the length of an encrypted amount field
+ * that holds one part only, the c being in another field: one polynomial.
+ */
+constexpr std::size_t kLatticePartLength = 352;
+
+/**
+ * Under ConfidentialTransferLattice, the length of the message that follows
+ * the proof in a Clawback's sfZKProof: one byte a coefficient.
+ */
+constexpr std::size_t kLatticeMessageLength = 64;
+
+/**
+ * Under ConfidentialTransferLattice, the largest proof.
  */
 constexpr std::size_t kLatticeMaxProofLength = 49'152;
+
+/**
+ * Under ConfidentialTransferLattice, the extra base fee multiplier of a
+ * transaction with a lattice proof (Send, ConvertBack, Clawback, and
+ * MergeInbox with a refresh), priced at the dearest verify.
+ */
+constexpr std::uint32_t kLatticeFeeMultiplier = 34;
 
 /**
  * Maximum value a confidential MPT key epoch may reach.

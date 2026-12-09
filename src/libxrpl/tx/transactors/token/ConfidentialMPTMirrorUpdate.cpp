@@ -29,6 +29,10 @@ ConfidentialMPTMirrorUpdate::checkExtraFeatures(PreflightContext const& ctx)
 NotTEC
 ConfidentialMPTMirrorUpdate::preflight(PreflightContext const& ctx)
 {
+    // No lattice form exists: its proofs and mirror ciphertexts are EC.
+    if (ctx.rules.enabled(featureConfidentialTransferLattice))
+        return temDISABLED;
+
     auto const account = ctx.tx[sfAccount];
     auto const issuer = MPTIssue(ctx.tx[sfMPTokenIssuanceID]).getIssuer();
     auto const holder = ctx.tx[~sfHolder];

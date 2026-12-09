@@ -662,6 +662,10 @@ ValidConfidentialMPToken::visitEntry(
             (hasAuditorBalance && !hasIssuerBalance))
             changes_[id].badConsistency = true;
 
+        // A lattice balance of more than t fresh ciphertexts may not decrypt.
+        if ((*after)[~sfConfidentialAdds].value_or(0) > kLatticeMaxAdds)
+            changes_[id].badAdds = true;
+
         auto const confidentialBalanceFieldChanged = [&before, &after](auto const& field) {
             auto const afterValue = (*after)[~field];
             if (!afterValue)
@@ -860,6 +864,13 @@ ValidConfidentialMPToken::finalize(
                                 << to_string(id);
                 return false;
             }
+        }
+
+        if (checks.badAdds)
+        {
+            JLOG(j.fatal()) << "Invariant failed: MPToken sfConfidentialAdds exceeds "
+                               "kLatticeMaxAdds";
+            return false;
         }
 
         if (checks.badVersion)

@@ -180,6 +180,7 @@ class ValidConfidentialMPToken
         bool badCOA = false;
         bool changesConfidentialFields = false;
         bool badVersion = false;
+        bool badAdds = false;
     };
     std::map<UInt192, Changes> changes_;
 

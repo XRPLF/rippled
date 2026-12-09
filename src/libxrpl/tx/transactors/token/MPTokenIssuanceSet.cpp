@@ -8,6 +8,7 @@
 #include <xrpl/protocol/ConfidentialTransfer.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/LatticeConfidential.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/Protocol.h>
@@ -16,6 +17,7 @@
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
@@ -130,6 +132,24 @@ MPTokenIssuanceSet::preflight(PreflightContext const& ctx)
         !ctx.rules.enabled(featureConfidentialMPTKeyRotation))
         return temMALFORMED;
 
+    if (ctx.rules.enabled(featureConfidentialTransferLattice))
+    {
+        // A lattice issuer key comes with its register proof; there is no
+        // lattice auditor.
+        if (hasAuditorElGamalKey || hasIssuerElGamalKey != ctx.tx.isFieldPresent(sfZKProof))
+            return temMALFORMED;
+
+        if (hasIssuerElGamalKey &&
+            (!readLatticeKey(ctx.tx, sfIssuerEncryptionKey) ||
+             !isLatticeProofLength(ctx.tx[sfZKProof])))
+            return temMALFORMED;
+
+        return tesSUCCESS;
+    }
+
+    if (ctx.tx.isFieldPresent(sfZKProof))
+        return temMALFORMED;
+
     if (hasIssuerElGamalKey && !isValidCompressedECPoint(ctx.tx[sfIssuerEncryptionKey]))
         return temMALFORMED;
 
@@ -228,8 +248,10 @@ MPTokenIssuanceSet::preclaim(PreclaimContext const& ctx)
     }
 
     // Updating an existing encryption key requires the
-    // ConfidentialMPTKeyRotation amendment.
-    bool const canRotateKey = ctx.view.rules().enabled(featureConfidentialMPTKeyRotation);
+    // ConfidentialMPTKeyRotation amendment. A lattice key is never replaced:
+    // no lattice transaction moves the mirrors to a new key.
+    bool const canRotateKey = ctx.view.rules().enabled(featureConfidentialMPTKeyRotation) &&
+        !ctx.view.rules().enabled(featureConfidentialTransferLattice);
 
     bool const txHasIssuerKey = ctx.tx.isFieldPresent(sfIssuerEncryptionKey);
     bool const txHasAuditorKey = ctx.tx.isFieldPresent(sfAuditorEncryptionKey);
@@ -312,6 +334,18 @@ MPTokenIssuanceSet::preclaim(PreclaimContext const& ctx)
     // ConfidentialMPTKeyRotation.
     if (enablesConfidentialBalance && hasConfidentialOA)
         return tecNO_PERMISSION;
+
+    if (txHasIssuerKey && ctx.view.rules().enabled(featureConfidentialTransferLattice))
+    {
+        auto const key = readLatticeKey(ctx.tx, sfIssuerEncryptionKey);
+        auto const context = getRegisterContextHash(
+            ttMPTOKEN_ISSUANCE_SET,
+            ctx.tx[sfAccount],
+            ctx.tx[sfMPTokenIssuanceID],
+            ctx.tx.getSeqProxy().value());
+        if (!key || !lattice::verifyRegister(ctx.tx[sfZKProof], context, *key))
+            return tecBAD_PROOF;
+    }
 
     return tesSUCCESS;
 }
@@ -434,7 +468,8 @@ MPTokenIssuanceSet::doApply()
     // registration leaves the epoch absent (epoch 0), matching issuances
     // whose keys were registered before the ConfidentialMPTKeyRotation
     // amendment.
-    bool const canRotateKey = view().rules().enabled(featureConfidentialMPTKeyRotation);
+    bool const canRotateKey = view().rules().enabled(featureConfidentialMPTKeyRotation) &&
+        !view().rules().enabled(featureConfidentialTransferLattice);
     auto const setEncryptionKey = [&](SF_VL const& keyField, SF_UINT32 const& epochField) -> TER {
         auto const pubKey = ctx_.tx[~keyField];
         if (!pubKey)
