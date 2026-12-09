@@ -9,6 +9,7 @@
 #include <xrpl/basics/SlabAllocator.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/beast/core/CurrentThreadName.h>
 #include <xrpl/beast/net/IPEndpoint.h>
 #include <xrpl/beast/unit_test/suite_info.h>
@@ -33,6 +34,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <iostream>
@@ -127,6 +129,37 @@ adjustDescriptorLimit(int needed, beast::Journal j)
     return true;
 }
 
+// LCOV_EXCL_START
+/**
+ * Checks that the system clock reports a time that network time can
+ * represent.
+ *
+ * Once the server is running, TimeKeeper::now() treats a system clock
+ * outside that range as a fatal error. This check has to pass before
+ * anything that could read the time is built, so that a clock which is
+ * already out of range is reported here instead.
+ *
+ * @param j The journal to report an out-of-range clock to.
+ * @return true if the system clock is within the range of NetClock.
+ */
+bool
+checkSystemClock(beast::Journal j)
+{
+    auto const now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    auto const earliest = NetClock::to_sys(NetClock::time_point::min());
+    auto const latest = NetClock::to_sys(NetClock::time_point::max());
+
+    if (now < earliest || now > latest)
+    {
+        JLOG(j.fatal()) << "The system clock reports the time as '" << to_string(now)
+                        << "'. Valid system clock times are between " << to_string(earliest)
+                        << " and " << to_string(latest) << ".";
+        return false;
+    }
+
+    return true;
+}
+
 void
 printHelp(po::options_description const& desc)
 {
@@ -193,6 +226,7 @@ printHelp(po::options_description const& desc)
                  "     version\n"
                  "     wallet_propose [<passphrase>]\n";
 }
+// LCOV_EXCL_STOP
 
 //------------------------------------------------------------------------------
 
@@ -809,6 +843,11 @@ run(int argc, char* const* argv)
 
         if (vm.contains("debug"))
             setDebugLogSink(logs->makeSink("Debug", beast::Severity::Trace));
+
+        // This comes before the application is built: nothing that holds
+        // the TimeKeeper exists yet, so nothing can have read the time.
+        if (!checkSystemClock(logs->journal("Application")))
+            return -1;
 
         // Building the application and setting it up both throw for a
         // config section they reject, and for a store they cannot open.
