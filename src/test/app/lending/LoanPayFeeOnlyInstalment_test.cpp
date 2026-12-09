@@ -5,6 +5,7 @@
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/fee.h>
+#include <test/jtx/pay.h>
 #include <test/jtx/trust.h>
 
 #include <xrpl/basics/Number.h>
@@ -34,7 +35,7 @@ namespace xrpl {
 // An instalment that is all management fee. Its vault part is exactly 0, so nothing is owed to the
 // vault. Without fixLendingProtocolV1_2 LoanPay rejects it with tecPRECISION_LOSS, as in 3.5.0;
 // there the schedule is rounded differently and loan A's fee-only instalment is the ninth
-// (testFeeOnlyInstalmentWithoutFix). The other tests run with the fix.
+// (testFeeOnlyInstalmentWithoutFix). The other tests run with the fix, where it is the eleventh.
 //
 // AA = AssetsAvailable, AD = AssetsDeployed, YU = YieldUnrealized, TVO = TotalValueOutstanding,
 // PO = PrincipalOutstanding, MFO = ManagementFeeOutstanding.
@@ -42,7 +43,9 @@ namespace xrpl {
 // 1. A vault at Scale 0 holds AA = 10^12. Its broker has ManagementFeeRate = 10%.
 // 2. Loan A lends PO = 2 at InterestRate = 45.5% in 12 yearly installments. At LoanScale 0
 //    TVO = 12 and MFO = 1.
-// 3. With fixLendingProtocolV1_2 the first instalment of 1 is the management fee and nothing else.
+// 3. With fixLendingProtocolV1_2 the management fee left after each instalment rounds up while
+//    that leaves room for principal. Installments 1 to 9 are all interest, instalment 10 repays 1
+//    of principal, and instalment 11, with two left, is the management fee and nothing else.
 //    It all goes to the broker, so AA, AD and YU don't change, TVO and PaymentRemaining drop by
 //    one, and the vault is not forgiven anything. A payment whose vault part is positive but
 //    rounds to 0 is still rejected (LoanPayCoarsenedInstalment).
@@ -57,7 +60,9 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
     static constexpr std::uint32_t kPaymentTotal = 12;
     static constexpr std::uint32_t kPaymentInterval = 365 * 24 * 60 * 60;
     static constexpr std::uint32_t kGracePeriod = 60;
-    static constexpr std::uint32_t kInstallments = 9;
+    // Loan A's instalment that is all management fee, with and without fixLendingProtocolV1_2.
+    static constexpr std::uint32_t kFeeOnlyInstalment = 11;
+    static constexpr std::uint32_t kFeeOnlyInstalmentWithoutFix = 9;
     // More than the close time resolution.
     static constexpr NetClock::duration kSecondsBeforeDue{100};
 
@@ -98,6 +103,29 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         if (!BEAST_EXPECT(loanSle))
             return env.now();
         return NetClock::time_point{NetClock::duration{loanSle->at(sfNextPaymentDueDate)}};
+    }
+
+    // Pays loan A's installments before the fee-only one, each before its due date.
+    // testFeeOnlyInstalment checks each of them. The broker owner holds none of the asset but
+    // what it borrowed, so the depositor first gives it what these installments take.
+    void
+    payToFeeOnlyInstalment(
+        test::jtx::Env& env,
+        LendingFixture const& fixture,
+        test::jtx::Account const& payer,
+        test::jtx::PrettyAsset const& asset,
+        Keylet const& loanKeylet)
+    {
+        if (payer == fixture.owner)
+        {
+            env(test::jtx::pay(fixture.depositor, fixture.owner, asset(kFeeOnlyInstalment - 1)));
+            env.close();
+        }
+        for (std::uint32_t instalment = 1; instalment < kFeeOnlyInstalment; ++instalment)
+        {
+            env.close(nextDueDate(env, loanKeylet) - kSecondsBeforeDue);
+            BEAST_EXPECT(payInstalment(env, payer, asset, loanKeylet) == tesSUCCESS);
+        }
     }
 
     Snapshot
@@ -232,17 +260,20 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
             });
     }
 
-    // Opens loan A for the broker owner or the depositor, lets missedDueDates due dates pass
-    // without a payment, and impairs the loan. Returns the borrower with the loan's keylet.
-    static std::pair<test::jtx::Account, Keylet>
+    // Opens loan A for the broker owner or the depositor, pays it up to the fee-only instalment,
+    // lets missedDueDates due dates pass without a payment, and impairs the loan. Returns the
+    // borrower with the loan's keylet.
+    std::pair<test::jtx::Account, Keylet>
     setupImpairedLoanA(
         test::jtx::Env& env,
         LendingFixture const& fixture,
+        test::jtx::PrettyAsset const& asset,
         bool ownerBorrows,
         std::uint32_t missedDueDates)
     {
         test::jtx::Account const borrower = ownerBorrows ? fixture.owner : fixture.depositor;
         Keylet const loanKeylet = openLoanA(env, fixture, borrower);
+        payToFeeOnlyInstalment(env, fixture, borrower, asset, loanKeylet);
         impairAfterMissedDueDates(env, fixture, {loanKeylet}, missedDueDates);
         return {borrower, loanKeylet};
     }
@@ -283,8 +314,8 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         Keylet const loanA = openLoanA(env, fixture);
         logLoan(env, loanA, fixture.vaultKeylet, "loan A created");
 
-        // 3. Installments 1 to 9, each paid before its due date. The first is all fee.
-        for (std::uint32_t instalment = 1; instalment <= kInstallments; ++instalment)
+        // 3. Installments 1 to 11, each paid before its due date. The eleventh is all fee.
+        for (std::uint32_t instalment = 1; instalment <= kFeeOnlyInstalment; ++instalment)
         {
             env.close(nextDueDate(env, loanA) - kSecondsBeforeDue);
             payAndCheck(
@@ -294,11 +325,11 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
                 fixture.depositor,
                 loanA,
                 0,
-                instalment == 1,
+                instalment == kFeeOnlyInstalment,
                 "instalment " + std::to_string(instalment));
         }
 
-        // 4. The late payment of the next instalment pays 1 of interest as usual.
+        // 4. The late payment of the final instalment repays the last 1 of principal as usual.
         env.close(nextDueDate(env, loanA) + NetClock::duration{1});
         payAndCheck(
             env,
@@ -329,7 +360,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         Keylet const loanA = openLoanA(env, fixture);
         logLoan(env, loanA, fixture.vaultKeylet, "loan A created without the fix");
 
-        for (std::uint32_t instalment = 1; instalment < kInstallments; ++instalment)
+        for (std::uint32_t instalment = 1; instalment < kFeeOnlyInstalmentWithoutFix; ++instalment)
         {
             env.close(nextDueDate(env, loanA) - kSecondsBeforeDue);
             payAndCheck(
@@ -344,7 +375,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         }
 
         auto const before = snapshot(env, fixture, asset, loanA);
-        BEAST_EXPECT(before.paymentRemaining == kPaymentTotal - kInstallments + 1);
+        BEAST_EXPECT(before.paymentRemaining == kPaymentTotal - kFeeOnlyInstalmentWithoutFix + 1);
         BEAST_EXPECT(before.totalValue == 4);
         BEAST_EXPECT(before.managementFee == 1);
 
@@ -376,6 +407,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         auto const accounts = setupAccounts(env, AssetKind::Iou);
         auto const fixture = setupFixture(env, accounts);
         Keylet const loanA = openLoanA(env, fixture);
+        payToFeeOnlyInstalment(env, fixture, fixture.depositor, accounts.asset, loanA);
 
         env.close(nextDueDate(env, loanA) + NetClock::duration{1});
         payAndCheck(
@@ -386,7 +418,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
             loanA,
             tfLoanLatePayment,
             true,
-            "late instalment 1");
+            "late instalment 11");
     }
 
     void
@@ -400,10 +432,11 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         // An MPT vault takes no Scale.
         auto const fixture = setupFixture(env, accounts, std::nullopt);
         Keylet const loanA = openLoanA(env, fixture);
+        payToFeeOnlyInstalment(env, fixture, fixture.depositor, accounts.asset, loanA);
 
         env.close(nextDueDate(env, loanA) - kSecondsBeforeDue);
         payAndCheck(
-            env, fixture, accounts.asset, fixture.depositor, loanA, 0, true, "MPT instalment 1");
+            env, fixture, accounts.asset, fixture.depositor, loanA, 0, true, "MPT instalment 11");
     }
 
     // The broker owner is deep frozen, so it cannot receive the fee: it goes into
@@ -418,6 +451,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         auto const accounts = setupAccounts(env, AssetKind::Iou);
         auto const fixture = setupFixture(env, accounts);
         Keylet const loanA = openLoanA(env, fixture);
+        payToFeeOnlyInstalment(env, fixture, fixture.depositor, accounts.asset, loanA);
 
         env(trust(
             accounts.issuer, accounts.asset(0), accounts.owner, tfSetFreeze | tfSetDeepFreeze));
@@ -432,11 +466,11 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
             loanA,
             0,
             true,
-            "instalment 1 into cover",
+            "instalment 11 into cover",
             FeeTo::Cover);
     }
 
-    // The broker owner is deep frozen, so loan A's fee-only first instalment pays its fee into
+    // The broker owner is deep frozen, so loan A's fee-only eleventh instalment pays its fee into
     // CoverAvailable. LoanBrokerCoverDeposit stops at the Open limit (9e15 at Scale 0), but a fee
     // redirected into cover is not capped: loan B's service fee of 1e15 takes CoverAvailable from
     // 9e15 to 1e16, where the cover grid is 10. Loan A's fee of 1 then floors to 0 and is
@@ -490,17 +524,22 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
             accounts.issuer, accounts.asset(0), accounts.owner, tfSetFreeze | tfSetDeepFreeze));
         env.close();
 
-        env.close(nextDueDate(env, loanA) - kSecondsBeforeDue);
+        env.close(nextDueDate(env, loanA) - (2 * kSecondsBeforeDue));
         BEAST_EXPECT(
             submitAndClose(env, pay(fixture.depositor, loanB.key, asset(bigFee + 1'000).value())) ==
             tesSUCCESS);
         BEAST_EXPECT(snapshot(env, fixture, asset, loanA).cover == Number(1, 16));
 
+        // Loan A's installments before the fee-only one credit the vault and pay no fee.
+        payToFeeOnlyInstalment(env, fixture, fixture.depositor, asset, loanA);
+        BEAST_EXPECT(snapshot(env, fixture, asset, loanA).cover == Number(1, 16));
+
+        env.close(nextDueDate(env, loanA) - kSecondsBeforeDue);
         auto const before = snapshot(env, fixture, asset, loanA);
         auto const borrowerBefore = env.balance(fixture.depositor, asset);
         auto const dueBefore = nextDueDate(env, loanA);
         TER const result = payInstalment(env, fixture.depositor, asset, loanA);
-        logLoan(env, loanA, fixture.vaultKeylet, "instalment 1 returned " + transToken(result));
+        logLoan(env, loanA, fixture.vaultKeylet, "instalment 11 returned " + transToken(result));
         auto const after = snapshot(env, fixture, asset, loanA);
 
         // Every instalment advances the schedule by one unit, and none moves the cover or the
@@ -536,6 +575,7 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         Keylet const loanKeylet = openLoanA(env, fixture, fixture.owner);
         if (!BEAST_EXPECT(env.le(loanKeylet)))
             return;
+        payToFeeOnlyInstalment(env, fixture, fixture.owner, accounts.asset, loanKeylet);
 
         env.close(nextDueDate(env, loanKeylet) - kSecondsBeforeDue);
         payAndCheck(
@@ -546,13 +586,13 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
             loanKeylet,
             0,
             true,
-            "owner instalment 1",
+            "owner instalment 11",
             FeeTo::Self);
     }
 
-    // Loan A is impaired two instalments behind. Its first instalment is all management fee,
-    // so paying it late gives the vault nothing and leaves the second instalment overdue. The
-    // loan stays impaired and the paper loss stays at the whole principal of 2.
+    // Loan A is impaired two instalments behind, at its fee-only eleventh instalment. Paying it
+    // late gives the vault nothing and leaves the final instalment overdue. The loan stays
+    // impaired and the paper loss stays at the whole principal left, 1.
     void
     testFeeOnlyLateInstalmentKeepsLoanImpaired(AssetKind kind, bool ownerBorrows)
     {
@@ -566,7 +606,8 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         Env env{*this, all_ | featureLendingProtocolV1_1};
         auto const accounts = setupAccounts(env, kind);
         auto const fixture = setupFixture(env, accounts, kind);
-        auto const [borrower, loanKeylet] = setupImpairedLoanA(env, fixture, ownerBorrows, 2);
+        auto const [borrower, loanKeylet] =
+            setupImpairedLoanA(env, fixture, accounts.asset, ownerBorrows, 2);
 
         env(pay(borrower, loanKeylet.key, accounts.asset(Number{1}).value(), tfLoanLatePayment));
         env.close();
@@ -576,15 +617,16 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         if (!BEAST_EXPECT(loanSle && vaultSle))
             return;
         BEAST_EXPECT(loanSle->isFlag(lsfLoanImpaired));
-        BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == kPaymentTotal - 1);
-        BEAST_EXPECT(Number{loanSle->at(sfPrincipalOutstanding)} == Number{2});
-        BEAST_EXPECT(Number{vaultSle->at(sfLossUnrealized)} == Number{2});
+        BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == kPaymentTotal - kFeeOnlyInstalment);
+        BEAST_EXPECT(Number{loanSle->at(sfPrincipalOutstanding)} == Number{1});
+        BEAST_EXPECT(Number{loanSle->at(sfManagementFeeOutstanding)} == Number{0});
+        BEAST_EXPECT(Number{vaultSle->at(sfLossUnrealized)} == Number{1});
         checkVaultLoanSums(env, fixture, {loanKeylet});
     }
 
-    // Loan A is impaired one instalment behind. Paying its first instalment late gives the
-    // vault nothing, because it is all management fee, but it brings the loan up to date. The
-    // loan is unimpaired and the whole paper loss is cleared.
+    // Loan A is impaired one instalment behind, at its fee-only eleventh instalment. Paying it
+    // late gives the vault nothing, because it is all management fee, but it brings the loan up
+    // to date. The loan is unimpaired and the whole paper loss is cleared.
     void
     testFeeOnlyLateInstalmentUnimpairsLoan(AssetKind kind, bool ownerBorrows)
     {
@@ -598,7 +640,8 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         Env env{*this, all_ | featureLendingProtocolV1_1};
         auto const accounts = setupAccounts(env, kind);
         auto const fixture = setupFixture(env, accounts, kind);
-        auto const [borrower, loanKeylet] = setupImpairedLoanA(env, fixture, ownerBorrows, 1);
+        auto const [borrower, loanKeylet] =
+            setupImpairedLoanA(env, fixture, accounts.asset, ownerBorrows, 1);
 
         env(pay(borrower, loanKeylet.key, accounts.asset(Number{1}).value(), tfLoanLatePayment));
         env.close();
@@ -608,8 +651,9 @@ class LoanPayFeeOnlyInstalment_test : public LoanFixedPrecisionBase
         if (!BEAST_EXPECT(loanSle && vaultSle))
             return;
         BEAST_EXPECT(!loanSle->isFlag(lsfLoanImpaired));
-        BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == kPaymentTotal - 1);
-        BEAST_EXPECT(Number{loanSle->at(sfPrincipalOutstanding)} == Number{2});
+        BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == kPaymentTotal - kFeeOnlyInstalment);
+        BEAST_EXPECT(Number{loanSle->at(sfPrincipalOutstanding)} == Number{1});
+        BEAST_EXPECT(Number{loanSle->at(sfManagementFeeOutstanding)} == Number{0});
         BEAST_EXPECT(Number{vaultSle->at(sfLossUnrealized)} == Number{0});
         checkVaultLoanSums(env, fixture, {loanKeylet});
     }

@@ -1393,6 +1393,8 @@ private:
         TenthBips16 managementFeeRate{0};
         std::optional<TenthBips32> lateInterestRate = std::nullopt;
         std::optional<TenthBips32> closeInterest = std::nullopt;
+        std::optional<TenthBips32> overpaymentFee = std::nullopt;
+        std::optional<TenthBips32> overpaymentInterestRate = std::nullopt;
         std::uint32_t mptAssetScale = 10'000;
         // Default to twice the principal in the vault and ten times the
         // principal for the borrower.
@@ -1447,9 +1449,11 @@ private:
             .counter = borrower,
             .principalRequest = row.principal,
             .serviceFee = 1,
+            .overFee = row.overpaymentFee,
             .interest = row.interestRate,
             .lateInterest = row.lateInterestRate,
             .closeInterest = row.closeInterest,
+            .overpaymentInterest = row.overpaymentInterestRate,
             .payTotal = row.paymentTotal,
             .payInterval = row.paymentInterval,
             .gracePd = 60,
@@ -1655,7 +1659,14 @@ private:
 
     // Overpayments re-align TotalValueOutstanding to the scheduled value of the
     // new PeriodicPayment, and the rest of the loan is paid with the new
-    // rounded PeriodicPayment.
+    // rounded PeriodicPayment. With fixLendingProtocolV1_2, on every vault version, the
+    // value also keeps the rounding the old schedule still owed the vault, under one unit, so
+    // it is the scheduled value or one unit more. On the MPT row a value one unit
+    // above the schedule is what rounding the old and the new payments to whole
+    // units separately would lose: the carry is rounded up once, at the end. An overpayment whose
+    // carried unit leaves a value the rounded PeriodicPayment cannot clear in the payments left is
+    // ignored: on the IOU row the one at payment 15 at the finer loan scale of Legacy and
+    // CashBasis vaults.
     void
     testOverpaymentRealignsValue()
     {
@@ -1664,6 +1675,11 @@ private:
             LoanRow row;
             Number extra;
             std::vector<std::uint32_t> overpayAt;
+            // The overpayment ignored when the loan's scale is finer than 10^-6, the scale of a
+            // FixedPrecision IOU vault: there the carried unit leaves a value the rounded
+            // PeriodicPayment cannot clear in the payments left. On Legacy and CashBasis the
+            // vault's AssetsTotal sets a finer scale.
+            std::optional<std::uint32_t> ignoredOnFineScale = std::nullopt;
         };
         std::vector<OverpaymentRow> const rows{
             {
@@ -1677,6 +1693,7 @@ private:
                     },
                 .extra = Number{1'234'567, -2},
                 .overpayAt = {3, 9, 15, 21},
+                .ignoredOnFineScale = 15,
             },
             {
                 .row =
@@ -1720,7 +1737,7 @@ private:
 
         for (auto const& version : versionCases())
         {
-            for (auto const& [row, extra, overpayAt] : rows)
+            for (auto const& [row, extra, overpayAt, ignoredOnFineScale] : rows)
             {
                 testcase << "Overpayment re-aligns the value: " << version.name << " " << row.name;
                 withLoan(
@@ -1731,7 +1748,9 @@ private:
                     [&](jtx::Env& env, LoanContext const& c) {
                         Number const periodicRate =
                             loanPeriodicRate(row.interestRate, row.paymentInterval);
+                        bool const keepsRounding = row.interestRate != TenthBips32{0};
                         std::uint32_t paymentsMade = 0;
+                        std::uint32_t valuesAboveSchedule = 0;
                         for (std::uint32_t n = 1; n <= row.paymentTotal; ++n)
                         {
                             bool const overpay = std::ranges::find(overpayAt, n) != overpayAt.end();
@@ -1752,6 +1771,16 @@ private:
                             if (!overpay || after->at(sfPaymentRemaining) == 0)
                                 continue;
 
+                            bool const ignored =
+                                before->at(sfLoanScale) < -6 && ignoredOnFineScale == n;
+                            if (ignored)
+                            {
+                                BEAST_EXPECTS(
+                                    after->at(sfPeriodicPayment) == before->at(sfPeriodicPayment),
+                                    "overpayment applied at payment " + std::to_string(n));
+                                continue;
+                            }
+
                             BEAST_EXPECTS(
                                 after->at(sfPeriodicPayment) < before->at(sfPeriodicPayment),
                                 "overpayment ignored at payment " + std::to_string(n));
@@ -1764,14 +1793,141 @@ private:
                                       periodicRate,
                                       after->at(sfPaymentRemaining),
                                       after->at(sfLoanScale));
+                            Number const unit{1, after->at(sfLoanScale)};
                             BEAST_EXPECTS(
-                                value == expected,
+                                keepsRounding ? (value == expected || value == expected + unit)
+                                              : value == expected,
                                 "payment " + std::to_string(n) + ": value " + to_string(value) +
                                     ", scheduled " + to_string(expected));
+                            if (keepsRounding && value == expected + unit)
+                                ++valuesAboveSchedule;
                         }
                         BEAST_EXPECT(paymentsMade == row.paymentTotal);
+                        // Some overpayment keeps a unit of rounding over the schedule.
+                        BEAST_EXPECT((valuesAboveSchedule > 0) == keepsRounding);
                         expectPaidOff(env, c.loanKeylet);
                     });
+            }
+        }
+    }
+
+    // The smallest overpayment that applies. An MPT loan of 1,000 at 10% in 12 payments, at
+    // LoanScale 0, with an OverpaymentFee and an OverpaymentInterestRate of 1% or 0%. With
+    // fixLendingProtocolV1_2, on every vault version, both charges round up, so each is at
+    // least one unit when its rate is above 0, and the overpayment applies only if at least one
+    // unit of principal is left: it takes 3 units with both rates, 2 with one and 1 with
+    // neither. One unit less is ignored: the instalment is paid, tesSUCCESS, and the borrower
+    // pays only the instalment. This replaces the repro LoanPaySplitOverpaymentPenalty (FN-394),
+    // whose pieces of 0.49 in fee and interest each rounded to 0. Without the fix, on a CashBasis
+    // loan, both charges round to 0, so any overpayment applies and the broker gets no fee.
+    void
+    testOverpaymentMinimum()
+    {
+        struct Rates
+        {
+            char const* name;
+            TenthBips32 fee;
+            TenthBips32 interest;
+            std::int64_t minimum;
+        };
+        std::vector<Rates> const rates{
+            {
+                .name = "fee and interest",
+                .fee = TenthBips32{1'000},
+                .interest = TenthBips32{1'000},
+                .minimum = 3,
+            },
+            {
+                .name = "fee",
+                .fee = TenthBips32{1'000},
+                .interest = TenthBips32{0},
+                .minimum = 2,
+            },
+            {
+                .name = "interest",
+                .fee = TenthBips32{0},
+                .interest = TenthBips32{1'000},
+                .minimum = 2,
+            },
+            {
+                .name = "no rates",
+                .fee = TenthBips32{0},
+                .interest = TenthBips32{0},
+                .minimum = 1,
+            },
+        };
+
+        // Every vault version with the fix, and CashBasis without it.
+        std::vector<std::pair<VersionCase, bool>> cases;
+        for (auto const& version : versionCases())
+            cases.emplace_back(version, true);
+        cases.emplace_back(versionCases()[1], false);
+
+        for (auto const& [version, fixEnabled] : cases)
+        {
+            for (auto const& r : rates)
+            {
+                LoanRow const row{
+                    .name = r.name,
+                    .assetType = AssetType::MPT,
+                    .principal = Number{1'000},
+                    .interestRate = TenthBips32{10'000},
+                    .paymentTotal = 12,
+                    .overpaymentFee = r.fee,
+                    .overpaymentInterestRate = r.interest,
+                    .mptAssetScale = 1,
+                };
+                for (std::int64_t const extra : {r.minimum - 1, r.minimum})
+                {
+                    if (extra == 0)
+                        continue;
+                    testcase << "Smallest overpayment: " << version.name
+                             << (fixEnabled ? "" : " without the fix") << ", " << r.name
+                             << ", overpaying " << extra;
+                    withLoan(
+                        version.features,
+                        fixEnabled,
+                        row,
+                        tfLoanOverpayment,
+                        [&](jtx::Env& env, LoanContext const& c) {
+                            Asset const asset = c.broker.asset.raw();
+                            auto const before = env.le(c.loanKeylet);
+                            if (!BEAST_EXPECT(before))
+                                return;
+                            BEAST_EXPECT(before->at(sfLoanScale) == 0);
+                            Number const instalment =
+                                roundPeriodicPayment(
+                                    asset, before->at(sfPeriodicPayment), before->at(sfLoanScale)) +
+                                before->at(sfLoanServiceFee);
+                            Number const borrowerBefore = env.balance(c.borrower, asset).value();
+                            Number const ownerBefore = env.balance(c.lender, asset).value();
+
+                            TER const ter = payInstalment(env, c, Number{extra}, tfLoanOverpayment);
+                            BEAST_EXPECTS(ter == tesSUCCESS, transToken(ter));
+                            auto const after = env.le(c.loanKeylet);
+                            if (!BEAST_EXPECT(after))
+                                return;
+
+                            BEAST_EXPECT(
+                                env.current()->rules().enabled(fixLendingProtocolV1_2) ==
+                                fixEnabled);
+                            bool const applies = !fixEnabled || extra == r.minimum;
+                            BEAST_EXPECTS(
+                                (after->at(sfPeriodicPayment) < before->at(sfPeriodicPayment)) ==
+                                    applies,
+                                applies ? "overpayment ignored" : "overpayment applied");
+                            Number const paid =
+                                borrowerBefore - env.balance(c.borrower, asset).value();
+                            BEAST_EXPECT(paid == instalment + (applies ? extra : 0));
+                            // The broker gets the service fee and, when the overpayment
+                            // applies with the fix, the OverpaymentFee of one unit.
+                            Number const feeCharged =
+                                applies && fixEnabled && r.fee != TenthBips32{0} ? 1 : 0;
+                            BEAST_EXPECT(
+                                env.balance(c.lender, asset).value() - ownerBefore ==
+                                before->at(sfLoanServiceFee) + feeCharged);
+                        });
+                }
             }
         }
     }
@@ -1915,16 +2071,71 @@ private:
                         }
                         else
                         {
-                            // The first accepted overpayment removes the unit.
+                            // The first accepted overpayment keeps the unit: the new value
+                            // carries the rounding the old one held, so the last payment
+                            // still needs one unit more.
                             BEAST_EXPECT(
                                 payInstalment(env, c, Number{1'234'567, -2}, tfLoanOverpayment) ==
                                 tesSUCCESS);
-                            BEAST_EXPECT(excess() == beast::kZero);
-                            BEAST_EXPECT(payInstalment(env, c) == tesSUCCESS);
+                            BEAST_EXPECT(excess() == unit);
+                            BEAST_EXPECT(payInstalment(env, c) == tecINSUFFICIENT_PAYMENT);
+                            BEAST_EXPECT(payInstalment(env, c, unit) == tesSUCCESS);
                         }
                         expectPaidOff(env, c.loanKeylet);
                     });
             }
+        }
+    }
+
+    // LoanPayZeroValueInstalment's loan, 6 at 14.5% in 16 yearly instalments with a 10%
+    // management fee, paid on time to the end under fixLendingProtocolV1_2. On every vault
+    // version the fee left after each instalment rounds up only while that leaves room for
+    // principal, so every instalment but the last leaves principal outstanding.
+    // LoanPayZeroValueInstalment pins the split on a FixedPrecision vault. On Legacy and CashBasis
+    // loans (LoanScale -9) the first instalment pays 0.086999999 of fee and the last 0.012443223,
+    // where rounding the fee left down would pay 0.087 and 0.012443222.
+    void
+    testScheduledFeeOnEveryVersion()
+    {
+        LoanRow const row{
+            .name = "6 in 16 yearly instalments",
+            .principal = Number{6},
+            .interestRate = TenthBips32{14'500},
+            .paymentTotal = 16,
+            .paymentInterval = 365 * 24 * 60 * 60,
+            .vaultScale = 0,
+            .managementFeeRate = TenthBips16{10'000},
+            .vaultDeposit = Number{1'000'000},
+        };
+
+        for (auto const& version : versionCases())
+        {
+            testcase << "Management fee left after each instalment: " << version.name;
+            withLoan(version.features, true, row, 0, [&](jtx::Env& env, LoanContext const& c) {
+                std::vector<Number> feeParts;
+                while (env.le(c.loanKeylet)->at(sfPaymentRemaining) > 0)
+                {
+                    auto const before = env.le(c.loanKeylet);
+                    if (!BEAST_EXPECT(payInstalment(env, c) == tesSUCCESS))
+                        return;
+                    auto const after = env.le(c.loanKeylet);
+                    feeParts.push_back(
+                        before->at(sfManagementFeeOutstanding) -
+                        after->at(sfManagementFeeOutstanding));
+                    if (after->at(sfPaymentRemaining) > 0)
+                        BEAST_EXPECT(after->at(sfPrincipalOutstanding) > beast::kZero);
+                }
+                expectPaidOff(env, c.loanKeylet);
+                if (getVaultVersion(env.le(c.broker.vaultKeylet())) !=
+                        VaultVersion::FixedPrecision &&
+                    BEAST_EXPECT(feeParts.size() == row.paymentTotal))
+                {
+                    BEAST_EXPECTS(
+                        feeParts.front() == Number(86'999'999, -9), to_string(feeParts.front()));
+                    BEAST_EXPECTS(
+                        feeParts.back() == Number(12'443'223, -9), to_string(feeParts.back()));
+                }
+            });
         }
     }
 
@@ -1950,8 +2161,9 @@ private:
     // An MPT loan whose PeriodicPayment is below one unit and whose management
     // fee is one unit, so one instalment is all management fee. Without
     // fixLendingProtocolV1_2 that instalment (the ninth) is rejected and the loan
-    // can only default. With it the first instalment is fee-only: the borrower
-    // pays the fee, and the vault, owed nothing, receives nothing.
+    // can only default. With it the eleventh instalment is fee-only: the fee left after
+    // an instalment rounds up while that stays below the value left, so the fee is paid
+    // late. The borrower pays the fee, and the vault, owed nothing, receives nothing.
     void
     testFeeOnlyInstalment()
     {
@@ -2026,9 +2238,10 @@ private:
                             return;
                         }
 
-                        expectInstalment(payNext(), tesSUCCESS, 1, 1, 0);
-                        for (int n = 2; n <= 12; ++n)
+                        for (int n = 1; n <= 10; ++n)
                             expectInstalment(payNext(), tesSUCCESS, 1, 0, 1);
+                        expectInstalment(payNext(), tesSUCCESS, 1, 1, 0);
+                        expectInstalment(payNext(), tesSUCCESS, 1, 0, 1);
                         expectPaidOff(env, c.loanKeylet);
                     });
             }
@@ -2125,6 +2338,63 @@ private:
         return result;
     }
 
+    // The smallest late interest. An MPT loan of 1,000 at 10% in 12 payments, at LoanScale 0,
+    // paid ten seconds after its first due date. With a LateInterestRate of 1% the raw late
+    // interest is 1,000 x 1% x 10 / 365 days, a few millionths of a unit. With the fix it rounds
+    // up to one unit on every vault version; without it, it rounds to 0. A LateInterestRate of 0
+    // charges nothing either way.
+    void
+    testLateInterestMinimum()
+    {
+        auto cases = lateInterestCases();
+        for (auto const& version : {versionCases()[0], versionCases()[1]})
+        {
+            cases.push_back({
+                .name = version.name,
+                .features = version.features,
+                .enableFixAfterLoan = true,
+            });
+        }
+        for (auto const& version : cases)
+        {
+            for (TenthBips32 const rate : {TenthBips32{1'000}, TenthBips32{0}})
+            {
+                testcase << "Smallest late interest: " << version.name << ", LateInterestRate "
+                         << rate.value();
+                LoanRow const row{
+                    .name = "smallest late interest",
+                    .assetType = AssetType::MPT,
+                    .principal = Number{1'000},
+                    .interestRate = TenthBips32{10'000},
+                    .paymentTotal = 12,
+                    .lateInterestRate = rate,
+                    .mptAssetScale = 1,
+                };
+                withLateLoan(version, row, [&](jtx::Env& env, LoanContext const& c) {
+                    auto const loan = env.le(c.loanKeylet);
+                    if (!BEAST_EXPECT(loan))
+                        return;
+                    BEAST_EXPECT(loan->at(sfLoanScale) == 0);
+                    std::uint32_t const dueDate = loan->at(sfNextPaymentDueDate);
+                    env.close(NetClock::time_point{NetClock::duration{dueDate + 10}});
+                    // The instalment, its service fee and one unit for the late interest.
+                    Number const amount = roundPeriodicPayment(
+                                              c.broker.asset.raw(),
+                                              loan->at(sfPeriodicPayment),
+                                              loan->at(sfLoanScale)) +
+                        loan->at(sfLoanServiceFee) + 1;
+                    LatePayment const paid = payLate(env, c, amount);
+                    BEAST_EXPECTS(paid.ter == tesSUCCESS, transToken(paid.ter));
+                    bool const roundsUp = env.current()->rules().enabled(fixLendingProtocolV1_2);
+                    Number const expected = roundsUp && rate != TenthBips32{0} ? 1 : 0;
+                    BEAST_EXPECTS(
+                        paid.lateInterest == expected, "charged " + to_string(paid.lateInterest));
+                    env.close();
+                });
+            }
+        }
+    }
+
     // Several overdue instalments paid in one catch-up (FN-475). A loan of 1,200 at 0% in 12
     // monthly instalments of 100, with a LateInterestRate of 12%. Each step closes the ledger the
     // given number of seconds after the first due date and pays that many instalments late in
@@ -2138,8 +2408,9 @@ private:
     // - Two paid on day 45, which brings the loan up to date, then the third on day 63, three
     //   days after its due date: 1,200 x 45 days + 1,000 x 3 days = 18.74 once per overdue
     //   second; 24.16 from each due date.
-    // The totals are pinned. Late interest is not part of the schedule: after each payment the
-    // loan's principal, value and next due date are the schedule's, whatever the formula.
+    // With the fix each payment's late interest rounds up. The totals are pinned. Late interest
+    // is not part of the schedule: after each payment the loan's principal, value and next due
+    // date are the schedule's, whatever the formula.
     void
     testLateInterestCatchUp()
     {
@@ -2168,9 +2439,9 @@ private:
                         {.secondsAfterFirstDue = 61 * day, .payments = 3},
                     },
                 .fromEachDueDate = Number{35'605'605, -6},
-                .oncePerSecond = Number{24'065'799, -6},
+                .oncePerSecond = Number{24'065'801, -6},
                 .eachOncePerSecond =
-                    {Number{12'854'798, -6}, Number{10'882'196, -6}, Number{328'805, -6}},
+                    {Number{12'854'799, -6}, Number{10'882'196, -6}, Number{328'806, -6}},
             },
             {
                 .name = "one on day 45, two on day 61",
@@ -2180,7 +2451,7 @@ private:
                         {.secondsAfterFirstDue = 61 * day, .payments = 2},
                     },
                 .fromEachDueDate = Number{29'293'276, -6},
-                .oncePerSecond = Number{23'539'772, -6},
+                .oncePerSecond = Number{23'539'773, -6},
                 .eachOncePerSecond = {},
             },
             {
@@ -2191,7 +2462,7 @@ private:
                         {.secondsAfterFirstDue = 63 * day, .payments = 1},
                     },
                 .fromEachDueDate = Number{24'164'508, -6},
-                .oncePerSecond = Number{18'739'809, -6},
+                .oncePerSecond = Number{18'739'811, -6},
                 .eachOncePerSecond = {},
             },
         };
@@ -2254,7 +2525,7 @@ private:
 
     // The final instalment of a loan, paid 75 days late. It repays the whole principal, so with
     // or without the fix it pays late interest on all of it for every overdue second,
-    // 500 x 12% x 75 / 365 = 12.33.
+    // 500 x 12% x 75 / 365 = 12.33. With the fix it rounds up: 12.328787, not 12.328786.
     void
     testLateFinalInstalment()
     {
@@ -2276,27 +2547,30 @@ private:
                 LatePayment const paid = payLate(env, c, Number{1'000});
                 BEAST_EXPECT(paid.ter == tesSUCCESS);
                 BEAST_EXPECT(paid.principalRepaid == paid.principalBefore);
+                Number const expected =
+                    version.newFormula ? Number(12'328'787, -6) : Number(12'328'786, -6);
                 BEAST_EXPECTS(
-                    paid.lateInterest == Number(12'328'786, -6),
-                    "charged " + to_string(paid.lateInterest));
+                    paid.lateInterest == expected, "charged " + to_string(paid.lateInterest));
                 env.close();
                 expectPaidOff(env, c.loanKeylet);
             });
         }
     }
 
-    // testFeeOnlyInstalment's loan with a LateInterestRate of 100%. Its first instalment is all
-    // management fee, so it repays no principal; without the fix that instalment is rejected. The
+    // testFeeOnlyInstalment's loan with a LateInterestRate of 100%. Its first instalment repays
+    // no principal: with the fix the fee left after an instalment rounds up, so that instalment is
+    // all interest. Only the FixedPrecision cases run: they charge each overdue second once. The
     // borrower pays the first three instalments in one ledger, 2.5 years after the first due date.
     // The 2 of principal is outstanding for all of that time, so once per overdue second the late
     // interest is 2 x 100% x 2.5 = 5. The first payment charges one year on the 2 (it repays none
     // of it); the second charges a year on the 2 and half a year on the principal it repays; the
-    // third charges the half year left on the rest: 2, 2 and 1. The time the first payment does
-    // not charge is charged by the next ones. (Charging the whole principal from each due date
-    // would charge 5, 3 and 1.) The broker's 10% share of the late interest rounds down to 0 at
-    // LoanScale 0.
+    // third charges the half year left on the rest. The close times add a few seconds, and each
+    // payment's late interest rounds up, so the third charges 2, not 1: 2, 2 and 2. The time the
+    // first payment does not charge is charged by the next ones. (Charging the whole principal from
+    // each due date would charge 5, 3 and 1.) The broker's 10% share of the late interest rounds
+    // down to 0 at LoanScale 0.
     void
-    testFeeOnlyInstalmentPaidLate()
+    testNoPrincipalInstalmentPaidLate()
     {
         LoanRow row = feeOnlyRow();
         row.lateInterestRate = TenthBips32{100'000};
@@ -2305,7 +2579,7 @@ private:
         {
             if (!version.newFormula)
                 continue;
-            testcase << "Late interest of a fee-only instalment: " << version.name;
+            testcase << "Late interest of an instalment that repays no principal: " << version.name;
             withLateLoan(version, row, [&](jtx::Env& env, LoanContext const& c) {
                 auto const before = env.le(c.loanKeylet);
                 std::uint32_t const dueDate = before->at(sfNextPaymentDueDate);
@@ -2319,12 +2593,11 @@ private:
                 BEAST_EXPECT(first.ter == tesSUCCESS);
                 charged.push_back(first.lateInterest);
                 auto const afterFirst = env.le(c.loanKeylet);
-                // The instalment is all management fee: no principal, one unit of fee.
+                // The instalment is all interest: no principal and no fee.
                 BEAST_EXPECT(first.principalRepaid == beast::kZero);
                 BEAST_EXPECT(
-                    before->at(sfManagementFeeOutstanding) -
-                        afterFirst->at(sfManagementFeeOutstanding) ==
-                    1);
+                    before->at(sfManagementFeeOutstanding) ==
+                    afterFirst->at(sfManagementFeeOutstanding));
                 for (int n = 2; n <= 3; ++n)
                 {
                     LatePayment const paid = payLate(env, c, Number{10});
@@ -2333,7 +2606,7 @@ private:
                 }
                 env.close();
 
-                BEAST_EXPECT(charged == (std::vector<Number>{2, 2, 1}));
+                BEAST_EXPECT(charged == (std::vector<Number>{2, 2, 2}));
             });
         }
     }
@@ -2833,16 +3106,16 @@ private:
                 "regular");
 
             // One overpayment of 2e12 (0.04% of the principal) cuts the net
-            // interest by 38,794 of 5,917,824, about 0.66%.
+            // interest by 38,792 of 5,917,824, about 0.66%.
             Number const extra{2, 12};
             payAndCheck(env, c, installments(env, c, 1) + extra, tfLoanOverpayment, "first");
             expectState(
                 snapshotOf(env, c.loanKeylet),
-                Number{4'993'000'006'525'680},
+                Number{4'993'000'006'525'681},
                 Number{4'992'999'999'993'425},
-                Number{653'225},
+                Number{653'224},
                 "first overpayment");
-            BEAST_EXPECT(snapshotOf(env, c.loanKeylet).interest() == Number{5'879'030});
+            BEAST_EXPECT(snapshotOf(env, c.loanKeylet).interest() == Number{5'879'032});
 
             // Keep overpaying until an overpayment is ignored. An applied
             // overpayment always lowers the PeriodicPayment.
@@ -2860,12 +3133,12 @@ private:
                     break;
             }
             // 158 overpayments of 2e12, 6.32% of the principal in all, left
-            // 29,169 of the 5,917,824 net interest. The 159th is ignored.
+            // 29,327 of the 5,917,824 net interest. The 159th is ignored.
             BEAST_EXPECT(applied == 158);
             auto const settled = snapshotOf(env, c.loanKeylet);
-            BEAST_EXPECT(settled.interest() == Number{29'169});
-            BEAST_EXPECT(settled.managementFee == Number{3'240});
-            Number const settledPayment{2'335'280'752'950'417'934LL, -6};
+            BEAST_EXPECT(settled.interest() == Number{29'327});
+            BEAST_EXPECT(settled.managementFee == Number{3'162});
+            Number const settledPayment{2'335'280'752'950'458'241LL, -6};
             BEAST_EXPECT(periodicPayment() == settledPayment);
 
             // Every further overpayment is ignored: the transaction succeeds,
@@ -2874,12 +3147,12 @@ private:
             STAmount const balanceBefore = env.balance(c.borrower, c.broker.asset.raw()).value();
             payAndCheck(env, c, installments(env, c, 1) + extra, tfLoanOverpayment, "ignored");
             auto const after = snapshotOf(env, c.loanKeylet);
-            BEAST_EXPECT(settled.value - after.value == Number{2'335'280'752'950});
-            BEAST_EXPECT(after.interest() == Number{29'169});
-            BEAST_EXPECT(after.managementFee == Number{3'240});
+            BEAST_EXPECT(settled.value - after.value == Number{2'335'280'752'951});
+            BEAST_EXPECT(after.interest() == Number{29'327});
+            BEAST_EXPECT(after.managementFee == Number{3'162});
             BEAST_EXPECT(after.remaining == settled.remaining - 1);
             BEAST_EXPECT(periodicPayment() == settledPayment);
-            STAmount const paid{c.broker.asset, Number{2'335'280'752'951}};
+            STAmount const paid{c.broker.asset, Number{2'335'280'752'952}};
             BEAST_EXPECT(
                 balanceBefore - env.balance(c.borrower, c.broker.asset.raw()).value() == paid);
 
@@ -2893,12 +3166,14 @@ private:
     }
 
     // 1'000 at 10%, six 30-day payments, 7.416% management fee. After two
-    // payments the loan holds TVO 686, principal 673, fee 1. Overpaying
-    // 1 to 47 units leaves the gross interest at 13, but the fee recomputed
-    // from it rounds down to 0, which raised the net interest by one unit and
-    // made the overpayment be ignored. The IOU row runs the same loan at loan
-    // scale -2: the vault's AssetsTotal sets it on Legacy and CashBasis, and
-    // sfScale sets it on FixedPrecision.
+    // payments the loan holds TVO 686, principal 673, fee 2 (the fee left after
+    // an instalment rounds up).
+    // Overpaying 1 to 47 units leaves the gross interest at 13. Recomputing the
+    // fee from it would round it down to 0 and raise the net interest by one
+    // unit; the fee instead falls only by its share of the drop in gross
+    // interest, so it stays at 2 and the overpayment applies. The IOU row runs the same
+    // loan at loan scale -2: the vault's AssetsTotal sets it on Legacy and
+    // CashBasis, and sfScale sets it on FixedPrecision.
     void
     testSmallOverpaymentFeeRounding()
     {
@@ -2977,7 +3252,7 @@ private:
                                 loanAfter->at(sfTotalValueOutstanding) == unit * (686 - extra));
                             BEAST_EXPECT(
                                 loanAfter->at(sfPrincipalOutstanding) == unit * (673 - extra));
-                            BEAST_EXPECT(loanAfter->at(sfManagementFeeOutstanding) == unit);
+                            BEAST_EXPECT(loanAfter->at(sfManagementFeeOutstanding) == unit * 2);
 
                             // The re-amortization does not change the vault's
                             // interest: the vault receives the principal paid
@@ -3181,25 +3456,26 @@ private:
         }
     }
 
-    // Full payment interest ten seconds after loan creation (principal 1000000000249161,
-    // scale 0, 12 payments left; the recomputed theoretical principal matches it to 19
-    // digits). The exact value lies just below 10000038054242, within one 19-digit step:
-    // ToNearest gives 10000038054242, rounding down gives 10000038054241. The margin is
-    // small; if amortization changes break it, search for a new principal.
-    Number
-    fullPaymentInterestCharged(FeatureBitset features, bool enableFix)
+    // Full payment interest ten seconds after loan creation (principal 1000000000249111,
+    // scale 0, 12 payments left). The exact value is P x (1% + 12% x 10 / 365 days) =
+    // 10000038054241.49999661, half a unit from either neighbour: rounding it down, as without
+    // the fix, gives 10000038054241, and rounding it up gives 10000038054242. The management fee
+    // rate is zero, so the charge is the interest. A full payment one unit short of the
+    // principal, the close payment fee and interest returns tecINSUFFICIENT_PAYMENT; the exact
+    // amount pays the loan off and charges interest.
+    void
+    expectFullPaymentInterest(FeatureBitset features, bool enableFix, Number const& interest)
     {
         using namespace jtx;
 
         LoanRow const row{
             .name = "full payment interest",
-            .principal = Number{1'000'000'000'249'161LL, 0},
+            .principal = Number{1'000'000'000'249'111LL, 0},
             .interestRate = TenthBips32{12'000},
             .paymentTotal = 12,
             .vaultScale = 0,
             .closeInterest = TenthBips32{1'000},
         };
-        Number charged;
         withLoan(features, enableFix, row, 0, [&](Env& env, LoanContext const& c) {
             auto const loan = env.le(c.loanKeylet);
             if (!BEAST_EXPECT(loan))
@@ -3209,39 +3485,36 @@ private:
                     loan->at(sfStartDate) ==
                 10);
 
+            Number const due =
+                loan->at(sfPrincipalOutstanding) + loan->at(sfClosePaymentFee) + interest;
             auto const before = env.balance(c.borrower, c.broker.asset);
-            env(loan::pay(
-                    c.borrower,
-                    c.loanKeylet.key,
-                    c.broker.asset(Number{5'000'000'000'000'000LL, 0}),
-                    tfLoanFullPayment),
+            env(loan::pay(c.borrower, c.loanKeylet.key, c.broker.asset(due - 1), tfLoanFullPayment),
+                Ter(tecINSUFFICIENT_PAYMENT));
+            env(loan::pay(c.borrower, c.loanKeylet.key, c.broker.asset(due), tfLoanFullPayment),
                 Ter(tesSUCCESS));
             env.close();
             auto const after = env.balance(c.borrower, c.broker.asset);
-            charged = Number{before - after} - loan->at(sfPrincipalOutstanding) -
-                loan->at(sfClosePaymentFee);
+            BEAST_EXPECTS(
+                Number{before - after} == due,
+                "charged " + to_string(Number{before - after} - due + interest));
             expectPaidOff(env, c.loanKeylet);
         });
-        return charged;
     }
 
-    // The full payment interest is rounded down at every step with
-    // fixLendingProtocolV1_2. Without it the borrower pays one unit more on this
-    // loan. The management fee rate is zero, so the charge is the interest.
+    // The full payment interest is rounded up at every step with fixLendingProtocolV1_2, on
+    // every vault version, and down without it.
     void
     testFullPaymentInterest()
     {
         Number const roundedDown{10'000'038'054'241LL, 0};
+        Number const roundedUp = roundedDown + 1;
         for (auto const& version : versionCases())
         {
-            testcase << "Full payment interest rounds down: " << version.name;
-            bool const fixed = version.features[fixLendingProtocolV1_2];
-            Number const withFix = fullPaymentInterestCharged(version.features, true);
-            BEAST_EXPECT(withFix == roundedDown);
-            if (fixed)
+            testcase << "Full payment interest rounding: " << version.name;
+            expectFullPaymentInterest(version.features, true, roundedUp);
+            if (version.features[fixLendingProtocolV1_2])
                 continue;
-            Number const withoutFix = fullPaymentInterestCharged(version.features, false);
-            BEAST_EXPECT(withoutFix == roundedDown + 1);
+            expectFullPaymentInterest(version.features, false, roundedDown);
         }
     }
 
@@ -3270,12 +3543,15 @@ private:
         testScheduleGuarantees();
         testMptNearMaximum();
         testOverpaymentRealignsValue();
+        testOverpaymentMinimum();
         testWithoutAmendment();
         testUpgrade();
         testFeeOnlyInstalment();
+        testScheduledFeeOnEveryVersion();
         testLateInterestCatchUp();
+        testLateInterestMinimum();
         testLateFinalInstalment();
-        testFeeOnlyInstalmentPaidLate();
+        testNoPrincipalInstalmentPaidLate();
         testLatePaymentsKeepSchedule();
         testLastPaymentExtraUnit();
         testFactorUpgrade();

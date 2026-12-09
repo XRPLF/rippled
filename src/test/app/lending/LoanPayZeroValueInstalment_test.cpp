@@ -42,7 +42,8 @@ namespace xrpl {
 //    TotalValueOutstanding on a non-full-repayment".
 //
 // With fixLendingProtocolV1_2 Guard 4 makes TVO exactly 16 units for a rounded PeriodicPayment of
-// 1, and each instalment brings TVO down by one unit, so instalment 5 is worth 1.
+// 1, and each instalment brings TVO down by one unit, so instalment 5 is worth 1. The late
+// interest of 1.2 rounds up to 2.
 class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
 {
     static constexpr std::uint8_t kScale = 0;
@@ -104,14 +105,18 @@ class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
             << Number{vaultSle->at(sfAssetsAvailable)} << std::endl;
     }
 
-    void
-    testZeroValueInstalment()
+    struct ZeroValueLoan
     {
-        testcase(
-            "Every instalment of a loan with PeriodicPayment below one unit is worth one unit");
+        LendingFixture fixture;
+        test::jtx::PrettyAsset asset;
+        Keylet loan;
+    };
 
+    // Steps 1 and 2: the vault, its broker and loan A.
+    ZeroValueLoan
+    setupLoan(test::jtx::Env& env, std::uint32_t loanFlags)
+    {
         using namespace test::jtx;
-        Env env{*this, all_ | featureLendingProtocolV1_1};
         auto const accounts = setupIou(
             env,
             {
@@ -119,14 +124,13 @@ class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
                 .depositorFunds = Number{2'000'000},
                 .ownerFunds = Number{100},
             });
-        auto const& asset = accounts.asset;
 
         // 1. The vault and its broker. The Investment phase outlasts the loan.
         auto const fixture = setupLendingVault(
             env,
             accounts.owner,
             accounts.depositor,
-            asset,
+            accounts.asset,
             Number{1'000'000},
             std::chrono::seconds{(kPaymentTotal + 2) * std::uint64_t{kPaymentInterval}},
             kScale,
@@ -135,40 +139,103 @@ class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
             TenthBips16(10'000));
 
         // 2. Loan A.
-        Keylet const loanA = openLoan(
+        Keylet const loan = openLoan(
             env,
             fixture,
             Number{6},
             kPaymentTotal,
             {
                 .interestRate = TenthBips32(14'500),
+                .flags = loanFlags,
                 .paymentInterval = kPaymentInterval,
                 .gracePeriod = kGracePeriod,
                 .lateInterestRate = TenthBips32(100'000),
             });
-        logLoan(env, loanA, fixture.vaultKeylet, "loan A created");
+        logLoan(env, loan, fixture.vaultKeylet, "loan A created");
+        return {.fixture = fixture, .asset = accounts.asset, .loan = loan};
+    }
 
-        auto const valueOutstanding = [&] -> Number {
-            auto const loanSle = env.le(loanA);
-            if (!BEAST_EXPECT(loanSle))
-                return Number{};
-            return loanSle->at(sfTotalValueOutstanding);
+    struct LoanAmounts
+    {
+        std::uint32_t paymentRemaining = 0;
+        Number value{};
+        Number principal{};
+        Number managementFee{};
+    };
+
+    LoanAmounts
+    readLoan(test::jtx::Env& env, Keylet const& loan)
+    {
+        auto const loanSle = env.le(loan);
+        if (!BEAST_EXPECT(loanSle))
+            return LoanAmounts{};
+        return {
+            .paymentRemaining = loanSle->at(sfPaymentRemaining),
+            .value = loanSle->at(sfTotalValueOutstanding),
+            .principal = loanSle->at(sfPrincipalOutstanding),
+            .managementFee = loanSle->at(sfManagementFeeOutstanding),
         };
+    }
+
+    // A loan with an instalment still due has principal left, and a paid-off loan owes nothing.
+    void
+    expectPrincipalWhileDue(test::jtx::Env& env, Keylet const& loan, std::string const& label)
+    {
+        LoanAmounts const state = readLoan(env, loan);
+        if (state.paymentRemaining > 0)
+        {
+            BEAST_EXPECTS(state.principal > beast::kZero, label + ": no principal left");
+            return;
+        }
+        BEAST_EXPECTS(state.value == beast::kZero, label + ": value left");
+        BEAST_EXPECTS(state.principal == beast::kZero, label + ": principal left");
+        BEAST_EXPECTS(state.managementFee == beast::kZero, label + ": fee left");
+    }
+
+    // With fixLendingProtocolV1_2 the vault's rounding keeps the management fee of 1 until the
+    // instalment with 2 left: that instalment pays 0 of principal and 1 of fee, and the final one
+    // the last unit of principal. Rounding the fee left up there too would put that unit of
+    // principal in the instalment with 2 left and leave a loan with no principal and an instalment
+    // due, which no LoanPay can pay.
+    void
+    expectTriggerSplit(LoanAmounts const& before, LoanAmounts const& after)
+    {
+        BEAST_EXPECT(before.paymentRemaining == 2);
+        BEAST_EXPECT(after.paymentRemaining == 1);
+        BEAST_EXPECT(before.value - after.value == Number{1});
+        BEAST_EXPECT(before.principal - after.principal == beast::kZero);
+        BEAST_EXPECT(before.managementFee - after.managementFee == Number{1});
+        BEAST_EXPECT(after.principal == Number{1});
+        BEAST_EXPECT(after.managementFee == beast::kZero);
+    }
+
+    void
+    testZeroValueInstalment()
+    {
+        testcase(
+            "Every instalment of a loan with PeriodicPayment below one unit is worth one unit");
+
+        using namespace test::jtx;
+        Env env{*this, all_ | featureLendingProtocolV1_1};
+        auto const [fixture, asset, loanA] = setupLoan(env, 0);
+
+        auto const valueOutstanding = [&] { return readLoan(env, loanA).value; };
         BEAST_EXPECT(valueOutstanding() == Number{kPaymentTotal});
 
         // Each instalment, paid early or late, takes exactly one unit off TVO. A late one also
-        // pays one unit of late interest.
+        // pays two units of late interest: 6 x 100% x 0.2 = 1.2, rounded up.
         auto const payInstalment = [&](std::uint32_t instalment, Timing timing) {
-            Number const before = valueOutstanding();
+            LoanAmounts const before = readLoan(env, loanA);
             TER const result = timing == Timing::Late
-                ? payLate(env, fixture, asset, loanA, Number{2})
+                ? payLate(env, fixture, asset, loanA, Number{3})
                 : payLoan(env, fixture, asset, loanA, Number{1});
-            logLoan(
-                env, loanA, fixture.vaultKeylet, "after instalment " + std::to_string(instalment));
-            BEAST_EXPECTS(
-                result == tesSUCCESS,
-                "instalment " + std::to_string(instalment) + " returned " + transToken(result));
-            BEAST_EXPECT(before - valueOutstanding() == Number{1});
+            std::string const label = "instalment " + std::to_string(instalment);
+            logLoan(env, loanA, fixture.vaultKeylet, "after " + label);
+            BEAST_EXPECTS(result == tesSUCCESS, label + " returned " + transToken(result));
+            BEAST_EXPECT(before.value - valueOutstanding() == Number{1});
+            expectPrincipalWhileDue(env, loanA, label);
+            if (before.paymentRemaining == 2)
+                expectTriggerSplit(before, readLoan(env, loanA));
         };
 
         // 3. Installments 1 to 3, paid early.
@@ -183,11 +250,76 @@ class LoanPayZeroValueInstalment_test : public LoanFixedPrecisionBase
         for (std::uint32_t instalment = 6; instalment <= kPaymentTotal; ++instalment)
             payInstalment(instalment, Timing::Early);
 
-        auto const loanSle = env.le(loanA);
-        if (!BEAST_EXPECT(loanSle))
-            return;
-        BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == 0);
-        BEAST_EXPECT(loanSle->at(sfTotalValueOutstanding) == beast::kZero);
+        LoanAmounts const state = readLoan(env, loanA);
+        BEAST_EXPECT(state.paymentRemaining == 0);
+        BEAST_EXPECT(state.value == beast::kZero);
+        BEAST_EXPECT(state.managementFee == beast::kZero);
+    }
+
+    // How the instalment with 2 left is paid.
+    enum class Trigger { WithFinal, Late, Overpayment };
+
+    // The same loan with its instalments paid early up to the one with 2 left, which is then paid
+    // together with the final one in one LoanPay, late on its own, or with tfLoanOverpayment and
+    // more than the two instalments. In every case the loan ends with nothing owed.
+    void
+    testTriggerInstalment(Trigger trigger)
+    {
+        using namespace test::jtx;
+        std::string const name = [&] {
+            switch (trigger)
+            {
+                case Trigger::WithFinal:
+                    return "with the final instalment";
+                case Trigger::Late:
+                    return "late";
+                case Trigger::Overpayment:
+                    return "with tfLoanOverpayment";
+            }
+            return "";  // LCOV_EXCL_LINE
+        }();
+        testcase("The instalment with 2 left of a loan below one unit, paid " + name);
+
+        Env env{*this, all_ | featureLendingProtocolV1_1};
+        auto const [fixture, asset, loan] =
+            setupLoan(env, trigger == Trigger::Overpayment ? tfLoanOverpayment : 0);
+
+        for (std::uint32_t instalment = 1; instalment <= kPaymentTotal - 2; ++instalment)
+        {
+            BEAST_EXPECT(payLoan(env, fixture, asset, loan, Number{1}) == tesSUCCESS);
+            expectPrincipalWhileDue(env, loan, "instalment " + std::to_string(instalment));
+        }
+
+        LoanAmounts const before = readLoan(env, loan);
+        BEAST_EXPECT(before.paymentRemaining == 2);
+        BEAST_EXPECT(before.principal == Number{1});
+        BEAST_EXPECT(before.managementFee == Number{1});
+        Number const balanceBefore = env.balance(fixture.depositor, asset).value();
+
+        switch (trigger)
+        {
+            case Trigger::WithFinal:
+                BEAST_EXPECT(payLoan(env, fixture, asset, loan, Number{2}) == tesSUCCESS);
+                BEAST_EXPECT(
+                    balanceBefore - env.balance(fixture.depositor, asset).value() == Number{2});
+                break;
+            case Trigger::Late:
+                BEAST_EXPECT(payLate(env, fixture, asset, loan, Number{2}) == tesSUCCESS);
+                expectTriggerSplit(before, readLoan(env, loan));
+                expectPrincipalWhileDue(env, loan, "late instalment with 2 left");
+                BEAST_EXPECT(payLoan(env, fixture, asset, loan, Number{1}) == tesSUCCESS);
+                break;
+            case Trigger::Overpayment:
+                BEAST_EXPECT(
+                    payLoan(env, fixture, asset, loan, Number{3}, tfLoanOverpayment) == tesSUCCESS);
+                // Two instalments pay the loan off; nothing is left to overpay.
+                BEAST_EXPECT(
+                    balanceBefore - env.balance(fixture.depositor, asset).value() == Number{2});
+                break;
+        }
+
+        expectPrincipalWhileDue(env, loan, "after the final instalment");
+        BEAST_EXPECT(readLoan(env, loan).paymentRemaining == 0);
     }
 
 public:
@@ -195,6 +327,9 @@ public:
     run() override
     {
         testZeroValueInstalment();
+        testTriggerInstalment(Trigger::WithFinal);
+        testTriggerInstalment(Trigger::Late);
+        testTriggerInstalment(Trigger::Overpayment);
     }
 };
 

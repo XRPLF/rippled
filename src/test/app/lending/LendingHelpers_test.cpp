@@ -766,6 +766,13 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 fail(label.str());
                 return true;
             }
+            // Principal left while payments are: LoanPay refuses a loan with no principal.
+            if (remaining > 1 && principal <= beast::kZero)
+            {
+                log << label.str() << ": no principal left after " << k + 1 << std::endl;
+                fail(label.str());
+                return true;
+            }
         }
         if (value != beast::kZero || principal != beast::kZero || fee != beast::kZero)
         {
@@ -853,6 +860,35 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .managementFeeRate = TenthBips16{static_cast<std::uint16_t>(rnd.below(4) * 1'000)},
                 .minimumScale = -static_cast<std::int32_t>(rnd.below(10)),
             });
+        }
+
+        // Dust loans at scale 0 whose rounded PeriodicPayment is 1 unit, so every instalment is
+        // one unit and the management fee is a whole unit or two of the value.
+        constexpr std::size_t kDustLoans = 60;
+        std::size_t dust = 0;
+        while (dust < kDustLoans)
+        {
+            auto const total = static_cast<std::uint32_t>(2 + rnd.below(39));
+            Number const principal{static_cast<std::int64_t>(1 + rnd.below(total))};
+            std::uint32_t const interval = 365 * 86'400;
+            TenthBips32 const interestRate{static_cast<std::uint32_t>(rnd.logUniform(1, 100'000))};
+            TenthBips16 const managementFeeRate{
+                static_cast<std::uint16_t>((1 + rnd.below(10)) * 1'000)};
+            Number const rate = loanPeriodicRate(interestRate, interval);
+            auto const props = computeLoanProperties(
+                rulesNew, asset.raw(), principal, rate, total, managementFeeRate, 0);
+            if (props.loanScale != 0 ||
+                roundPeriodicPayment(asset.raw(), props.periodicPayment, 0) != Number{1})
+                continue;
+            loans.push_back({
+                .principal = principal,
+                .interestRate = interestRate,
+                .paymentInterval = interval,
+                .paymentTotal = total,
+                .managementFeeRate = managementFeeRate,
+                .minimumScale = 0,
+            });
+            ++dust;
         }
 
         auto const start = std::chrono::steady_clock::now();
@@ -1274,7 +1310,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
             std::uint32_t startDate;
             TenthBips32 closeInterestRate;
             Number expectedFullPaymentInterest;
-            // With fixLendingProtocolV1_2 every step rounds down.
+            // With fixLendingProtocolV1_2 every step rounds up.
             Number expectedFullPaymentInterestFixed;
         };
 
@@ -1301,7 +1337,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .startDate = 1'000,
                 .closeInterestRate = TenthBips32{0},
                 .expectedFullPaymentInterest = Number{1929012345679012346, -20},  // from calc
-                .expectedFullPaymentInterestFixed = Number{1929012345679012345, -20},
+                .expectedFullPaymentInterestFixed = Number{1929012345679012346, -20},
             },
             {
                 .name = "Standard case",
@@ -1313,7 +1349,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .startDate = 1'000,
                 .closeInterestRate = TenthBips32{10'000},
                 .expectedFullPaymentInterest = Number{1000192901234567901, -16},  // from calc
-                .expectedFullPaymentInterestFixed = Number{1000192901234567901, -16},
+                .expectedFullPaymentInterestFixed = Number{1000192901234567902, -16},
             },
         };
 
@@ -1328,8 +1364,8 @@ class LendingHelpers_test : public beast::unit_test::Suite
                     *this,
                     fixEnabled ? testableAmendments()
                                : testableAmendments() - fixLendingProtocolV1_2};
-                auto const expected = fixEnabled ? tc.expectedFullPaymentInterestFixed
-                                                 : tc.expectedFullPaymentInterest;
+                Number const expected = fixEnabled ? tc.expectedFullPaymentInterestFixed
+                                                   : tc.expectedFullPaymentInterest;
                 auto const computedFullPaymentInterest = computeFullPaymentInterest(
                     env.current()->rules(),
                     tc.rawPrincipalOutstanding,
@@ -1347,12 +1383,12 @@ class LendingHelpers_test : public beast::unit_test::Suite
         }
     }
 
-    // The full payment interest is rounded down to the loan scale. Each case
-    // has an exact value just below a whole unit, so that ToNearest at 19
-    // digits lands on the unit and the round down keeps it. The expected
-    // result is floor(exact) with fixLendingProtocolV1_2 and floor(exact) + 1 without.
+    // The full payment interest rounded to the loan scale. Each case has an exact value within a
+    // few 19th digits of a whole unit N, so that ToNearest at 19 digits lands on N. Without the fix
+    // the result is floor(N) = N. With it, every step rounds up, as the result is rounded, so the
+    // result is ceil(exact): N for an exact value just below N, N + 1 for one just above.
     void
-    testComputeFullPaymentInterestRoundsDown()
+    testComputeFullPaymentInterestRounding()
     {
         using namespace jtx;
 
@@ -1366,6 +1402,8 @@ class LendingHelpers_test : public beast::unit_test::Suite
             std::uint32_t paymentInterval;
             TenthBips32 closeRate;
             Number floorOfExact;
+            // ToNearest lands on the unit above the exact value (else below).
+            bool belowUnit;
         };
 
         // Prepayment penalty only (zero periodic rate):
@@ -1374,10 +1412,13 @@ class LendingHelpers_test : public beast::unit_test::Suite
         //   P * 77 / 100000 = 1099999999999999.99967
         // ToNearest rounds the product to 1.1e20, so the penalty becomes
         // 1100000000000000. Rounding down gives 1099999999999999.999.
+        // With P = 1428571428571428572, P * 77 / 100000 = 1100000000000000.00044: ToNearest gives
+        // 1100000000000000, rounding up 1100000000000000.001.
         //
         // Accrued interest only (zero close rate):
         //   P = 1428571428571428571, periodic rate = 1, 77 seconds of 100000
-        //   P * 1 * 77 / 100000 = 1099999999999999.99967, as above.
+        //   P * 1 * 77 / 100000 = 1099999999999999.99967, as above, and
+        //   1100000000000000.00044 with P = 1428571428571428572.
         //
         // Sum of two exact terms (periodic rate = 1, 1 second of 1, close
         // rate = 1 tenth bip):
@@ -1386,10 +1427,11 @@ class LendingHelpers_test : public beast::unit_test::Suite
         //   penalty = P / 100000 = 10000000000.99996
         //   sum = 1000010000099996.99996 (21 digits)
         // ToNearest rounds the sum to 1000010000099997.000, rounding down gives
-        // 1000010000099996.999.
+        // 1000010000099996.999. With P = 1000000000000004 the sum is 1000010000000004.00004:
+        // ToNearest gives 1000010000000004.000, rounding up 1000010000000004.001.
         auto const testCases = std::vector<TestCase>{
             {
-                .name = "penalty",
+                .name = "penalty below a unit",
                 .principal = Number{1'428'571'428'571'428'571LL, 0},
                 .periodicRate = Number{},
                 .now = 3'000,
@@ -1397,9 +1439,21 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .paymentInterval = 30 * 24 * 60 * 60,
                 .closeRate = TenthBips32{77},
                 .floorOfExact = Number{1'099'999'999'999'999LL, 0},
+                .belowUnit = true,
             },
             {
-                .name = "accrued interest",
+                .name = "penalty above a unit",
+                .principal = Number{1'428'571'428'571'428'572LL, 0},
+                .periodicRate = Number{},
+                .now = 3'000,
+                .lastPaymentDate = 2'000,
+                .paymentInterval = 30 * 24 * 60 * 60,
+                .closeRate = TenthBips32{77},
+                .floorOfExact = Number{1'100'000'000'000'000LL, 0},
+                .belowUnit = false,
+            },
+            {
+                .name = "accrued interest below a unit",
                 .principal = Number{1'428'571'428'571'428'571LL, 0},
                 .periodicRate = Number{1},
                 .now = 1'077,
@@ -1407,9 +1461,21 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .paymentInterval = 100'000,
                 .closeRate = TenthBips32{0},
                 .floorOfExact = Number{1'099'999'999'999'999LL, 0},
+                .belowUnit = true,
             },
             {
-                .name = "sum of accrued interest and penalty",
+                .name = "accrued interest above a unit",
+                .principal = Number{1'428'571'428'571'428'572LL, 0},
+                .periodicRate = Number{1},
+                .now = 1'077,
+                .lastPaymentDate = 1'000,
+                .paymentInterval = 100'000,
+                .closeRate = TenthBips32{0},
+                .floorOfExact = Number{1'100'000'000'000'000LL, 0},
+                .belowUnit = false,
+            },
+            {
+                .name = "sum of accrued interest and penalty below a unit",
                 .principal = Number{1'000'000'000'099'996LL, 0},
                 .periodicRate = Number{1},
                 .now = 1'001,
@@ -1417,6 +1483,18 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .paymentInterval = 1,
                 .closeRate = TenthBips32{1},
                 .floorOfExact = Number{1'000'010'000'099'996LL, 0},
+                .belowUnit = true,
+            },
+            {
+                .name = "sum of accrued interest and penalty above a unit",
+                .principal = Number{1'000'000'000'000'004LL, 0},
+                .periodicRate = Number{1},
+                .now = 1'001,
+                .lastPaymentDate = 1'000,
+                .paymentInterval = 1,
+                .closeRate = TenthBips32{1},
+                .floorOfExact = Number{1'000'010'000'000'004LL, 0},
+                .belowUnit = false,
             },
         };
 
@@ -1427,7 +1505,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
         {
             for (bool const fixEnabled : {false, true})
             {
-                testcase << "computeFullPaymentInterest rounds down: " << tc.name << ", fix "
+                testcase << "computeFullPaymentInterest rounding: " << tc.name << ", fix "
                          << (fixEnabled ? "on" : "off");
 
                 Env const env{
@@ -1443,9 +1521,14 @@ class LendingHelpers_test : public beast::unit_test::Suite
                     tc.lastPaymentDate,
                     0,
                     tc.closeRate);
-                auto const rounded =
-                    roundToAsset(iou.raw(), interest, 0, Number::RoundingMode::Downward);
-                auto const expected = fixEnabled ? tc.floorOfExact : tc.floorOfExact + 1;
+                auto const rounded = roundToAsset(
+                    iou.raw(),
+                    interest,
+                    0,
+                    fixEnabled ? Number::RoundingMode::Upward : Number::RoundingMode::Downward);
+                Number const ceilOfExact = tc.floorOfExact + 1;
+                Number const nearest = tc.belowUnit ? ceilOfExact : tc.floorOfExact;
+                Number const expected = fixEnabled ? ceilOfExact : nearest;
                 BEAST_EXPECTS(
                     rounded == expected,
                     "expected " + to_string(expected) + ", got " + to_string(rounded));
@@ -1950,9 +2033,9 @@ class LendingHelpers_test : public beast::unit_test::Suite
         // interest decrease plus overpayment interest portion
         BEAST_EXPECTS(
             (actualPaymentParts.valueChange ==
-             Number{-18533, -4} + actualPaymentParts.interestPaid),
+             Number{-185329, -5} + actualPaymentParts.interestPaid),
             " valueChange mismatch: expected " +
-                to_string(Number{-18533, -4} + actualPaymentParts.interestPaid) + ", got " +
+                to_string(Number{-185329, -5} + actualPaymentParts.interestPaid) + ", got " +
                 to_string(actualPaymentParts.valueChange));
 
         // While there is no overpayment fee, fee paid should equal the
@@ -1979,8 +2062,8 @@ class LendingHelpers_test : public beast::unit_test::Suite
         // value is not needed to correctly update the Vault state.
         BEAST_EXPECTS(
             (newState.managementFeeDue - loanProperties.loanState.managementFeeDue ==
-             Number{-20592, -5}),
-            " management fee change mismatch: expected " + to_string(Number{-20592, -5}) +
+             Number{-20593, -5}),
+            " management fee change mismatch: expected " + to_string(Number{-20593, -5}) +
                 ", got " +
                 to_string(newState.managementFeeDue - loanProperties.loanState.managementFeeDue));
 
@@ -2063,8 +2146,8 @@ class LendingHelpers_test : public beast::unit_test::Suite
             };
         };
 
-        // fixLendingProtocolV1_2 sets the new value to the scheduled value; it is
-        // checked separately below.
+        // fixLendingProtocolV1_2 carries the old rounding into the new value and rounds
+        // the management fee cut up; it is checked separately below.
         auto const fixedOpt = run(testableAmendments() - fixLendingProtocolV1_2);
         auto const legacyOpt = run(testableAmendments() - fixCleanup3_2_0 - fixLendingProtocolV1_2);
         auto const scheduledOpt = run(testableAmendments());
@@ -2077,13 +2160,14 @@ class LendingHelpers_test : public beast::unit_test::Suite
         }
         Outcome const& scheduled = *scheduledOpt;
         // Under fixLendingProtocolV1_2 the new value is the scheduled value of the
-        // new periodic payment, and the management fee is rounded down from the
-        // new interest.
-        BEAST_EXPECT((scheduled.newState.valueOutstanding == Number{100'393'005, -5}));
+        // new periodic payment plus the rounding the old value held, rounded up, and
+        // the management fee falls by the rounded-up share of the drop in gross
+        // interest.
+        BEAST_EXPECT((scheduled.newState.valueOutstanding == Number{100'393'006, -5}));
         BEAST_EXPECT((scheduled.newState.principalOutstanding == Number{960}));
-        BEAST_EXPECT((scheduled.newState.managementFeeDue == Number{4'393, -3}));
+        BEAST_EXPECT((scheduled.newState.managementFeeDue == Number{439'299, -5}));
         BEAST_EXPECT(
-            (scheduled.parts.valueChange == Number{-164'738, -5} + scheduled.parts.interestPaid));
+            (scheduled.parts.valueChange == Number{-164'736, -5} + scheduled.parts.interestPaid));
         Outcome const& fixed = *fixedOpt;
         Outcome const& legacy = *legacyOpt;
 
@@ -2838,7 +2922,7 @@ public:
         testTryOverpaymentLoanInterestFeeOverpaymentInterestFee();
 
         testComputeFullPaymentInterest();
-        testComputeFullPaymentInterestRoundsDown();
+        testComputeFullPaymentInterestRounding();
         testTenthBipsOfValueDownward();
         testLoanAccruedInterest();
         testLoanLatePaymentInterest();

@@ -177,6 +177,10 @@ private:
             brokerSle2 ? TenthBips16{brokerSle2->at(sfManagementFeeRate)} : TenthBips16{};
 
         Number const periodicRate2 = loanPeriodicRate(after.interestRate, after.paymentInterval);
+        // The full payment interest rounds up with fixLendingProtocolV1_2, down otherwise.
+        Number::RoundingMode const fullInterestRounding =
+            env.current()->rules().enabled(fixLendingProtocolV1_2) ? Number::RoundingMode::Upward
+                                                                   : Number::RoundingMode::Downward;
         // Accrued + prepayment-penalty interest based on current periodic
         // schedule
         auto const fullPaymentInterest = computeFullPaymentInterest(
@@ -194,8 +198,8 @@ private:
             closeInterestRate);
 
         // Round to asset scale and split interest/fee parts
-        auto const roundedInterest = roundToAsset(
-            asset.raw(), fullPaymentInterest, after.loanScale, Number::RoundingMode::Downward);
+        auto const roundedInterest =
+            roundToAsset(asset.raw(), fullPaymentInterest, after.loanScale, fullInterestRounding);
         Number const roundedFullMgmtFee = computeManagementFee(
             env.current()->rules(),
             asset.raw(),
@@ -234,10 +238,7 @@ private:
             startSecs,
             closeInterestRate);
         auto const roundedInterestClamped = roundToAsset(
-            asset.raw(),
-            fullPaymentInterestClamped,
-            after.loanScale,
-            Number::RoundingMode::Downward);
+            asset.raw(), fullPaymentInterestClamped, after.loanScale, fullInterestRounding);
         Number const roundedFullMgmtFeeClamped = computeManagementFee(
             env.current()->rules(),
             asset.raw(),
