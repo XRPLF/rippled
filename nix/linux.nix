@@ -1,3 +1,4 @@
+# cspell:words boostorg
 # The Linux toolchain: gcc / clang / binutils rebuilt to target the pinned
 # custom glibc, shared by the CI environment (ci-env.nix) and the dev shell
 # (devshell.nix). The counterpart to darwin.nix.
@@ -130,8 +131,11 @@ let
 
   customClangStdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv customClang;
 
+  # libc++ 22 and later break Boost.ICL before 1.92 (boostorg/icl#51), so this is the libc++ of
+  # LLVM 21. TODO: Use the llvmPackages of the CI clang with Boost 1.92.0 or later.
   libcxxMsan = import ./msan-libcxx.nix {
-    inherit pkgs llvmPackages;
+    inherit pkgs;
+    llvmPackages = pkgs.llvmPackages_21;
     clangStdenv = customClangStdenv;
   };
 

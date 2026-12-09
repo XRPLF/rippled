@@ -97,7 +97,9 @@ whose resulting binary is patched and run like the others.
 MemorySanitizer (MSan) reports a read of memory that uninstrumented code wrote,
 so a `SANITIZERS=memory` build needs an instrumented C++ standard library. The
 CI environment has one: libc++ with libc++abi
-([`nix/msan-libcxx.nix`](../msan-libcxx.nix)), built with MSan.
+([`nix/msan-libcxx.nix`](../msan-libcxx.nix)), built with MSan. It is libc++
+21, not that of the CI clang, because later versions break Boost.ICL before
+1.92.
 
 `msan-clang` and `msan-clang++` are `clang` and `clang++` with that libc++ as
 the C++ standard library. They add its headers, `-stdlib=libc++` and its
