@@ -179,10 +179,11 @@ decodeMessage(Slice data);
 /**
  * The amount a balance message holds: the sum over j < 32 of 2^j (m_j - t).
  *
- * @param message A balance message; each coefficient is at most 2t.
- * @return The amount, from -t (2^32 - 1) to t (2^32 - 1).
+ * @param message A balance message.
+ * @return The amount, from -t (2^32 - 1) to t (2^32 - 1), or nothing when a
+ *         coefficient is over 2t.
  */
-[[nodiscard]] std::int64_t
+[[nodiscard]] std::optional<std::int64_t>
 messageValue(Poly const& message);
 
 /**
