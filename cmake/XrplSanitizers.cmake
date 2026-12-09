@@ -101,3 +101,48 @@ if(sanitizers_list)
     list(JOIN sanitizers_list "." sanitizers_str)
     target_compile_definitions(common INTERFACE SANITIZERS=${sanitizers_str})
 endif()
+
+# Compile the runtime options and suppressions of each active sanitizer into
+# every executable through the runtime's default hooks, so that an installed
+# binary needs no files and no *SAN_OPTIONS. The variables still override them.
+set(hook_names)
+if(enable_asan)
+    list(APPEND hook_names asan lsan)
+endif()
+if(enable_tsan)
+    list(APPEND hook_names tsan)
+endif()
+if(enable_ubsan)
+    list(APPEND hook_names ubsan)
+endif()
+
+set(suppressions_dir "${CMAKE_SOURCE_DIR}/sanitizers/suppressions")
+foreach(name IN LISTS hook_names)
+    set(options_file "${suppressions_dir}/runtime-${name}-options.txt")
+    set(suppressions_file "${suppressions_dir}/${name}.supp")
+    set_property(
+        DIRECTORY
+        APPEND
+        PROPERTY
+            CMAKE_CONFIGURE_DEPENDS "${options_file}" "${suppressions_file}"
+    )
+    file(STRINGS "${options_file}" options)
+    if(name STREQUAL "asan" AND is_gcc)
+        list(APPEND options "alloc_dealloc_mismatch=0")
+    endif()
+    list(JOIN options ":" options)
+    file(READ "${suppressions_file}" suppressions)
+
+    set(hooks_file "${CMAKE_BINARY_DIR}/sanitizer_hooks_${name}.cpp")
+    configure_file(
+        "${CMAKE_CURRENT_LIST_DIR}/SanitizerHooks.cpp.in"
+        "${hooks_file}"
+        @ONLY
+    )
+    target_sources(
+        common
+        INTERFACE
+            "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:${hooks_file}>"
+    )
+endforeach()
+message(STATUS "  Default options and suppressions: ${hook_names}")

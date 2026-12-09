@@ -53,7 +53,12 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > so a system GCC needs the static runtime libraries installed.
    > Combining UBSan with ASan or TSan keeps the shared runtimes.
 
-4. Set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
+4. Optionally, set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
+
+   > [!NOTE]
+   > Every executable has the `runtime-*-options.txt` options and the `*.supp` suppressions of its sanitizers compiled in,
+   > through the runtime's `__*_default_options()` and `__*_default_suppressions()` hooks,
+   > so it runs with them without these variables. A variable overrides a compiled-in option.
 
 ---
 
@@ -80,13 +85,11 @@ Proceed with the rest of the build instructions as mentioned in [BUILD.md](../..
 
 ### AddressSanitizer (ASAN)
 
-**IMPORTANT**: ASAN with Boost produces many false positives. Use these options:
+**IMPORTANT**: ASAN with Boost produces many false positives,
+so `runtime-asan-options.txt` turns some checks off.
+The binary has those options compiled in:
 
 ```bash
-export ASAN_OPTIONS="include=sanitizers/suppressions/runtime-asan-options.txt:suppressions=sanitizers/suppressions/asan.supp"
-export LSAN_OPTIONS="include=sanitizers/suppressions/runtime-lsan-options.txt:suppressions=sanitizers/suppressions/lsan.supp"
-
-# Run tests
 ./xrpld --unittest --unittest-jobs=5
 ```
 
@@ -102,9 +105,6 @@ export LSAN_OPTIONS="include=sanitizers/suppressions/runtime-lsan-options.txt:su
 ### ThreadSanitizer (TSan)
 
 ```bash
-export TSAN_OPTIONS="include=sanitizers/suppressions/runtime-tsan-options.txt:suppressions=sanitizers/suppressions/tsan.supp"
-
-# Run tests
 ./xrpld --unittest --unittest-jobs=5
 ```
 
@@ -147,9 +147,6 @@ More details [here](https://github.com/google/sanitizers/wiki/AddressSanitizerLe
 ### UndefinedBehaviorSanitizer (UBSan)
 
 ```bash
-export UBSAN_OPTIONS="include=sanitizers/suppressions/runtime-ubsan-options.txt:suppressions=sanitizers/suppressions/ubsan.supp"
-
-# Run tests
 ./xrpld --unittest --unittest-jobs=5
 ```
 
