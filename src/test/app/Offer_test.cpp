@@ -1,3 +1,4 @@
+// cspell:words smoketest
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/PathSet.h>
@@ -102,7 +103,7 @@ public:
         // quality.  The bad quality path needs two offer books in a row.
         // Each offer book should have two offers at the same quality, the
         // offers should be completely consumed, and the payment should
-        // should require both offers to be satisfied. The first offer must
+        // require both offers to be satisfied. The first offer must
         // be "taker gets" XRP. Old, broken would remove the first
         // "taker gets" xrp offer, even though the offer is still funded and
         // not used for the payment.
@@ -192,7 +193,6 @@ public:
             isOffer(env, alice, XRP(300), usd(100)) && !isOffer(env, alice, XRP(500), usd(100)));
 
         // Test canceling non-existent offer.
-        //      auto const offer3Seq = env.seq (alice);
 
         env(offer(alice, XRP(400), usd(200)),
             Json(jss::OfferSequence, offer1Seq),
@@ -591,7 +591,6 @@ public:
 
             // alice places an offer that crosses carol's; depending on
             // "crossBothOffers" it may cross bob's as well
-            // Whatever
             auto const aliceTakerGets = crossBothOffers ? eur(0.2) : eur(0.1);
             env(offer(alice, usd(1), aliceTakerGets));
             env.close();
@@ -2158,7 +2157,6 @@ public:
         env(pay(gw, bob, bob["USD"](500)));
 
         env(offer(bob, XRP(200), usd(200)), Json(jss::Flags, tfSell));
-        // Alice has 350 + fees - a reserve of 50 = 250 reserve = 100 available.
         // Alice has 350 + fees - a reserve of 50 = 250 reserve = 100 available.
         // Ask for more than available to prove reserve works.
         env(offer(alice, usd(200), XRP(200)), Json(jss::Flags, tfSell));
@@ -4021,7 +4019,7 @@ public:
         };
         struct TestData
         {
-            // The first three three integers give the *index* in actors
+            // The first three integers give the *index* in actors
             // to assign each of the three roles.  By using indices it is
             // easy for alice to own the offer in the first leg, the second
             // leg, or both.
@@ -4169,7 +4167,7 @@ public:
         };
         struct TestData
         {
-            // The first three three integers give the *index* in actors
+            // The first three integers give the *index* in actors
             // to assign each of the three roles.  By using indices it is
             // easy for alice to own the offer in the first leg, the second
             // leg, or both.
@@ -5061,7 +5059,6 @@ public:
         env(offer(bob, usd(50), XRP(50)));
         env.close();
 
-        // Verify that the third offer alice created was consumed.
         {
             auto const offers = sortedOffersOnAccount(env, alice);
             BEAST_EXPECT(offers.empty());

@@ -590,7 +590,6 @@ inline bool
 TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash, KeyEqual, Mutex>::
     retrieve(key_type const& key, T& data)
 {
-    // retrieve the value of the stored data
     auto const entry = fetch(key);
 
     if (!entry)

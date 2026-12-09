@@ -11,12 +11,21 @@
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/overlay/Cluster.h>
 #include <xrpld/overlay/ClusterNode.h>
+#include <xrpld/overlay/Compression.h>
+#include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Peer.h>
+#include <xrpld/overlay/PeerRequests.h>
+#include <xrpld/overlay/PeerSet.h>
 #include <xrpld/overlay/ReduceRelayCommon.h>
+#include <xrpld/overlay/Squelch.h>
+#include <xrpld/overlay/detail/Budget.h>
 #include <xrpld/overlay/detail/Handshake.h>
+#include <xrpld/overlay/detail/MessageLimits.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/ProtocolMessage.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
+#include <xrpld/overlay/detail/RepeatFilter.h>
+#include <xrpld/overlay/detail/SignerNodeID.h>
 #include <xrpld/overlay/detail/TrafficCount.h>
 #include <xrpld/overlay/detail/Tuning.h>
 
@@ -31,6 +40,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/random.h>
 #include <xrpl/basics/safe_cast.h>
+#include <xrpl/basics/scope.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
@@ -61,9 +71,11 @@
 #include <xrpl/resource/Disposition.h>
 #include <xrpl/resource/Fees.h>
 #include <xrpl/resource/Gossip.h>
+#include <xrpl/resource/Tuning.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
+#include <xrpl/server/Wallet.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapNodeID.h>
 #include <xrpl/tx/apply.h>
@@ -74,6 +86,7 @@
 #include <boost/asio/completion_condition.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/error.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core/multi_buffer.hpp>
@@ -85,18 +98,24 @@
 #include <xrpl.pb.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <format>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <ranges>
+#include <set>
 #include <shared_mutex>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -108,6 +127,33 @@ using namespace std::chrono_literals;
 
 namespace xrpl {
 
+// MessageLimits caps these types without the app headers that hold their limits.
+static_assert(
+    LedgerMaster::kFetchPackMaxObjects <= MessageLimitsBase::kMaxGetObjectsEntries,
+    "the largest fetch pack makeFetchPack builds must fit a TMGetObjectByHash");
+static_assert(
+    MessageLimitsBase::kMaxValidatorListBlobs == ValidatorList::kMaxSupportedBlobs,
+    "a TMValidatorListCollection is capped at the blobs a validator list may hold");
+
+/**
+ * The most bytes besides its data that one object of a fetch pack built by makeFetchPack takes:
+ * its hash with tag and length (34), ledger sequence with tag (at most 6), its data's tag and
+ * length (at most 5, for data up to LedgerMaster::kFetchPackMaxNodeBytes) and its own tag and
+ * length within the pack (at most 5).
+ */
+constexpr std::size_t kFetchPackObjectFramingBytes{34 + 6 + 5 + 5};
+
+/**
+ * The most bytes a fetch pack built by makeFetchPack takes besides its objects: the message
+ * header, its ledger hash with tag and length (34) and its type and query flags (2 each).
+ */
+constexpr std::size_t kFetchPackFramingBytes{compression::kHeaderBytes + 34 + 2 + 2};
+
+static_assert(
+    (LedgerMaster::kFetchPackMaxObjects * kFetchPackObjectFramingBytes) + kFetchPackFramingBytes <
+        tuning::kFreeReplyBytes,
+    "an honest fetch pack's framing must fit the bytes a reply is not charged for");
+
 namespace {
 /**
  * The threshold above which we treat a peer connection as high latency
@@ -118,6 +164,16 @@ constexpr std::chrono::milliseconds kPeerHighLatency{300};
  * How often we PING the peer to check for latency and sendq probe
  */
 constexpr std::chrono::seconds kPeerTimerInterval{60};
+
+/**
+ * Whether `peer` has no room for ledger data of `type`. A transaction set candidate, which
+ * consensus needs promptly, is held back only by bytes.
+ */
+bool
+isSendQueueBusyFor(Peer const& peer, protocol::TMLedgerInfoType type)
+{
+    return type == protocol::liTS_CANDIDATE ? peer.isSendQueueOverBytes() : peer.isSendQueueBusy();
+}
 
 }  // namespace
 
@@ -195,17 +251,26 @@ PeerImp::~PeerImp()
     }
 }
 
-// Helper function to check for valid UInt256 values in protobuf buffers
-static bool
-stringIsUInt256Sized(std::string const& pBuffStr)
+// Reads a hash from a protobuf bytes field, or nothing if it is not 32 bytes. An unset field reads
+// as empty, so it is rejected too.
+static std::optional<UInt256>
+parseHash(std::string const& bytes)
 {
-    return pBuffStr.size() == UInt256::size();
+    if (bytes.size() != UInt256::size())
+        return std::nullopt;
+    return UInt256::fromRaw(bytes);
 }
 
 void
 PeerImp::run()
 {
-    dispatch(strand_, [self = shared_from_this()] {
+    // Unlike other functions in this file, we must use `post` instead of `dispatch` here. Every
+    // caller of run() holds OverlayImpl::mutex_, and `dispatch` may execute the handler inline on
+    // the calling thread while that mutex is still held. If the handler then calls a function that
+    // acquires another lock A, while a different thread holds A and waits for OverlayImpl::mutex_,
+    // we deadlock. `post` prevents execution inline on the caller's lock-holding stack; another
+    // worker may still start the handler before the caller releases the mutex.
+    post(strand_, [self = shared_from_this()] {
         auto const parseLedgerHash = [](std::string_view value) -> std::optional<UInt256> {
             if (UInt256 ret; ret.parseHex(value))
                 return ret;
@@ -276,40 +341,95 @@ PeerImp::stop()
 void
 PeerImp::send(std::shared_ptr<Message> const& m)
 {
-    dispatch(strand_, [self = shared_from_this(), m] {
-        if (self->gracefulClose_)
-            return;
-        if (self->detaching_)
-            return;
-        if (!self->socket_.is_open())
-            return;
+    if (droppedOversized(*m))
+        return;
 
-        auto validator = m->getValidatorKey();
-        if (validator && !self->squelch_.expireSquelch(*validator))
+    // Reserved before the dispatch, so a send still waiting for the strand counts against the
+    // limit.
+    if (reserveSendQueueBytes(m->getBufferSize()))
+    {
+        enqueue(m);
+        return;
+    }
+
+    // Retried on the strand, where the queue may have drained; the peer is failed only if it is
+    // refused again and the message would be queued.
+    dispatch(strand_, [self = shared_from_this(), m] {
+        if (self->reserveSendQueueBytes(m->getBufferSize()))
         {
-            self->overlay_.reportOutboundTraffic(
-                TrafficCount::Category::SquelchSuppressed,
-                static_cast<int>(m->getBuffer(self->compressionEnabled_).size()));
+            self->enqueue(m);
+        }
+        else if (!self->discarded(*m))
+        {
+            self->fail("Send queue over byte limit");
+        }
+    });
+}
+
+bool
+PeerImp::sendRelayed(std::shared_ptr<Message> const& m)
+{
+    if (droppedOversized(*m))
+        return false;
+
+    if (!reserveRelayedSendQueueBytes(m->getBufferSize()))
+    {
+        JLOG(journal_.debug()) << "send queue busy, dropping relayed "
+                               << TrafficCount::toString(
+                                      safeCast<TrafficCount::Category>(m->getCategory()))
+                               << " message";
+        return false;
+    }
+
+    enqueue(m);
+    return true;
+}
+
+bool
+PeerImp::droppedOversized(Message const& m) const
+{
+    if (!m.oversized())
+        return false;
+
+    JLOG(journal_.debug()) << "dropping oversized "
+                           << TrafficCount::toString(
+                                  safeCast<TrafficCount::Category>(m.getCategory()))
+                           << " message";
+    return true;
+}
+
+void
+PeerImp::enqueue(std::shared_ptr<Message> const& m)
+{
+    dispatch(strand_, [self = shared_from_this(), m] {
+        auto const bytes{m->getBufferSize()};
+
+        // A message that is not queued gives back the bytes reserved for it.
+        if (self->discarded(*m))
+        {
+            self->sendQueueBytes_ -= bytes;
             return;
         }
+
+        // The queue's bytes before this message, counting sends still waiting for the strand.
+        auto const sendqBytes{self->sendQueueBytes_.load() - bytes};
 
         // report categorized outgoing traffic
         self->overlay_.reportOutboundTraffic(
             safeCast<TrafficCount::Category>(m->getCategory()),
-            static_cast<int>(m->getBuffer(self->compressionEnabled_).size()));
+            m->getBuffer(self->compressionEnabled_).size());
 
         // report total outgoing traffic
         self->overlay_.reportOutboundTraffic(
-            TrafficCount::Category::Total,
-            static_cast<int>(m->getBuffer(self->compressionEnabled_).size()));
+            TrafficCount::Category::Total, m->getBuffer(self->compressionEnabled_).size());
 
         auto const sendqSize = self->sendQueue_.size();
 
-        if (sendqSize < tuning::kTargetSendQueue)
+        if (sendqSize < tuning::kTargetSendQueue && sendqBytes < tuning::kDropSendQueueBytes)
         {
-            // To detect a peer that does not read from their
-            // side of the connection, we expect a peer to have
-            // a small sendq periodically
+            // To detect a peer that does not read from their side of the connection, we expect a
+            // peer to have a small sendq periodically: under the target count, and under the byte
+            // limit for serving.
             self->largeSendq_ = 0;
         }
         else if (
@@ -317,10 +437,11 @@ PeerImp::send(std::shared_ptr<Message> const& m)
             sink && (sendqSize % tuning::kSendQueueLogFreq) == 0)
         {
             std::string const n = self->name();
-            sink << n << " sendq: " << sendqSize;
+            sink << n << " sendq: " << sendqSize << " messages, " << sendqBytes << " bytes";
         }
 
         self->sendQueue_.push(m);
+        self->sendQueueCount_ = self->sendQueue_.size();
 
         if (sendqSize != 0)
             return;
@@ -332,6 +453,66 @@ PeerImp::send(std::shared_ptr<Message> const& m)
                 self->onWriteMessage(ec, bytesTransferred);
             }));
     });
+}
+
+bool
+PeerImp::discarded(Message& m)
+{
+    XRPL_ASSERT(
+        strand_.running_in_this_thread(), "xrpl::PeerImp::discarded : strand in this thread");
+
+    if (gracefulClose_ || detaching_ || !socket_.is_open())
+        return true;
+
+    auto const validator = m.getValidatorKey();
+    if (validator && !squelch_.expireSquelch(*validator))
+    {
+        overlay_.reportOutboundTraffic(
+            TrafficCount::Category::SquelchSuppressed, m.getBuffer(compressionEnabled_).size());
+        return true;
+    }
+
+    return false;
+}
+
+bool
+PeerImp::isSendQueueBusy() const
+{
+    return sendQueueCount_ >= tuning::kDropSendQueue || isSendQueueOverBytes();
+}
+
+bool
+PeerImp::isSendQueueOverBytes() const
+{
+    return sendQueueBytes_ >= tuning::kDropSendQueueBytes;
+}
+
+template <class Refused>
+bool
+PeerImp::reserveSendQueueBytesUnless(std::size_t const bytes, Refused const& refused)
+{
+    auto reserved{sendQueueBytes_.load()};
+    do
+    {
+        if (refused(reserved))
+            return false;
+    } while (!sendQueueBytes_.compare_exchange_weak(reserved, reserved + bytes));
+    return true;
+}
+
+bool
+PeerImp::reserveSendQueueBytes(std::size_t const bytes)
+{
+    return reserveSendQueueBytesUnless(bytes, [bytes](std::size_t const reserved) {
+        return reserved + bytes > tuning::kMaxSendQueueBytes;
+    });
+}
+
+bool
+PeerImp::reserveRelayedSendQueueBytes(std::size_t const bytes)
+{
+    return reserveSendQueueBytesUnless(
+        bytes, [](std::size_t const reserved) { return reserved >= tuning::kDropSendQueueBytes; });
 }
 
 void
@@ -599,6 +780,97 @@ PeerImp::hasRange(std::uint32_t uMin, std::uint32_t uMax)
     return (tracking_ != Tracking::Diverged) && (uMin >= minLedger_) && (uMax <= maxLedger_);
 }
 
+void
+PeerImp::addLedgerDataRequest(UInt256 const& ledgerHash)
+{
+    ledgerDataRequests_.addUpTo(
+        ledgerHash, tuning::kMaxAwaitedRepliesPerHash, tuning::kLedgerDataRequestTimeout);
+}
+
+PeerRequests<UInt256>::Answer
+PeerImp::takeLedgerDataRequest(UInt256 const& ledgerHash)
+{
+    return ledgerDataRequests_.take(ledgerHash);
+}
+
+void
+PeerImp::addTxSetRequest(UInt256 const& setHash)
+{
+    // A set is acquired in seconds, so its requests keep the default timeout.
+    txSetRequests_.addUpTo(setHash, tuning::kMaxAwaitedRepliesPerHash);
+}
+
+PeerRequests<UInt256>::Answer
+PeerImp::takeTxSetRequest(UInt256 const& setHash)
+{
+    return txSetRequests_.take(setHash);
+}
+
+bool
+PeerImp::addRelayedRequest(RelayedRequest const& request, resource::Charge const& fee)
+{
+    auto balance{relayedBalance_.lock()};
+    auto const now{stopwatch().now()};
+    if (!hasRelayedBalanceRoom(balance->value(now), std::get<Peer::ID>(request)))
+        return false;
+
+    relayedRequests_.add(request);
+    balance->add(fee.cost(), now);
+    return true;
+}
+
+bool
+PeerImp::admitRelayedRequest(resource::Charge const& fee)
+{
+    auto balance{servedRelayedBalance_.lock()};
+    auto const now{stopwatch().now()};
+    if (balance->value(now) >= tuning::kMaxRelayedBalance)
+        return false;
+
+    balance->add(fee.cost(), now);
+    return true;
+}
+
+bool
+PeerImp::hasRelayedAllowance() const
+{
+    return servedRelayedBalance_.lock()->value(stopwatch().now()) < tuning::kMaxRelayedBalance;
+}
+
+bool
+PeerImp::hasRelayedRequestRoom(Peer::ID const requester) const
+{
+    // Held through the check, so no request is recorded meanwhile. Not const: reading the balance
+    // applies its decay.
+    auto balance{relayedBalance_.lock()};
+    return hasRelayedBalanceRoom(balance->value(stopwatch().now()), requester);
+}
+
+bool
+PeerImp::hasRelayedBalanceRoom(std::int64_t const balance, Peer::ID const requester) const
+{
+    // A reply's charge is added to the balance when it arrives, so until then each counts as a
+    // full-size reply's charge, measured over the decay window.
+    static auto const kLargestReplyCost{computeReplyBytesFee(tuning::kSoftMaxReplyBytes).cost()};
+    auto const reserve{kLargestReplyCost / resource::kDecayWindowSeconds};
+    auto const pending{static_cast<std::int64_t>(relayedRequests_.pendingReplies())};
+    if (balance + (pending * reserve) >= tuning::kMaxRelayedBalance)
+        return false;
+
+    // A share for each requester, so one cannot hold all of this peer's room.
+    auto const fromRequester = [requester](RelayedRequest const& request) {
+        return std::get<Peer::ID>(request) == requester;
+    };
+    return relayedRequests_.pendingReplies(fromRequester) < tuning::kMaxRelayedRepliesPerRequester;
+}
+
+void
+PeerImp::addObjectRequests(std::span<ObjectRequest const> requests)
+{
+    objectRequests_.add(
+        requests, [](ObjectRequest const& request) { return objectRequestTimeout(request.first); });
+}
+
 //------------------------------------------------------------------------------
 
 void
@@ -644,6 +916,31 @@ PeerImp::fail(std::string const& name, ErrorCode ec)
 }
 
 void
+PeerImp::failNoThrow(std::string_view name, std::string_view what) noexcept
+{
+    try
+    {
+        fail(std::format("{}: {}", name, what));
+
+        // The first hit of an instrumentation site allocates in an Antithesis build, so it stays
+        // inside the guard and runs after the connection is closed.
+        SOMETIMES(true, "xrpl::PeerImp::failNoThrow : a peer handler threw");
+    }
+    // LCOV_EXCL_START
+    catch (...)
+    {
+        // Closing is the only part that has to happen, and this overload needs no memory. Cancel
+        // the timer first, as close() does: its pending wait holds a reference and would keep this
+        // peer alive until the wait expires.
+        cancelTimer();
+
+        ErrorCode ec;
+        socket_.close(ec);  // NOLINT(bugprone-unused-return-value)
+    }
+    // LCOV_EXCL_STOP
+}
+
+void
 PeerImp::gracefulClose()
 {
     XRPL_ASSERT(
@@ -661,6 +958,9 @@ PeerImp::gracefulClose()
 void
 PeerImp::setTimer()
 {
+    if (!socket_.is_open())
+        return;
+
     try
     {
         timer_.expires_after(kPeerTimerInterval);
@@ -754,7 +1054,6 @@ PeerImp::onTimer(ErrorCode const& ec)
     message.set_seq(*lastPingSeq_);
 
     send(std::make_shared<Message>(message, protocol::mtPING));
-
     setTimer();
 }
 
@@ -810,8 +1109,6 @@ PeerImp::doAccept()
         JLOG(journal_.info()) << "Cluster name: " << *member;
     }
 
-    overlay_.activate(shared_from_this());
-
     // XXX Set timer: connection is in grace period to be useful.
     // XXX Set timer: connection idle (idle may vary depending on connection
     // type.)
@@ -850,6 +1147,9 @@ PeerImp::doAccept()
 
                 if (writeBuffer->size() == bytesTransferred)
                 {
+                    // Activate only now: an activated peer is sent broadcasts and endpoints, so a
+                    // send during the write would start a second write on the stream.
+                    overlay_.activate(self);
                     doProtocolStart();
                     return;
                 }
@@ -879,6 +1179,13 @@ void
 PeerImp::doProtocolStart()
 {
     onReadMessage(ErrorCode(), 0);
+
+    // That call is synchronous and can close this peer: on an outbound
+    // connection the constructor seeds the read buffer with whatever the
+    // handshake left, so the first parse happens here rather than from a socket
+    // read. Nothing below may run on a closed peer.
+    if (!socket_.is_open())
+        return;
 
     // Send all the validator lists that have been loaded
     if (inbound_)
@@ -912,72 +1219,165 @@ PeerImp::doProtocolStart()
     setTimer();
 }
 
-// Called repeatedly with protocol message data
 void
 PeerImp::onReadMessage(ErrorCode ec, std::size_t bytesTransferred)
 {
-    if (!socket_.is_open())
-        return;
-
-    if (ec)
+    // This runs on an io_context thread, so nothing may escape the handler.
+    try
     {
-        if (ec == boost::asio::error::operation_aborted)
+        if (!socket_.is_open())
             return;
-
-        if (ec == boost::asio::error::eof)
-        {
-            JLOG(journal_.info()) << "EOF";
-            gracefulClose();
-            return;
-        }
-
-        fail("onReadMessage", ec);
-        return;
-    }
-
-    if (auto const stream = journal_.trace())
-    {
-        stream << "onReadMessage: "
-               << (bytesTransferred > 0 ? to_string(bytesTransferred) + " bytes" : "");
-    }
-
-    metrics_.recv.addMessage(bytesTransferred);
-
-    readBuffer_.commit(bytesTransferred);
-
-    auto hint = tuning::kReadBufferBytes;
-
-    while (readBuffer_.size() > 0)
-    {
-        std::size_t bytesConsumed = 0;
-
-        using namespace std::chrono_literals;
-        std::tie(bytesConsumed, ec) = perf::measureDurationAndLog(
-            [&] { return invokeProtocolMessage(readBuffer_.data(), *this, hint); },
-            "invokeProtocolMessage",
-            350ms,
-            journal_);
 
         if (ec)
         {
+            if (ec == boost::asio::error::operation_aborted)
+                return;
+
+            if (ec == boost::asio::error::eof)
+            {
+                JLOG(journal_.info()) << "EOF";
+                gracefulClose();
+                return;
+            }
+
             fail("onReadMessage", ec);
             return;
         }
 
-        if (!socket_.is_open())
+        if (auto const stream = journal_.trace())
+        {
+            stream << "onReadMessage: "
+                   << (bytesTransferred > 0 ? to_string(bytesTransferred) + " bytes" : "");
+        }
+
+        metrics_.recv.addMessage(bytesTransferred);
+
+        readBuffer_.commit(bytesTransferred);
+
+        auto const largestConsumed = consumeFrames();
+        if (!largestConsumed)
             return;
 
-        if (gracefulClose_)
+        // Every complete frame is consumed, so what is left is one incomplete frame and the
+        // reservation below fits under the ceiling.
+        if (readBuffer_.size() > tuning::kMaxFrameBytes)
+        {
+            // LCOV_EXCL_START
+            UNREACHABLE("xrpl::PeerImp::onReadMessage : read buffer past the frame limit");
+            fail("onReadMessage: read buffer past the frame limit");
             return;
+            // LCOV_EXCL_STOP
+        }
+
+        // Release the blocks a large frame grew, so their capacity does not outlive it. Two tests
+        // decide this, because capacity() does not count the consumed prefix of the block the last
+        // consume() left the front at: a frame ending near the end of its block leaves that block
+        // allocated while the capacity reads as small.
+        //
+        // The capacity test covers a frame that is still arriving; the slack factor keeps a frame
+        // spanning many reads from being released mid-delivery. The consumed-frame test covers a
+        // drained frame whose blocks the capacity does not show. The high-water mark keeps ordinary
+        // traffic, which reuses one block, from freeing and reallocating it on every read.
+        // Either way the buffer is rebuilt fresh at the kMaxReadBufferBytes ceiling, holding only
+        // what is still readable, so the consumed prefix is reclaimed and the copy it costs is
+        // bounded by that readable size.
+        //
+        // Nothing may hold a buffer sequence into readBuffer_ across this call: the parse above has
+        // finished with it, and the read below takes its buffers afterwards.
+        bool const excessCapacity = readBuffer_.capacity() >
+            std::max(tuning::kReadBufferHighWater,
+                     tuning::kReadBufferSlackFactor * readBuffer_.size());
+        bool const drainedLargeFrame = *largestConsumed > tuning::kReadBufferHighWater;
+        if (excessCapacity || drainedLargeFrame)
+        {
+            rebuildReadBuffer();
+        }
+
+        readInto(readBuffer_.prepare(tuning::kReadBufferBytes));
+    }
+    // Reporting and instrumentation allocate, so both go through failNoThrow.
+    catch (std::exception const& e)
+    {
+        failNoThrow("onReadMessage", e.what());
+    }
+    catch (...)
+    {
+        failNoThrow("onReadMessage", "unknown exception");
+    }
+}
+
+void
+PeerImp::rebuildReadBuffer()
+{
+    // Move the readable bytes into a fresh buffer at the ceiling so the blocks a large frame grew
+    // are freed. The fresh buffer carries kMaxReadBufferBytes through the move-assignment, and an
+    // empty buffer copies nothing.
+    boost::beast::multi_buffer rebuilt{tuning::kMaxReadBufferBytes};
+    rebuilt.commit(
+        boost::asio::buffer_copy(rebuilt.prepare(readBuffer_.size()), readBuffer_.data()));
+    readBuffer_ = std::move(rebuilt);
+}
+
+std::optional<std::size_t>
+PeerImp::consumeFrames()
+{
+    // The rest of a frame handled from its header is dropped as it arrives, and counted where
+    // onMessageUnknown and onMessageRejected counted its start.
+    auto const skipped{std::min(skipBytes_, readBuffer_.size())};
+    readBuffer_.consume(skipped);
+    skipBytes_ -= skipped;
+    if (skipped > 0)
+        reportUnknownInbound(skipped, IsNewMessage::No);
+
+    std::size_t largestConsumed = 0;
+    while (readBuffer_.size() > 0)
+    {
+        auto const [bytesConsumed, ec] = parseFrame();
+
+        if (ec)
+        {
+            // A frame that cannot be read leaves no way to find the next one.
+            charge(resource::kFeeMalformedData, "malformed frame");
+            fail("onReadMessage", ec);
+            return std::nullopt;
+        }
+
+        if (!socket_.is_open())
+            return std::nullopt;
+
+        if (gracefulClose_)
+            return std::nullopt;
 
         if (bytesConsumed == 0)
             break;
-        readBuffer_.consume(bytesConsumed);
+
+        // A frame handled from its header is consumed whole, the bytes yet to arrive included.
+        auto const buffered{std::min(bytesConsumed, readBuffer_.size())};
+        skipBytes_ = bytesConsumed - buffered;
+        readBuffer_.consume(buffered);
+        largestConsumed = std::max(largestConsumed, buffered);
     }
 
+    return largestConsumed;
+}
+
+std::pair<std::size_t, PeerImp::ErrorCode>
+PeerImp::parseFrame()
+{
+    using namespace std::chrono_literals;
+    return perf::measureDurationAndLog(
+        [this] { return invokeProtocolMessage(readBuffer_.data(), *this); },
+        "invokeProtocolMessage",
+        350ms,
+        journal_);
+}
+
+void
+PeerImp::readInto(boost::beast::multi_buffer::mutable_buffers_type const& buffers)
+{
     // Timeout on writes only
     stream_.async_read_some(
-        readBuffer_.prepare(std::max(tuning::kReadBufferBytes, hint)),
+        buffers,
         bind_executor(
             strand_,
             [self = shared_from_this()](ErrorCode const& ec, std::size_t bytesTransferred) {
@@ -1008,7 +1408,9 @@ PeerImp::onWriteMessage(ErrorCode ec, std::size_t bytesTransferred)
     metrics_.sent.addMessage(bytesTransferred);
 
     XRPL_ASSERT(!sendQueue_.empty(), "xrpl::PeerImp::onWriteMessage : non-empty send buffer");
+    sendQueueBytes_ -= sendQueue_.front()->getBufferSize();
     sendQueue_.pop();
+    sendQueueCount_ = sendQueue_.size();
     if (!sendQueue_.empty())
     {
         // Timeout on writes only
@@ -1038,9 +1440,102 @@ PeerImp::onWriteMessage(ErrorCode ec, std::size_t bytesTransferred)
 //------------------------------------------------------------------------------
 
 void
-PeerImp::onMessageUnknown(std::uint16_t type)
+PeerImp::onMessageUnknown(std::uint16_t type, std::size_t size)
 {
-    // TODO
+    JLOG(journal_.trace()) << "onMessageUnknown: type " << type;
+
+    reportUnknownInbound(size, IsNewMessage::Yes);
+
+    charge(resource::kFeeUselessData, "unknown type");
+}
+
+void
+PeerImp::reportUnknownInbound(std::size_t bytes, IsNewMessage isNewMessage)
+{
+    for (auto const category : {TrafficCount::Category::Total, TrafficCount::Category::Unknown})
+    {
+        if (isNewMessage == IsNewMessage::Yes)
+        {
+            overlay_.reportInboundTraffic(category, bytes);
+        }
+        else
+        {
+            overlay_.reportInboundBytes(category, bytes);
+        }
+    }
+}
+
+void
+PeerImp::onMessageRejected(std::uint16_t type, RejectedSize const& size, MessageRejection reason)
+{
+    auto const why = [reason] {
+        switch (reason)
+        {
+            case MessageRejection::Oversized:
+                return "oversized message";
+            case MessageRejection::OverConfiguredSize:
+                return "over configured size";
+            case MessageRejection::TooManyEntries:
+                return "too many entries";
+            case MessageRejection::EntryTooSmall:
+                return "entry too small";
+            case MessageRejection::TooManyUnknownFields:
+                return "too many unknown fields";
+            case MessageRejection::RepeatedSingularField:
+                return "repeated singular field";
+            case MessageRejection::NotFromCluster:
+                return "unknown cluster";
+        }
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::PeerImp::onMessageRejected : unknown rejection");
+        return "rejected message";
+        // LCOV_EXCL_STOP
+    }();
+    JLOG(pJournal_.debug()) << "onMessageRejected: " << protocolMessageName(type) << ", "
+                            << size.received << " of " << size.wire << " wire bytes received, "
+                            << size.uncompressed << " uncompressed, " << why;
+
+    reportUnknownInbound(size.received, IsNewMessage::Yes);
+
+    // Older releases relay these as received (with unknown fields before 3.4.0, and before 3.5.0
+    // oversized, or a TMGetLedger with too many node IDs), so the sender may be an honest relay.
+    // Ledger data over its node cap is not relayed by them, but costs no more than unknown fields.
+    if (type == protocol::mtVALIDATION || type == protocol::mtPROPOSE_LEDGER ||
+        type == protocol::mtGET_LEDGER || type == protocol::mtLEDGER_DATA)
+    {
+        charge(resource::kFeeTrivialPeer, why);
+        return;
+    }
+
+    // No conforming peer sends too many or too small entries, or too many unknown or repeated
+    // singular fields, so these are invalid data. A TMGetObjectByHash over its cap may be
+    // a query or a reply, so it pays the query's oversized charge, which is the larger. Size limits
+    // are estimates, so an oversized message is useless data, as is a cluster message from outside
+    // the cluster. A relay configured with larger manifest counts may send a TMManifests over this
+    // node's configured size, so that costs what any message does.
+    switch (reason)
+    {
+        case MessageRejection::TooManyEntries:
+            charge(
+                type == protocol::mtGET_OBJECTS
+                    ? computeOversizedGetObjectByHashFee(
+                          true, static_cast<std::size_t>(tuning::kHardMaxReplyNodes))
+                    : resource::kFeeInvalidData,
+                why);
+            break;
+        case MessageRejection::EntryTooSmall:
+        case MessageRejection::TooManyUnknownFields:
+        case MessageRejection::RepeatedSingularField:
+            charge(resource::kFeeInvalidData, why);
+            break;
+        case MessageRejection::Oversized:
+        case MessageRejection::NotFromCluster:
+            charge(resource::kFeeUselessData, why);
+            break;
+        case MessageRejection::OverConfiguredSize:
+            charge(resource::kFeeTrivialPeer, why);
+            break;
+    }
 }
 
 void
@@ -1054,16 +1549,17 @@ PeerImp::onMessageBegin(
     auto const name = protocolMessageName(type);
     loadEvent_ = app_.getJobQueue().makeLoadEvent(JtPeer, name);
     fee_ = {.fee = resource::kFeeTrivialPeer, .context = name};
+    inboundMessageBytes_ = uncompressedSize + compression::kHeaderBytes;
 
     auto const category = TrafficCount::attribute(
         TrafficCount::categorize(*m, static_cast<protocol::MessageType>(type), true),
         cluster() ? TrafficCount::IsFromCluster::Yes : TrafficCount::IsFromCluster::No);
 
     // report total incoming traffic
-    overlay_.reportInboundTraffic(TrafficCount::Category::Total, static_cast<int>(size));
+    overlay_.reportInboundTraffic(TrafficCount::Category::Total, size);
 
     // increase the traffic received for a specific category
-    overlay_.reportInboundTraffic(category, static_cast<int>(size));
+    overlay_.reportInboundTraffic(category, size);
 
     using namespace protocol;
     if ((type == MessageType::mtTRANSACTION || type == MessageType::mtHAVE_TRANSACTIONS ||
@@ -1089,6 +1585,7 @@ PeerImp::onMessageEnd(std::uint16_t, std::shared_ptr<::google::protobuf::Message
 {
     loadEvent_.reset();
     charge(fee_.fee, fee_.context);
+    inboundMessageBytes_ = 0;
 }
 
 void
@@ -1105,12 +1602,20 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMManifests> const& m)
     if (s > 100)
         fee_.update(resource::kFeeModerateBurdenPeer, "oversize");
 
-    // OverlayImpl::onManifests bounds the untrusted work and charges the fee
-    // if the untrusted count exceeds the per-message cap; trusted manifests
-    // are always processed and not counted against it.
-    app_.getJobQueue().addJob(JtManifest, "RcvManifests", [this, that = shared_from_this(), m] {
-        overlay_.onManifests(m, that);
-    });
+    // Enqueue onto the overlay's bounded intake queue instead of adding a job
+    // per message. A single JtManifest job drains the queue serially, so a
+    // flood cannot fan out across the worker pool or grow memory without
+    // bound. OverlayImpl::onManifests still bounds the untrusted work and
+    // charges the fee if the untrusted count exceeds the per-message cap;
+    // trusted manifests are always processed and not counted against it.
+    //
+    // The in-memory size feeds the queue's byte budget. SpaceUsedLong() walks
+    // the message once (O(number of manifest entries)) and estimates retained
+    // heap, not the smaller serialized size, so a flood of tiny entries cannot
+    // stay under the budget while pinning far more memory. Computed here on the
+    // peer's IO strand, off the queue lock, so the drain path never pays for it
+    // and the queue mutex is never held across the traversal.
+    overlay_.enqueueManifests(m, shared_from_this(), m->SpaceUsedLong());
 }
 
 void
@@ -1161,6 +1666,8 @@ void
 PeerImp::onMessage(std::shared_ptr<protocol::TMCluster> const& m)
 {
     // VFALCO NOTE I think we should drop the peer immediately
+    // A message from outside the cluster is dropped before parsing (see MessageLimits); this is
+    // a backstop.
     if (!cluster())
     {
         fee_.update(resource::kFeeUselessData, "unknown cluster");
@@ -1197,7 +1704,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMCluster> const& m)
             protocol::TMLoadSource const& node = m->loadsources(i);
             resource::Gossip::Item item;
             item.address = beast::ip::Endpoint::fromString(node.name());
-            item.balance = node.cost();
+            item.balance = static_cast<int>(
+                std::min<std::uint32_t>(node.cost(), std::numeric_limits<int>::max()));
             if (item.address != beast::ip::Endpoint())
                 gossip.items.push_back(item);
         }
@@ -1234,9 +1742,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMEndpoints> const& m)
     if (tracking_.load() != Tracking::Converged || m->version() != 2)
         return;
 
-    // The number is arbitrary and doesn't have any real significance or
-    // implication for the protocol.
-    if (m->endpoints_v2().size() >= 1024)
+    // Also dropped before parsing (see MessageLimits); this is a backstop.
+    if (m->endpoints_v2().size() > MessageLimitsBase::kMaxEndpoints)
     {
         fee_.update(resource::kFeeUselessData, "endpoints too large");
         return;
@@ -1468,7 +1975,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
     }
 
     // Verify ledger hash
-    if (m->has_ledgerhash() && !stringIsUInt256Sized(m->ledgerhash()))
+    if (m->has_ledgerhash() && !parseHash(m->ledgerhash()))
     {
         badData("Invalid ledger hash");
         return;
@@ -1484,6 +1991,14 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
         if (app_.getLedgerMaster().getValidatedLedgerAge() <= 10s &&
             ledgerSeq > app_.getLedgerMaster().getValidLedgerIndex() + 10)
         {
+            // A relay judges the sequence by its own validated ledger, so one ahead of this node
+            // passes on requests this node finds out of range.
+            if (m->has_requestcookie())
+            {
+                JLOG(pJournal_.debug()) << "TMGetLedger: relayed request for ledger sequence "
+                                        << ledgerSeq << " out of range";
+                return;
+            }
             badData("Invalid ledger sequence " + std::to_string(ledgerSeq));
             return;
         }
@@ -1499,6 +2014,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
             return;
         }
 
+        // Also dropped before parsing (see MessageLimits); this is a backstop.
         if (m->nodeids_size() > tuning::kHardMaxReplyNodes)
         {
             badData(
@@ -1506,6 +2022,13 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
                 std::to_string(tuning::kHardMaxReplyNodes));
             return;
         }
+    }
+    else if (m->nodeids_size() > 0 && !m->has_requestcookie())
+    {
+        // A request for a ledger's header names no nodes. A relayed one is not charged, as an older
+        // relay forwards its requester's node IDs unchanged; they are never read.
+        badData("Ledger base request lists node IDs");
+        return;
     }
 
     // Verify query type
@@ -1525,6 +2048,27 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
         }
     }
 
+    // A relayed request skips the per-request charge, which its relay charged its origin. Any peer
+    // can set the cookie, so it pays a minimum instead, more for more node IDs, admitted and
+    // charged before it takes a job so a peer past its allowance takes none. processLedgerRequest
+    // also charges by reply size.
+    if (m->has_requestcookie())
+    {
+        auto const listed{
+            itype == protocol::liBASE ? std::size_t{}
+                                      : std::min(
+                                            static_cast<std::size_t>(m->nodeids_size()),
+                                            static_cast<std::size_t>(tuning::kSoftMaxReplyNodes)),
+        };
+        auto const fee{computeRelayedRequestFee(listed)};
+        if (!admitRelayedRequest(fee))
+        {
+            JLOG(pJournal_.debug()) << "TMGetLedger: relayed requests are over their allowance";
+            return;
+        }
+        charge(fee, "TMGetLedger: relayed request minimum");
+    }
+
     // Queue a job to process the request.
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(JtLedgerReq, "RcvGetLedger", [weak, m, itype] {
@@ -1532,14 +2076,27 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
         if (!peer)
             return;
 
+        // Replies served since this relayed request was admitted may have used up the allowance.
+        // It has paid its minimum, so it is dropped without a further charge.
+        if (m->has_requestcookie() && !peer->hasRelayedAllowance())
+        {
+            JLOG(peer->pJournal_.debug())
+                << "TMGetLedger: relayed requests went over their allowance while queued";
+            return;
+        }
+
         std::vector<SHAMapNodeID> nodeIDs;
         bool tooManyNodeIds = false;
+        // A node ID listed more than once is served once.
+        auto repeats = RepeatFilter<SHAMapNodeID, std::set<SHAMapNodeID>>{};
         if (itype != protocol::liBASE)
         {
             nodeIDs.reserve(std::min(m->nodeids_size(), tuning::kSoftMaxReplyNodes));
+            // Counts every node ID read, including those listed more than once.
+            auto scanned = std::size_t{};
             for (auto const& nodeId : m->nodeids())
             {
-                if (nodeIDs.size() >= tuning::kSoftMaxReplyNodes)
+                if (scanned == static_cast<std::size_t>(tuning::kSoftMaxReplyNodes))
                 {
                     // The peer requested too many node IDs. Continue processing the received node
                     // IDs up to the limit. If the request is legitimate then at least they will get
@@ -1553,27 +2110,33 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
                     peer->charge(resource::kFeeInvalidData, "TMGetLedger: Invalid node ID");
                     return;
                 }
-                nodeIDs.push_back(*parsed);
+                ++scanned;
+                if (repeats.insert(*parsed))
+                    nodeIDs.push_back(*parsed);
             }
         }
 
-        // These are two distinct infractions and are charged independently: requesting too many
-        // node IDs is charged even for a relay response, while the base "get ledger request" charge
-        // below is skipped for relay responses.
-        if (tooManyNodeIds)
-        {
-            peer->charge(resource::kFeeModerateBurdenPeer, "TMGetLedger: too many node IDs");
-
-            // Truncate the request to what was actually parsed and charged for, so that if this
-            // request ends up being relayed to another peer, we don't forward the oversized list.
-            m->mutable_nodeids()->DeleteSubrange(
-                static_cast<int>(nodeIDs.size()),
-                m->nodeids_size() - static_cast<int>(nodeIDs.size()));
-        }
+        // A relayed request is not charged for too many node IDs or for repeats, which an older
+        // relay forwards unchanged; it paid the relayed minimum before the job was queued.
         if (!m->has_requestcookie())
         {
-            peer->charge(resource::kFeeModerateBurdenPeer, "TMGetLedger: get ledger request");
+            if (tooManyNodeIds)
+                peer->charge(resource::kFeeModerateBurdenPeer, "TMGetLedger: too many node IDs");
+            if (repeats.hasRepeats())
+                peer->charge(resource::kFeeUselessData, "TMGetLedger: duplicate node IDs");
         }
+
+        // Reduce the request to the node IDs served, so a relay forwards no excess or repeats.
+        if (tooManyNodeIds || repeats.hasRepeats())
+        {
+            m->clear_nodeids();
+            for (auto const& nodeID : nodeIDs)
+                m->add_nodeids(nodeID.getRawString());
+        }
+        // A relayed request paid its minimum before the job was queued. processLedgerRequest also
+        // charges by reply size.
+        if (!m->has_requestcookie())
+            peer->charge(resource::kFeeModerateBurdenPeer, "TMGetLedger: get ledger request");
 
         peer->processLedgerRequest(m, std::move(nodeIDs));
     });
@@ -1590,10 +2153,23 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProofPathRequest> const& m)
     }
 
     fee_.update(resource::kFeeModerateBurdenPeer, "received a proof path request");
+    if (isSendQueueBusy())
+    {
+        JLOG(pJournal_.debug()) << "TMProofPathRequest: Large send queue";
+        return;
+    }
+
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(JtReplayReq, "RcvProofPReq", [weak, m] {
         if (auto const peer = weak.lock())
         {
+            // Checked again here, since the queue may have filled while this job waited.
+            if (peer->isSendQueueBusy())
+            {
+                JLOG(peer->pJournal_.debug()) << "processProofPathRequest: Large send queue";
+                return;
+            }
+
             auto const reply = peer->ledgerReplayMsgHandler_.processProofPathRequest(m);
             if (reply.has_error())
             {
@@ -1647,10 +2223,23 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMReplayDeltaRequest> const& m)
     }
 
     fee_.fee = resource::kFeeModerateBurdenPeer;
+    if (isSendQueueBusy())
+    {
+        JLOG(pJournal_.debug()) << "TMReplayDeltaRequest: Large send queue";
+        return;
+    }
+
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(JtReplayReq, "RcvReplDReq", [weak, m] {
         if (auto const peer = weak.lock())
         {
+            // Checked again here, since the queue may have filled while this job waited.
+            if (peer->isSendQueueBusy())
+            {
+                JLOG(peer->pJournal_.debug()) << "processReplayDeltaRequest: Large send queue";
+                return;
+            }
+
             auto const reply = peer->ledgerReplayMsgHandler_.processReplayDeltaRequest(m);
             if (reply.has_error())
             {
@@ -1702,7 +2291,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
     };
 
     // Verify ledger hash
-    if (!stringIsUInt256Sized(m->ledgerhash()))
+    auto const parsedLedgerHash{parseHash(m->ledgerhash())};
+    if (!parsedLedgerHash)
     {
         badData("Invalid ledger hash");
         return;
@@ -1721,12 +2311,14 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
         }
         else
         {
-            // Check if within a reasonable range
+            // Check if within a reasonable range. Each node judges that by its own validated
+            // ledger, so a relay may pass on data out of range here: dropped, but not charged.
             using namespace std::chrono_literals;
             if (app_.getLedgerMaster().getValidatedLedgerAge() <= 10s &&
                 ledgerSeq > app_.getLedgerMaster().getValidLedgerIndex() + 10)
             {
-                badData("Invalid ledger sequence " + std::to_string(ledgerSeq));
+                JLOG(pJournal_.debug())
+                    << "TMLedgerData: ledger sequence " << ledgerSeq << " out of range";
                 return;
             }
         }
@@ -1747,18 +2339,71 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
         return;
     }
 
-    // Verify ledger nodes.
+    // Verify ledger nodes. Too many are also dropped before parsing (see MessageLimits).
     if (m->nodes_size() <= 0 || m->nodes_size() > tuning::kHardMaxReplyNodes)
     {
         badData("Invalid Ledger/TXset nodes " + std::to_string(m->nodes_size()));
         return;
     }
 
+    auto const ledgerHash = *parsedLedgerHash;
+
     // If there is a request cookie, attempt to relay the message.
     if (m->has_requestcookie())
     {
-        if (auto const peer = overlay_.findPeerByShortID(m->requestcookie()))
+        // Pass on only a reply to a request this node relayed to this peer.
+        using Answer = PeerRequests<RelayedRequest>::Answer;
+        auto const requester{m->requestcookie()};
+        auto const request = RelayedRequest{requester, ledgerHash, m->type()};
+        // Its size as it arrived, which counts the fields its parse discarded, as the sender's
+        // charge for it does.
+        auto const bytes{inboundBytes(*m)};
+
+        // This peer charged this node for a reply to a request it relayed, even a late one. The
+        // reply stops counting as a full-size reply and its charge is added in one step under the
+        // balance's lock, so no request is recorded between the two.
+        auto const answer = [&] {
+            auto balance{relayedBalance_.lock()};
+            auto const taken{relayedRequests_.take(request)};
+            if (taken != Answer::Unrequested)
+                balance->add(computeReplyBytesFee(bytes).cost(), stopwatch().now());
+            return taken;
+        }();
+
+        if (answer != Answer::Awaited)
         {
+            chargeUnawaitedLedgerData(answer == Answer::Late, bytes, "relayed ledger data");
+            return;
+        }
+
+        if (auto const peer = overlay_.findPeerByShortID(requester))
+        {
+            // A reply over kMaxRelayedReplyBytes as parsed is not passed on, so it never fills the
+            // requester's queue; see kMaxRelayedReplyBytes for who is charged.
+            auto const droppedOversizedReply = [&](std::string_view const when) {
+                auto const replyBytes{Message::totalSize(*m)};
+                if (replyBytes <= tuning::kMaxRelayedReplyBytes)
+                    return false;
+
+                JLOG(pJournal_.debug()) << "TMLedgerData: dropping relayed reply of " << replyBytes
+                                        << " bytes " << when;
+                peer->charge(
+                    computeReplyBytesFee(tuning::kSoftMaxReplyBytes),
+                    "TMLedgerData: oversized relayed reply");
+                return true;
+            };
+
+            // Only a reply over the cap as received can be over it as parsed.
+            if (bytes > tuning::kMaxRelayedReplyBytes && droppedOversizedReply("before rewriting"))
+                return;
+
+            // A reply the requester has no room for is dropped, and the requester asks again.
+            if (isSendQueueBusyFor(*peer, m->type()))
+            {
+                JLOG(pJournal_.debug()) << "TMLedgerData: requester's send queue is busy";
+                return;
+            }
+
             m->clear_requestcookie();
 
             // If the original requester doesn't support the new depth-based format, rewrite any
@@ -1770,6 +2415,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                 peer->supportsFeature(ProtocolFeature::LedgerNodeDepth);
             enum class MessageType { Unknown, Base, Legacy, Depth };
             MessageType messageType = MessageType::Unknown;
+            bool rewritten{};
             for (int i = 0; i < m->nodes_size(); ++i)
             {
                 auto* ledgerNode = m->mutable_nodes(i);
@@ -1780,8 +2426,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                 {
                     badData(
                         "Received node with empty data while relaying ledger data for " +
-                        to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                        std::to_string(peer->id()));
+                        to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                     return;
                 }
 
@@ -1793,8 +2438,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                         badData(
                             "Received liBASE message with node reference while relaying ledger "
                             "data for " +
-                            to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                            std::to_string(peer->id()));
+                            to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                         return;
                     }
                     msgType = MessageType::Base;
@@ -1807,8 +2451,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                 {
                     badData(
                         "Received mixed mode message while relaying ledger data for " +
-                        to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                        std::to_string(peer->id()));
+                        to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                     return;
                 }
                 messageType = msgType;
@@ -1836,8 +2479,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                         {
                             badData(
                                 "Unable to get tree node while relaying ledger data for " +
-                                to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                                std::to_string(peer->id()));
+                                to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                             return;
                         }
 
@@ -1846,28 +2488,41 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
                         {
                             badData(
                                 "Unable to get node ID while relaying ledger data for " +
-                                to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                                std::to_string(peer->id()));
+                                to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                             return;
                         }
 
                         REACHABLE("xrpl::PeerImp : relay downgrade depth to nodeid");
                         ledgerNode->set_nodeid(nodeID->getRawString());
                         ledgerNode->clear_depth();
+                        rewritten = true;
                         break;
                     }
                     default: {
                         SOMETIMES(true, "xrpl::PeerImp : relay node has empty reference");
                         badData(
                             "Empty node reference while relaying ledger data for " +
-                            to_string(UInt256::fromRaw(m->ledgerhash())) + " to peer " +
-                            std::to_string(peer->id()));
+                            to_string(ledgerHash) + " to peer " + std::to_string(peer->id()));
                         return;
                     }
                 }
             }
 
-            peer->send(std::make_shared<Message>(*m, protocol::mtLEDGER_DATA));
+            // Rewriting depths as node IDs for a requester without LedgerNodeDepth grows the
+            // reply, so a rewritten reply is checked again.
+            if (rewritten && droppedOversizedReply("after rewriting depths as node IDs"))
+                return;
+
+            // Other peers' relays may fill the queue after the busy check above; sendRelayed then
+            // drops the reply rather than fail the requester.
+            auto const message{std::make_shared<Message>(*m, protocol::mtLEDGER_DATA)};
+            if (!peer->sendRelayed(message))
+                return;
+
+            // Charge the requester as this node was charged, up to a full-size reply's charge.
+            auto const chargedBytes{std::min(message->getBufferSize(), tuning::kSoftMaxReplyBytes)};
+            if (auto const fee{computeReplyBytesFee(chargedBytes)}; fee.cost() > 0)
+                peer->charge(fee, "TMLedgerData: relayed reply");
         }
         else
         {
@@ -1876,18 +2531,32 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMLedgerData> const& m)
         return;
     }
 
-    UInt256 const ledgerHash = UInt256::fromRaw(m->ledgerhash());
-
     // Otherwise check if received data for a candidate transaction set
     if (m->type() == protocol::liTS_CANDIDATE)
     {
-        std::weak_ptr<PeerImp> const weak{shared_from_this()};
-        app_.getJobQueue().addJob(JtTxnData, "RcvPeerData", [weak, ledgerHash, m] {
-            if (auto const peer = weak.lock())
-            {
-                peer->app_.getInboundTransactions().gotData(ledgerHash, peer, m);
-            }
-        });
+        // Data for a set not being acquired is dropped before it takes one of this peer's jobs.
+        if (!app_.getInboundTransactions().isAcquiring(ledgerHash))
+        {
+            JLOG(pJournal_.debug()) << "TMLedgerData: transaction set not being acquired";
+            return;
+        }
+
+        // Data answering a request made of this peer is queued past the job limit; see
+        // kMaxTxSetDataJobsPerPeer.
+        bool const requested{consumeTxSetRequest(*this, ledgerHash)};
+        if (!requested && txSetDataJobs_.load() >= tuning::kMaxTxSetDataJobsPerPeer)
+        {
+            JLOG(pJournal_.debug()) << "TMLedgerData: too many transaction set jobs";
+            return;
+        }
+
+        addCountedJob(
+            &PeerImp::txSetDataJobs_,
+            JtTxnData,
+            "RcvPeerData",
+            [ledgerHash, m, requested](auto const& that) {
+                that->app_.getInboundTransactions().gotData(ledgerHash, that, m, requested);
+            });
         return;
     }
 
@@ -1912,7 +2581,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
         return;
     }
 
-    if (!stringIsUInt256Sized(set.currenttxhash()) || !stringIsUInt256Sized(set.previousledger()))
+    auto const parsedProposeHash{parseHash(set.currenttxhash())};
+    auto const parsedPrevLedger{parseHash(set.previousledger())};
+    if (!parsedProposeHash || !parsedPrevLedger)
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
         fee_.update(resource::kFeeMalformedRequest, "bad hashes");
@@ -1923,7 +2594,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
     // suppression for 30 seconds to avoid doing a relatively expensive lookup
     // every time a spam packet is received
     PublicKey const publicKey{makeSlice(set.nodepubkey())};
-    auto const isTrusted = app_.getValidators().trusted(publicKey);
+    // The signer's master key if the signer is trusted, unset otherwise.
+    auto const trustedMaster = app_.getValidators().getTrustedKey(publicKey);
+    bool const isTrusted = trustedMaster.has_value();
 
     // If the operator has specified that untrusted proposals be dropped then
     // this happens here I.e. before further wasting CPU verifying the signature
@@ -1938,8 +2611,8 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
             return;
     }
 
-    UInt256 const proposeHash = UInt256::fromRaw(set.currenttxhash());
-    UInt256 const prevLedger = UInt256::fromRaw(set.previousledger());
+    UInt256 const proposeHash = *parsedProposeHash;
+    UInt256 const prevLedger = *parsedPrevLedger;
 
     NetClock::time_point const closeTime{NetClock::duration{set.closetime()}};
 
@@ -1990,7 +2663,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
             proposeHash,
             closeTime,
             app_.getTimeKeeper().closeTime(),
-            calcNodeID(app_.getValidatorManifests().getMasterKey(publicKey))});
+            signerNodeID(publicKey, trustedMaster, [this](PublicKey const& pk) {
+                return app_.getValidatorManifests().getMasterKey(pk);
+            })});
 
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(
@@ -2046,15 +2721,15 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMStatusChange> const& m)
 
     {
         UInt256 closedLedgerHash{};
-        bool const peerChangedLedgers{m->has_ledgerhash() && stringIsUInt256Sized(m->ledgerhash())};
+        auto const closed{parseHash(m->ledgerhash())};
 
         {
             // Operations on closedLedgerHash_ and previousLedgerHash_ must be
             // guarded by recentLock_.
             std::scoped_lock const sl(recentLock_);
-            if (peerChangedLedgers)
+            if (closed)
             {
-                closedLedgerHash_ = m->ledgerhash();
+                closedLedgerHash_ = *closed;
                 closedLedgerHash = closedLedgerHash_;
                 addLedger(closedLedgerHash, sl);
             }
@@ -2063,9 +2738,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMStatusChange> const& m)
                 closedLedgerHash_.zero();
             }
 
-            if (m->has_ledgerhashprevious() && stringIsUInt256Sized(m->ledgerhashprevious()))
+            if (auto const previous{parseHash(m->ledgerhashprevious())})
             {
-                previousLedgerHash_ = m->ledgerhashprevious();
+                previousLedgerHash_ = *previous;
                 addLedger(previousLedgerHash_, sl);
             }
             else
@@ -2073,7 +2748,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMStatusChange> const& m)
                 previousLedgerHash_.zero();
             }
         }
-        if (peerChangedLedgers)
+        if (closed)
         {
             JLOG(pJournal_.debug()) << "LCL is " << closedLedgerHash;
         }
@@ -2216,13 +2891,14 @@ PeerImp::checkTracking(std::uint32_t seq1, std::uint32_t seq2)
 void
 PeerImp::onMessage(std::shared_ptr<protocol::TMHaveTransactionSet> const& m)
 {
-    if (!stringIsUInt256Sized(m->hash()))
+    auto const parsedHash{parseHash(m->hash())};
+    if (!parsedHash)
     {
         fee_.update(resource::kFeeMalformedRequest, "bad hash");
         return;
     }
 
-    UInt256 const hash = UInt256::fromRaw(m->hash());
+    UInt256 const hash = *parsedHash;
 
     if (m->status() == protocol::tsHAVE)
     {
@@ -2255,6 +2931,17 @@ PeerImp::onValidatorListMessage(
         return;
     }
 
+    // Reject oversized manifests before hashing or applying the message.
+    if (manifest.size() > kMaxManifestBase64 ||
+        std::ranges::any_of(blobs, [](ValidatorBlobInfo const& b) {
+            return b.manifest && b.manifest->size() > kMaxManifestBase64;
+        }))
+    {
+        JLOG(pJournal_.warn()) << "Ignored " << messageType << " with oversized manifest";
+        fee_.update(resource::kFeeMalformedData, "oversized manifest");
+        return;
+    }
+
     auto const hash = sha512Half(manifest, blobs, version);
 
     JLOG(pJournal_.debug()) << "Received " << messageType;
@@ -2278,6 +2965,21 @@ PeerImp::onValidatorListMessage(
         app_.getOverlay(),
         app_.getHashRouter(),
         app_.getOPs());
+
+    // Save new revocations to the wallet DB
+    if (!applyResult.revocations.empty())
+    {
+        try
+        {
+            auto db = app_.getWalletDB().checkoutDb();
+            for (auto const& revocation : applyResult.revocations)
+                addPublisherManifest(*db, revocation);
+        }
+        catch (std::exception const& e)
+        {
+            JLOG(pJournal_.error()) << "Failed to save publisher revocation: " << e.what();
+        }
+    }
 
     JLOG(pJournal_.debug()) << "Processed " << messageType << " version " << version << " from "
                             << (applyResult.publisherKey ? strHex(*applyResult.publisherKey)
@@ -2460,9 +3162,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidatorListCollection> const& m
 }
 
 void
-PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
+PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& packet)
 {
-    if (m->validation().size() < 50)
+    if (packet->validation().size() < tuning::kMinValidationBytes)
     {
         JLOG(pJournal_.warn()) << "Validation: Too small";
         fee_.update(resource::kFeeMalformedRequest, "too small");
@@ -2471,109 +3173,137 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& m)
 
     try
     {
-        auto const closeTime = app_.getTimeKeeper().closeTime();
+        // The key hashes the raw bytes. So duplicates are checked before any
+        // parse.
+        auto const key = validationUniqueId(makeSlice(packet->validation()));
+        auto const [added, relayed] = app_.getHashRouter().addSuppressionPeerWithStatus(key, id_);
 
-        std::shared_ptr<STValidation> val;
+        if (!added)
         {
-            SerialIter sit(makeSlice(m->validation()));
-            try
-            {
-                val = std::make_shared<STValidation>(
-                    std::ref(sit),
-                    [this](PublicKey const& pk) {
-                        return calcNodeID(app_.getValidatorManifests().getMasterKey(pk));
-                    },
-                    STValidation::DeserializeOptions{
-                        .checkSignature = false,
-                        .requireCanonicalOrder = true,
-                    });
-            }
-            catch (std::exception const& e)
-            {
-                JLOG(pJournal_.warn()) << "Validation: Exception, " << e.what();
-                fee_.update(resource::kFeeInvalidData, e.what());
-                return;
-            }
-            val->setSeen(closeTime);
+            onDuplicateValidation(*packet, key, relayed);
+            return;
         }
 
+        auto const closeTime = app_.getTimeKeeper().closeTime();
+        auto const parsed = deserializeValidation(*packet, key);
+
+        // deserializeValidation already flagged the key and charged this peer.
+        if (!parsed)
+            return;
+
+        auto const& val = parsed->validation;
+        val->setSeen(closeTime);
+
+        // Not flagged bad: whether a validation is current depends on the
+        // time, not on its bytes.
         if (!isCurrent(
-                app_.getValidations().parms(),
-                app_.getTimeKeeper().closeTime(),
-                val->getSignTime(),
-                val->getSeenTime()))
+                app_.getValidations().parms(), closeTime, val->getSignTime(), val->getSeenTime()))
         {
             JLOG(pJournal_.trace()) << "Validation: Not current";
             fee_.update(resource::kFeeUselessData, "not current");
             return;
         }
 
-        // RH TODO: when isTrusted = false we should probably also cache a key
-        // suppression for 30 seconds to avoid doing a relatively expensive
-        // lookup every time a spam packet is received
-        auto const isTrusted = app_.getValidators().trusted(val->getSignerPublic());
-
-        // If the operator has specified that untrusted validations be
-        // dropped then this happens here I.e. before further wasting CPU
-        // verifying the signature of an untrusted key
-        if (!isTrusted)
-        {
-            // increase untrusted validations received
-            overlay_.reportInboundTraffic(
-                TrafficCount::Category::ValidationUntrusted, Message::messageSize(*m));
-
-            if (app_.config().relayUntrustedValidations == -1)
-                return;
-        }
-
-        auto const key = sha512Half(makeSlice(m->validation()));
-
-        auto [added, relayed] = app_.getHashRouter().addSuppressionPeerWithStatus(key, id_);
-
-        if (!added)
-        {
-            // Count unique messages (Slots has it's own 'HashRouter'), which a
-            // peer receives within IDLED seconds since the message has been
-            // relayed.
-            if (relayed && (stopwatch().now() - *relayed) < reduce_relay::kIdled)
-            {
-                overlay_.updateSlotAndSquelch(
-                    key, val->getSignerPublic(), id_, protocol::mtVALIDATION);
-            }
-
-            // increase duplicate validations received
-            overlay_.reportInboundTraffic(
-                TrafficCount::Category::ValidationDuplicate, Message::messageSize(*m));
-
-            JLOG(pJournal_.trace()) << "Validation: duplicate";
-            return;
-        }
-
-        if (!isTrusted && (tracking_.load() == Tracking::Diverged))
-        {
-            JLOG(pJournal_.debug()) << "Dropping untrusted validation from diverged peer";
-        }
-        else if (isTrusted || !app_.getFeeTrack().isLoadedLocal())
-        {
-            std::string const name = isTrusted ? "ChkTrust" : "ChkUntrust";
-
-            std::weak_ptr<PeerImp> const weak = shared_from_this();
-            app_.getJobQueue().addJob(
-                isTrusted ? JtValidationT : JtValidationUt, name, [weak, val, m, key] {
-                    if (auto const peer = weak.lock())
-                        peer->checkValidation(val, key, m);
-                });
-        }
-        else
-        {
-            JLOG(pJournal_.debug()) << "Dropping untrusted validation for load";
-        }
+        queueValidation(val, parsed->trustedMaster.has_value(), key, packet);
     }
-    catch (std::exception const& e)
+    catch (std::exception const& ex)
     {
-        JLOG(pJournal_.warn()) << "Exception processing validation: " << e.what();
-        using namespace std::string_literals;
-        fee_.update(resource::kFeeMalformedRequest, e.what());
+        JLOG(pJournal_.warn()) << "Exception processing validation: " << ex.what();
+        fee_.update(resource::kFeeMalformedRequest, ex.what());
+    }
+}
+
+void
+PeerImp::onDuplicateValidation(
+    protocol::TMValidation const& packet,
+    UInt256 const& key,
+    std::optional<Stopwatch::time_point> const& relayed)
+{
+    if (any(app_.getHashRouter().getFlags(key) & HashRouterFlags::BAD))
+    {
+        JLOG(pJournal_.debug()) << "Validation: copy of an invalid validation";
+        fee_.update(resource::kFeeInvalidData, "copy of an invalid validation");
+        return;
+    }
+
+    // A copy that arrives less than kIdled after the relay goes to the
+    // squelch slots. They look up the signer by the key.
+    if (relayed && (stopwatch().now() - *relayed) < reduce_relay::kIdled)
+        overlay_.updateSlotAndSquelch(key, id_, protocol::mtVALIDATION);
+
+    overlay_.reportInboundTraffic(
+        TrafficCount::Category::ValidationDuplicate, Message::messageSize(packet));
+
+    JLOG(pJournal_.trace()) << "Validation: duplicate";
+}
+
+std::optional<PeerImp::ParsedValidation>
+PeerImp::deserializeValidation(protocol::TMValidation const& packet, UInt256 const& key)
+{
+    JLOG(pJournal_.trace()) << "Validation: parsing";
+
+    try
+    {
+        ParsedValidation parsed;
+        SerialIter sit(makeSlice(packet.validation()));
+        parsed.validation = std::make_shared<STValidation>(
+            std::ref(sit),
+            [this, &parsed](PublicKey const& pk) {
+                parsed.trustedMaster = app_.getValidators().getTrustedKey(pk);
+                return signerNodeID(pk, parsed.trustedMaster, [this](PublicKey const& signer) {
+                    return app_.getValidatorManifests().getMasterKey(signer);
+                });
+            },
+            STValidation::DeserializeOptions{.checkSignature = false});
+        return parsed;
+    }
+    catch (std::exception const& ex)
+    {
+        // The flag lets copies found later be charged without a second
+        // parse.
+        app_.getHashRouter().setFlags(key, HashRouterFlags::BAD);
+        JLOG(pJournal_.warn()) << "Validation: Exception, " << ex.what();
+        fee_.update(resource::kFeeInvalidData, ex.what());
+        return std::nullopt;
+    }
+}
+
+void
+PeerImp::queueValidation(
+    std::shared_ptr<STValidation> const& val,
+    bool isTrusted,
+    UInt256 const& key,
+    std::shared_ptr<protocol::TMValidation> const& packet)
+{
+    // An untrusted validation is counted here. When the operator drops
+    // untrusted validations, it stops here, before its signature is checked.
+    if (!isTrusted)
+    {
+        overlay_.reportInboundTraffic(
+            TrafficCount::Category::ValidationUntrusted, Message::messageSize(*packet));
+
+        if (app_.config().relayUntrustedValidations == -1)
+            return;
+    }
+
+    if (!isTrusted && (tracking_.load() == Tracking::Diverged))
+    {
+        JLOG(pJournal_.debug()) << "Dropping untrusted validation from diverged peer";
+    }
+    else if (isTrusted || !app_.getFeeTrack().isLoadedLocal())
+    {
+        std::string const name = isTrusted ? "ChkTrust" : "ChkUntrust";
+
+        std::weak_ptr<PeerImp> const weak = shared_from_this();
+        app_.getJobQueue().addJob(
+            isTrusted ? JtValidationT : JtValidationUt, name, [weak, val, packet, key] {
+                if (auto const peer = weak.lock())
+                    peer->checkValidation(val, key, packet);
+            });
+    }
+    else
+    {
+        JLOG(pJournal_.debug()) << "Dropping untrusted validation for load";
     }
 }
 
@@ -2587,8 +3317,11 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
 
     if (packet.query())
     {
-        // this is a query
-        if (sendQueue_.size() >= tuning::kDropSendQueue)
+        // this is a query. One asking for too many objects is charged whatever its type.
+        if (rejectOversized(packet, tuning::kHardMaxReplyNodes))
+            return;
+
+        if (isSendQueueBusy())
         {
             JLOG(pJournal_.debug()) << "GetObject: Large send queue";
             return;
@@ -2610,34 +3343,29 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
             }
 
             std::weak_ptr<PeerImp> const weak = shared_from_this();
-            app_.getJobQueue().addJob(JtRequestedTxn, "DoTxs", [weak, m] {
+            bool const queued = app_.getJobQueue().addJob(JtRequestedTxn, "DoTxs", [weak, m] {
                 if (auto const peer = weak.lock())
                     peer->doTransactions(m);
             });
+            if (!queued)
+            {
+                JLOG(pJournal_.warn()) << "DoTxs: job queue refused request from peer " << id_;
+                return;
+            }
+            // Charged on admission, like an object request.
+            fee_.update(resource::kFeeModerateBurdenPeer, "received a transactions request");
             return;
         }
 
         if (packet.has_ledgerhash())
         {
-            if (!stringIsUInt256Sized(packet.ledgerhash()))
+            if (!parseHash(packet.ledgerhash()))
             {
                 JLOG(pJournal_.debug()) << "GetObj: malformed ledgerhash from peer " << id_;
                 fee_.update(resource::kFeeMalformedRequest, "get object ledger hash");
                 return;
             }
         }
-        // Reject oversized requests before touching the NodeStore.
-        // The legitimate upper bound (InboundLedger::getNeededHashes())
-        // is 8 hashes; anything beyond kHardMaxReplyNodes is non-conforming.
-        if (packet.objects_size() > tuning::kHardMaxReplyNodes)
-        {
-            JLOG(pJournal_.warn())
-                << "GetObj: oversized request from peer " << id_ << " (" << packet.objects_size()
-                << " > " << tuning::kHardMaxReplyNodes << ")";
-            fee_.update(resource::kFeeInvalidData, "oversized get object request");
-            return;
-        }
-
         // Dispatch heavy synchronous NodeStore lookups off the peer's
         // I/O strand and onto the bounded job queue, mirroring the pattern
         // used by processLedgerRequest.
@@ -2675,58 +3403,276 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
         // in the worker.
         fee_.update(resource::kFeeModerateBurdenPeer, "received a get object by hash request");
     }
+    else if (packet.type() == protocol::TMGetObjectByHash::otFETCH_PACK)
+    {
+        onFetchPackReply(packet);
+    }
     else
     {
-        // this is a reply
-        std::uint32_t pLSeq = 0;
-        bool pLDo = true;
+        onObjectReply(packet);
+    }
+}
 
-        for (int i = 0; i < packet.objects_size(); ++i)
+bool
+PeerImp::rejectOversized(protocol::TMGetObjectByHash const& message, std::size_t const limit)
+{
+    auto const objects{static_cast<std::size_t>(message.objects_size())};
+    if (objects <= limit)
+        return false;
+
+    JLOG(pJournal_.debug()) << "GetObj: oversized " << (message.query() ? "request" : "reply")
+                            << " from peer " << id_ << " (" << objects << " > " << limit << ")";
+    fee_.raiseTo(
+        computeOversizedGetObjectByHashFee(message.query(), limit),
+        message.query() ? "oversized get object request" : "oversized get object reply");
+    return true;
+}
+
+void
+PeerImp::onFetchPackReply(protocol::TMGetObjectByHash const& pack)
+{
+    auto const bytes{inboundBytes(pack)};
+
+    if (rejectOversized(pack, LedgerMaster::kFetchPackMaxObjects))
+    {
+        chargeUnusedBytes(bytes, "oversized fetch pack");
+        return;
+    }
+
+    using Answer = PeerRequests<ObjectRequest>::Answer;
+    auto answer{Answer::Unrequested};
+    if (auto const packHash{parseHash(pack.ledgerhash())})
+    {
+        auto const request = ObjectRequest{
+            protocol::TMGetObjectByHash::otFETCH_PACK,
+            *packHash,
+        };
+        auto const answers{takeObjectRequests(std::span{&request, 1})};
+        XRPL_ASSERT(
+            answers.size() == 1, "xrpl::PeerImp::onFetchPackReply : one answer for the pack");
+        answer = answers.front();
+    }
+    bool const late{answer == Answer::Late};
+    if (answer != Answer::Awaited)
+        chargeUnawaited(late, pack.objects_size(), "fetch pack");
+    if (answer == Answer::Unrequested)
+    {
+        chargeUnusedBytes(bytes, "unrequested fetch pack");
+        return;
+    }
+
+    // Nothing is stored until an object names a ledger this node lacks, and nothing from a late
+    // pack.
+    std::uint32_t pLSeq = 0;
+    bool pLDo = false;
+
+    // The data not charged by size: each object of a size the cache takes, once a ledger is named,
+    // whether it is stored, for a ledger this node holds, or in a late pack.
+    std::size_t usedBytes{};
+
+    for (auto const& obj : pack.objects())
+    {
+        auto const hash{parseHash(obj.hash())};
+        if (!hash)
+            continue;
+
+        // The part of a pack for a ledger this node already has is not stored.
+        if (obj.has_ledgerseq() && obj.ledgerseq() != pLSeq)
         {
-            protocol::TMIndexedObject const& obj = packet.objects(i);
-
-            if (obj.has_hash() && stringIsUInt256Sized(obj.hash()))
+            if (pLDo && (pLSeq != 0))
             {
-                if (obj.has_ledgerseq())
-                {
-                    if (obj.ledgerseq() != pLSeq)
-                    {
-                        if (pLDo && (pLSeq != 0))
-                        {
-                            JLOG(pJournal_.debug()) << "GetObj: Full fetch pack for " << pLSeq;
-                        }
-                        pLSeq = obj.ledgerseq();
-                        pLDo = !app_.getLedgerMaster().haveLedger(pLSeq);
+                JLOG(pJournal_.debug()) << "GetObj: Full fetch pack for " << pLSeq;
+            }
+            pLSeq = obj.ledgerseq();
+            pLDo = !late && !app_.getLedgerMaster().haveLedger(pLSeq);
 
-                        if (!pLDo)
-                        {
-                            JLOG(pJournal_.debug()) << "GetObj: Late fetch pack for " << pLSeq;
-                        }
-                    }
-                }
-
-                if (pLDo)
-                {
-                    UInt256 const hash = UInt256::fromRaw(obj.hash());
-
-                    app_.getLedgerMaster().addFetchPack(
-                        hash, std::make_shared<Blob>(obj.data().begin(), obj.data().end()));
-                }
+            if (!pLDo && !late)
+            {
+                JLOG(pJournal_.debug()) << "GetObj: fetch pack for held ledger " << pLSeq;
             }
         }
 
-        if (pLDo && (pLSeq != 0))
+        // An object while no ledger is named is not used. One too large to cache is not stored,
+        // and is charged by its size even for a ledger this node holds.
+        if (pLSeq == 0 || obj.data().size() > LedgerMaster::kFetchPackMaxNodeBytes)
+            continue;
+
+        if (pLDo)
+            app_.getLedgerMaster().addFetchPack(*hash, makeSlice(obj.data()));
+        usedBytes += obj.data().size();
+    }
+
+    if (pLDo && (pLSeq != 0))
+    {
+        JLOG(pJournal_.debug()) << "GetObj: Partial fetch pack for " << pLSeq;
+    }
+
+    // makeFetchPack names a ledger on every object, so a pack naming none is useless. One whose
+    // ledgers this node got meanwhile is not charged.
+    if (pLSeq == 0)
+        fee_.raiseTo(resource::kFeeUselessData, "get object fetch pack without ledger");
+    chargeUnusedBytes(bytes - std::min(usedBytes, bytes), "unused fetch pack data");
+    if (!late)
+        app_.getLedgerMaster().gotFetchPack();
+}
+
+void
+PeerImp::onObjectReply(protocol::TMGetObjectByHash const& reply)
+{
+    auto const bytes{inboundBytes(reply)};
+
+    // A reply holds at most the few objects this node's query asked for, which bounds the arrays
+    // below.
+    static constexpr auto kMaxObjects{static_cast<std::size_t>(tuning::kFreeObjectsPerRequest)};
+    if (rejectOversized(reply, kMaxObjects))
+    {
+        chargeUnusedBytes(bytes, "oversized get object reply");
+        return;
+    }
+
+    // The objects with a usable hash, each with its data. An object without one is dropped. One
+    // too large to cache is dropped without taking its request, which stays awaited.
+    auto requestArray = std::array<ObjectRequest, kMaxObjects>{};
+    auto data = std::array<Slice, kMaxObjects>{};
+    std::size_t usable{};
+    std::int32_t withoutHash{};
+    for (auto const& obj : reply.objects())
+    {
+        auto const hash{parseHash(obj.hash())};
+        if (!hash)
         {
-            JLOG(pJournal_.debug()) << "GetObj: Partial fetch pack for " << pLSeq;
+            ++withoutHash;
         }
-        if (packet.type() == protocol::TMGetObjectByHash::otFETCH_PACK)
-            app_.getLedgerMaster().gotFetchPack();
+        else if (obj.data().size() <= LedgerMaster::kFetchPackMaxNodeBytes)
+        {
+            requestArray[usable] = ObjectRequest{reply.type(), *hash};
+            data[usable] = makeSlice(obj.data());
+            ++usable;
+        }
+    }
+    auto const requests{std::span{requestArray}.first(usable)};
+
+    // No usable object, so no request is taken: a reply holding none (as from a peer that has none
+    // of the objects asked of it) or only objects too large to cache is charged by its size, and
+    // its objects without a usable hash as unrequested.
+    if (requests.empty())
+    {
+        chargeUnusedBytes(bytes, "get object reply with no usable object");
+        if (withoutHash > 0)
+            chargeUnrequested(withoutHash, "get object reply objects without a usable hash");
+        return;
+    }
+
+    using Answer = PeerRequests<ObjectRequest>::Answer;
+    auto const answers{takeObjectRequests(requests)};
+    XRPL_ASSERT(
+        answers.size() == requests.size(), "xrpl::PeerImp::onObjectReply : one answer per request");
+    bool const late{std::ranges::contains(answers, Answer::Late)};
+
+    // The objects that answer no request. An object too large to cache is charged by its size
+    // alone, as its request stays awaited.
+    auto const unrequested{
+        withoutHash + static_cast<std::int32_t>(std::ranges::count(answers, Answer::Unrequested)),
+    };
+
+    // Store each object whose request was awaited, and drop the rest, which includes a later copy
+    // of an object already stored. The reply is charged by its size less the data that answers a
+    // request, awaited or late.
+    std::size_t usedBytes{};
+    for (std::size_t i{}; i < requests.size(); ++i)
+    {
+        if (answers[i] == Answer::Awaited)
+            app_.getLedgerMaster().addFetchPack(requests[i].second, data[i]);
+        if (answers[i] != Answer::Unrequested)
+            usedBytes += data[i].size();
+    }
+    chargeUnusedBytes(bytes - std::min(usedBytes, bytes), "unused get object reply data");
+
+    // Charged as late if any object answered a request that had expired, otherwise for the objects
+    // that answer none.
+    if (late || unrequested > 0)
+        chargeUnawaited(late, unrequested, "get object reply");
+}
+
+void
+PeerImp::chargeUnawaited(bool const late, std::int32_t const entries, std::string const& what)
+{
+    if (late)
+    {
+        JLOG(pJournal_.debug()) << "Late " << what << " from peer " << id_;
+        fee_.raiseTo(resource::kFeeUselessData, "late " + what);
+        return;
+    }
+    chargeUnrequested(entries, "unrequested " + what);
+}
+
+std::size_t
+PeerImp::inboundBytes(::google::protobuf::Message const& m) const
+{
+    // A message handled without onMessageBegin, as in tests, is measured by its parsed size.
+    return inboundMessageBytes_ != 0 ? inboundMessageBytes_ : Message::totalSize(m);
+}
+
+void
+PeerImp::chargeUnusedBytes(std::size_t const bytes, std::string_view const reason)
+{
+    auto const fee{computeReplyBytesFee(bytes)};
+    if (fee.cost() == 0)
+        return;
+
+    JLOG(pJournal_.debug()) << reason << ": " << bytes << " bytes from peer " << id_;
+    fee_.raiseTo(fee, std::string{reason});
+}
+
+void
+PeerImp::chargeUnawaitedLedgerData(
+    bool const late,
+    std::size_t const bytes,
+    std::string const& what)
+{
+    auto const reason{(late ? "late " : "unrequested ") + what};
+    JLOG(pJournal_.debug()) << reason << " from peer " << id_;
+    fee_.raiseTo(resource::kFeeUselessData, reason);
+    if (!late)
+        fee_.raiseTo(computeReplyBytesFee(bytes), reason);
+}
+
+template <class Handler>
+void
+PeerImp::addCountedJob(
+    std::atomic<std::int32_t> PeerImp::* jobs,
+    JobType type,
+    std::string const& name,
+    Handler&& handler)
+{
+    ++(this->*jobs);
+    if (!app_.getJobQueue().addJob(
+            type,
+            name,
+            [jobs,
+             weak = std::weak_ptr<PeerImp>{shared_from_this()},
+             handler = std::forward<Handler>(handler)] {
+                auto const that = weak.lock();
+                if (!that)
+                    return;
+                ScopeExit const done{[&count = (*that).*jobs] { --count; }};
+                handler(that);
+            }))
+    {
+        --(this->*jobs);
     }
 }
 
 void
 PeerImp::processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
 {
+    // Checked again here, since the queue may have filled while this job waited.
+    if (isSendQueueBusy())
+    {
+        JLOG(pJournal_.debug()) << "processGetObjectByHash: Large send queue";
+        return;
+    }
+
     protocol::TMGetObjectByHash const& packet = *m;
 
     protocol::TMGetObjectByHash reply;
@@ -2746,16 +3692,31 @@ PeerImp::processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> con
     // remains safe if invoked directly by tests or future callers, and
     // a peer cannot drive unbounded NodeStore lookups by sending
     // non-existent hashes.
-    int const requested = packet.objects_size();
-    int const iterLimit = std::min(requested, tuning::kHardMaxReplyNodes);
+    auto const requested = packet.objects_size();
+    auto const iterLimit = std::min(requested, tuning::kHardMaxReplyNodes);
+    auto const entries = packet.objects() | std::views::take(iterLimit);
 
-    for (int i = 0; i < iterLimit; ++i)
+    // Every hash is checked before any lookup, so a malformed one cannot end the request after the
+    // lookups and before they are charged.
+    if (!std::ranges::all_of(
+            entries, [](auto const& obj) { return parseHash(obj.hash()).has_value(); }))
     {
-        auto const& obj = packet.objects(i);
-        if (!obj.has_hash() || !stringIsUInt256Sized(obj.hash()))
-            continue;
+        charge(resource::kFeeMalformedRequest, "TMGetObjectByHash: object hash size");
+        return;
+    }
+
+    // A hash listed more than once is served once.
+    auto repeats = RepeatFilter<UInt256>{static_cast<std::size_t>(iterLimit)};
+    auto budget = Budget{tuning::kSoftMaxReplyBytes};
+
+    for (auto const& obj : entries)
+    {
+        if (budget.isExhausted())
+            break;
 
         UInt256 const hash = UInt256::fromRaw(obj.hash());
+        if (!repeats.insert(hash))
+            continue;
         // VFALCO TODO Move this someplace more sensible so we don't
         //             need to inject the NodeStore interfaces.
         std::uint32_t const seq{obj.has_ledgerseq() ? obj.ledgerseq() : 0};
@@ -2767,22 +3728,30 @@ PeerImp::processGetObjectByHash(std::shared_ptr<protocol::TMGetObjectByHash> con
         newObj.set_hash(hash.begin(), hash.size());
         auto const& data = nodeObject->getData();
         newObj.set_data(data.data(), data.size());
+        budget.spend(data.size());
         if (obj.has_ledgerseq())
             newObj.set_ledgerseq(obj.ledgerseq());
     }
+
+    if (repeats.hasRepeats())
+        charge(resource::kFeeUselessData, "TMGetObjectByHash: repeated hashes");
 
     // Apply work-proportional charge. `charge()` posts the disconnect
     // step (if any) back to strand_, so it is safe to call from this
     // JobQueue worker thread.
     charge(
-        // We pass `requested` directly here, instead of actual lookups done. Which could be
-        // std::min(packet.objects_size(), static_cast<int>(tuning::kHardMaxReplyNodes));
-        // Because we want to charge as per the request size, to discourage large requests.
+        // Charged by the request's size, not the lookups done, to discourage large requests. A
+        // repeated hash, or one left out once the reply is full, is billed as a miss.
         computeGetObjectByHashFee(requested, reply.objects_size()),
         "processed get object by hash request");
 
-    JLOG(pJournal_.trace()) << "GetObj: " << reply.objects_size() << " of " << requested;
-    send(std::make_shared<Message>(reply, protocol::mtGET_OBJECTS));
+    JLOG(pJournal_.trace()) << "GetObj: " << reply.objects_size() << " of " << requested << ", "
+                            << budget.spent() << " bytes";
+
+    // The per-object charge does not see how large the objects are, so the reply is also charged
+    // by its size.
+    sendChargedReply(
+        std::make_shared<Message>(reply, protocol::mtGET_OBJECTS), "TMGetObjectByHash: reply size");
 }
 
 void
@@ -2811,16 +3780,24 @@ PeerImp::handleHaveTransactions(std::shared_ptr<protocol::TMHaveTransactions> co
 
     JLOG(pJournal_.trace()) << "received TMHaveTransactions " << m->hashes_size();
 
-    for (std::uint32_t i = 0; i < m->hashes_size(); i++)
+    // A hash listed more than once is requested once, since the peer serves a repeated hash once
+    // and charges for the repeat.
+    auto repeats = RepeatFilter<UInt256>{
+        std::min(static_cast<std::size_t>(m->hashes_size()), reduce_relay::kMaxTxQueueSize)};
+
+    for (auto const& rawHash : m->hashes())
     {
-        if (!stringIsUInt256Sized(m->hashes(i)))
+        auto const parsedHash{parseHash(rawHash)};
+        if (!parsedHash)
         {
-            JLOG(pJournal_.error()) << "TMHaveTransactions with invalid hash size";
-            fee_.update(resource::kFeeMalformedRequest, "hash size");
+            JLOG(pJournal_.debug()) << "TMHaveTransactions with invalid hash size";
+            charge(resource::kFeeMalformedRequest, "TMHaveTransactions: hash size");
             return;
         }
 
-        UInt256 hash = UInt256::fromRaw(m->hashes(i));
+        UInt256 const hash = *parsedHash;
+        if (!repeats.insert(hash))
+            continue;
 
         auto const txn = app_.getMasterTransaction().fetchFromCache(hash);
 
@@ -2858,6 +3835,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMTransactions> const& m)
         return;
     }
 
+    // Also dropped before parsing (see MessageLimits); this is a backstop.
     if (m->transactions_size() > reduce_relay::kMaxTxQueueSize)
     {
         JLOG(pJournal_.error()) << "TMTransactions: transaction list too large";
@@ -2905,18 +3883,20 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
             return;
         }
 
-        std::uint32_t const duration = m->has_squelchduration() ? m->squelchduration() : 0;
+        std::chrono::seconds const duration{m->has_squelchduration() ? m->squelchduration() : 0};
         if (!m->squelch())
         {
             self->squelch_.removeSquelch(key);
         }
-        else if (!self->squelch_.addSquelch(key, std::chrono::seconds{duration}))
+        else if (
+            self->squelch_.addSquelch(key, duration) ==
+            reduce_relay::AddSquelchResult::InvalidDuration)
         {
             self->fee_.update(resource::kFeeInvalidData, "squelch duration");
         }
 
         JLOG(self->pJournal_.debug())
-            << "onMessage: TMSquelch " << slice << " " << self->id() << " " << duration;
+            << "onMessage: TMSquelch " << slice << " " << self->id() << " " << duration.count();
     });
 }
 
@@ -2949,7 +3929,8 @@ PeerImp::doFetchPack(std::shared_ptr<protocol::TMGetObjectByHash> const& packet)
         return;
     }
 
-    if (!stringIsUInt256Sized(packet->ledgerhash()))
+    auto const parsedHash{parseHash(packet->ledgerhash())};
+    if (!parsedHash)
     {
         JLOG(pJournal_.warn()) << "FetchPack hash size malformed";
         fee_.update(resource::kFeeMalformedRequest, "hash size");
@@ -2958,12 +3939,21 @@ PeerImp::doFetchPack(std::shared_ptr<protocol::TMGetObjectByHash> const& packet)
 
     fee_.fee = resource::kFeeHeavyBurdenPeer;
 
-    UInt256 const hash = UInt256::fromRaw(packet->ledgerhash());
+    UInt256 const hash = *parsedHash;
 
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     auto const elapsed = UptimeClock::now();
     auto const pap = &app_;
     app_.getJobQueue().addJob(JtPack, "MakeFetchPack", [pap, weak, packet, hash, elapsed] {
+        // Checked again here, since the queue may have filled while this job waited.
+        auto const peer = weak.lock();
+        if (!peer)
+            return;
+        if (peer->isSendQueueBusy())
+        {
+            JLOG(peer->pJournal_.debug()) << "MakeFetchPack: Large send queue";
+            return;
+        }
         pap->getLedgerMaster().makeFetchPack(weak, packet, hash, elapsed);
     });
 }
@@ -2978,30 +3968,48 @@ PeerImp::doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& pack
 
     if (packet->objects_size() > reduce_relay::kMaxTxQueueSize)
     {
-        JLOG(pJournal_.error()) << "doTransactions, invalid number of hashes";
-        fee_.update(resource::kFeeMalformedRequest, "too big");
+        JLOG(pJournal_.debug()) << "doTransactions, invalid number of hashes";
+        charge(resource::kFeeMalformedRequest, "TMGetObjectByHash: too many transactions");
         return;
     }
 
-    for (std::uint32_t i = 0; i < packet->objects_size(); ++i)
+    // Checked again here, since the queue may have filled while this job waited.
+    if (isSendQueueBusy())
     {
-        auto const& obj = packet->objects(i);
+        JLOG(pJournal_.debug()) << "doTransactions: Large send queue";
+        return;
+    }
 
-        if (!stringIsUInt256Sized(obj.hash()))
-        {
-            fee_.update(resource::kFeeMalformedRequest, "hash size");
-            return;
-        }
+    // Every hash is checked before any lookup, as for an object request.
+    if (!std::ranges::all_of(
+            packet->objects(), [](auto const& obj) { return parseHash(obj.hash()).has_value(); }))
+    {
+        charge(resource::kFeeMalformedRequest, "TMGetObjectByHash: transaction hash size");
+        return;
+    }
 
-        UInt256 hash = UInt256::fromRaw(obj.hash());
+    // A hash listed more than once is served once.
+    auto repeats = RepeatFilter<UInt256>{static_cast<std::size_t>(packet->objects_size())};
+    auto budget = Budget{tuning::kSoftMaxReplyBytes};
+
+    for (auto const& obj : packet->objects())
+    {
+        if (budget.isExhausted())
+            break;
+
+        auto const hash{UInt256::fromRaw(obj.hash())};
+        if (!repeats.insert(hash))
+            continue;
 
         auto const txn = app_.getMasterTransaction().fetchFromCache(hash);
 
         if (!txn)
         {
-            JLOG(pJournal_.error())
-                << "doTransactions, transaction not found " << Slice(hash.data(), hash.size());
-            fee_.update(resource::kFeeMalformedRequest, "tx not found");
+            JLOG(pJournal_.debug()) << "doTransactions, transaction not found " << hash;
+            charge(resource::kFeeMalformedRequest, "TMGetObjectByHash: transaction not found");
+            // The transactions already serialized are charged as a reply of their size would be.
+            if (auto const fee{computeReplyBytesFee(budget.spent())}; fee.cost() > 0)
+                charge(fee, "TMGetObjectByHash: transactions reply size");
             return;
         }
 
@@ -3010,13 +4018,22 @@ PeerImp::doTransactions(std::shared_ptr<protocol::TMGetObjectByHash> const& pack
         auto const sttx = txn->getSTransaction();
         sttx->add(s);
         tx->set_rawtransaction(s.data(), s.size());
+        budget.spend(s.size());
         tx->set_status(
             txn->getStatus() == TransStatus::INCLUDED ? protocol::tsCURRENT : protocol::tsNEW);
         tx->set_deferred(txn->getSubmitResult().queued);
     }
 
-    if (reply.transactions_size() > 0)
-        send(std::make_shared<Message>(reply, protocol::mtTRANSACTIONS));
+    if (repeats.hasRepeats())
+        charge(resource::kFeeUselessData, "TMGetObjectByHash: repeated transaction hashes");
+
+    if (reply.transactions_size() == 0)
+        return;
+
+    // Free up to tuning::kFreeReplyBytes, then charged by size.
+    sendChargedReply(
+        std::make_shared<Message>(reply, protocol::mtTRANSACTIONS),
+        "TMGetObjectByHash: transactions reply size");
 }
 
 void
@@ -3082,15 +4099,8 @@ PeerImp::checkTransaction(
                 JLOG(pJournal_.debug()) << "Processing " << (batch ? "batch" : "unsolicited")
                                         << " pseudo-transaction tx " << tx->getID();
 
+                // Cache only: it is neither relayed nor announced to peers.
                 app_.getMasterTransaction().canonicalize(&tx);
-                // Tell the overlay about it, but don't relay it.
-                auto const toSkip = app_.getHashRouter().shouldRelay(tx->getID());
-                if (toSkip)
-                {
-                    JLOG(pJournal_.debug())
-                        << "Passing skipped pseudo pseudo-transaction tx " << tx->getID();
-                    app_.getOverlay().relay(tx->getID(), {}, *toSkip);
-                }
                 if (!batch)
                 {
                     JLOG(pJournal_.debug()) << "Charging for pseudo-transaction tx " << tx->getID();
@@ -3222,6 +4232,12 @@ PeerImp::checkValidation(
     {
         std::string const desc{"Validation forwarded by peer is invalid"};
         JLOG(pJournal_.debug()) << desc;
+
+        // The signature depends only on the bytes. So copies are charged as
+        // invalid, like copies of bytes that do not parse. isValid() also
+        // returns false when the check itself throws (e.g. bad_alloc). Such
+        // bytes are flagged too: that needs the node to be failing anyway.
+        app_.getHashRouter().setFlags(key, HashRouterFlags::BAD);
         charge(resource::kFeeInvalidSignature, desc);
         return;
     }
@@ -3235,7 +4251,8 @@ PeerImp::checkValidation(
             // are the source of the message, consequently the message should
             // not be relayed to these peers. But the message must be counted
             // as part of the squelch logic.
-            auto haveMessage = overlay_.relay(*packet, key, val->getSignerPublic());
+            auto haveMessage =
+                overlay_.relay(*packet, key, val->getSignerPublic(), val->isTrusted());
             if (!haveMessage.empty())
             {
                 overlay_.updateSlotAndSquelch(
@@ -3251,17 +4268,21 @@ PeerImp::checkValidation(
     }
 }
 
-// Returns the set of peers that can help us get
-// the TX tree with the specified root hash.
+// Returns the best peer that can help us get the TX tree `rootHash`, and has room to relay a
+// request from `requester`.
 //
 static std::shared_ptr<PeerImp>
-getPeerWithTree(OverlayImpl const& ov, UInt256 const& rootHash, PeerImp const* skip)
+getPeerWithTree(
+    OverlayImpl const& ov,
+    UInt256 const& rootHash,
+    Peer::ID requester,
+    PeerImp const* skip)
 {
     std::shared_ptr<PeerImp> ret;
     int retScore = 0;
 
     ov.forEach([&](std::shared_ptr<PeerImp>&& p) {
-        if (p->hasTxSet(rootHash) && p.get() != skip)
+        if (p->hasTxSet(rootHash) && p.get() != skip && p->hasRelayedRequestRoom(requester))
         {
             auto const score = p->getScore(true);
             if (!ret || (score > retScore))
@@ -3275,13 +4296,14 @@ getPeerWithTree(OverlayImpl const& ov, UInt256 const& rootHash, PeerImp const* s
     return ret;
 }
 
-// Returns a random peer weighted by how likely to
-// have the ledger and how responsive it is.
+// Returns a random peer weighted by how likely to have the ledger `ledgerHash` and how responsive
+// it is, among those with room to relay a request from `requester`.
 //
 static std::shared_ptr<PeerImp>
 getPeerWithLedger(
     OverlayImpl const& ov,
     UInt256 const& ledgerHash,
+    Peer::ID requester,
     LedgerIndex ledger,
     PeerImp const* skip)
 {
@@ -3289,7 +4311,8 @@ getPeerWithLedger(
     int retScore = 0;
 
     ov.forEach([&](std::shared_ptr<PeerImp>&& p) {
-        if (p->hasLedger(ledgerHash, ledger) && p.get() != skip)
+        if (p->hasLedger(ledgerHash, ledger) && p.get() != skip &&
+            p->hasRelayedRequestRoom(requester))
         {
             auto const score = p->getScore(true);
             if (!ret || (score > retScore))
@@ -3359,8 +4382,13 @@ PeerImp::getLedger(std::shared_ptr<protocol::TMGetLedger> const& m)
             if (m->has_querytype() && !m->has_requestcookie())
             {
                 // Attempt to relay the request to a peer
+                auto const request = RelayedRequest{id(), ledgerHash, m->itype()};
                 if (auto const peer = getPeerWithLedger(
-                        overlay_, ledgerHash, m->has_ledgerseq() ? m->ledgerseq() : 0, this))
+                        overlay_, ledgerHash, id(), m->has_ledgerseq() ? m->ledgerseq() : 0, this);
+                    peer &&
+                    peer->addRelayedRequest(
+                        request,
+                        computeRelayedRequestFee(static_cast<std::size_t>(m->nodeids_size()))))
                 {
                     m->set_requestcookie(id());
                     peer->send(std::make_shared<Message>(*m, protocol::mtGET_LEDGER));
@@ -3368,7 +4396,7 @@ PeerImp::getLedger(std::shared_ptr<protocol::TMGetLedger> const& m)
                     return ledger;
                 }
 
-                JLOG(pJournal_.trace()) << "getLedger: Failed to find peer to relay request";
+                JLOG(pJournal_.trace()) << "getLedger: No peer to relay request to has room for it";
             }
         }
     }
@@ -3436,7 +4464,10 @@ PeerImp::getTxSet(std::shared_ptr<protocol::TMGetLedger> const& m) const
         if (m->has_querytype() && !m->has_requestcookie())
         {
             // Attempt to relay the request to a peer
-            if (auto const peer = getPeerWithTree(overlay_, txSetHash, this))
+            auto const request = RelayedRequest{id(), txSetHash, m->itype()};
+            if (auto const peer = getPeerWithTree(overlay_, txSetHash, id(), this); peer &&
+                peer->addRelayedRequest(
+                    request, computeRelayedRequestFee(static_cast<std::size_t>(m->nodeids_size()))))
             {
                 m->set_requestcookie(id());
                 peer->send(std::make_shared<Message>(*m, protocol::mtGET_LEDGER));
@@ -3444,7 +4475,7 @@ PeerImp::getTxSet(std::shared_ptr<protocol::TMGetLedger> const& m) const
             }
             else
             {
-                JLOG(pJournal_.debug()) << "getTxSet: Failed to find relay peer";
+                JLOG(pJournal_.debug()) << "getTxSet: No peer to relay request to has room for it";
             }
         }
         else
@@ -3468,6 +4499,12 @@ PeerImp::processLedgerRequest(
     bool fatLeaves{true};
     auto const itype{m->itype()};
 
+    if (isSendQueueBusyFor(*this, itype))
+    {
+        JLOG(pJournal_.debug()) << "processLedgerRequest: Large send queue";
+        return;
+    }
+
     if (itype == protocol::liTS_CANDIDATE)
     {
         if (sharedMap = getTxSet(m); !sharedMap)
@@ -3486,11 +4523,6 @@ PeerImp::processLedgerRequest(
     }
     else
     {
-        if (sendQueue_.size() >= tuning::kDropSendQueue)
-        {
-            JLOG(pJournal_.debug()) << "processLedgerRequest: Large send queue";
-            return;
-        }
         if (app_.getFeeTrack().isLoadedLocal() && !cluster())
         {
             JLOG(pJournal_.debug()) << "processLedgerRequest: Too busy";
@@ -3549,9 +4581,11 @@ PeerImp::processLedgerRequest(
         data.reserve(tuning::kSoftMaxReplyNodes);
         auto const useLedgerNodeDepth = supportsFeature(ProtocolFeature::LedgerNodeDepth);
 
+        auto budget = Budget{tuning::kSoftMaxReplyBytes};
+
         for (auto const& nodeID : nodeIDs)
         {
-            if (ledgerData.nodes_size() >= tuning::kSoftMaxReplyNodes)
+            if (ledgerData.nodes_size() >= tuning::kSoftMaxReplyNodes || budget.isExhausted())
                 break;
 
             data.clear();
@@ -3565,11 +4599,13 @@ PeerImp::processLedgerRequest(
 
                     for (auto const& d : data)
                     {
-                        if (ledgerData.nodes_size() >= tuning::kHardMaxReplyNodes)
+                        if (ledgerData.nodes_size() >= tuning::kHardMaxReplyNodes ||
+                            budget.isExhausted())
                             break;
 
                         protocol::TMLedgerNode* node{ledgerData.add_nodes()};
                         node->set_nodedata(d.data.data(), d.data.size());
+                        budget.spend(d.data.size());
 
                         // When the LedgerNodeDepth protocol feature is not supported by the peer,
                         // we always set the `nodeid` field. However, when it is supported then we
@@ -3632,14 +4668,24 @@ PeerImp::processLedgerRequest(
         }
 
         JLOG(pJournal_.debug()) << "processLedgerRequest: Got request for " << m->nodeids_size()
-                                << " node IDs at depth " << queryDepth << ", return "
-                                << ledgerData.nodes_size() << " nodes";
+                                << " distinct node IDs at depth " << queryDepth << ", return "
+                                << ledgerData.nodes_size() << " nodes, " << budget.spent()
+                                << " bytes";
     }
 
     if (ledgerData.nodes_size() == 0)
         return;
 
-    send(std::make_shared<Message>(ledgerData, protocol::mtLEDGER_DATA));
+    // Every node reply is charged by its size, so a large reply costs the same whether the request
+    // was relayed or not.
+    auto const reply{std::make_shared<Message>(ledgerData, protocol::mtLEDGER_DATA)};
+    if (!m->has_requestcookie())
+    {
+        sendChargedReply(reply, "TMGetLedger: reply size");
+        return;
+    }
+    if (auto const fee{sendChargedReply(reply, "TMGetLedger: relayed reply size")}; fee.cost() > 0)
+        servedRelayedBalance_.lock()->add(fee.cost(), stopwatch().now());
 }
 
 // Differential pricing helper.  Returns only the *dynamic* component
@@ -3687,6 +4733,76 @@ PeerImp::computeGetObjectByHashFee(int const requested, int const found)
         (billableMisses * tuning::kCostPerLookupMiss) + sizeBand;
 
     return resource::Charge(dynamic, "GetObject differential");
+}
+
+std::vector<PeerRequests<Peer::ObjectRequest>::Answer>
+PeerImp::takeObjectRequests(std::span<Peer::ObjectRequest const> const requests)
+{
+    return objectRequests_.takeEach(requests);
+}
+
+std::chrono::seconds
+PeerImp::objectRequestTimeout(protocol::TMGetObjectByHash::ObjectType const type)
+{
+    return type == protocol::TMGetObjectByHash::otFETCH_PACK
+        ? tuning::kFetchPackRequestTimeout
+        : PeerRequests<ObjectRequest>::kTimeout;
+}
+
+resource::Charge
+PeerImp::computeOversizedGetObjectByHashFee(bool const query, std::size_t const limit)
+{
+    auto const objects{static_cast<std::int32_t>(limit)};
+    auto const limitFee{computeGetObjectByHashFee(objects, query ? 0 : objects)};
+    return resource::Charge{
+        limitFee.cost() + resource::kFeeInvalidData.cost(), "oversized get object"};
+}
+
+resource::Charge
+PeerImp::computeReplyBytesFee(std::size_t const replyBytes)
+{
+    // The largest reply that can be sent is charged a cost that fits a resource::Charge.
+    static_assert(
+        kMaximumMessageSize / tuning::kReplyBytesPerUnit <=
+        static_cast<std::size_t>(std::numeric_limits<resource::Charge::value_type>::max()));
+
+    if (replyBytes <= tuning::kFreeReplyBytes)
+        return resource::Charge{0, "reply size"};
+
+    auto const billableBytes{replyBytes - tuning::kFreeReplyBytes};
+    auto const units{(billableBytes + tuning::kReplyBytesPerUnit - 1) / tuning::kReplyBytesPerUnit};
+    return resource::Charge{static_cast<resource::Charge::value_type>(units), "reply size"};
+}
+
+resource::Charge
+PeerImp::computeRelayedRequestFee(std::size_t const nodeIds)
+{
+    auto const units{tuning::kRelayedRequestBaseUnits + (nodeIds / tuning::kRelayedNodeIdsPerUnit)};
+    return resource::kFeeTrivialPeer * static_cast<resource::Charge::value_type>(units);
+}
+
+resource::Charge
+PeerImp::sendChargedReply(std::shared_ptr<Message> const& reply, std::string_view const context)
+{
+    auto const fee{computeReplyBytesFee(reply->getBufferSize())};
+    if (fee.cost() > 0)
+        charge(fee, std::string{context});
+    send(reply);
+    return fee;
+}
+
+resource::Charge
+PeerImp::computeUnrequestedFee(std::int32_t const entries)
+{
+    auto const sizeFee{computeGetObjectByHashFee(entries, entries)};
+    return sizeFee > resource::kFeeUselessData ? sizeFee : resource::kFeeUselessData;
+}
+
+void
+PeerImp::chargeUnrequested(std::int32_t const entries, std::string const& reason)
+{
+    JLOG(pJournal_.debug()) << reason << " from peer " << id_;
+    fee_.raiseTo(computeUnrequestedFee(entries), reason);
 }
 
 int

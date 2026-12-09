@@ -1,3 +1,4 @@
+# cspell:words nodeenv
 # To run pre-commit hooks, first install pre-commit:
 # - `pip install pre-commit==${PRE_COMMIT_VERSION}`
 #
@@ -9,6 +10,7 @@
 # - `pre-commit run <hook_id> --all-files`
 # To run the hooks against only the staged files, use:
 # - `pre-commit run`
+
 # nodeenv<1.12 resolves the default `latest` to Node pre-releases and crashes parsing them.
 default_language_version:
   node: lts
@@ -21,6 +23,8 @@ repos:
         args: [--maxkb=400, --enforce-all]
       - id: check-executables-have-shebangs
       - id: trailing-whitespace
+        # A blank context line in a patch is a single space.
+        exclude: \.patch$
       - id: end-of-file-fixer
       - id: check-merge-conflict
         args: [--assume-in-merge]
