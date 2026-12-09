@@ -109,12 +109,6 @@ endfunction()
 function(patch_nix_binary target)
 endfunction()
 
-function(add_sanitizer_defaults target)
-endfunction()
-
-function(add_sanitizer_default_hook name)
-endfunction()
-
 function(rpcspec_generate_instantiations)
     set(options)
     set(oneValueArgs OUT_VAR VALUE_TYPE VIEW_HEADER INCLUDE_DIR)
