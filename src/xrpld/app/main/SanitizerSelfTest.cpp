@@ -22,7 +22,8 @@ namespace xrpl {
 namespace {
 
 #ifdef XRPL_TSAN
-// Volatile to keep each access, and not atomic to make the writes race.
+// The variable is volatile to keep each access, and not atomic so that the
+// writes race.
 int volatile gSanitizerSelfTestShared = 0;
 
 /**
@@ -38,8 +39,8 @@ sanitizerSelfTestRace()
  * Wait until the first thread wrote the variable, because ThreadSanitizer can
  * miss a race between two accesses at the same instant.
  *
- * @note Not instrumented, so that the wait gives ThreadSanitizer no order
- *       between the two writes.
+ * @note The function is not instrumented, so that the wait gives
+ *       ThreadSanitizer no order between the two writes.
  */
 [[gnu::noinline, gnu::no_sanitize("thread")]] void
 waitForFirstWrite()
@@ -56,7 +57,8 @@ waitForFirstWrite()
 [[gnu::noinline]] void
 sanitizerSelfTestLeak()
 {
-    // Volatile to keep the allocation. GCC warns about a write-only variable.
+    // The pointer is volatile to keep the allocation. GCC warns about a
+    // write-only variable.
     [[maybe_unused]] int const* volatile block = new int{0};
     block = nullptr;
 }
@@ -69,7 +71,7 @@ sanitizerSelfTestLeak()
 [[gnu::noinline]] void
 sanitizerSelfTestOverflow()
 {
-    // Volatile to keep the addition.
+    // The value is volatile to keep the addition.
     int volatile value = std::numeric_limits<int>::max();
     value = value + 1;
 }
@@ -82,7 +84,7 @@ sanitizerSelfTestOverflow()
 [[gnu::noinline]] void
 sanitizerSelfTestUninitialized()
 {
-    // Volatile to keep the read.
+    // The value is volatile to keep the read.
     auto const value = std::make_unique_for_overwrite<int volatile>();
     if (*value > 0)
         std::cout << "The value is positive." << std::endl;
@@ -95,7 +97,6 @@ void
 runSanitizerSelfTest()
 {
 #ifdef XRPL_TSAN
-    // Nothing orders the two writes, so ThreadSanitizer reports a data race.
     std::thread writer{[] {
         waitForFirstWrite();
         sanitizerSelfTestRace();
@@ -113,7 +114,8 @@ runSanitizerSelfTest()
 #endif
 
 #ifdef XRPL_UBSAN
-    // Last, because UndefinedBehaviorSanitizer stops the process at a finding.
+    // This is last, because UndefinedBehaviorSanitizer stops the process at a
+    // finding.
     sanitizerSelfTestOverflow();
 #endif
 }

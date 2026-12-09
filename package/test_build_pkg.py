@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """
-Tests for build_pkg.py: the version a sanitizer package gets, the sanitizer
-names it removes against those that cmake/XrplSanitizers.cmake defines, the
-check that a variant names the sanitizer of the binary, and the packages a
-sanitizer package depends on.
+Tests for build_pkg.py.
 
 Run directly (no test framework needed):
     ./package/test_build_pkg.py
@@ -51,7 +48,6 @@ def test_sanitizer_package_has_the_version_of_the_plain_package() -> None:
             "3.4.0~custom.1+fix.2",
         ),
         (f"{b.DEV_VERSION}+0123456.TSAN", "gcc-release-tsan", "develop", "0.0.0~dev"),
-        # A variant without a sanitizer keeps all of its metadata.
         ("3.5.0-b1+hotfix1", "", "beta", "3.5.0~b1+hotfix1"),
         ("3.5.0", "assert", "stable", "3.5.0"),
     ):
@@ -100,7 +96,7 @@ def test_only_a_sanitizer_package_depends_on_its_symbols_and_a_symbolizer() -> N
         depends = re.search(r"^Depends:\n((?: .*\n)+)", control, re.MULTILINE)
         assert depends, variant
         added = {entry.strip() for entry in depends.group(1).split(",")} - always
-        # Stated here, so that a wrong name in build_pkg.py fails.
+        # The names are literal, so that a wrong name in build_pkg.py fails.
         expected = (
             {f"{name}-dbgsym (= ${{binary:Version}})", "llvm"}
             if variant in b.SANITIZER_VARIANTS

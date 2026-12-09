@@ -87,14 +87,11 @@ names the compiler, the build type and the sanitizer of its build, because a
 different compiler or build type reports different findings. There is no call
 for them on RHEL-based distributions, and `build_pkg.py` refuses a sanitizer
 variant as an RPM, because `xrpld.spec` does not require the two packages
-described below. The ASan and UBSan packages are built where the plain
-packages are, except on a tag: in the merge queue, on a push, for a pull request
-labeled "Ready to merge" or "Merge CI", nightly and on a manual run of the
-Trigger workflow. A push publishes them like the plain packages. The TSan
-package, the slowest CI job by far, is built only on the Trigger workflow's
-weekday schedule and on a manual run of it. The nightly run publishes it to the
-`develop` channel. A tag builds and publishes the three packages in a chain of
-its own, see [Publishing packages](#publishing-packages).
+described below. The ASan and UBSan packages are built and published where the
+plain packages are, except on a tag. The TSan package, the slowest CI job by
+far, is built only on the Trigger workflow's weekday schedule and on a manual
+run of it. A tag builds and publishes the three packages in a chain of its own,
+see [Publishing packages](#publishing-packages).
 
 A sanitizer binary has the options and the suppressions of
 [`sanitizers/suppressions`](../sanitizers/suppressions) compiled in, so its
@@ -102,9 +99,8 @@ package installs no file for them. The install test runs
 [`test_sanitizer_install.sh`](test_sanitizer_install.sh) on each sanitizer
 package.
 
-A sanitizer package depends on its own `-dbgsym` package and on `llvm`, which
-`build_pkg.py` renders into `@SANITIZER_DEPENDS@` of `debian/control.in`. A
-sanitizer needs both to name functions and source files, see
+A sanitizer package depends on its own `-dbgsym` package and on `llvm`
+(`@SANITIZER_DEPENDS@` of `debian/control.in`), see
 [the sanitizer documentation](../docs/build/sanitizers.md#self-test-of-a-sanitizer-build).
 The install test installs the `-dbgsym` package from the `<config>-pkg-debug`
 artifact.
@@ -163,8 +159,7 @@ Caller workflows (`on-pr.yml`, `on-tag.yml`, `on-trigger.yml`) call
    pushes them when publishing.
 
 A caller can pass an `event` input, which selects the configs to package in
-place of the GitHub event of the run. `docker` is skipped when the call does
-not build the plain DEB.
+place of the GitHub event of the run.
 
 The packaging script derives the package version from the downloaded binary's
 `xrpld --version` output; no CMake configure or build step is needed inside the
@@ -307,25 +302,15 @@ upstream repository, and `on-tag.yml` for tags in any `XRPLF` repository, both
 authenticating with the `NEXUS_REMOTE_USERNAME` / `NEXUS_REMOTE_PASSWORD`
 secrets already used for the Conan remote; `on-pr.yml` never publishes.
 
-The packaging matrix says, per package, whether the event of a run publishes
-it, and the job is a dry run for the others. A push and a tag publish what they
-package. The nightly run publishes only the packages that no push builds, which
-is the TSan package, so each package has one event that publishes it to
-`develop`.
+The packaging matrix says which packages the event of a run publishes
+(`publishes()` in `generate.py`), and the job is a dry run for the others. The
+nightly run publishes only what no push builds, which is the TSan package.
 
-A tag runs two chains of jobs in `on-tag.yml`, each with its own build and its
-own call of `reusable-package.yml`:
-
-- The release chain builds the configs that list the `tag` event, and publishes
-  `xrpld` and `xrpld-assert`. No config with a sanitizer lists that event.
-- The sanitizer chain builds the configs that list the `tag_sanitizers` event,
-  which `on-tag.yml` passes as the `event` input, and publishes the ASan, UBSan
-  and TSan packages to the same channel.
-
-No job of the release chain needs a job of the sanitizer chain, so a slow or
-failed sanitizer build cannot delay or stop a release. A failure in the
-sanitizer chain fails the run of the tag, although the release is published,
-and then no sanitizer package of that tag is published.
+A tag runs two chains of jobs in `on-tag.yml`. The release chain publishes
+`xrpld` and `xrpld-assert`. The sanitizer chain builds the configs that list
+the `tag_sanitizers` event and publishes the sanitizer packages to the same
+channel. When the sanitizer chain fails, the run fails and no sanitizer package
+of that tag is published, but the release is.
 
 Nexus owns the repository metadata; nothing here indexes anything. Worth knowing:
 
@@ -437,8 +422,7 @@ adds the `Conflicts`/`Provides` pair. Debian control files have no conditionals,
 `@PKG@` with the package name, `@VARIANT_FIELDS@` with the
 `Conflicts`/`Replaces`/`Provides` block, empty for the plain package, and
 `@SANITIZER_DEPENDS@` with the dependencies that only a sanitizer variant has;
-a token with no value fails the build rather than reaching dpkg, and a token
-with an empty value that is alone on its line leaves no line. The files debhelper
+a token with no value fails the build rather than reaching dpkg. The files debhelper
 keys by package name (`docs`, `links`, and the units) are staged under that same
 name. The paths inside the package are unchanged either way, so `debian/rules`
 reads its package name from `dh_listpackages` and names the unit, sysusers,

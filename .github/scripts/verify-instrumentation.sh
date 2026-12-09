@@ -5,9 +5,9 @@ set -euo pipefail
 
 # This script fails if the build in the current directory lacks the
 # instrumentation that its configuration enables. It reads the environment
-# variables VOIDSTAR_ENABLED, SANITIZERS_ENABLED, ASAN_ENABLED, TSAN_ENABLED,
-# UBSAN_ENABLED and MSAN_ENABLED, each 'true' or 'false', and inspects ./xrpld
-# and the *.o files under the current directory.
+# variables VOIDSTAR_ENABLED, SANITIZERS_ENABLED and one <NAME>_ENABLED per
+# sanitizer, each 'true' or 'false', and inspects ./xrpld and the *.o files
+# under the current directory.
 # An undefined reference to the sanitizer runtime in an object file proves the
 # -fsanitize flags reached the compiler. The version string cannot, as cmake
 # sets the SANITIZERS macro separately. Nor can the linked binary, as a static

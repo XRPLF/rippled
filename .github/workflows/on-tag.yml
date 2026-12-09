@@ -7,9 +7,9 @@
 #   - builds the DEB and RPM packages
 #   - publishes those packages to the XRPLF package repositories
 #
-# The sanitizer chain does the same for the sanitizer packages. No job of the
-# release chain needs it, so it cannot delay or stop a release, but its failure
-# fails the run.
+# The sanitizer chain builds, tests, packages and publishes the sanitizer
+# builds. No job of the release chain needs it, so it cannot delay or stop a
+# release, but its failure fails the run.
 #
 # A chain publishes nothing unless its build passes, which is also where CMake
 # rejects a tag that is not a valid version, e.g. 3.2.01.

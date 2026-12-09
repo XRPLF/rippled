@@ -153,11 +153,10 @@ def _check_disabled(disabled: object) -> None:
 
 # Every config lists in 'events' the matrix events that build it, drawn from
 # Event. No event implies another. Every config lists 'workflow_dispatch' and
-# either 'schedule' or 'weekly', so a manual run builds every config, and the
-# nightly run and the weekly run build every config between them.
+# either 'schedule' or 'weekly', so each config has one scheduled run.
 #
-# 'tag' and 'tag_sanitizers' are the two chains of on-tag.yml. No config lists
-# both.
+# on-tag.yml has one chain of jobs for 'tag' and one for 'tag_sanitizers'. No
+# config lists both.
 #
 # Configs may also opt into 'benchmark' to smoke-run the benchmarks, or carry a
 # 'package' map to be packaged as well. Either applies to every entry a config
@@ -236,8 +235,8 @@ class LinuxImages:
 
     build: str  # The nix image that the configs build in.
     package: str  # The image that packages them.
-    # The images that the packages of each format are installed in: every
-    # distro family that the format targets, oldest release first.
+    # The images that the packages of each format are installed in. They cover the
+    # oldest and the newest release of every distro family that the format targets.
     install: dict[str, list[str]] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:

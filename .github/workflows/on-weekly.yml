@@ -1,4 +1,4 @@
-# Builds and tests, once a week, the Linux configs that list the 'weekly' event.
+# This workflow builds and tests the Linux configs that list the 'weekly' event.
 name: Weekly
 
 on:

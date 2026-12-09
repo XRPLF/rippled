@@ -58,7 +58,6 @@ target_compile_options(
 )
 target_link_options(common INTERFACE ${sanitizers_linker_flags})
 
-# The sanitizer files of the source tree.
 set(sanitizer_source_dir "${CMAKE_SOURCE_DIR}/sanitizers/suppressions")
 
 # This module appends -fsanitize-ignorelist=<path> for Clang builds.
