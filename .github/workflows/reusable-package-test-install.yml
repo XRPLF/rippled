@@ -1,21 +1,13 @@
-# Install one package format on every distro family it targets, one job per
-# package and image, and run the binaries there. Called once per format by
-# reusable-package.yml, which owns the packages and the image lists.
+# Install each package on every distro family that its format targets, one job
+# per package and image, and run the binaries there. Called by
+# reusable-package.yml with the install matrix of the generator.
 name: Install packages
 
 on:
   workflow_call:
     inputs:
-      package_type:
-        description: 'The package format to install ("deb" or "rpm").'
-        required: true
-        type: string
-      packages:
-        description: 'JSON array of the packages built for this format, each with its "package_name" and its "sanitizer" (the suffix of the sanitizer in the package name, or empty).'
-        required: true
-        type: string
-      images:
-        description: "JSON array of container images to install in."
+      matrix:
+        description: 'The install matrix: per entry a "package_type" ("deb" or "rpm"), a "package" with its "package_name" and its "sanitizer" (the suffix of the sanitizer in the package name, or empty), and an "image".'
         required: true
         type: string
 
@@ -30,9 +22,7 @@ jobs:
   install:
     strategy:
       fail-fast: false
-      matrix:
-        package: ${{ fromJson(inputs.packages) }}
-        image: ${{ fromJson(inputs.images) }}
+      matrix: ${{ fromJson(inputs.matrix) }}
     name: "${{ matrix.package.package_name }} on ${{ matrix.image }}"
     permissions:
       contents: read
@@ -45,6 +35,10 @@ jobs:
     timeout-minutes: 10
 
     steps:
+      # For the test script, and before the download, which a checkout deletes.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       # Every package lands in one directory; the step below picks its own,
       # which keeps this independent of the artifact names.
       - name: Download package artifacts
@@ -68,7 +62,7 @@ jobs:
         id: find
         env:
           PACKAGE_NAME: ${{ matrix.package.package_name }}
-          PACKAGE_TYPE: ${{ inputs.package_type }}
+          PACKAGE_TYPE: ${{ matrix.package_type }}
           SANITIZER: ${{ matrix.package.sanitizer }}
         run: |
           # The version follows the name, separated by '_' in a DEB and '-' in an
@@ -93,7 +87,7 @@ jobs:
           fi
 
       - name: Make apt retry failed downloads
-        if: ${{ inputs.package_type == 'deb' }}
+        if: ${{ matrix.package_type == 'deb' }}
         run: echo 'Acquire::Retries "3";' >/etc/apt/apt.conf.d/99retries
 
       # Debian 11 went end-of-life on 2026-08-31
@@ -106,7 +100,7 @@ jobs:
           echo 'Acquire::Check-Valid-Until "false";' >/etc/apt/apt.conf.d/99archive
 
       - name: Install the DEB
-        if: ${{ inputs.package_type == 'deb' }}
+        if: ${{ matrix.package_type == 'deb' }}
         env:
           DEBIAN_FRONTEND: noninteractive
           IMAGE: ${{ matrix.image }}
@@ -142,7 +136,7 @@ jobs:
       # which alone outlasts the job's timeout. dnf only abandons a mirror below
       # 1000 B/s for 30 s, so raise that floor to fail over to the next one fast.
       - name: Install the RPM
-        if: ${{ inputs.package_type == 'rpm' }}
+        if: ${{ matrix.package_type == 'rpm' }}
         env:
           PACKAGE: ${{ steps.find.outputs.package }}
         run: dnf install -y --setopt=minrate=1M --setopt=timeout=10 "./${PACKAGE}"
@@ -150,118 +144,11 @@ jobs:
       - name: Run xrpld
         run: xrpld --version
 
-      # A sanitizer package has its options compiled in, so it must run with
-      # no sanitizer variable set. A TSan finding cannot fail a job yet, so
-      # status 66 passes for TSan. TSan exits with 66 after a crash too, so a
-      # 'DEADLYSIGNAL' line in the server output fails the step.
-      - name: Run the server of a sanitizer package
+      - name: Test a sanitizer package
         if: ${{ matrix.package.sanitizer != '' }}
         env:
           SANITIZER: ${{ matrix.package.sanitizer }}
-        run: |
-          if env | grep -E '^[A-Z]+SAN_OPTIONS='; then
-              echo "A sanitizer variable is set, so this does not test the package." >&2
-              exit 1
-          fi
-          # Not a pipeline: with pipefail, a failing xrpld would hide a report.
-          status=0
-          version="$(xrpld --version 2>&1)" || status=$?
-          echo "${version}"
-          if grep -E 'SUMMARY: [A-Za-z]+Sanitizer' <<<"${version}"; then
-              echo "xrpld --version printed a sanitizer report." >&2
-              exit 1
-          fi
-          if ((status != 0)); then
-              echo "xrpld --version stopped with status ${status}." >&2
-              exit 1
-          fi
-
-          config=/etc/xrpld/xrpld.cfg
-          log="$(mktemp)"
-          trap 'echo "Output of the server:"; cat "${log}"' EXIT
-          xrpld --standalone --silent --conf "${config}" >"${log}" 2>&1 &
-          server=$!
-          while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
-              output="$(xrpld --conf "${config}" server_info 2>/dev/null || true)"
-              if [[ "${output}" == *'"status" : "success"'* ]]; then
-                  # The server may have stopped already.
-                  kill "${server}" 2>/dev/null || true
-                  status=0
-                  wait "${server}" || status=$?
-                  if grep -E '[A-Za-z]+Sanitizer:DEADLYSIGNAL' "${log}" >/dev/null; then
-                      echo "The server crashed, and stopped with status ${status}." >&2
-                      exit 1
-                  fi
-                  allowed=0
-                  if [[ "${SANITIZER}" == tsan ]]; then
-                      allowed=66
-                  fi
-                  if ((status != 0 && status != allowed)); then
-                      echo "The server stopped with status ${status}." >&2
-                      exit 1
-                  fi
-                  echo "The server stopped with status ${status}."
-                  exit 0
-              fi
-              sleep 2
-          done
-          echo "The server did not answer." >&2
-          exit 1
-
-      # 'xrpld --sanitizer' causes one finding in a known function of
-      # SanitizerSelfTest.cpp. The report must name that function, the file
-      # and a line, which needs the debug symbols and llvm-symbolizer. A
-      # suppression that names the function or the file must hide the finding.
-      # A suppression file in the environment replaces the compiled-in one, so
-      # the suppression is added to a copy of the packaged file.
-      - name: Check the symbols of a sanitizer package
-        if: ${{ matrix.package.sanitizer != '' }}
-        env:
-          SANITIZER: ${{ matrix.package.sanitizer }}
-        run: |
-          source_file=src/xrpld/app/main/SanitizerSelfTest.cpp
-          show_stack=()
-          case "${SANITIZER}" in
-              asan) function=sanitizerSelfTestLeak type=leak variable=LSAN_OPTIONS packaged=lsan.supp ;;
-              tsan) function=sanitizerSelfTestRace type=race variable=TSAN_OPTIONS packaged=tsan.supp ;;
-              ubsan)
-                  function=sanitizerSelfTestOverflow type=signed-integer-overflow variable=UBSAN_OPTIONS packaged=ubsan.supp
-                  # UBSan only prints the stack of a finding with this option.
-                  show_stack=(UBSAN_OPTIONS=print_stacktrace=1)
-                  ;;
-          esac
-          work="$(mktemp -d)"
-
-          # Matches "#1 0x1 in f() /a.cpp:1" (ASan, UBSan) and
-          # "#1 f() /a.cpp:1 (xrpld+0x1)" (TSan).
-          frame="^ +#[0-9]+ .*${function}.* /[^ ]*${source_file}:[0-9]+"
-          # TSan missed the race in 2 of about 30000 runs, so retry twice.
-          found=false
-          for attempt in 1 2 3; do
-              env "${show_stack[@]}" xrpld --sanitizer >"${work}/report.log" 2>&1 || true
-              if grep -E "${frame}" "${work}/report.log"; then
-                  found=true
-                  break
-              fi
-              cat "${work}/report.log"
-              echo "Run ${attempt}: no frame of the report names ${function} with ${source_file}." >&2
-          done
-          if [[ "${found}" == false ]]; then
-              exit 1
-          fi
-
-          for template in "${function}" "${source_file}"; do
-              cp "/usr/share/xrpld/sanitizers/${packaged}" "${work}/test.supp"
-              printf '\n%s:%s\n' "${type}" "${template}" >>"${work}/test.supp"
-              status=0
-              env "${variable}=suppressions=${work}/test.supp" xrpld --sanitizer >"${work}/suppressed.log" 2>&1 || status=$?
-              if ((status != 0)) || grep -E 'SUMMARY: [A-Za-z]+Sanitizer|runtime error:' "${work}/suppressed.log"; then
-                  cat "${work}/suppressed.log"
-                  echo "The suppression ${type}:${template} did not match (status ${status})." >&2
-                  exit 1
-              fi
-              echo "The suppression ${type}:${template} matched."
-          done
+        run: ./package/test_sanitizer_install.sh "${SANITIZER}"
 
       - name: Run validator-keys
         run: validator-keys --version

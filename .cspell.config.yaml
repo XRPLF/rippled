@@ -220,6 +220,8 @@ words:
   - nixos
   - nixpkgs
   - NOLINT
+  - NOLINTBEGIN
+  - NOLINTEND
   - NOLINTNEXTLINE
   - nonxrp
   - noreplace

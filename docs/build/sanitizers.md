@@ -77,25 +77,16 @@ Proceed with the rest of the build instructions as mentioned in [BUILD.md](../..
 
 ### Default options
 
-The `xrpld` binary, the test binaries and the benchmarks of a sanitizer build have the
-default options of each active sanitizer compiled in. The options are the lines of
-`sanitizers/suppressions/runtime-<sanitizer>-options.txt` at the time the build is
-configured, plus the path of the suppression file `<sanitizer>.supp`. A binary thus runs
-with them when no environment variable is set.
+A sanitizer build compiles the options of `sanitizers/suppressions/runtime-<sanitizer>-options.txt`
+and the suppressions of `<sanitizer>.supp` into each executable. A binary thus runs with them when
+no environment variable is set.
 
-- The directory of the suppression files is fixed when the build is configured. The
-  default is `sanitizers/suppressions` of the source tree. Set
-  `-Dsanitizer_suppressions_dir=<directory>` for a binary that runs somewhere else, as the
-  packaged builds do. The directory can contain a space, but not a single quote or a
-  semicolon.
-- A sanitizer stops the process at startup, with `failed to read suppressions file`, when
-  the file is not there.
-- An option in `ASAN_OPTIONS`, `LSAN_OPTIONS`, `TSAN_OPTIONS` or `UBSAN_OPTIONS` replaces
-  the one that is compiled in, and `suppressions=<file>` there replaces the file.
+- An option in `ASAN_OPTIONS`, `LSAN_OPTIONS`, `TSAN_OPTIONS` or `UBSAN_OPTIONS` replaces the one
+  that is compiled in. A `suppressions=<file>` there adds to the compiled-in suppressions.
+- Only the UBSan runtime of Clang 23 and later reads compiled-in suppressions. With another
+  compiler, a UBSan binary reads `ubsan.supp` from the source tree at run time.
 
-The commands below set the same options through the environment. They are necessary for a
-binary that runs where the configured directory does not exist, and they show how to
-change an option.
+The commands below set the same options through the environment, and show how to change one.
 
 ### AddressSanitizer (ASAN)
 
@@ -142,10 +133,7 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 > findings are known and stable, drop `exitcode=0` so a new one fails the job,
 > and suppress the rest.
 >
-> The `ubuntu-gcc-debug-amd64-tsan`, `ubuntu-gcc-release-amd64-tsan` and
-> `ubuntu-clang-debug-amd64-tsan` configs list the `weekly` and
-> `workflow_dispatch` events, so they run in the Weekly workflow on Sunday and
-> on a manual run of the Trigger workflow.
+> The other TSan configs run in the Weekly workflow, on Sunday.
 
 > [!IMPORTANT]
 > Check lock order on Linux, where TSan reports
@@ -246,8 +234,7 @@ More details [here](https://clang.llvm.org/docs/MemorySanitizer.html).
 
 ### Self-test of a sanitizer build
 
-The `xrpld` binary of a sanitizer build has the option `--sanitizer`. A build without a
-sanitizer does not have it, and `xrpld --help` does not show it. With the option, `xrpld`
+The `xrpld` binary of a sanitizer build has the hidden option `--sanitizer`. With it, `xrpld`
 causes one finding for each sanitizer of the build, in this order, and then exits:
 
 | Sanitizer                  | Finding                                            | Function                         |
@@ -260,8 +247,7 @@ causes one finding for each sanitizer of the build, in this order, and then exit
 MemorySanitizer and UndefinedBehaviorSanitizer stop the process at a finding, so a build
 with both shows only the first of the two.
 
-The functions are in `src/xrpld/app/main/SanitizerSelfTest.cpp`. Use the option to see if
-a report names functions and source files, and if a suppression matches them:
+Use it to see if a report names functions and source files, and if a suppression matches them:
 
 ```bash
 ./xrpld --sanitizer
@@ -269,36 +255,23 @@ echo "race:sanitizerSelfTestRace" >/tmp/test.supp
 TSAN_OPTIONS=suppressions=/tmp/test.supp ./xrpld --sanitizer
 ```
 
-- The report must have a frame with the function, the file and a line, such as
-  `#0 xrpl::(anonymous namespace)::sanitizerSelfTestRace() /.../src/xrpld/app/main/SanitizerSelfTest.cpp:<line>`.
 - UndefinedBehaviorSanitizer prints the stack of a finding only with
-  `UBSAN_OPTIONS=print_stacktrace=1`. The type of its suppression is
-  `signed-integer-overflow`, that of LeakSanitizer is `leak`, in `LSAN_OPTIONS`.
-- The overflow comes last, because the default options of UndefinedBehaviorSanitizer stop
-  the process at a finding. LeakSanitizer does not report at such a stop. A build with
-  `address,undefinedbehavior` thus shows the leak only with
+  `UBSAN_OPTIONS=print_stacktrace=1`.
+- UndefinedBehaviorSanitizer stops the process at its finding, and LeakSanitizer then reports
+  nothing. A build with `address,undefinedbehavior` shows the leak only with
   `UBSAN_OPTIONS=halt_on_error=false`.
-- The install test of the sanitizer packages uses the option, see
-  [`package/README.md`](../../package/README.md). Do not add a suppression or an
-  ignorelist entry that matches these functions or this file.
+- The install test of the sanitizer packages looks for these functions, so no suppression and no
+  ignorelist entry may match them.
 
-## Suppression Files
+A sanitizer names a function or a file, and applies a suppression that names one, only with the
+debug info of the binary and a symbolizer on `PATH`. Without them, a frame of a report reads
+`<null> <null> (xrpld+0x820bb0d)`.
 
-[!NOTE] Attached files contain more details.
-
-A pattern that matches a function or a file name applies only when the sanitizer can name
-them. For that, the sanitizer needs the debug info of the binary and a symbolizer program
-on `PATH`. Without them, a frame of a report reads `<null> <null> (xrpld+0x820bb0d)` and
-the pattern matches nothing.
-
-- `llvm-symbolizer` is the symbolizer that every sanitizer uses when it finds it. A
-  versioned name, such as `llvm-symbolizer-19`, is not found.
+- Every sanitizer uses `llvm-symbolizer`, but not under a versioned name such as
+  `llvm-symbolizer-19`.
 - `addr2line` is the alternative. ThreadSanitizer uses it by default, AddressSanitizer and
-  LeakSanitizer only with `allow_addr2line=1` in `ASAN_OPTIONS`. The `addr2line` of
-  binutils 2.38 and older cannot read the line tables that clang writes, so a pattern
-  with a file name does not match there.
-- A sanitizer package installs both parts: its debug symbols, in its `-dbgsym` package,
-  and the `llvm` package for `llvm-symbolizer`.
+  LeakSanitizer only with `allow_addr2line=1` in `ASAN_OPTIONS`. The `addr2line` of binutils 2.38
+  and older cannot read the line tables that clang writes.
 
 ### [`asan.supp`](../../sanitizers/suppressions/asan.supp)
 

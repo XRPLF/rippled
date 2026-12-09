@@ -113,6 +113,7 @@ runSanitizerSelfTest()
 #endif
 
 #ifdef XRPL_UBSAN
+    // Last, because UndefinedBehaviorSanitizer stops the process at a finding.
     sanitizerSelfTestOverflow();
 #endif
 }
