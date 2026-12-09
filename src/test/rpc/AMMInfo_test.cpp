@@ -6,11 +6,17 @@
 #include <test/jtx/flags.h>
 #include <test/jtx/mpt.h>
 
+#include <xrpl/basics/chrono.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
@@ -18,6 +24,7 @@
 
 #include <cstdint>
 #include <exception>
+#include <format>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -369,6 +376,42 @@ public:
                                 to_string(ammAlice.lptIssue().currency) &&
                             auctionSlot[jss::price][jss::issuer].asString() ==
                                 to_string(ammAlice.lptIssue().account));
+
+                        // expiration is the slot's Expiration (a NetClock time)
+                        // rendered as an ISO 8601 UTC timestamp with no
+                        // fractional seconds. Every API version writes the UTC
+                        // designator as "+0000". The date and time are
+                        // formatted with std::format directly from the
+                        // sys_seconds and the designator is spelled out, so
+                        // the expected value does not go through the code
+                        // under test.
+                        if (auto const amm = env.current()->read(keylet::amm(ammAlice.ammID()));
+                            BEAST_EXPECT(amm && amm->isFieldPresent(sfAuctionSlot)))
+                        {
+                            auto const& slot =
+                                safeDowncast<STObject const&>(amm->peekAtField(sfAuctionSlot));
+                            auto const expiration =
+                                NetClock::time_point{NetClock::duration{slot[sfExpiration]}};
+                            auto const dateTime =
+                                std::format("{:%FT%T}", NetClock::to_sys(expiration));
+                            forAllApiVersions([&, this](unsigned apiVersion) {
+                                auto const info = ammAlice.ammRpcInfo(
+                                    std::nullopt,
+                                    std::nullopt,
+                                    std::nullopt,
+                                    std::nullopt,
+                                    ammAlice.ammAccount(),
+                                    false,
+                                    apiVersion);
+                                auto const actual =
+                                    info[jss::amm][jss::auction_slot][jss::expiration].asString();
+                                auto const expected = dateTime + "+0000";
+                                BEAST_EXPECTS(
+                                    actual == expected,
+                                    "API version " + std::to_string(apiVersion) + ": " + actual +
+                                        " != " + expected);
+                            });
+                        }
                     }
                     catch (std::exception const& e)
                     {
