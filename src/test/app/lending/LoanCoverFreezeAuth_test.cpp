@@ -85,7 +85,7 @@ private:
         auto const loanATx = env.jt(
             set(borrowerA, brokerKeylet.key, principalAmount),
             Sig(sfCounterpartySignature, lender),
-            kInterestRate(TenthBips32(500)),  // 5%
+            kInterestRate(TenthBips32(500)),
             kPaymentTotal(12),
             loan::kPaymentInterval(loanPaymentInterval),
             loan::kGracePeriod(loanGracePeriod),
@@ -99,7 +99,7 @@ private:
         auto const loanBTx = env.jt(
             set(borrowerB, brokerKeylet.key, principalAmount),
             Sig(sfCounterpartySignature, lender),
-            kInterestRate(TenthBips32(500)),  // 5%
+            kInterestRate(TenthBips32(500)),
             kPaymentTotal(12),
             loan::kPaymentInterval(loanPaymentInterval),
             loan::kGracePeriod(loanGracePeriod),

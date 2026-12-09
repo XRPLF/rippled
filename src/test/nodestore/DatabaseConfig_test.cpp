@@ -154,8 +154,6 @@ public:
                     beast::Severity::Warning);
             }();
 
-            // No warning, even though higher risk settings were used because
-            // ledgerHistory is small
             BEAST_EXPECT(found);
             auto const s = setupDatabaseCon(env.app().config());
             if (BEAST_EXPECT(s.globalPragma->size() == 3))

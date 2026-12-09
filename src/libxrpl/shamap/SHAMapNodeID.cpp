@@ -58,7 +58,6 @@ isPrefixOfAtDepth(UInt256 const& id, unsigned int depth, UInt256 const& key)
     return maskedToDepth(key, depth) == id;
 }
 
-// canonicalize the hash to a node ID for this depth
 SHAMapNodeID::SHAMapNodeID(unsigned int depth, UInt256 const& hash) : id_(hash), depth_(depth)
 {
     // Every SHAMapNodeID's depth is stored here, so this is the one place that can stop an

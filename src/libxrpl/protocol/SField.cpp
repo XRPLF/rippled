@@ -36,6 +36,8 @@ TypedField<T>::TypedField(PrivateAccessTagT pat, Args&&... args)
 #undef UNTYPED_SFIELD
 #pragma push_macro("TYPED_SFIELD")
 #undef TYPED_SFIELD
+#pragma push_macro("ARRAY_SFIELD")
+#undef ARRAY_SFIELD
 
 #define UNTYPED_SFIELD(sfName, stiSuffix, fieldValue, ...) \
     SField const sfName(                                   \
@@ -43,6 +45,9 @@ TypedField<T>::TypedField(PrivateAccessTagT pat, Args&&... args)
 #define TYPED_SFIELD(sfName, stiSuffix, fieldValue, ...) \
     SF_##stiSuffix const sfName(                         \
         access, STI_##stiSuffix, fieldValue, std::string_view(#sfName).substr(2).data(), ##__VA_ARGS__);
+#define ARRAY_SFIELD(sfName, fieldValue, sfElement, ...) \
+    SField const sfName(                                 \
+        access, STI_ARRAY, fieldValue, std::string_view(#sfName).substr(2).data(), ##__VA_ARGS__);
 
 // SFields which, for historical reasons, do not follow naming conventions.
 SField const sfInvalid(access, -1, "");
@@ -54,6 +59,27 @@ SField const kSfIndex(access, STI_UINT256, 258, "index");
 
 #include <xrpl/protocol/detail/sfields.macro>
 
+#undef UNTYPED_SFIELD
+#undef TYPED_SFIELD
+#undef ARRAY_SFIELD
+
+// Maps each ARRAY_SFIELD to the element field it declares, by field code.
+#define UNTYPED_SFIELD(sfName, stiSuffix, fieldValue, ...)
+#define TYPED_SFIELD(sfName, stiSuffix, fieldValue, ...)
+#define ARRAY_SFIELD(sfName, fieldValue, sfElement, ...)                              \
+    XRPL_ASSERT(                                                                      \
+        sfElement.fieldType == STI_OBJECT,                                            \
+        "xrpl::SField::kArrayElementField : " #sfName " element is an object field"); \
+    elements.emplace(sfName.fieldCodeMem, &sfElement);
+
+std::unordered_map<int, SField const*> const SField::kArrayElementField = [] {
+    std::unordered_map<int, SField const*> elements;
+#include <xrpl/protocol/detail/sfields.macro>
+    return elements;
+}();
+
+#undef ARRAY_SFIELD
+#pragma pop_macro("ARRAY_SFIELD")
 #undef TYPED_SFIELD
 #pragma pop_macro("TYPED_SFIELD")
 #undef UNTYPED_SFIELD
@@ -130,6 +156,19 @@ SField::compare(SField const& f1, SField const& f2)
         return 1;
 
     return 0;
+}
+
+SField const*
+SField::getElementField() const
+{
+    XRPL_ASSERT(fieldType == STI_ARRAY, "xrpl::SField::getElementField : array field");
+    auto const it = kArrayElementField.find(fieldCodeMem);
+
+    if (it != kArrayElementField.end())
+    {
+        return it->second;
+    }
+    return nullptr;
 }
 
 SField const&
