@@ -4884,7 +4884,7 @@ class ConfidentialTransfer_test : public ConfidentialTransferTestBase
                 });
 
             // proof failure for incorrect amount when clawbacking from
-            // carol carol: 100 in inbox, 300 in spending
+            // carol: 100 in inbox, 300 in spending
             checkBadProofs(
                 mptAlice,
                 carol,
@@ -6351,7 +6351,6 @@ class ConfidentialTransfer_test : public ConfidentialTransferTestBase
         auto const pedersenCommitment = mptAlice.getPedersenCommitment(spendingBal, pcBf);
 
         auto const currentVersion = mptAlice.getMPTokenVersion(bob);
-        // Uses the new signature: Account, IssuanceID, Sequence, Version
         UInt256 const contextHash =
             getConvertBackContextHash(bob, mptAlice.issuanceID(), env.seq(bob), currentVersion);
 
