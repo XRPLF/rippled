@@ -2050,7 +2050,7 @@ private:
     [[nodiscard]] std::vector<LateInterestCase>
     lateInterestCases() const
     {
-        FeatureBitset const& fixedPrecision = versionCases()[2].features;
+        FeatureBitset const fixedPrecision = versionCases()[2].features;
         return {
             {.name = "without the fix", .features = fixedPrecisionAsIn350(fixedPrecision)},
             {.name = "with the fix", .features = fixedPrecision, .newFormula = true},
