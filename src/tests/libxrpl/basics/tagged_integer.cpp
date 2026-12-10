@@ -7,12 +7,16 @@
 
 using namespace xrpl;
 
+namespace {
+
 struct Tag1
 {
 };
 struct Tag2
 {
 };
+
+}  // namespace
 
 // Static checks that types are not interoperable
 

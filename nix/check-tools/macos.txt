@@ -2,147 +2,147 @@ Detected OS: macos (Darwin arm64)
 
 Core build tools:
   ✅ cmake
-     cmake version 4.4.3
-     /nix/store/q85csxf4s4shx89zif097h1ql4ax1rrz-cmake-4.4.3/bin/cmake
+     cmake version 4.5.0
+     /nix/store/nxlipd6pzxqvws9nq34n1lca3702pxj9-cmake-4.5.0/bin/cmake
   ✅ conan
      Conan version 2.33.0
-     /nix/store/rp0zf22rx3iwnhxp4d53ncirn4lzg68j-conan-2.33.0/bin/conan
+     /nix/store/3l2lh4shdknsrj5775ynjhp1b0vrm2gx-conan-2.33.0/bin/conan
   ✅ git
-     git version 2.55.0
-     /nix/store/gw7c7m0dwca5lg4152x9lpmxpj171bzw-git-2.55.0/bin/git
+     git version 2.56.1
+     /nix/store/vcnhc7pqcfswxbj5frwr24nvaqxj5hfz-git-2.56.1/bin/git
   ✅ python3
-     Python 3.14.7
-     /nix/store/0kcws5blwbdyxqxjd1w8hjipz61xny3k-python3-3.14.7/bin/python3.14
+     Python 3.14.10
+     /nix/store/8300vahrrhky5gal8kxgxgaqjc1rwwpv-python3-3.14.10/bin/python3.14
 
 Development tooling:
   ✅ ccache
-     ccache version 4.13.6
-     /nix/store/ydr5nlzxp1djb5256y0zzqa87vz55gsk-ccache-4.13.6/bin/ccache
+     ccache version 4.14.3
+     /nix/store/fpd14rjk88csvalm8xpn60rs5gmyr0qx-ccache-4.14.3/bin/ccache
   ✅ clang
-     clang version 23.1.0
-     /nix/store/2c16z6akvv65znb8330sl5qpklaf3194-clang-wrapper-23.1.0/bin/clang
+     clang version 23.1.5
+     /nix/store/wmpm66rca9r0lsqbdf7a46cgrlxqhilf-clang-wrapper-23.1.5/bin/clang
   ✅ clang-23
-     clang version 23.1.0
-     /nix/store/vfd0q2395vyn0bsjsh1b4068icy1x9ph-clang-23/bin/clang-23
+     clang version 23.1.5
+     /nix/store/wn6r1qmk4qm111a6p243psbl7s28dqd3-clang-23/bin/clang-23
   ✅ clang++
-     clang version 23.1.0
-     /nix/store/2c16z6akvv65znb8330sl5qpklaf3194-clang-wrapper-23.1.0/bin/clang++
+     clang version 23.1.5
+     /nix/store/wmpm66rca9r0lsqbdf7a46cgrlxqhilf-clang-wrapper-23.1.5/bin/clang++
   ✅ clang++-23
-     clang version 23.1.0
-     /nix/store/0i6kfnif2v4sqyv5fzfg8a9n09rw9lkp-clang++-23/bin/clang++-23
+     clang version 23.1.5
+     /nix/store/1jybg41sgbj1qm7bc4bf077q6iv6a5mg-clang++-23/bin/clang++-23
   ✅ ClangBuildAnalyzer
      ClangBuildAnalyzer 1.6.0
-     /nix/store/c7jjnw29ra78jdlzjww2m374izhy05n8-clangbuildanalyzer-1.6.0/bin/ClangBuildAnalyzer
+     /nix/store/czl9fbgphr3hd77ab2brpaqscn2a1pwh-clangbuildanalyzer-1.6.0/bin/ClangBuildAnalyzer
   ✅ curl
-     curl 8.22.0 (aarch64-apple-darwin25.6.0) libcurl/8.22.0 OpenSSL/3.5.8 zlib/1.3.2 libssh2/1.11.1 nghttp2/1.70.0 mit-krb5/1.22.2
-     /nix/store/pq1h17abqy6q5y6k5dn9qj0fwb89flba-curl-8.22.0-bin/bin/curl
+     curl 8.23.0 (aarch64-apple-darwin25.6.0) libcurl/8.23.0 OpenSSL/3.5.9 zlib/1.4 libssh2/1.11.1 nghttp2/1.70.0 mit-krb5/1.22.3
+     /nix/store/41hdq9df58bqcwby10xqsj3f8p55gm0i-curl-8.23.0-bin/bin/curl
   ✅ file
      file-5.48
-     /nix/store/y44vpziwbzfm8020dzlqqbybyyy7lb6g-file-5.48/bin/file
+     /nix/store/vmkxcjhcfawj8yvryac3iyl4z89ymjpk-file-5.48/bin/file
   ✅ jq
      jq-1.8.2
-     /nix/store/wm7v59a2lhj1w2k8jz53spcs1iizm9lv-jq-1.8.2-bin/bin/jq
+     /nix/store/4g1ca31jj7b5ygn26av9w8xq9qsysxkj-jq-1.8.2-bin/bin/jq
   ✅ less
      less 710 (PCRE2 regular expressions)
-     /nix/store/3yn3dx5fwg5i0inqqzwnxq7f6lwhpjqa-less-710/bin/less
+     /nix/store/dyvqdrmbmch1bql9i67cnrcixbgpj5gp-less-710/bin/less
   ✅ make
      GNU Make 4.4.1
-     /nix/store/8l4wgxmhdxfvc9g18y76bnxl1ghgcp7n-gnumake-4.4.1/bin/make
+     /nix/store/p8p9kvbkmhgw84axmqjkva931gf3hc6d-gnumake-4.4.1/bin/make
   ✅ netstat
      present
-     /nix/store/57fqvgdav8lrmzndkwm7qrgksl01yj23-network_cmds-741.100.2/bin/netstat
+     /nix/store/8sbn0i10sx0sqfkbq4jl3jqwi8sjzwr8-network_cmds-741.100.2/bin/netstat
   ✅ ninja
      1.13.2
-     /nix/store/infm4vlx71q83bqz0k559w1gn4b0rq4i-ninja-1.13.2/bin/ninja
+     /nix/store/1vazv29fvnk2iyk0ch8cl4f11lapi9g7-ninja-1.13.2/bin/ninja
   ✅ perl
      v5.42.3
-     /nix/store/7rvr6qjfzk2ybzn1imjw6c6qq1n1a9cr-perl-5.42.3/bin/perl
+     /nix/store/8h0wynk7czh4r1vi0rm226wl92jwv8zm-perl-5.42.3/bin/perl
   ✅ pkg-config
      0.29.2
-     /nix/store/nhgylvj98klqggy54h7gbc3b2ia4a00y-pkg-config-wrapper-0.29.2/bin/pkg-config
+     /nix/store/wdwj516inj4kwfsn63s370bhazga77q1-pkg-config-wrapper-0.29.2/bin/pkg-config
   ✅ vim
      VIM - Vi IMproved 9.2 (2026 Feb 14, compiled Jan 01 1980 00:00:00)
-     /nix/store/akaa9kqm3b8rlkv61kvsqr2l2j70rvxb-vim-9.2.1001/bin/vim
+     /nix/store/4391xfw19y3l0d3ra6775188r3pqvk6p-vim-9.2.1252/bin/vim
   ✅ zip
      Zip 3.0
-     /nix/store/dvawr36npnad4xa6dxi2ss0fw44aa82r-zip-3.0/bin/zip
+     /nix/store/lzaa2wx74s08kl8fkx0f60f8pq72khv7-zip-3.0/bin/zip
   ✅ clang-apply-replacements
-     clang-apply-replacements version 23.1.0
-     /nix/store/mva6ngy45m9in3m2lsfccj1y0z6n1f5s-clang-tools-23.1.0/bin/clang-apply-replacements
+     clang-apply-replacements version 23.1.5
+     /nix/store/nbyasmyaffcnsb6lh4i4ddm9ql3v1jli-clang-tools-23.1.5/bin/clang-apply-replacements
   ✅ clang-apply-replacements-23
-     clang-apply-replacements version 23.1.0
-     /nix/store/872k02mqr21hxwcpfwaqkxljfj60aak0-clang-apply-replacements-23/bin/clang-apply-replacements-23
+     clang-apply-replacements version 23.1.5
+     /nix/store/0bm7f7iigzl661b4kr9jl5ywq5wg73mp-clang-apply-replacements-23/bin/clang-apply-replacements-23
   ✅ clang-format
-     clang-format version 23.1.0
-     /nix/store/mva6ngy45m9in3m2lsfccj1y0z6n1f5s-clang-tools-23.1.0/bin/clang-format
+     clang-format version 23.1.5
+     /nix/store/nbyasmyaffcnsb6lh4i4ddm9ql3v1jli-clang-tools-23.1.5/bin/clang-format
   ✅ clang-format-23
-     clang-format version 23.1.0
-     /nix/store/wf30x6lcya44n2y1fagd6q7x7p4gyl6f-clang-format-23/bin/clang-format-23
+     clang-format version 23.1.5
+     /nix/store/kaipbsl7v8ikg8qbni69834xv83cp9pv-clang-format-23/bin/clang-format-23
   ✅ clang-tidy
-     LLVM version 23.1.0
-     /nix/store/mva6ngy45m9in3m2lsfccj1y0z6n1f5s-clang-tools-23.1.0/bin/clang-tidy
+     LLVM version 23.1.5
+     /nix/store/nbyasmyaffcnsb6lh4i4ddm9ql3v1jli-clang-tools-23.1.5/bin/clang-tidy
   ✅ clang-tidy-23
-     LLVM version 23.1.0
-     /nix/store/kgx00aass66g02p1s4gqqf65kq39m4ci-clang-tidy-23/bin/clang-tidy-23
+     LLVM version 23.1.5
+     /nix/store/yyrn3x8qhx4i2f188apwagh5aix7pmw9-clang-tidy-23/bin/clang-tidy-23
   ✅ dot
      dot - graphviz version 15.1.1 (0)
-     /nix/store/mc99a6bpbk2waym2cnw6ifmxli4ndb4x-graphviz-15.1.1/bin/dot
+     /nix/store/iwjz4rs1lbibrflzxgc1yrcscsfwaw58-graphviz-15.1.1/bin/dot
   ✅ doxygen
      1.17.0
-     /nix/store/kz43yaj0wg6fx6cbrcmi2442z1ramy0c-doxygen-1.17.0/bin/doxygen
+     /nix/store/36q1ykdysb5nvx5238xfmf5m4mga2znl-doxygen-1.17.0/bin/doxygen
   ✅ gcovr
      gcovr 8.4
-     /nix/store/czj1vxsizrbba280gg22cys40qxkqjgr-python3.14-gcovr-8.4/bin/gcovr
+     /nix/store/czr5jqsnfqf7m33c1yii99xr6hw1vc98-python3.14-gcovr-8.4/bin/gcovr
   ✅ gh
-     gh version 2.102.0 (2026-09-30)
-     /nix/store/s8bahl6zssvry93ihivfmk1l6c58byrr-gh-2.102.0/bin/gh
+     gh version 2.106.0 (2026-11-25)
+     /nix/store/04jsqp9qa8lnkyaa89d3bqbg3gzxhk0g-gh-2.106.0/bin/gh
   ✅ git-cliff
      git-cliff 2.14.2
-     /nix/store/k4m5yk0qb7hfslwsq1zjajz1d94j12bj-git-cliff-2.14.2/bin/git-cliff
+     /nix/store/ndh8kcdbwqzl57nxa0vrv35z7k4z0q1l-git-cliff-2.14.2/bin/git-cliff
   ✅ git-lfs
-     git-lfs/3.8.0 (3.8.0; darwin arm64; go 1.26.8)
-     /nix/store/wzixjr3yb40a13m2q654hm3bdjn6sal3-git-lfs-3.8.0/bin/git-lfs
+     git-lfs/3.8.1 (3.8.1; darwin arm64; go 1.27.4)
+     /nix/store/i9f3f0xvcsckrzylsap6arkj1kykd5pl-git-lfs-3.8.1/bin/git-lfs
   ✅ gpg
      gpg (GnuPG) 2.4.9
-     /nix/store/0ldfwnwx385i5kh7cyvxx4mkvgjhs5rh-gnupg-2.4.9/bin/gpg
+     /nix/store/h9jhjl0iydsdns99ax2kd7n7hkqhkn6c-gnupg-2.4.9/bin/gpg
   ✅ pre-commit
-     pre-commit 4.6.2
-     /nix/store/ivh54xypg9qvd3ha9lis0i8p4nkf8n7a-pre-commit-4.6.2/bin/pre-commit
+     pre-commit 4.7.0
+     /nix/store/g3462lnv2bkr7g94pprqdmk8lrwnrg8z-pre-commit-4.7.0/bin/pre-commit
   ✅ run-clang-tidy
      usage: run-clang-tidy [-h] [-allow-enabling-alpha-checkers]
-     /nix/store/zjbzr154xan5xg9pmjiv0zkwklyb94wv-run-clang-tidy/bin/run-clang-tidy
+     /nix/store/wc0m5vv54mbf26fvm1avpnihd46a58ix-clang-23.1.5-python/bin/run-clang-tidy
   ✅ run-clang-tidy-23
      usage: run-clang-tidy [-h] [-allow-enabling-alpha-checkers]
-     /nix/store/svhfrpgx2j581brsqmkpav9b286v22yy-run-clang-tidy-23/bin/run-clang-tidy-23
+     /nix/store/v4f5bqqw7vbkvd9dzd2iasxxqk7382ng-run-clang-tidy-23/bin/run-clang-tidy-23
 
 Rust toolchain:
   ✅ cargo
      cargo 1.97.1 (c980f4866 2026-06-30)
-     /nix/store/gklji8yq8yrx1k039c10kwz60vqf2dxj-rust-minimal-1.97.1/bin/cargo
+     /nix/store/jr4zm25kdlnwhi3hkavswipmbh24wqkv-rust-minimal-1.97.1/bin/cargo
   ✅ cargo-audit
      cargo-audit-audit 0.22.2
-     /nix/store/7jgrwj557l91940aj0ag4i924ima1cqn-cargo-audit-0.22.2/bin/cargo-audit
+     /nix/store/1iw0q5kp9k8ib1myp5w6f0f43ni7gk0y-cargo-audit-0.22.2/bin/cargo-audit
   ✅ cargo-llvm-cov
-     cargo-llvm-cov 0.9.0
-     /nix/store/5q1h285z8zzkw2qxig9a0b1avcsk1cf0-cargo-llvm-cov-0.9.0/bin/cargo-llvm-cov
+     cargo-llvm-cov 0.9.2
+     /nix/store/7xf9sdmiwgh1dw3viaf787ccl7x9qzvy-cargo-llvm-cov-0.9.2/bin/cargo-llvm-cov
   ✅ cargo-nextest
-     cargo-nextest 0.9.146
-     /nix/store/69v3hx3k597hcxd2zy7yad7fg0aw5yxd-cargo-nextest-0.9.146/bin/cargo-nextest
+     cargo-nextest 0.9.151
+     /nix/store/drmfgdj3pn0x8gfxhk7v7l6dckyshm7q-cargo-nextest-0.9.151/bin/cargo-nextest
   ✅ clippy-driver
      clippy 0.1.97 (8bab26f4f6 2026-07-14)
-     /nix/store/gklji8yq8yrx1k039c10kwz60vqf2dxj-rust-minimal-1.97.1/bin/clippy-driver
+     /nix/store/jr4zm25kdlnwhi3hkavswipmbh24wqkv-rust-minimal-1.97.1/bin/clippy-driver
   ✅ rust-analyzer
      rust-analyzer 1.97.1 (8bab26f4 2026-07-14)
-     /nix/store/30rbyk8gx7v53fxqhs4pp0fvxfjycspr-rust-analyzer-preview-1.97.1-aarch64-apple-darwin/bin/rust-analyzer
+     /nix/store/33s1l14xl722dv6dknj55ibgy7l4w472-rust-analyzer-preview-1.97.1-aarch64-apple-darwin/bin/rust-analyzer
   ✅ rust-nightly
-     rustc 1.101.0-nightly (282215592 2026-10-04)
-     /nix/store/a9552rf3pylcnkijc1z0hf1lcnv50djq-rust-nightly/bin/rust-nightly
+     rustc 1.102.0-nightly (852931e6d 2026-12-01)
+     /nix/store/9yl9s8s4w16gl2h3d3hpc8kdk75bdxx8-rust-nightly/bin/rust-nightly
   ✅ rustc
      rustc 1.97.1 (8bab26f4f 2026-07-14)
-     /nix/store/gklji8yq8yrx1k039c10kwz60vqf2dxj-rust-minimal-1.97.1/bin/rustc
+     /nix/store/jr4zm25kdlnwhi3hkavswipmbh24wqkv-rust-minimal-1.97.1/bin/rustc
   ✅ rustfmt
      rustfmt 1.9.0-stable (8bab26f4f6 2026-07-14)
-     /nix/store/0jmdipyn8266j9kqx2xxm2qkxlrlrjfc-rustfmt-preview-1.97.1-aarch64-apple-darwin/bin/rustfmt
+     /nix/store/z4pa0r0d5pnv8xcz30zlaclybcjxdr5z-rustfmt-preview-1.97.1-aarch64-apple-darwin/bin/rustfmt
 
 Skipping git-over-HTTPS check (CHECK_TOOLS_SKIP_CLONE is set).
 

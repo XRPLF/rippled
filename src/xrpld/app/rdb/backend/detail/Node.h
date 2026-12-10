@@ -227,8 +227,7 @@ getHashesByIndex(soci::session& session, LedgerIndex minSeq, LedgerIndex maxSeq,
  * @param startIndex Offset of first returned entry.
  * @param quantity Number of returned entries.
  * @return Vector of shared pointers to transactions sorted in
- *         descending order by ledger sequence. Also number of transactions
- *         if count == true.
+ *         descending order by ledger sequence.
  */
 std::pair<std::vector<std::shared_ptr<Transaction>>, int>
 getTxHistory(soci::session& session, Application& app, LedgerIndex startIndex, int quantity);

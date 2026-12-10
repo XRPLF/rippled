@@ -115,6 +115,7 @@ getFieldType(json::StaticString fieldName)
     Throw<std::runtime_error>("`gMappings` is missing field " + std::string(fieldName.cStr()));
 }
 
+// NOLINTNEXTLINE(modernize-use-string-view) callers need std::string
 std::string
 getTypeName(FieldType typeID)
 {
@@ -526,7 +527,6 @@ class LedgerEntry_test : public beast::unit_test::Suite
             checkErrorValue(jrr, "lgrNotFound", RpcLgrNotFound, "ledgerNotFound");
         }
         {
-            // Missing ledger_entry ledger_hash
             json::Value jvParams;
             jvParams[jss::account_root] = alice.human();
             auto const typeId = FieldType::HashField;

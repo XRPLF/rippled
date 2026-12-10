@@ -27,6 +27,7 @@
 #include <boost/system/detail/error_code.hpp>
 
 #include <chrono>
+#include <cstddef>
 #include <exception>
 #include <memory>
 #include <optional>
@@ -106,6 +107,12 @@ public:
 
     struct TestHandler
     {
+        static std::size_t
+        maxRequestSize()
+        {
+            return 1'000'000;
+        }
+
         static bool
         onAccept(Session& session, boost::asio::ip::tcp::endpoint endpoint)
         {
@@ -319,6 +326,12 @@ public:
         testcase("stress test");
         struct NullHandler
         {
+            static std::size_t
+            maxRequestSize()
+            {
+                return 1'000'000;
+            }
+
             static bool
             onAccept(Session& session, boost::asio::ip::tcp::endpoint endpoint)
             {

@@ -35,6 +35,19 @@ class TransfersNotFrozen
     {
         std::vector<BalanceChange> senders;
         std::vector<BalanceChange> receivers;
+        // Whether the group's account owed the counterparty (i.e. was the
+        // issuer) on at least one of these lines before or after the change.
+        bool hasIssuerLeg = false;
+    };
+
+    // Effective per-endpoint trust-line balance surrounding a change, using
+    // the same zero-substitution logic as calculateEffectiveBalances for
+    // dynamically created/deleted lines. Both fields are from the Low
+    // account's perspective (the storage convention).
+    struct EffectiveBalances
+    {
+        STAmount before;
+        STAmount after;
     };
 
     using ByIssuer = std::map<Issue, IssuerChanges>;
@@ -53,14 +66,14 @@ private:
     bool
     isValidEntry(SLE::ConstRef before, SLE::ConstRef after);
 
-    static STAmount
-    calculateBalanceChange(SLE::ConstRef before, SLE::ConstRef after, bool isDelete);
+    static EffectiveBalances
+    calculateEffectiveBalances(SLE::ConstRef before, SLE::ConstRef after, bool isDelete);
 
     void
-    recordBalance(Issue const& issue, BalanceChange change);
+    recordBalance(Issue const& issue, BalanceChange change, bool isIssuerLeg);
 
     void
-    recordBalanceChanges(SLE::ConstRef after, STAmount const& balanceChange);
+    recordBalanceChanges(SLE::ConstRef after, EffectiveBalances const& balances);
 
     SLE::const_pointer
     findIssuer(AccountID const& issuerID, ReadView const& view);
@@ -73,6 +86,7 @@ private:
         beast::Journal const& j,
         bool enforce,
         bool fixOverrideFreeze,
+        bool fixIssuerGrouping,
         std::optional<LoanDefaultFreezeExemptAccounts> const& loanDefaultAccounts);
 
     static bool

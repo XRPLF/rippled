@@ -1,3 +1,4 @@
+// cspell:words microcent
 #include <test/app/lending/LoanTestBase.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
@@ -145,8 +146,6 @@ private:
 
         using namespace jtx;
         using namespace std::chrono_literals;
-        // Create 3 loan brokers: one for XRP, one for an IOU, and one for
-        // an MPT. That'll require three corresponding SAVs.
         Env env(*this, features);
 
         Account const issuer{"issuer"};

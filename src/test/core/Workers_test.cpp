@@ -125,7 +125,6 @@ public:
                 w.addTask();
 
             // 10 seconds should be enough to finish on any system
-            //
             using namespace std::chrono_literals;
             std::unique_lock<std::mutex> lk{cb.mut};
             bool const signaled = cb.cv.wait_for(lk, 10s, [&cb] { return cb.count == 0; });
