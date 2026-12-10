@@ -199,9 +199,9 @@ TEST(XRPAmountTest, functions)
     EXPECT_EQ(to_string(test), "200");
 }
 
-class XRPAmountMulRatioTest : public ::testing::Test
+struct XRPAmountMulRatioTest : public ::testing::Test
 {
-protected:
+public:
     static constexpr auto kMaxUInt32 = std::numeric_limits<std::uint32_t>::max();
     static constexpr auto kMaxXrp = std::numeric_limits<XRPAmount::value_type>::max();
     static constexpr auto kMinXrp = std::numeric_limits<XRPAmount::value_type>::min();

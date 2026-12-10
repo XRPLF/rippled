@@ -55,6 +55,14 @@ enum ApplyFlags : std::uint32_t {
     TapProposal = 0x2000,
 };
 
+/**
+ * Whether an erase must survive a `tec` reset of the transaction.
+ *
+ * A persistent erase removes an entry that is invalid regardless of the
+ * transaction's outcome, such as an unfunded offer or an expired credential.
+ */
+enum class EraseMode : bool { Normal, Persistent };
+
 constexpr ApplyFlags
 operator|(ApplyFlags const& lhs, ApplyFlags const& rhs)
 {
@@ -220,6 +228,22 @@ public:
     erase(SLE::Ref sle) = 0;
 
     /**
+     * Remove a peeked SLE and record its key as a persistent delete.
+     *
+     * Requirements and effects are the same as for erase(). In addition, the
+     * key is kept when this view is applied to its parent, and is dropped when
+     * this view is discarded. With fixCleanup3_6_0, the transactor can erase
+     * the recorded entries again after a `tec` reset. That cleanup is
+     * best-effort: it handles only some entry types and erases at most
+     * kMaxPersistentDeletes entries. Do not depend on it. Erase an entry with
+     * this mode only if the erase does not depend on the transaction.
+     *
+     * @param sle The peeked entry to erase.
+     */
+    virtual void
+    erasePersistent(SLE::Ref sle) = 0;
+
+    /**
      * Insert a new state SLE
      *
      * Requirements:
@@ -272,7 +296,7 @@ public:
         STAmount const& amount,
         STAmount const& preCreditBalance)
     {
-        XRPL_ASSERT(amount.holds<Issue>(), "creditHookIOU: amount is for Issue");
+        XRPL_ASSERT(amount.holds<Issue>(), "xrpl::ApplyView::creditHookIOU : amount is for Issue");
     }
 
     virtual void
@@ -283,7 +307,8 @@ public:
         std::uint64_t preCreditBalanceHolder,
         std::int64_t preCreditBalanceIssuer)
     {
-        XRPL_ASSERT(amount.holds<MPTIssue>(), "creditHookMPT: amount is for MPTIssue");
+        XRPL_ASSERT(
+            amount.holds<MPTIssue>(), "xrpl::ApplyView::creditHookMPT : amount is for MPTIssue");
     }
 
     /**
