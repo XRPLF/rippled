@@ -12,6 +12,7 @@
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/LedgerFormats.h>  // IWYU pragma: keep
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -198,6 +199,48 @@ checkOptionalBrokerCoverInflow(
 // Lending protocol has dependencies, so capture them here.
 bool
 checkLendingProtocolDependencies(Rules const& rules, STTx const& tx);
+
+/**
+ * The LoanBroker that a Loan belongs to, and the Vault that this LoanBroker lends from.
+ */
+struct LoanBrokerAndVault
+{
+    SLE::const_pointer broker;
+    SLE::const_pointer vault;
+};
+
+/**
+ * Reads the LoanBroker of a Loan and the Vault of that LoanBroker.
+ *
+ * @param view Ledger view to read the two entries from.
+ * @param loanSle The Loan ledger entry.
+ * @return The two entries. Each one is null when it cannot be found.
+ */
+[[nodiscard]] LoanBrokerAndVault
+readLoanBrokerAndVault(ReadView const& view, SLE::ConstRef loanSle);
+
+/**
+ * The MPT whose issuance counts the Loans of a Vault in sfReferenceCount.
+ *
+ * A Loan is counted when fixLendingProtocolV1_2 is enabled, its Vault is FixedPrecision and
+ * the Vault's asset is an MPT. LoanSet adds the reference, the LoanPay that pays the Loan
+ * off or the LoanManage that defaults it releases the reference, and
+ * ValidMPTIssuanceReferenceCount checks both. All of them decide with this function, so
+ * that a Loan is released exactly when it was counted.
+ *
+ * This relies on every Loan of a FixedPrecision Vault being created with
+ * fixLendingProtocolV1_2 enabled. A FixedPrecision Vault needs that amendment or
+ * featureLendingProtocolV1_3 (see getVaultDefaultVersion), so featureLendingProtocolV1_3,
+ * or any later amendment that creates FixedPrecision Vaults, must not be enabled before
+ * fixLendingProtocolV1_2. A Loan of a Legacy or CashBasis Vault is never counted,
+ * whenever it was created.
+ *
+ * @param rules The active ledger rules.
+ * @param vaultSle The Vault that the Loan's LoanBroker lends from.
+ * @return The Vault's MPT if its Loans are counted, otherwise nullopt.
+ */
+[[nodiscard]] std::optional<MPTIssue>
+loanCountedIssue(Rules const& rules, SLE::ConstRef vaultSle);
 
 /**
  * The accounts and asset that LoanManage::defaultLoan's fixCleanup3_4_0

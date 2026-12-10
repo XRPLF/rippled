@@ -256,6 +256,32 @@ checkLendingProtocolDependencies(Rules const& rules, STTx const& tx)
     return true;
 }
 
+LoanBrokerAndVault
+readLoanBrokerAndVault(ReadView const& view, SLE::ConstRef loanSle)
+{
+    XRPL_ASSERT(
+        loanSle && loanSle->getType() == ltLOAN, "xrpl::readLoanBrokerAndVault : valid Loan sle");
+    auto broker = view.read(keylet::loanBroker(loanSle->at(sfLoanBrokerID)));
+    if (!broker)
+        return {};
+
+    auto vault = view.read(keylet::vault(broker->at(sfVaultID)));
+    return {.broker = std::move(broker), .vault = std::move(vault)};
+}
+
+std::optional<MPTIssue>
+loanCountedIssue(Rules const& rules, SLE::ConstRef vaultSle)
+{
+    if (!rules.enabled(fixLendingProtocolV1_2) ||
+        getVaultVersion(vaultSle) != VaultVersion::FixedPrecision)
+        return std::nullopt;
+
+    Asset const asset = vaultSle->at(sfAsset);
+    if (!asset.holds<MPTIssue>())
+        return std::nullopt;
+    return asset.get<MPTIssue>();
+}
+
 std::optional<LoanDefaultFreezeExemptAccounts>
 getLoanDefaultFreezeExemptAccounts(ReadView const& view, STTx const& tx)
 {
@@ -270,16 +296,10 @@ getLoanDefaultFreezeExemptAccounts(ReadView const& view, STTx const& tx)
     if (!loanSle)
         return std::nullopt;
 
-    // A Loan can't outlive its LoanBroker (LoanBrokerDelete's preclaim
-    // rejects deletion while DebtTotal != 0), and a LoanBroker can't outlive
-    // its Vault (VaultDelete's preclaim has the equivalent guard) -- so these
-    // two lookups are structurally guaranteed to succeed here.
-    auto const brokerSle = view.read(keylet::loanBroker(loanSle->at(sfLoanBrokerID)));
-    if (!brokerSle)
-        return std::nullopt;  // LCOV_EXCL_LINE
-
-    auto const vaultSle = view.read(keylet::vault(brokerSle->at(sfVaultID)));
-    if (!vaultSle)
+    // A Loan cannot outlive its LoanBroker and a LoanBroker cannot outlive its Vault,
+    // because LoanBrokerDelete and VaultDelete both refuse. So both lookups succeed.
+    auto const [brokerSle, vaultSle] = readLoanBrokerAndVault(view, loanSle);
+    if (!brokerSle || !vaultSle)
         return std::nullopt;  // LCOV_EXCL_LINE
 
     Asset const vaultAsset = vaultSle->at(sfAsset);
