@@ -199,15 +199,16 @@ adjustOwnerCountSigned(
     }
     else
     {
-        XRPL_ASSERT(accountSle, "xrpl::adjustOwnerCountSigned : valid account sle");
+        XRPL_ASSERT(accountSle, "xrpl::adjustOwnerCountSigned : valid account sle without Sponsor");
         if (!accountSle)
             return;
         // the remaining are only asserts to preserve existing behavior
         XRPL_ASSERT(sponsorSle == nullptr, "xrpl::adjustOwnerCountSigned : sponsor not enabled");
         XRPL_ASSERT(
             accountSle->getType() == ltACCOUNT_ROOT,
-            "xrpl::adjustOwnerCountSigned : valid account sle type");
-        XRPL_ASSERT(adjustment, "xrpl::adjustOwnerCount : nonzero adjustment input");
+            "xrpl::adjustOwnerCountSigned : valid account sle type without Sponsor");
+        XRPL_ASSERT(
+            adjustment, "xrpl::adjustOwnerCountSigned : nonzero adjustment input without Sponsor");
         std::uint32_t const current{accountSle->getFieldU32(sfOwnerCount)};
         AccountID const id = (*accountSle)[sfAccount];
         std::uint32_t const adjusted = confineOwnerCount(current, adjustment, id, j);
@@ -335,7 +336,7 @@ increaseOwnerCount(ApplyViewContext ctx, SLE::Ref accountSle, std::uint32_t coun
     XRPL_ASSERT(
         sponsorExp.has_value(), "xrpl::increaseOwnerCount : sponsor validated before mutation");
 
-    increaseOwnerCount(ctx.view, accountSle, sponsorExp ? *sponsorExp : SLE::pointer(), count, j);
+    increaseOwnerCount(ctx.view, accountSle, sponsorExp ? *sponsorExp : SLE::Pointer(), count, j);
 }
 
 void
@@ -506,7 +507,7 @@ pseudoAccountAddress(ReadView const& view, UInt256 const& pseudoOwnerKey)
         RipeshaHasher rsh;
         auto const hash = sha512Half(i, view.header().parentHash, pseudoOwnerKey);
         rsh(hash.data(), hash.size());
-        AccountID const ret = AccountID::fromRaw(static_cast<RipeshaHasher::result_type>(rsh));
+        AccountID const ret = AccountID::fromRaw(static_cast<RipeshaHasher::ResultType>(rsh));
         if (!view.read(keylet::account(ret)))
             return ret;
     }
@@ -546,7 +547,7 @@ getPseudoAccountFields()
 }
 
 [[nodiscard]] bool
-isPseudoAccount(SLE::const_pointer sleAcct)
+isPseudoAccount(SLE::ConstPointer sleAcct)
 {
     // Intentionally use defensive coding here because it's cheap and makes the
     // semantics of true return value clean.
@@ -556,7 +557,7 @@ isPseudoAccount(SLE::const_pointer sleAcct)
            });
 }
 
-std::expected<SLE::pointer, TER>
+std::expected<SLE::Pointer, TER>
 createPseudoAccount(ApplyView& view, UInt256 const& pseudoOwnerKey, SField const& ownerField)
 {
     [[maybe_unused]]

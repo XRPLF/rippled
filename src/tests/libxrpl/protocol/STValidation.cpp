@@ -43,7 +43,7 @@ makeRoundTrippedValidation()
         generateKeyPair(KeyType::Secp256k1, generateSeed("STValidation test"));
 
     STValidation const original(
-        NetClock::time_point{NetClock::duration{1000}},
+        NetClock::TimePoint{NetClock::Duration{1000}},
         publicKey,
         secretKey,
         calcNodeID(publicKey),

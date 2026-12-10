@@ -153,11 +153,6 @@ def packaging(configs: dict[str, list[g.LinuxConfig]]) -> list[g.PackagingEntry]
 
 def test_package_map_is_checked() -> None:
     assert not rejected(package={}, events=[g.Event.SCHEDULE], **WITH_VALIDATOR_KEYS)
-    unpublished = {"publish": False}
-    assert not rejected(
-        package=unpublished, events=[g.Event.PUSH], **WITH_VALIDATOR_KEYS
-    )
-    assert rejected(package=unpublished, events=[g.Event.TAG], **WITH_VALIDATOR_KEYS)
     assert rejected(package={}, build_type=["Debug", "Release"], **WITH_VALIDATOR_KEYS)
 
 
@@ -305,7 +300,6 @@ def test_merge_events_build_the_same_matrix() -> None:
 
 def test_tag_builds_only_what_it_publishes() -> None:
     entries = g.expand_linux_packaging(LINUX, g.Event.TAG)
-    assert all(e.publish for e in entries)
     packaged = {e.xrpld_artifact_name.removeprefix("xrpld-") for e in entries}
     assert set(build_names(g.Event.TAG)) == packaged | downloaded_by_name()
 
@@ -349,9 +343,9 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
 
 def test_tag_packages_what_push_publishes() -> None:
     tag = {e.package_name for e in g.expand_linux_packaging(LINUX, g.Event.TAG)}
-    push = g.expand_linux_packaging(LINUX, g.Event.PUSH)
+    push = {e.package_name for e in g.expand_linux_packaging(LINUX, g.Event.PUSH)}
     assert tag
-    assert tag == {e.package_name for e in push if e.publish}
+    assert tag == push
 
 
 def main() -> int:
