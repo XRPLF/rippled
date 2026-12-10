@@ -5063,10 +5063,12 @@ public:
             // against the live metrics (its loop already does this).
             fillQueue(env, filler);
 
+            auto const& txQ = env.app().getTxQ();
             auto const aliceSeq = env.seq(alice);
             auto const bobSeq = env.seq(bob);
             auto const carolSeq = env.seq(carol);
             auto const batchFee = batch::calcBatchFee(env, 2, 2);
+            auto const preTxCount = txQ.getMetrics(*env.current()).txCount;
 
             // carol's inner uses a future sequence (carolSeq + 5), leaving a
             // gap so it cannot be queued. bob's inner uses the correct next
@@ -5077,9 +5079,13 @@ public:
                 batch::Sig(bob, carol),
                 Ter(terPRE_SEQ));
 
-            // The Batch was rolled back: nothing remains queued.
-            BEAST_EXPECT(env.seq(bob) == bobSeq);
-            BEAST_EXPECT(env.seq(carol) == carolSeq);
+            // The Batch was rolled back: nothing remains queued, including
+            // the outer and bob's inner that were queued before carol's
+            // inner failed.
+            BEAST_EXPECT(txQ.getAccountTxs(alice.id()).empty());
+            BEAST_EXPECT(txQ.getAccountTxs(bob.id()).empty());
+            BEAST_EXPECT(txQ.getAccountTxs(carol.id()).empty());
+            BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == preTxCount);
         }
 
         // 5) reach isSeqReady via eraseAndAdvance.
@@ -6324,15 +6330,17 @@ public:
         BEAST_EXPECT(txQ.getAccountTxs(alice.id()).size() == 3);
 
         // Fill the queue with higher-fee filler txs.
-        auto const maxSize = txQ.getMetrics(*env.current()).txQMaxSize;
-        if (!BEAST_EXPECT(maxSize))
+        auto const maybeMaxSize = txQ.getMetrics(*env.current()).txQMaxSize;
+        BEAST_EXPECT(maybeMaxSize.has_value());
+        if (!maybeMaxSize)
             return;
+        std::size_t const maxSize = *maybeMaxSize;
         auto const missing = static_cast<std::uint32_t>(
-            *maxSize - std::min<std::size_t>(*maxSize, txQ.getMetrics(*env.current()).txCount));
+            maxSize - std::min<std::size_t>(maxSize, txQ.getMetrics(*env.current()).txCount));
         auto const fillerSeq = env.seq(filler);
         for (std::uint32_t i = 0; i < missing; ++i)
             env(noop(filler), Seq(fillerSeq + i), Fee(baseFee * 2), Ter(terQUEUED));
-        BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == *maxSize);
+        BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == maxSize);
 
         // Every queued tx now fails with telINSUF_FEE_P and stays queued.
         for (int i = 0; i < 30; ++i)
@@ -7240,13 +7248,15 @@ public:
     }
 
     // Helper for testBatchInnerCreates. alice has a ticket aliceTicket in the
-    // ledger. Under congestion a Batch (outer alice@aliceSeq, or bob when
-    // !outerIsAlice) has a TicketCreate inner that uses aliceTicket and creates
-    // one ticket at alice's current Sequence, and an inner that uses that
-    // ticket. With alice's outer, alice's Sequence is aliceSeq+1 when the
-    // TicketCreate runs, so the created ticket is aliceSeq+1.
+    // ledger. A Batch (outer alice@aliceSeq, or bob when !outerIsAlice) has a
+    // TicketCreate inner that uses aliceTicket and creates one ticket at
+    // alice's current Sequence, and an inner that uses that ticket. With
+    // alice's outer, alice's Sequence is aliceSeq+1 when the TicketCreate runs,
+    // so the created ticket is aliceSeq+1; otherwise it is aliceSeq. When
+    // congested the Batch goes through the queue; otherwise it applies
+    // directly.
     void
-    testBatchInnerTicketBasedCreateCase(bool outerIsAlice, TER expected)
+    testBatchInnerTicketBasedCreateCase(bool outerIsAlice, bool congested, TER expected)
     {
         using namespace jtx;
 
@@ -7273,12 +7283,13 @@ public:
         env(ticket::create(alice, 1));
         env.close();
 
-        fillQueue(env, filler);
+        if (congested)
+            fillQueue(env, filler);
 
         auto const& txQ = env.app().getTxQ();
         auto const aliceSeq = env.seq(alice);
         auto const bobSeq = env.seq(bob);
-        std::uint32_t const createdTicket = aliceSeq + 1;
+        std::uint32_t const createdTicket = outerIsAlice ? aliceSeq + 1 : aliceSeq;
 
         auto const createInner = batch::Inner(ticket::create(alice, 1), 0, aliceTicket);
         auto const useInner = batch::Inner(noop(alice), 0, createdTicket);
@@ -7299,18 +7310,21 @@ public:
         }
 
         bool const queued = expected == terQUEUED;
+        bool const applied = queued || isTesSuccess(expected);
         BEAST_EXPECT(txQ.getAccountTxs(alice.id()).size() == (queued ? 3u : 0u));
-        BEAST_EXPECT(env.seq(alice) == aliceSeq);
-        if (!queued)
+        if (!applied)
+        {
+            BEAST_EXPECT(env.seq(alice) == aliceSeq);
             return;
+        }
 
         for (int i = 0; i < 4; ++i)
             env.close();
         BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == 0);
 
-        // The outer and the TicketCreate (one ticket) advanced alice's
-        // Sequence, and both tickets were consumed.
-        BEAST_EXPECT(env.seq(alice) == aliceSeq + 2);
+        // alice's outer, if any, and the TicketCreate (one ticket) advanced
+        // alice's Sequence, and both tickets were consumed.
+        BEAST_EXPECT(env.seq(alice) == aliceSeq + (outerIsAlice ? 2 : 1));
         BEAST_EXPECT(!env.le(keylet::ticket(alice.id(), SeqProxy::rawTicket(aliceTicket))));
         BEAST_EXPECT(!env.le(keylet::ticket(alice.id(), SeqProxy::rawTicket(createdTicket))));
     }
@@ -7332,14 +7346,17 @@ public:
         // 2) The ticket is outside the range the TicketCreate inner creates.
         testBatchInnerTicketCase(tfAllOrNothing, 3, terPRE_TICKET);
 
-        // parameters: outerIsAlice, expected
+        // parameters: outerIsAlice, congested, expected
         // 4) A ticket-based TicketCreate inner after alice's sequence-based
         //    outer: its tickets start at the known Sequence.
-        testBatchInnerTicketBasedCreateCase(true, terQUEUED);
+        testBatchInnerTicketBasedCreateCase(true, true, terQUEUED);
 
         // 5) No sequence-based tx of alice runs earlier in the Batch, so the
-        //    starting Sequence isn't known.
-        testBatchInnerTicketBasedCreateCase(false, terPRE_TICKET);
+        //    starting Sequence isn't known and the Batch can't be queued,
+        //    although it is valid: applied directly, it creates and uses the
+        //    ticket.
+        testBatchInnerTicketBasedCreateCase(false, true, terPRE_TICKET);
+        testBatchInnerTicketBasedCreateCase(false, false, tesSUCCESS);
 
         // 3) An inner tx from an account that an earlier inner tx creates is
         //    not queued: a new account gets the Sequence of the ledger it is
