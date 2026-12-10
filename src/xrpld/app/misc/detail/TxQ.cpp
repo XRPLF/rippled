@@ -364,6 +364,17 @@ public:
     static bool
     isSeqReady(TxQ::AccountMap const& byAccount, TxQ::MaybeTx const& candidate);
 
+    // Whether a Batch may be applied directly. Full check can't be performed here, as it requires
+    // all inner txs to be applied, so this is a simplified check: at least one inner tx is not
+    // stale, and no inner tx is blocked by, or holds the slot of, a queued tx. Any inner tx, as any
+    // other tx, may fail during applying later even if it passes.
+    static bool
+    canDirectApplyBatch(
+        TxQ const& txq,
+        ReadView const& view,
+        STTx const& tx,
+        SLE::const_pointer const& sleAccount);
+
     // Whether a queued entry can be evicted or replaced: a regular tx can, a Batch and its inner
     // txs can't.
     static bool
@@ -1674,6 +1685,71 @@ TxQApplyImpl::isSeqReady(TxQ::AccountMap const& byAccount, TxQ::MaybeTx const& c
 }
 
 bool
+TxQApplyImpl::canDirectApplyBatch(
+    TxQ const& txq,
+    ReadView const& view,
+    STTx const& tx,
+    SLE::const_pointer const& sleAccount)
+{
+    auto const account = tx[sfAccount];
+    bool const untilFailure = tx.isFlag(tfUntilFailure);
+    std::size_t viable = 0;
+
+    std::scoped_lock const lock(txq.mutex_);
+    for (auto const& inner : tx.getBatchTransactions())
+    {
+        SeqProxy const innerSeqProx = inner->getSeqProxy();
+        auto const innerAccount = inner->at(sfAccount);
+        auto const accIter = txq.byAccount_.find(innerAccount);
+        bool const hasQueued =
+            accIter != txq.byAccount_.end() && !accIter->second.transactions.empty();
+
+        // A queued tx already holds this ticket, inner tx can't replace it.
+        if (innerSeqProx.isTicket() && hasQueued &&
+            accIter->second.transactions.contains(innerSeqProx))
+            return false;
+
+        // If the account does not exist yet (it may be created by current tx), compare against
+        // ledger seq. (like payment). Not strict comparison as there can be other inner txs.
+        auto const innerSle =
+            (innerAccount == account) ? sleAccount : view.read(keylet::account(innerAccount));
+        std::uint32_t const innerAccSeq = innerSle ? (*innerSle)[sfSequence] : view.seq();
+
+        // A used sequence, or a missing ticket below the account's Sequence, can never be used
+        // again.
+        bool const stale = innerSeqProx.isTicket()
+            ? innerSeqProx.value() < innerAccSeq &&
+                !view.exists(keylet::ticket(innerAccount, innerSeqProx))
+            : innerSeqProx < SeqProxy::rawSequence(innerAccSeq);
+        if (stale)
+        {
+            // A stale inner tx fails on its own. For tfAllOrNothing, the Batch's own sequence
+            // check decides whether it is rejected (fixCleanup3_5_0) or applied and fails, so
+            // leave that to the direct apply. For tfUntilFailure no later inner tx applies.
+            if (untilFailure)
+                break;
+            continue;
+        }
+
+        if (innerSeqProx.isTicket())
+        {
+            ++viable;
+            continue;
+        }
+
+        // The inner's account has queued txs: it is blocked if any of them precedes the
+        // inner's sequence, or holds it (inner tx can't replace it).
+        if (hasQueued && accIter->second.transactions.begin()->first <= innerSeqProx)
+            return false;
+
+        ++viable;
+    }
+
+    // No inner tx can apply.
+    return viable != 0;
+}
+
+bool
 TxQApplyImpl::findCycle() const
 {
     XRPL_ASSERT(
@@ -2645,58 +2721,10 @@ TxQ::tryDirectApply(
     if (txSeqProx.isSeq() && txSeqProx != acctSeqProx)
         return {};
 
-    // Full check can't be performed here, as it require all inner txs to be applied. Add simplified
-    // check. Any inner tx, as any other tx, may fail during applying later even if pass
-    // verification.
-    if (tx->getTxnType() == ttBATCH)
+    if (tx->getTxnType() == ttBATCH &&
+        !TxQApplyImpl::canDirectApplyBatch(*this, view, *tx, sleAccount))
     {
-        bool const untilFailure = tx->isFlag(tfUntilFailure);
-        std::size_t viable = 0;
-
-        std::scoped_lock const lock(mutex_);
-        for (auto const& inner : tx->getBatchTransactions())
-        {
-            SeqProxy const innerSeqProx = inner->getSeqProxy();
-            auto const innerAccount = inner->at(sfAccount);
-            auto const accIter = byAccount_.find(innerAccount);
-            bool const hasQueued =
-                accIter != byAccount_.end() && !accIter->second.transactions.empty();
-
-            if (innerSeqProx.isTicket())
-            {
-                // A queued tx already holds this ticket, inner tx can't replace it.
-                if (hasQueued && accIter->second.transactions.contains(innerSeqProx))
-                    return {};
-                ++viable;
-                continue;
-            }
-
-            // If the account does not exist yet (it may be created by current tx), compare against
-            // ledger seq. (like payment). Not strict comparison as there can be other inner txs.
-            auto const innerSle =
-                (innerAccount == account) ? sleAccount : view.read(keylet::account(innerAccount));
-            std::uint32_t const innerAccSeq = innerSle ? (*innerSle)[sfSequence] : view.seq();
-            if (innerSeqProx < SeqProxy::rawSequence(innerAccSeq))
-            {
-                // A stale inner tx fails on its own. For tfAllOrNothing, the Batch's own sequence
-                // check decides whether it is rejected (fixCleanup3_5_0) or applied and fails, so
-                // leave that to the direct apply. For tfUntilFailure no later inner tx applies.
-                if (untilFailure)
-                    break;
-                continue;
-            }
-
-            // The inner's account has queued txs: it is blocked if any of them precedes the
-            // inner's sequence, or holds it (inner tx can't replace it).
-            if (hasQueued && accIter->second.transactions.begin()->first <= innerSeqProx)
-                return {};
-
-            ++viable;
-        }
-
-        // No inner tx can apply.
-        if (viable == 0)
-            return {};
+        return {};
     }
 
     FeeLevel64 const requiredFeeLevel = [this, &view, flags] {

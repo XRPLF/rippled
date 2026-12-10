@@ -6594,6 +6594,14 @@ public:
         // 3) Queued with a past ticket instead of a past sequence.
         testBatchStaleInnerCase(tfIndependent, true, true, true, terQUEUED);
 
+        // 3a) Applied directly with a past ticket. A missing ticket below the
+        //     account's Sequence is stale like a past sequence: tfUntilFailure
+        //     with it first can't apply an inner, so it is not charged.
+        testBatchStaleInnerCase(tfUntilFailure, false, true, true, tefNO_TICKET);
+        testBatchStaleInnerCase(tfUntilFailure, false, false, true, tesSUCCESS);
+        testBatchStaleInnerCase(tfIndependent, false, true, true, tesSUCCESS);
+        testBatchStaleInnerCase(tfAllOrNothing, false, false, true, tefNO_TICKET);
+
         // 4) tfUntilFailure with the stale inner first can never apply an
         //    inner, so it is rejected both directly and from the queue, with
         //    the stale inner's result.
