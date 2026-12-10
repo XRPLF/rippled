@@ -2490,6 +2490,13 @@ TxQ::accept(Application& app, OpenView& view)
                     // fail.
                     if (candidateIter->seqProxy.isTicket())
                     {
+                        // A Batch and its inner txs can't be evicted.
+                        if (!TxQApplyImpl::isRegular(*candidateIter))
+                        {
+                            ++candidateIter;
+                            continue;
+                        }
+
                         // Since the failed transaction has a ticket, order
                         // doesn't matter.  Drop this one.
                         JLOG(j_.info())

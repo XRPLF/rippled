@@ -6261,6 +6261,110 @@ public:
         testBatchQueueEvictionCase(true, true);
     }
 
+    // Helper for testBatchQueueFullDropPenalty. alice queues a regular tx that
+    // expires soon, and ticket-based txs: a Batch with an alice ticket inner
+    // and a bob inner, or two regular noops. A raised local fee makes every queued
+    // tx fail with a retry result, so nothing leaves the queue. Once alice's
+    // regular tx expires (setting her dropPenalty) with the queue nearly full,
+    // the failing ticket-based regular tx is dropped, but the Batch is kept.
+    void
+    testBatchQueueFullDropPenaltyCase(bool isBatch)
+    {
+        using namespace jtx;
+
+        auto cfg = makeConfig({
+            {Keys::kMinimumTxnInLedgerStandalone, "2"},
+            {Keys::kLedgersInQueue, "1"},
+            {Keys::kMaximumTxnPerAccount, "20"},
+            {Keys::kMinimumQueueSize, "10"},
+        });
+        cfg->localLoadFeeUpdatesEnabled = false;
+        Env env(*this, std::move(cfg));
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const filler = Account("filler");
+
+        env.fund(XRP(10000), alice);
+        env.close();
+        env.fund(XRP(10000), bob);
+        env.close();
+        env.fund(XRP(10000), filler);
+        env.close();
+
+        std::uint32_t const aliceTicket{env.seq(alice) + 1};
+        env(ticket::create(alice, 2));
+        env.close();
+
+        fillQueue(env, filler);
+
+        auto const& txQ = env.app().getTxQ();
+        auto const baseFee = env.current()->fees().base;
+        auto const aliceSeq = env.seq(alice);
+        auto const bobSeq = env.seq(bob);
+
+        env(noop(alice),
+            Seq(aliceSeq),
+            LastLedgerSeq(env.current()->header().seq + 2),
+            Ter(terQUEUED));
+        if (isBatch)
+        {
+            env(batch::outer(alice, 0, batch::calcBatchFee(env, 1, 2), tfIndependent),
+                batch::Inner(noop(alice), 0, aliceTicket + 1),
+                batch::Inner(noop(bob), bobSeq),
+                ticket::Use(aliceTicket),
+                batch::Sig(bob),
+                Ter(terQUEUED));
+        }
+        else
+        {
+            env(noop(alice), ticket::Use(aliceTicket), Ter(terQUEUED));
+            env(noop(alice), ticket::Use(aliceTicket + 1), Ter(terQUEUED));
+        }
+        BEAST_EXPECT(txQ.getAccountTxs(alice.id()).size() == 3);
+
+        // Fill the queue with higher-fee filler txs.
+        auto const maxSize = txQ.getMetrics(*env.current()).txQMaxSize;
+        if (!BEAST_EXPECT(maxSize))
+            return;
+        auto const missing = static_cast<std::uint32_t>(
+            *maxSize - std::min<std::size_t>(*maxSize, txQ.getMetrics(*env.current()).txCount));
+        auto const fillerSeq = env.seq(filler);
+        for (std::uint32_t i = 0; i < missing; ++i)
+            env(noop(filler), Seq(fillerSeq + i), Fee(baseFee * 2), Ter(terQUEUED));
+        BEAST_EXPECT(txQ.getMetrics(*env.current()).txCount == *maxSize);
+
+        // Every queued tx now fails with telINSUF_FEE_P and stays queued.
+        for (int i = 0; i < 30; ++i)
+            env.app().getFeeTrack().raiseLocalFee();
+
+        // Close until alice's regular tx has expired.
+        for (int i = 0; i < 3; ++i)
+            env.close();
+
+        // The expired tx left the queue. Of two regular ticket-based txs, the
+        // first one to fail was dropped; the Batch (outer and alice's inner)
+        // stays.
+        BEAST_EXPECT(txQ.getAccountTxs(alice.id()).size() == (isBatch ? 2u : 1u));
+        BEAST_EXPECT(txQ.getAccountTxs(bob.id()).size() == (isBatch ? 1u : 0u));
+        BEAST_EXPECT(env.seq(alice) == aliceSeq);
+
+        while (env.app().getFeeTrack().lowerLocalFee())
+            ;
+    }
+
+    void
+    testBatchQueueFullDropPenalty()
+    {
+        testcase("batch queue full drop penalty");
+
+        // A ticket-based tx that fails with a retry result while its account
+        // has dropPenalty and the queue is nearly full is dropped. A Batch is
+        // never evicted, so it stays.
+        testBatchQueueFullDropPenaltyCase(false);
+        testBatchQueueFullDropPenaltyCase(true);
+    }
+
     void
     testBatchClearQueue()
     {
@@ -7413,6 +7517,7 @@ public:
         testBatchAcceptOrder();
         testBatchReplacement();
         testBatchQueueEviction();
+        testBatchQueueFullDropPenalty();
         testBatchClearQueue();
         testBatchStaleInner();
         testBatchSharedSlot();
