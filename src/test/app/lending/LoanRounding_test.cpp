@@ -2424,6 +2424,51 @@ private:
         }
     }
 
+    // Late interest that is a whole unit is charged as that unit. An MPT loan of 365 at LoanScale
+    // 0 with a LateInterestRate of 100%, paid one day after its first due date: 365 x 100% x 1 day
+    // / 365 days = 1. The daily rate is not exact in 19 digits; rounding it up made the interest
+    // 1.000000000000000001, charged as 2. The late interest is computed rounding down and only the
+    // result rounds up, so it is 1 on every vault version.
+    void
+    testLateInterestExactUnit()
+    {
+        for (auto const& version : lateInterestCases())
+        {
+            testcase << "Late interest of exactly one unit: " << version.name;
+            LoanRow const row{
+                .name = "late interest of exactly one unit",
+                .assetType = AssetType::MPT,
+                .principal = Number{365},
+                .interestRate = TenthBips32{10'000},
+                .paymentTotal = 12,
+                .lateInterestRate = TenthBips32{100'000},
+                .mptAssetScale = 1,
+            };
+            withLateLoan(version, row, [&](jtx::Env& env, LoanContext const& c) {
+                auto const loan = env.le(c.loanKeylet);
+                if (!BEAST_EXPECT(loan))
+                    return;
+                BEAST_EXPECT(loan->at(sfLoanScale) == 0);
+                BEAST_EXPECT(loan->at(sfPrincipalOutstanding) == Number{365});
+                std::uint32_t const dueDate = loan->at(sfNextPaymentDueDate);
+                // The close adds 10 seconds; the payment is exactly one day late.
+                std::uint32_t const day = 24 * 60 * 60;
+                env.close(NetClock::time_point{NetClock::duration{dueDate + day - 10}});
+                BEAST_EXPECT(
+                    env.current()->parentCloseTime().time_since_epoch().count() == dueDate + day);
+                // The instalment, its service fee and one unit for the late interest.
+                Number const amount =
+                    roundPeriodicPayment(
+                        c.broker.asset.raw(), loan->at(sfPeriodicPayment), loan->at(sfLoanScale)) +
+                    loan->at(sfLoanServiceFee) + 1;
+                LatePayment const paid = payLate(env, c, amount);
+                BEAST_EXPECTS(paid.ter == tesSUCCESS, transToken(paid.ter));
+                BEAST_EXPECTS(paid.lateInterest == 1, "charged " + to_string(paid.lateInterest));
+                env.close();
+            });
+        }
+    }
+
     // Several overdue instalments paid in one catch-up (FN-475). A loan of 1,200 at 0% in 12
     // monthly instalments of 100, with a LateInterestRate of 12%. Each step closes the ledger the
     // given number of seconds after the first due date and pays that many instalments late in
@@ -3607,6 +3652,7 @@ private:
         testScheduledFeeOnEveryVersion();
         testLateInterestCatchUp();
         testLateInterestMinimum();
+        testLateInterestExactUnit();
         testLateFinalInstalment();
         testNoPrincipalInstalmentPaidLate();
         testLatePaymentsKeepSchedule();

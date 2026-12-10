@@ -884,6 +884,17 @@ chargeRounding(Rules const& rules, Number::RoundingMode before = Number::getroun
     return rules.enabled(fixLendingProtocolV1_2) ? Number::RoundingMode::Upward : before;
 }
 
+/* The rounding of each step that computes a charge before it is rounded to the loan scale.
+ * fixLendingProtocolV1_2 rounds the steps down, so the computed charge is never above the exact
+ * one and rounding it up gives the exact charge rounded up. Rounding the steps up would lift an
+ * exact whole unit just above it, and charge one unit more.
+ */
+Number::RoundingMode
+chargeStepRounding(Rules const& rules, Number::RoundingMode before = Number::getround())
+{
+    return rules.enabled(fixLendingProtocolV1_2) ? Number::RoundingMode::Downward : before;
+}
+
 }  // namespace
 
 /* Rounds a raw (unrounded) interest amount to the loan's scale, then splits
@@ -1611,7 +1622,7 @@ computeLatePayment(
     // Calculate the penalty interest based on how long the payment is overdue.
     Number::RoundingMode const rounding = chargeRounding(view.rules());
     auto const latePaymentInterest = [&] {
-        NumberRoundModeGuard const mg(rounding);
+        NumberRoundModeGuard const mg(chargeStepRounding(view.rules()));
         return loanLatePaymentInterest(
             loan->at(sfPrincipalOutstanding),
             principalRepaid,
@@ -2223,10 +2234,11 @@ computeOverpaymentComponents(
         "xrpl::detail::computeOverpaymentComponents : valid overpayment "
         "amount");
 
-    // The fee and the penalty interest are charges: computed and rounded at chargeRounding.
+    // The fee and the penalty interest are charges: computed at chargeStepRounding and rounded at
+    // chargeRounding.
     Number::RoundingMode const rounding = chargeRounding(rules);
     auto const charge = [&](TenthBips32 rate) {
-        NumberRoundModeGuard const mg(rounding);
+        NumberRoundModeGuard const mg(chargeStepRounding(rules));
         return tenthBipsOfValue(overpayment, rate);
     };
 
@@ -2717,10 +2729,10 @@ computeFullPaymentInterest(
     std::uint32_t startDate,
     TenthBips32 closeInterestRate)
 {
-    // Round every step at chargeRounding, as computeFullPayment rounds the result. ToNearest can
-    // move an intermediate across a grid point that the final rounding then keeps. Operands are
-    // non-negative.
-    NumberRoundModeGuard const mg(detail::chargeRounding(rules));
+    // Round every step down; computeFullPayment rounds the result up. The computed interest is
+    // then never above the exact interest, so an exact whole unit is not charged one unit more.
+    // Operands are non-negative.
+    NumberRoundModeGuard const mg(detail::chargeStepRounding(rules));
 
     auto const accruedInterest = detail::loanAccruedInterest(
         theoreticalPrincipalOutstanding,

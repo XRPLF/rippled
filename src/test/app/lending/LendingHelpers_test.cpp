@@ -1310,7 +1310,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
             std::uint32_t startDate;
             TenthBips32 closeInterestRate;
             Number expectedFullPaymentInterest;
-            // With fixLendingProtocolV1_2 every step rounds up.
+            // With fixLendingProtocolV1_2 every step rounds down.
             Number expectedFullPaymentInterestFixed;
         };
 
@@ -1337,7 +1337,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .startDate = 1'000,
                 .closeInterestRate = TenthBips32{0},
                 .expectedFullPaymentInterest = Number{1929012345679012346, -20},  // from calc
-                .expectedFullPaymentInterestFixed = Number{1929012345679012346, -20},
+                .expectedFullPaymentInterestFixed = Number{1929012345679012345, -20},
             },
             {
                 .name = "Standard case",
@@ -1349,7 +1349,7 @@ class LendingHelpers_test : public beast::unit_test::Suite
                 .startDate = 1'000,
                 .closeInterestRate = TenthBips32{10'000},
                 .expectedFullPaymentInterest = Number{1000192901234567901, -16},  // from calc
-                .expectedFullPaymentInterestFixed = Number{1000192901234567902, -16},
+                .expectedFullPaymentInterestFixed = Number{1000192901234567901, -16},
             },
         };
 
@@ -1385,8 +1385,9 @@ class LendingHelpers_test : public beast::unit_test::Suite
 
     // The full payment interest rounded to the loan scale. Each case has an exact value within a
     // few 19th digits of a whole unit N, so that ToNearest at 19 digits lands on N. Without the fix
-    // the result is floor(N) = N. With it, every step rounds up, as the result is rounded, so the
-    // result is ceil(exact): N for an exact value just below N, N + 1 for one just above.
+    // the result is floor(N) = N. With it, every step rounds down and the result rounds up, so the
+    // result is N either way: the computation never passes the exact value, so an exact unit is not
+    // charged one unit more, and an excess below the 19th digit is not seen.
     void
     testComputeFullPaymentInterestRounding()
     {
@@ -1526,9 +1527,9 @@ class LendingHelpers_test : public beast::unit_test::Suite
                     interest,
                     0,
                     fixEnabled ? Number::RoundingMode::Upward : Number::RoundingMode::Downward);
-                Number const ceilOfExact = tc.floorOfExact + 1;
-                Number const nearest = tc.belowUnit ? ceilOfExact : tc.floorOfExact;
-                Number const expected = fixEnabled ? ceilOfExact : nearest;
+                // Without the fix ToNearest lands on a unit that the floor keeps. With it the
+                // steps round down to that unit or just below it, and the result rounds up to it.
+                Number const expected = tc.belowUnit ? tc.floorOfExact + 1 : tc.floorOfExact;
                 BEAST_EXPECTS(
                     rounded == expected,
                     "expected " + to_string(expected) + ", got " + to_string(rounded));
