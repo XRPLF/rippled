@@ -139,22 +139,26 @@ jobs:
 
   check-autogen:
     needs: should-run
-    if: ${{ needs.should-run.outputs.go == 'true' }}
+    # Disabled in this test.
+    if: ${{ false }}
     uses: ./.github/workflows/reusable-check-autogen.yml
 
   check-levelization:
     needs: should-run
-    if: ${{ needs.should-run.outputs.go == 'true' }}
+    # Disabled in this test.
+    if: ${{ false }}
     uses: ./.github/workflows/reusable-check-levelization.yml
 
   check-rename:
     needs: should-run
-    if: ${{ needs.should-run.outputs.go == 'true' }}
+    # Disabled in this test.
+    if: ${{ false }}
     uses: ./.github/workflows/reusable-check-rename.yml
 
   clang-tidy:
     needs: should-run
-    if: ${{ needs.should-run.outputs.go == 'true' }}
+    # Disabled in this test.
+    if: ${{ false }}
     uses: ./.github/workflows/reusable-clang-tidy.yml
     permissions:
       issues: write
@@ -169,7 +173,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [linux, macos, windows]
+        # Only Windows runs in this test.
+        os: [windows]
     with:
       # Enable ccache only for events targeting the XRPLF repository, since
       # other accounts will not have access to our remote cache storage.
@@ -180,14 +185,16 @@ jobs:
 
   rust:
     needs: should-run
-    if: ${{ needs.should-run.outputs.go == 'true' }}
+    # Disabled in this test.
+    if: ${{ false }}
     uses: ./.github/workflows/reusable-rust.yml
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   package:
     needs: [should-run, build-test]
-    if: ${{ needs.should-run.outputs.go == 'true' }}
+    # Disabled in this test.
+    if: ${{ false }}
     uses: ./.github/workflows/reusable-package.yml
     with:
       # A pull request builds packages to prove they still build, and publishes

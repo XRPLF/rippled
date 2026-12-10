@@ -35,6 +35,13 @@ runs:
       run: |
         conan profile show --profile ci
 
+    # On Windows, Conan cannot replace a remotes file that it created a moment
+    # before in the same command, so this step creates the file first.
+    - name: Create the remotes file
+      shell: bash
+      run: |
+        conan remote list
+
     - name: Add a remote
       shell: bash
       env:
