@@ -9,6 +9,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/entries/AmendmentsEntry.h>
 #include <xrpl/ledger/entries/DepositPreauthEntry.h>
 #include <xrpl/ledger/entries/LedgerHashesEntry.h>
@@ -198,7 +199,7 @@ canTransferLPToken(
     if (!sleIssuer || !sleIssuer->isFieldPresent(sfAMMID))
         return tesSUCCESS;
 
-    auto const sleAmm = view.read(keylet::amm((*sleIssuer)[sfAMMID]));
+    AMMEntryR const sleAmm(sleIssuer->at(sfAMMID), view);
     if (!sleAmm)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -207,9 +208,9 @@ canTransferLPToken(
             return tesSUCCESS;
         return canTransfer(view, a.get<MPTIssue>(), from, to);
     };
-    if (auto const err = transferable((*sleAmm)[sfAsset]); !isTesSuccess(err))
+    if (auto const err = transferable(sleAmm->at(sfAsset)); !isTesSuccess(err))
         return err;
-    return transferable((*sleAmm)[sfAsset2]);
+    return transferable(sleAmm->at(sfAsset2));
 }
 
 std::expected<std::optional<std::pair<Asset, Asset>>, TER>
@@ -219,7 +220,7 @@ getLPTokenPoolAssets(ReadView const& view, Issue const& issue)
     if (!sleIssuer || !sleIssuer->isFieldPresent(sfAMMID))
         return std::nullopt;
 
-    auto const sleAmm = view.read(keylet::amm((*sleIssuer)[sfAMMID]));
+    AMMEntryR const sleAmm(sleIssuer->at(sfAMMID), view);
     if (!sleAmm)
     {
         // LCOV_EXCL_START
@@ -228,10 +229,10 @@ getLPTokenPoolAssets(ReadView const& view, Issue const& issue)
         // LCOV_EXCL_STOP
     }
 
-    if (issue != (*sleAmm)[sfLPTokenBalance].get<Issue>())
+    if (issue != sleAmm->at(sfLPTokenBalance).get<Issue>())
         return std::nullopt;
 
-    return std::pair{(*sleAmm)[sfAsset], (*sleAmm)[sfAsset2]};
+    return std::pair{sleAmm->at(sfAsset), sleAmm->at(sfAsset2)};
 }
 
 TER
