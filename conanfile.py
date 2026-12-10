@@ -1,3 +1,4 @@
+# cspell:words includedirs
 import os
 import re
 
@@ -146,6 +147,7 @@ class Xrpl(ConanFile):
         "cmake/*",
         "external/*",
         "include/*",
+        "sanitizers/suppressions/*",
         "src/*",
     )
 
