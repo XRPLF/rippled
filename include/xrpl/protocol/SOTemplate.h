@@ -19,7 +19,7 @@ namespace xrpl {
 // NOLINTNEXTLINE(cppcoreguidelines-use-enum-class)
 enum SOEStyle {
     SoeInvalid = -1,
-    SoeRequired = 0,  // required
+    SoeRequired = 0,
     SoeOptional = 1,  // optional, may be present with default value
     SoeDefault = 2,   // optional, if present, must not have default value
                       // inner object with the default fields has to be

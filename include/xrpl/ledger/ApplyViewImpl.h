@@ -10,7 +10,6 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
-#include <xrpl/protocol/TxMeta.h>
 
 #include <cstddef>
 #include <functional>
@@ -44,8 +43,12 @@ public:
      * After a call to `apply`, the only valid
      * operation on this object is to call the
      * destructor.
+     *
+     * If the outcome says the metadata is too large to record, nothing was
+     * written and this view is no longer usable either: discard it and apply
+     * a fee claim instead.
      */
-    std::optional<TxMeta>
+    [[nodiscard]] ApplyOutcome
     apply(
         OpenView& to,
         STTx const& tx,

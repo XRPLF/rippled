@@ -1,13 +1,13 @@
 #include <xrpl/shamap/SHAMap.h>
 
-#include <xrpl/basics/IntrusivePointer.h>    // IWYU pragma: keep
-#include <xrpl/basics/IntrusivePointer.ipp>  // IWYU pragma: keep
+#include <xrpl/basics/IntrusivePointer.h>  // IWYU pragma: keep
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/SHAMapHash.h>
 #include <xrpl/basics/Slice.h>
-#include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/detail/IntrusivePointer.ipp>  // IWYU pragma: keep
+#include <xrpl/basics/detail/TaggedCache.ipp>       // IWYU pragma: keep
 #include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/nodestore/NodeObject.h>
@@ -261,12 +261,10 @@ SHAMap::fetchNodeNT(SHAMapHash const& hash, SHAMapSyncFilter const* filter) cons
 
     if (backed_)
     {
+        // fetchNodeFromDB has already canonicalized the node.
         node = fetchNodeFromDB(hash);
         if (node)
-        {
-            canonicalize(hash, node);
             return node;
-        }
     }
 
     if (filter != nullptr)

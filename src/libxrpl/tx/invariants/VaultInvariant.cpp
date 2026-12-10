@@ -53,7 +53,7 @@ isClosedEnded(std::optional<std::uint8_t> const& vaultKind)
 ValidVault::Vault
 ValidVault::Vault::make(SLE const& from)
 {
-    XRPL_ASSERT(from.getType() == ltVAULT, "ValidVault::Vault::make : from Vault object");
+    XRPL_ASSERT(from.getType() == ltVAULT, "xrpl::ValidVault::Vault::make : from Vault object");
 
     ValidVault::Vault self;
     self.key = from.key();
@@ -79,7 +79,7 @@ ValidVault::Shares::make(SLE const& from)
 {
     XRPL_ASSERT(
         from.getType() == ltMPTOKEN_ISSUANCE,
-        "ValidVault::Shares::make : from MPTokenIssuance object");
+        "xrpl::ValidVault::Shares::make : from MPTokenIssuance object");
 
     ValidVault::Shares self;
     self.share = MPTIssue(makeMptID(from.getFieldU32(sfSequence), from.getAccountID(sfIssuer)));
