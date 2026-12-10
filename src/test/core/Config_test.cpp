@@ -1860,9 +1860,10 @@ r.ripple.com:51235
 
         // One site of each shape: a typed read, a typed read followed by a
         // range check, a read whose named values come first, and a read
-        // whose target type differs from the member. The last two rows are
-        // one more than the largest count of drops that an XRPAmount holds,
-        // and a sweep interval whose low 32 bits are a valid interval.
+        // whose target type differs from the member. The last three rows
+        // are a negative fee, one more than the largest count of drops that
+        // an XRPAmount holds, and a sweep interval whose low 32 bits are a
+        // valid interval.
         struct InvalidCase
         {
             std::string section;
@@ -1873,6 +1874,7 @@ r.ripple.com:51235
             {.section = Sections::kWorkers, .value = "many"},
             {.section = Sections::kNetworkId, .value = "abc!"},
             {.section = Sections::kFeeDefault, .value = "ten"},
+            {.section = Sections::kFeeDefault, .value = "-1"},
             {.section = Sections::kFeeDefault, .value = std::to_string(kMaxDrops + 1)},
             {.section = Sections::kSweepInterval, .value = std::to_string(kWrappedInterval)},
         });
@@ -1956,7 +1958,7 @@ r.ripple.com:51235
             XRPAmount{kMaxDrops});
 
         BEAST_EXPECT(single(Sections::kNodeSize, "3").nodeSize == 3);
-        BEAST_EXPECT(single(Sections::kNodeSize, "9").nodeSize == Config::kMaxNodeSize);
+        BEAST_EXPECT(single(Sections::kNodeSize, "9").nodeSize == kMaxNodeSize);
         BEAST_EXPECT(
             single(Sections::kMaxSubscriptionsPerConnection, "500").maxSubscriptionsPerConnection ==
             500);

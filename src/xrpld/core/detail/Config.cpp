@@ -116,7 +116,7 @@ namespace xrpl {
 
 // clang-format off
 // The configurable node sizes are "tiny", "small", "medium", "large", "huge"
-inline constexpr std::array<std::pair<SizedItem, std::array<int, 5>>, 13>
+inline constexpr std::array<std::pair<SizedItem, std::array<int, kMaxNodeSize + 1>>, 13>
 kSizedItems
 {{
     // FIXME: We should document each of these items, explaining exactly
@@ -278,7 +278,7 @@ template <class T>
 T
 parseSectionValue(std::string const& strSection, std::string const& strValue)
 {
-    if (T out; beast::lexicalCastChecked(out, strValue))
+    if (T out{}; beast::lexicalCastChecked(out, strValue))
         return out;
 
     throwInvalidSectionValue(strSection, strValue);
@@ -293,8 +293,8 @@ parseSectionValue(std::string const& strSection, std::string const& strValue)
  * @param j Journal for the warning when the section is present but empty.
  * @return The parsed value, or std::nullopt if the section does not hold
  *         exactly one line.
- * @throws std::runtime_error if the section is repeated, or if its line does
- *         not parse as T.
+ * @throws std::runtime_error if its line does not parse as T. Propagates the
+ *         error that getSingleSection throws for a repeated section.
  */
 template <class T>
 std::optional<T>
