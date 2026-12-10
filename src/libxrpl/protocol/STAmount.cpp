@@ -517,7 +517,7 @@ canAdd(STAmount const& a, STAmount const& b)
     if (ret)
         return *ret;
     // LCOV_EXCL_START
-    UNREACHABLE("STAmount::canAdd : unexpected STAmount type");
+    UNREACHABLE("xrpl::canAdd : unexpected STAmount type");
     return false;
     // LCOV_EXCL_STOP
 }
@@ -592,7 +592,7 @@ canSubtract(STAmount const& a, STAmount const& b)
     if (ret)
         return *ret;
     // LCOV_EXCL_START
-    UNREACHABLE("STAmount::canSubtract : unexpected STAmount type");
+    UNREACHABLE("xrpl::canSubtract : unexpected STAmount type");
     return false;
     // LCOV_EXCL_STOP
 }

@@ -4,6 +4,8 @@
 
 namespace beast {
 
+namespace {
+
 struct AdlTester
 {
 };
@@ -27,8 +29,6 @@ signum(AdlTester2)
 }
 
 }  // namespace inner_adl_test
-
-namespace {
 
 struct IntegerWrapper
 {
