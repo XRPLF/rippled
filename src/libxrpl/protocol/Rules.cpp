@@ -51,7 +51,7 @@ setCurrentTransactionRules(std::optional<Rules> r)
         // even though large numbers are _not_ used.
         XRPL_ASSERT(
             !r || !enableLargeNumbers || useRulesGuards(*r),
-            "setCurrentTransactionRules : rule decisions match");
+            "xrpl::setCurrentTransactionRules : rule decisions match");
 
         if (enableLargeNumbers)
         {

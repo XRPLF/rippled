@@ -1802,7 +1802,7 @@ PeerImp::handleTransaction(
     bool eraseTxQueue,
     bool batch)
 {
-    XRPL_ASSERT(eraseTxQueue != batch, ("xrpl::PeerImp::handleTransaction : valid inputs"));
+    XRPL_ASSERT(eraseTxQueue != batch, "xrpl::PeerImp::handleTransaction : valid inputs");
     if (tracking_.load() == Tracking::Diverged)
         return;
 
@@ -2039,13 +2039,11 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
     }
 
     // Verify query depth
-    if (m->has_querydepth())
+    if (m->has_querydepth() &&
+        (m->querydepth() > tuning::kMaxQueryDepth || itype == protocol::liBASE))
     {
-        if (m->querydepth() > tuning::kMaxQueryDepth || itype == protocol::liBASE)
-        {
-            badData("Invalid query depth");
-            return;
-        }
+        badData("Invalid query depth");
+        return;
     }
 
     // A relayed request skips the per-request charge, which its relay charged its origin. Any peer
@@ -3357,14 +3355,11 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
             return;
         }
 
-        if (packet.has_ledgerhash())
+        if (packet.has_ledgerhash() && !parseHash(packet.ledgerhash()))
         {
-            if (!parseHash(packet.ledgerhash()))
-            {
-                JLOG(pJournal_.debug()) << "GetObj: malformed ledgerhash from peer " << id_;
-                fee_.update(resource::kFeeMalformedRequest, "get object ledger hash");
-                return;
-            }
+            JLOG(pJournal_.debug()) << "GetObj: malformed ledgerhash from peer " << id_;
+            fee_.update(resource::kFeeMalformedRequest, "get object ledger hash");
+            return;
         }
         // Dispatch heavy synchronous NodeStore lookups off the peer's
         // I/O strand and onto the bounded job queue, mirroring the pattern
@@ -4092,7 +4087,7 @@ PeerImp::checkTransaction(
             auto tx = std::make_shared<Transaction>(stx, reason, app_);
             XRPL_ASSERT(
                 tx->getStatus() == TransStatus::NEW,
-                "xrpl::PeerImp::checkTransaction Transaction created "
+                "xrpl::PeerImp::checkTransaction : transaction created "
                 "correctly");
             if (tx->getStatus() == TransStatus::NEW)
             {

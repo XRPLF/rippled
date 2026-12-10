@@ -89,7 +89,7 @@ static void
 adjustAccountXRPBalance(jtx::Env& env, jtx::Account const& account, STAmount const& balanceTo)
 {
     using namespace test::jtx;
-    XRPL_ASSERT(isXRP(balanceTo), "adjustAccountXRPBalance: balanceTo must be XRP");
+    XRPL_ASSERT(isXRP(balanceTo), "xrpl::test::adjustAccountXRPBalance : balanceTo must be XRP");
     auto const currentBalance = env.balance(account);
     if (currentBalance == balanceTo)
         return;
