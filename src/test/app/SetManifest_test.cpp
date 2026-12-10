@@ -34,6 +34,7 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
@@ -5298,6 +5299,78 @@ class SetManifest_test : public beast::unit_test::Suite
             cache.getSequence(master.pk()) == 9u, sequenceText(cache.getSequence(master.pk())));
     }
 
+    void
+    testLedgerCacheNewerAfterSequenceTest(FeatureBitset)
+    {
+        testcase(
+            "A ledger manifest is stale when the cache holds a newer one after the sequence test");
+        using namespace jtx;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const eph7{"eph7", KeyType::Ed25519};
+        Account const eph9{"eph9", KeyType::Ed25519};
+
+        // A clock that calls `onNow` at its next reading.
+        struct HookClock : Stopwatch
+        {
+            mutable std::function<void()> onNow;
+
+            [[nodiscard]] time_point
+            now() const override
+            {
+                if (auto const hook = std::exchange(onNow, nullptr))
+                    hook();
+                return stopwatch().now();
+            }
+        };
+        HookClock clock;
+        ManifestCache cache{
+            beast::Journal{beast::Journal::getNullSink()}, kMaxUntrustedCount, clock};
+
+        auto const sle = manifestCopy(
+            keylet::manifest(master.pk()),
+            master,
+            makeManifest(master, eph7, 7),
+            keylet::manifest(eph7.pk()).key);
+        ManifestLedgerReader const reader = [&](Keylet const&) {
+            return std::shared_ptr<SLE const>{sle};
+        };
+        HashSet<PublicKey> const masterKeys{master.pk()};
+
+        // applyLedger holds no lock between its test of the held sequence and
+        // applyManifest, so another thread can give the cache a manifest
+        // then. applyManifest reads the clock before it takes a lock, and the
+        // clock does that here: the cache takes the manifest with sequence 9
+        // before the ledger's manifest with sequence 7 is applied.
+        clock.onNow = [&] {
+            auto newer = deserializeManifest(makeManifest(master, eph9, 9));
+            BEAST_EXPECT(
+                newer &&
+                cache.applyManifest(std::move(*newer), ManifestRateLimitCapPolicy::Uncapped) ==
+                    ManifestDisposition::Accepted);
+        };
+        {
+            auto const found = cache.applyLedger(reader, masterKeys);
+            BEAST_EXPECT(!clock.onNow);
+            BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            BEAST_EXPECTS(found.heldNewer.empty(), std::to_string(found.heldNewer.size()));
+        }
+        BEAST_EXPECTS(
+            cache.getSequence(master.pk()) == 9u, sequenceText(cache.getSequence(master.pk())));
+
+        // The next read reports the key, because the cache holds a newer
+        // manifest of it than the ledger.
+        {
+            auto const found = cache.applyLedger(reader, masterKeys);
+            BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            if (BEAST_EXPECTS(found.heldNewer.size() == 1, std::to_string(found.heldNewer.size())))
+            {
+                BEAST_EXPECTS(
+                    found.heldNewer.front() == master.pk(), keyText(found.heldNewer.front()));
+            }
+        }
+    }
+
 public:
     void
     run() override
@@ -5366,6 +5439,7 @@ public:
         testLedgerOutranksGossip(all);
         testGossipOverNoLedgerManifest(all);
         testGossipCacheNewerAfterRead(all);
+        testLedgerCacheNewerAfterSequenceTest(all);
     }
 };
 
