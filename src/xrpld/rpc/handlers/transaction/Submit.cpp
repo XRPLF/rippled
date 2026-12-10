@@ -107,28 +107,27 @@ doSubmit(rpc::JsonContext& context)
             return rpcError(RpcInvalidParams);
 
         auto const manifest = deserializeManifest(makeSlice(*raw), context.j);
-        auto tx = [&] -> std::optional<STTx> {
-            if (!manifest || !manifest->verify())
-                return std::nullopt;
-
+        if (manifest && manifest->verify())
+        {
             // The envelope carries the sequence of the master key's account,
             // or 0 when the open ledger has no such account.
             auto const sleAccount = view->read(keylet::account(calcAccountID(manifest->masterKey)));
-            return makeSetManifestTx(
-                *manifest,
-                context.app.getNetworkIDService().getNetworkID(),
-                sleAccount ? sleAccount->at(sfSequence) : 0,
-                view->fees().base);
-        }();
+            if (auto tx = makeSetManifestTx(
+                    *manifest,
+                    context.app.getNetworkIDService().getNetworkID(),
+                    sleAccount ? sleAccount->at(sfSequence) : 0,
+                    view->fees().base))
+            {
+                stTx = std::make_shared<STTx const>(std::move(*tx));
+            }
+        }
 
-        if (!tx)
+        if (!stTx)
         {
             return rpc::makeError(
                 RpcInvalidParams,
                 "The manifest does not parse or verify, or it has no canonical Fee.");
         }
-
-        stTx = std::make_shared<STTx const>(std::move(*tx));
     }
     else
     {
