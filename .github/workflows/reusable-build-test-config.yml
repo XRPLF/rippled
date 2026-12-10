@@ -230,31 +230,13 @@ jobs:
               ${CMAKE_ARGS} \
               ..
 
-      # Export the sanitizer options before any instrumented binary runs. The
-      # build step below invokes instrumented dependency tools (protoc, grpc),
-      # so setting UBSAN_OPTIONS here lets the UBSan suppression list silence
-      # their diagnostics too, not just at test time.
-      # GITHUB_WORKSPACE (not the github.workspace context) is used so the path
-      # resolves correctly inside the container job.
+      # The binaries have their sanitizer options and suppressions compiled in.
+      # A TSan finding cannot fail the job yet, so exitcode=0 is CI's alone.
+      # TSan exits with that code after a crash it caught as well, so
+      # abort_on_error=1 turns such a crash into SIGABRT, which fails the tests.
       - name: Set sanitizer options
-        if: ${{ !inputs.build_only && env.SANITIZERS_ENABLED == 'true' }}
-        env:
-          CONFIG_NAME: ${{ inputs.config_name }}
-        run: |
-          SUPP="${GITHUB_WORKSPACE}/sanitizers/suppressions"
-          ASAN_OPTS="include=${SUPP}/runtime-asan-options.txt:suppressions=${SUPP}/asan.supp"
-          if [[ "${CONFIG_NAME}" == *gcc* ]]; then
-              ASAN_OPTS="${ASAN_OPTS}:alloc_dealloc_mismatch=0"
-          fi
-          echo "ASAN_OPTIONS=${ASAN_OPTS}" >>${GITHUB_ENV}
-          # The exitcode=0 option stays out of runtime-tsan-options.txt, so that
-          # a local run still fails on a finding. TSan exits with that code after
-          # a crash it caught as well, so abort_on_error=1 turns such a crash
-          # into SIGABRT, which the test driver counts as a failure.
-          TSAN_OPTS="include=${SUPP}/runtime-tsan-options.txt:suppressions=${SUPP}/tsan.supp"
-          echo "TSAN_OPTIONS=${TSAN_OPTS}:exitcode=0:abort_on_error=1" >>${GITHUB_ENV}
-          echo "UBSAN_OPTIONS=include=${SUPP}/runtime-ubsan-options.txt:suppressions=${SUPP}/ubsan.supp" >>${GITHUB_ENV}
-          echo "LSAN_OPTIONS=include=${SUPP}/runtime-lsan-options.txt:suppressions=${SUPP}/lsan.supp" >>${GITHUB_ENV}
+        if: ${{ !inputs.build_only && env.TSAN_ENABLED == 'true' }}
+        run: echo "TSAN_OPTIONS=exitcode=0:abort_on_error=1" >>"${GITHUB_ENV}"
 
       - name: Build the binary
         working-directory: ${{ env.BUILD_DIR }}

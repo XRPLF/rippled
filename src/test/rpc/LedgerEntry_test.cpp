@@ -116,6 +116,7 @@ getFieldType(json::StaticString fieldName)
     Throw<std::runtime_error>("`gMappings` is missing field " + std::string(fieldName.cStr()));
 }
 
+// NOLINTNEXTLINE(modernize-use-string-view) callers need std::string
 std::string
 getTypeName(FieldType typeID)
 {
@@ -1518,7 +1519,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         auto const escrowCreate = [](test::jtx::Account const& account,
                                      test::jtx::Account const& to,
                                      STAmount const& amount,
-                                     NetClock::time_point const& cancelAfter) {
+                                     NetClock::TimePoint const& cancelAfter) {
             json::Value jv;
             jv[jss::TransactionType] = jss::EscrowCreate;
             jv[jss::Account] = account.human();
@@ -1825,7 +1826,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         auto const payChanCreate = [](test::jtx::Account const& account,
                                       test::jtx::Account const& to,
                                       STAmount const& amount,
-                                      NetClock::duration const& settleDelay,
+                                      NetClock::Duration const& settleDelay,
                                       PublicKey const& pk) {
             json::Value jv;
             jv[jss::TransactionType] = jss::PaymentChannelCreate;
