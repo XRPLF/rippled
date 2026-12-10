@@ -34,14 +34,14 @@ AMMDelete::preflight(PreflightContext const& ctx)
 TER
 AMMDelete::preclaim(PreclaimContext const& ctx)
 {
-    AMMEntryR const ammSle(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view);
-    if (!ammSle)
+    AMMEntryR const ammEntry(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view);
+    if (!ammEntry)
     {
         JLOG(ctx.j.debug()) << "AMM Delete: Invalid asset pair.";
         return terNO_AMM;
     }
 
-    auto const lpTokensBalance = ammSle->at(sfLPTokenBalance);
+    auto const lpTokensBalance = ammEntry->at(sfLPTokenBalance);
     if (lpTokensBalance != beast::kZero)
         return tecAMM_NOT_EMPTY;
 
