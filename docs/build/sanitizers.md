@@ -60,7 +60,7 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
 ### Build steps:
 
 ```bash
-cd /path/to/rippled
+cd /path/to/xrpld
 rm -rf .build
 mkdir .build
 cd .build

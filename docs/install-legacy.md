@@ -71,8 +71,8 @@ The default [prefix][1] is typically `/usr/local` on Linux and macOS and
     - `buster` for **Debian 10 Buster**
 
     If you want access to development or pre-release versions of `xrpld`, use one of the following instead of `stable`:
-    - `unstable` - Pre-release builds ([`release` branch](https://github.com/XRPLF/rippled/tree/release))
-    - `nightly` - Experimental/development builds ([`develop` branch](https://github.com/XRPLF/rippled/tree/develop))
+    - `unstable` - Pre-release builds ([`release/*` branches](https://github.com/XRPLF/xrpld/branches/all?query=release%2F))
+    - `nightly` - Experimental/development builds ([`develop` branch](https://github.com/XRPLF/xrpld/tree/develop))
 
     **Warning:** Unstable and nightly builds may be broken at any time. Do not use these builds for production servers.
 

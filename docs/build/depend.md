@@ -63,12 +63,12 @@ We still recommend using [Conan][] to download, build, and connect dependencies.
 ```
 # Add the project as a Git submodule.
 mkdir submodules
-git submodule add https://github.com/XRPLF/rippled.git submodules/rippled
+git submodule add https://github.com/XRPLF/xrpld.git submodules/xrpld
 ```
 
 ```cmake
 # Add and link the library in your CMake project.
-add_subdirectory(submodules/rippled)
+add_subdirectory(submodules/xrpld)
 target_link_libraries(<target> PUBLIC xrpl::libxrpl)
 ```
 
@@ -80,7 +80,7 @@ conan install \
   --output-folder . \
   --build missing \
   --settings build_type=Release \
-  ../submodules/rippled
+  ../submodules/xrpld
 cmake \
   -DCMAKE_TOOLCHAIN_FILE=build/generators/conan_toolchain.cmake \
   -DCMAKE_BUILD_TYPE=Release \
@@ -90,6 +90,6 @@ cmake --build . --parallel
 
 [add_subdirectory]: https://cmake.org/cmake/help/latest/command/add_subdirectory.html
 [submodule]: https://git-scm.com/book/en/v2/Git-Tools-Submodules
-[xrpld]: https://github.com/XRPLF/rippled
+[xrpld]: https://github.com/XRPLF/xrpld
 [Conan]: https://docs.conan.io/
 [CMake]: https://cmake.org/cmake/help/latest/
