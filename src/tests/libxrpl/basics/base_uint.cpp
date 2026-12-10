@@ -27,7 +27,7 @@
 
 namespace xrpl::test {
 
-// Pin observable behaviour
+// Pin observable behaviour.
 static_assert(std::ranges::contiguous_range<UInt256>);
 static_assert(std::ranges::sized_range<UInt256>);
 static_assert(std::is_same_v<std::ranges::range_size_t<UInt256>, std::size_t>);
