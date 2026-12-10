@@ -10,6 +10,7 @@
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
+#include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
@@ -832,6 +833,14 @@ LoanSet::doApply()
     loan->at(sfNextPaymentDueDate) = startDate + paymentInterval;
     loan->at(sfPaymentRemaining) = paymentTotal;
     view.insert(loan);
+
+    // Count the loan on its MPT asset, so that the issuance stays until the loan is paid off
+    // or defaulted.
+    if (auto const countedIssue = loanCountedIssue(view.rules(), vaultSle))
+    {
+        if (auto const ter = addIssuanceReference(view, *countedIssue); !isTesSuccess(ter))
+            return ter;  // LCOV_EXCL_LINE
+    }
 
     // Update the balances in the vault
     if (vaultVersion == VaultVersion::FixedPrecision)

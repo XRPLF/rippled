@@ -134,6 +134,8 @@ protected:
         std::uint64_t holderFunds = 0;
         // Lets the issuer claw the MPT back.
         bool clawback = false;
+        // Lets the issuer lock the MPT.
+        bool lock = false;
     };
 
     // MPT counterpart of setupIou; asset is the created issuance.
@@ -156,7 +158,8 @@ protected:
         MPTTester mpt{env, a.issuer, kMptInitNoFund};
         mpt.create({
             .maxAmt = params.maxAmt,
-            .flags = tfMPTCanTransfer | (params.clawback ? tfMPTCanClawback : 0u),
+            .flags = tfMPTCanTransfer | (params.clawback ? tfMPTCanClawback : 0u) |
+                (params.lock ? tfMPTCanLock : 0u),
         });
         a.asset = mpt.issuanceID();
         mpt.authorize({.account = a.owner});
