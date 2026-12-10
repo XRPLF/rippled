@@ -174,7 +174,6 @@ DatabaseRotatingImp::fetchNodeObject(
         return nodeObject;
     };
 
-    // See if the node object exists in the cache
     std::shared_ptr<NodeObject> nodeObject;
 
     auto [writable, archive] = [&] {

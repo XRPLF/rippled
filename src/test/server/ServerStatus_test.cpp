@@ -737,7 +737,6 @@ class ServerStatus_test : public beast::unit_test::Suite, public beast::test::En
         boost::beast::websocket::stream<boost::asio::ip::tcp::socket&> ws{sock};
         ws.handshake(ip + ":" + std::to_string(port), "/");
 
-        // helper lambda, used below
         auto const sendAndParse = [&](std::string const& req) -> json::Value {
             ws.async_write_some(true, buffer(req), yield[ec]);
             if (!BEAST_EXPECT(!ec))
@@ -1165,6 +1164,8 @@ class ServerStatus_test : public beast::unit_test::Suite, public beast::test::En
         using namespace test::jtx;
         Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
                     cfg->elbSupport = true;
+                    cfg->localLoadFeeUpdatesEnabled = false;
+
                     return cfg;
                 })};
 

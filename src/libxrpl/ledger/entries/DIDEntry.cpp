@@ -35,7 +35,6 @@ DIDEntry<ViewT>::addToLedger(AccountID const& owner)
             return tecINSUFFICIENT_RESERVE;
     }
 
-    // Add ledger object to ledger
     this->insertIntoView();
 
     // Add ledger object to owner's page
@@ -74,7 +73,6 @@ DIDEntry<ViewT>::removeFromLedger(AccountID const& owner)
 
     decreaseOwnerCountForObject(view, sleOwner.mutableRawSle(), this->mutableRawSle(), 1, j);
 
-    // Remove object from ledger
     this->eraseFromView();
     return tesSUCCESS;
 }

@@ -264,10 +264,8 @@ public:
     [[nodiscard]] UInt
     asAbsUInt() const;
 
-    // TODO: What is the "empty()" method this docstring mentions?
     /**
-     * isNull() tests to see if this field is null.  Don't use this method to
-     * test for emptiness: use empty().
+     * isNull() tests to see if this field is null.
      */
     [[nodiscard]] bool
     isNull() const;

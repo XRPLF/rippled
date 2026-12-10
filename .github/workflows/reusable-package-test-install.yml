@@ -1,3 +1,4 @@
+# cspell:words minrate mirrorlist
 # Install one package format on every distro family it targets, one job per
 # package name and image, and run the binaries there. Called once per format by
 # reusable-package.yml, which owns the names and the image lists.
@@ -37,7 +38,11 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    container: ${{ matrix.image }}
+    container:
+      image: ${{ matrix.image }}
+      # TSan re-executes itself with ASLR disabled when the kernel's address
+      # layout does not suit it, which Docker's default seccomp profile blocks.
+      options: ${{ endsWith(matrix.package_name, '-tsan') && '--security-opt seccomp=unconfined' || '' }}
     timeout-minutes: 5
 
     steps:
@@ -116,8 +121,18 @@ jobs:
           PACKAGE: ${{ steps.find.outputs.package }}
         run: dnf install -y --setopt=minrate=1M --setopt=timeout=10 "./${PACKAGE}"
 
+      # No *SAN_OPTIONS is set here, so a sanitizer package runs on the options
+      # and suppressions compiled into it, and must print no report.
       - name: Run xrpld
-        run: xrpld --version
+        run: |
+          status=0
+          output="$(xrpld --version 2>&1)" || status=$?
+          echo "${output}"
+          if grep -E 'runtime error:|SUMMARY: [A-Za-z]+Sanitizer' <<<"${output}"; then
+              echo "xrpld --version printed a sanitizer report." >&2
+              exit 1
+          fi
+          exit "${status}"
 
       - name: Run validator-keys
         run: validator-keys --version

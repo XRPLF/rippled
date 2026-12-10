@@ -50,7 +50,6 @@ calcConfidentialBatchFee(
     return ((numSigners + 2) * feeDrops) + feeDrops * (kConfidentialFeeMultiplier + 1) * txns;
 }
 
-// Batch.
 json::Value
 outer(jtx::Account const& account, uint32_t seq, STAmount const& fee, std::uint32_t flags)
 {
@@ -159,7 +158,6 @@ Msig::operator()(Env& env, JTx& jt) const
     auto const index = jt[sfBatchSigners.jsonName].size();
     auto& bso = bs[index][sfBatchSigner.getJsonName()];
     bso[jss::Account] = master.human();
-    bso[jss::SigningPubKey] = "";
     auto& is = bso[sfSigners.getJsonName()];
     for (std::size_t i = 0; i < mySigners.size(); ++i)
     {

@@ -48,8 +48,6 @@ hasSponsorshipBudget(
     std::optional<STAmount> const& feeAmountDelta,
     std::optional<std::int32_t> const& remainingOwnerCountDelta)
 {
-    // sfFeeAmountDelta and sfRemainingOwnerCountDelta must be non-negative when creating a new
-    // Sponsorship object.
     if (!sponsorshipSle)
     {
         if (feeAmountDelta.has_value() && *feeAmountDelta <= beast::kZero)
@@ -266,7 +264,7 @@ SponsorshipSet::createSponsorship(
     // checked in preclaim.
     XRPL_ASSERT(
         !feeAmountDelta.has_value() || *feeAmountDelta > beast::kZero,
-        "xrpl::SponsorshipSet::doApply : new sponsorship has positive fee amount");
+        "xrpl::SponsorshipSet::createSponsorship : new sponsorship has positive fee amount");
 
     (*newSle)[sfOwner] = sponsorID;
     (*newSle)[sfSponsee] = sponseeID;
