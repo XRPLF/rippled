@@ -269,11 +269,13 @@ removeEmptyHolding(
 /**
  * Adds one to sfReferenceCount on the issuance of @p mptIssue.
  *
- * A ledger entry that needs the issuance while no account holds the MPT calls
- * this. MPTokenIssuanceDestroy fails while the count is not zero.
+ * The count is the number of Loans that need the issuance, see loanCountedIssue().
+ * MPTokenIssuanceDestroy fails while it is not zero. Only LoanSet may call this:
+ * ValidMPTIssuanceReferenceCount rejects a count that any other transaction raises, so
+ * counting another kind of ledger entry needs that invariant extended first.
  *
  * @param view Ledger view to modify.
- * @param mptIssue MPT that the new entry depends on.
+ * @param mptIssue MPT that the new Loan is denominated in.
  * @return tesSUCCESS, tecOBJECT_NOT_FOUND without the issuance, or tecINTERNAL on overflow.
  */
 [[nodiscard]] TER
@@ -282,13 +284,16 @@ addIssuanceReference(ApplyView& view, MPTIssue const& mptIssue);
 /**
  * Takes one off sfReferenceCount on the issuance of @p mptIssue.
  *
- * Does nothing when the count is zero or the issuance is gone. That is the case for an
- * entry created before fixLendingProtocolV1_2, which addIssuanceReference() never counted.
+ * Call it only for a Loan that addIssuanceReference() counted, when that Loan is paid off
+ * or defaulted. The issuance is then there and its count is above zero, because
+ * MPTokenIssuanceDestroy fails while it is. Only LoanPay and LoanManage may call this, for
+ * the same reason as above.
  *
  * @param view Ledger view to modify.
- * @param mptIssue MPT that the entry no longer depends on.
+ * @param mptIssue MPT that the Loan is denominated in.
+ * @return tesSUCCESS, or tecINTERNAL when the issuance is gone or its count is zero.
  */
-void
+[[nodiscard]] TER
 removeIssuanceReference(ApplyView& view, MPTIssue const& mptIssue);
 
 //------------------------------------------------------------------------------

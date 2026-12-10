@@ -375,31 +375,34 @@ addIssuanceReference(ApplyView& view, MPTIssue const& mptIssue)
 {
     auto const sleIssuance = view.peek(keylet::mptokenIssuance(mptIssue.getMptID()));
     if (!sleIssuance)
-        return tecOBJECT_NOT_FOUND;  // LCOV_EXCL_LINE
+        return tecOBJECT_NOT_FOUND;
 
     std::uint64_t const referenceCount = sleIssuance->at(sfReferenceCount);
     if (referenceCount == std::numeric_limits<std::uint64_t>::max())
-        return tecINTERNAL;  // LCOV_EXCL_LINE
+        return tecINTERNAL;
 
     sleIssuance->at(sfReferenceCount) = referenceCount + 1;
     view.update(sleIssuance);
     return tesSUCCESS;
 }
 
-void
+[[nodiscard]] TER
 removeIssuanceReference(ApplyView& view, MPTIssue const& mptIssue)
 {
+    // A counted Loan keeps its issuance from being destroyed, so both failures mean that
+    // the caller releases a Loan that was never counted, or releases one twice.
     auto const sleIssuance = view.peek(keylet::mptokenIssuance(mptIssue.getMptID()));
     if (!sleIssuance)
-        return;
+        return tecINTERNAL;
 
     std::uint64_t const referenceCount = sleIssuance->at(sfReferenceCount);
     if (referenceCount == 0)
-        return;
+        return tecINTERNAL;
 
     // The field has a default of zero, so the proxy removes it when the count gets there.
     sleIssuance->at(sfReferenceCount) = referenceCount - 1;
     view.update(sleIssuance);
+    return tesSUCCESS;
 }
 
 [[nodiscard]] TER

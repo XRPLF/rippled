@@ -97,11 +97,12 @@ public:
  * Enforced from fixLendingProtocolV1_2. A new issuance has no ReferenceCount, and an
  * issuance is not deleted if its count is non-zero before or after the transaction.
  *
- * The count is the number of Loans in that MPT that still have payments remaining. Only
- * LoanSet raises a count, and only LoanPay and LoanManage lower one, by 1 and on a single
- * issuance. It goes up exactly when a Loan in that MPT is created, and down exactly when
- * one is paid off or defaulted (its PaymentRemaining reaches zero). A Loan created before
- * the amendment was never counted, so the count may stay at zero when such a Loan ends.
+ * The count is the number of counted Loans in that MPT that still have payments
+ * remaining. A Loan is counted when its Vault is FixedPrecision and holds an MPT, see
+ * loanCountedIssue(). Only LoanSet raises a count, and only LoanPay and LoanManage lower
+ * one, by 1 and on a single issuance. It goes up if and only if a counted Loan in that MPT
+ * is created, and down if and only if one is paid off or defaulted (its PaymentRemaining
+ * reaches zero). A Loan that is not counted never moves a count.
  */
 class ValidMPTIssuanceReferenceCount
 {

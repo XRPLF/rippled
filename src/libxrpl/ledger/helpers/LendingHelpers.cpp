@@ -246,12 +246,27 @@ checkLendingProtocolDependencies(Rules const& rules, STTx const& tx)
 LoanBrokerAndVault
 readLoanBrokerAndVault(ReadView const& view, SLE::ConstRef loanSle)
 {
+    XRPL_ASSERT(
+        loanSle && loanSle->getType() == ltLOAN, "xrpl::readLoanBrokerAndVault : valid Loan sle");
     auto broker = view.read(keylet::loanBroker(loanSle->at(sfLoanBrokerID)));
     if (!broker)
         return {};
 
     auto vault = view.read(keylet::vault(broker->at(sfVaultID)));
     return {.broker = std::move(broker), .vault = std::move(vault)};
+}
+
+std::optional<MPTIssue>
+loanCountedIssue(Rules const& rules, SLE::ConstRef vaultSle)
+{
+    if (!rules.enabled(fixLendingProtocolV1_2) ||
+        getVaultVersion(vaultSle) != VaultVersion::FixedPrecision)
+        return std::nullopt;
+
+    Asset const asset = vaultSle->at(sfAsset);
+    if (!asset.holds<MPTIssue>())
+        return std::nullopt;
+    return asset.get<MPTIssue>();
 }
 
 std::optional<LoanDefaultFreezeExemptAccounts>

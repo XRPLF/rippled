@@ -573,8 +573,9 @@ ValidMPTIssuanceReferenceCount::finalize(
         return false;
     }
 
-    // Collects the issuance of every loan that is denominated in an MPT. A
-    // loan in XRP or an IOU, or one whose broker or vault is gone, has none.
+    // Collects the issuance of every loan that is counted, see loanCountedIssue(). A loan
+    // in XRP or an IOU, one in a vault that is not FixedPrecision, or one whose broker or
+    // vault is gone, has none.
     auto const collectLoanIssuances = [&view](std::vector<SLE::const_pointer> const& loans) {
         std::vector<UInt256> issuances;
         for (auto const& loan : loans)
@@ -582,9 +583,8 @@ ValidMPTIssuanceReferenceCount::finalize(
             auto const vault = readLoanBrokerAndVault(view, loan).vault;
             if (!vault)
                 continue;
-            Asset const asset = vault->at(sfAsset);
-            if (asset.holds<MPTIssue>())
-                issuances.push_back(keylet::mptokenIssuance(asset.get<MPTIssue>().getMptID()).key);
+            if (auto const countedIssue = loanCountedIssue(view.rules(), vault))
+                issuances.push_back(keylet::mptokenIssuance(countedIssue->getMptID()).key);
         }
         return issuances;
     };
@@ -597,19 +597,7 @@ ValidMPTIssuanceReferenceCount::finalize(
         return false;
     }
 
-    auto const endedIssuances = collectLoanIssuances(endedLoans_);
-    if (endedIssuances == decreasedIssuances_)
-        return true;
-
-    // A Loan created before the amendment was never counted. When it ends, the count is
-    // either zero and stays there, or it is above zero and must still drop.
-    bool const nothingToRelease = decreasedIssuances_.empty() &&
-        std::ranges::all_of(endedIssuances, [&view](UInt256 const& key) {
-                                      auto const issuance =
-                                          view.read(Keylet{ltMPTOKEN_ISSUANCE, key});
-                                      return !issuance || issuance->at(sfReferenceCount) == 0;
-                                  });
-    if (!nothingToRelease)
+    if (collectLoanIssuances(endedLoans_) != decreasedIssuances_)
     {
         JLOG(j.fatal()) << "Invariant failed: ReferenceCount decreases do not match the MPT "
                            "Loans paid off or defaulted";

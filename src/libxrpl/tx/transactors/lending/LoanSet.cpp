@@ -19,7 +19,6 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
-#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -815,9 +814,9 @@ LoanSet::doApply()
 
     // Count the loan on its MPT asset, so that the issuance stays until the loan is paid off
     // or defaulted.
-    if (view.rules().enabled(fixLendingProtocolV1_2) && vaultAsset.holds<MPTIssue>())
+    if (auto const countedIssue = loanCountedIssue(view.rules(), vaultSle))
     {
-        if (auto const ter = addIssuanceReference(view, vaultAsset.get<MPTIssue>()))
+        if (auto const ter = addIssuanceReference(view, *countedIssue); !isTesSuccess(ter))
             return ter;  // LCOV_EXCL_LINE
     }
 

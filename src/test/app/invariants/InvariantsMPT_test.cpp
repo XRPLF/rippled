@@ -1866,21 +1866,26 @@ class InvariantsMPT_test : public InvariantsBase
         LentMPT mptA{};
         LentMPT mptB{};
         LentMPT mptC{};
+        // mptD has one loan in a FixedPrecision vault, which is counted, and one in a
+        // CashBasis vault, which is not. The two share the issuance and differ in the broker.
+        LentMPT mptD{};
+        LentMPT mptDCashBasis{};
         std::uint32_t const unusedLoanSeq = 3;
 
         Preclose const createCountedLoans = [&](Account const& a1, Account const& a2, Env& env) {
             Account const issuer{"issuer"};
             env.fund(XRP(10'000), issuer);
-            // a1 owns three vaults and brokers, which need more reserve than it starts with.
+            // a1 owns five vaults and brokers, which need more reserve than it starts with.
             env(pay(env.master, a1, XRP(10'000)));
             env.close();
 
-            auto const lendMPT = [&](std::uint32_t loanCount) {
-                MPTTester mptt{env, issuer, kMptInitNoFund};
-                mptt.create({.flags = tfMPTCanTransfer});
-                PrettyAsset const asset = mptt.issuanceID();
-                mptt.authorize({.account = a1});
+            // Creates a vault of the MPT with a broker that has made loanCount loans.
+            auto const lend = [&](MPTID const& id, std::uint32_t loanCount, bool cashBasis) {
+                PrettyAsset const asset = id;
                 env(pay(issuer, a1, asset(1'000)));
+                // A vault created without fixCleanup3_4_0 is CashBasis and stays CashBasis.
+                if (cashBasis)
+                    env.disableFeature(fixCleanup3_4_0);
                 env.close();
 
                 // A broker needs a closed-ended vault, which takes deposits up
@@ -1891,6 +1896,11 @@ class InvariantsMPT_test : public InvariantsBase
                 env(tx);
                 env(vault.deposit(
                     {.depositor = a1, .id = vaultKeylet.key, .amount = asset(1'000)}));
+                if (cashBasis)
+                {
+                    env.close();
+                    env.enableFeature(fixCleanup3_4_0);
+                }
                 vault.closePastSubscription(subscriptionDate);
                 auto const brokerKeylet =
                     keylet::loanBroker(a1.id(), SeqProxy::rawSequence(env.seq(a1)));
@@ -1902,13 +1912,23 @@ class InvariantsMPT_test : public InvariantsBase
                         Fee(env.current()->fees().base * 2));
                 }
                 env.close();
-                return LentMPT{.id = mptt.issuanceID(), .brokerID = brokerKeylet.key};
+                return LentMPT{.id = id, .brokerID = brokerKeylet.key};
+            };
+            auto const lendMPT = [&](std::uint32_t loanCount) {
+                MPTTester mptt{env, issuer, kMptInitNoFund};
+                mptt.create({.flags = tfMPTCanTransfer});
+                mptt.authorize({.account = a1});
+                return lend(mptt.issuanceID(), loanCount, false);
             };
 
             mptA = lendMPT(2);
             mptB = lendMPT(1);
             mptC = lendMPT(0);
-            return true;
+            mptD = lendMPT(1);
+            mptDCashBasis = lend(mptD.id, 1, true);
+            auto const issuanceD = env.le(keylet::mptokenIssuance(mptD.id));
+            return issuanceD && issuanceD->at(sfReferenceCount) == 1 &&
+                env.le(keylet::loan(mptDCashBasis.brokerID, SeqProxy::rawSequence(1))) != nullptr;
         };
 
         // Each Precheck changes the ledger the way a faulty transactor would.
@@ -2056,8 +2076,7 @@ class InvariantsMPT_test : public InvariantsBase
                 .precheck = setCount(mptA, 1),
                 .txType = ttLOAN_PAY,
             },
-            // A loan is created or ended, but the count does not move. A count above zero
-            // must drop when a loan ends, by a payment or by a default.
+            // A counted loan is created or ended, but the count does not move.
             {
                 .expected = "ReferenceCount increases do not match the MPT Loans created",
                 .precheck = createLoan(mptA),
@@ -2084,9 +2103,27 @@ class InvariantsMPT_test : public InvariantsBase
                 .precheck = applyAll({endLoan(mptA), setCount(mptB, 0)}),
                 .txType = ttLOAN_PAY,
             },
+            // A loan that is not counted is created or ended, and the count of its MPT moves.
+            // The decrease would release the counted loan of the FixedPrecision vault.
+            {
+                .expected = "ReferenceCount increases do not match the MPT Loans created",
+                .precheck = applyAll({createLoan(mptDCashBasis), setCount(mptD, 2)}),
+                .txType = ttLOAN_SET,
+            },
+            {
+                .expected = decreasesDoNotMatch,
+                .precheck = applyAll({endLoan(mptDCashBasis), setCount(mptD, 0)}),
+                .txType = ttLOAN_PAY,
+            },
+            {
+                .expected = decreasesDoNotMatch,
+                .precheck = applyAll({endLoan(mptDCashBasis), setCount(mptD, 0)}),
+                .txType = ttLOAN_MANAGE,
+            },
         });
 
-        // all_ holds every amendment, so the vaults are FixedPrecision.
+        // all_ holds every amendment, so the vaults are FixedPrecision, except the one that
+        // the Preclose creates without fixCleanup3_4_0.
         for (auto const& c : cases)
         {
             doInvariantCheck(

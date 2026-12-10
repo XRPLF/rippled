@@ -10,9 +10,13 @@
 #include <test/jtx/seq.h>
 #include <test/jtx/sig.h>
 #include <test/jtx/tags.h>
+#include <test/jtx/ter.h>
 #include <test/jtx/vault.h>
 
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/Sandbox.h>
+#include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
@@ -24,6 +28,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -71,7 +76,7 @@ class LoanMPTReferenceCount_test : public LoanManageFixedPrecisionBase
     }
 
     // The amendments of a FixedPrecision vault, and of a vault that is not one. Both
-    // have the fix.
+    // have the fix, but only the loans of the FixedPrecision vault are counted.
     struct VaultFeatures
     {
         std::string name;
@@ -143,24 +148,47 @@ class LoanMPTReferenceCount_test : public LoanManageFixedPrecisionBase
     void
     testMPTIssuanceDestroyWithOutstandingLoan()
     {
+        testcase("MPT issuance destroy with an outstanding loan");
         using namespace test::jtx;
 
-        for (auto const& [name, features] : vaultFeatures())
-        {
-            testcase("MPT issuance destroy with an outstanding loan, " + name);
+        Env env(*this, features());
+        auto [issuer, owner, borrower, asset, mpt, fixture] = createMPTLendingSetup(env);
+        auto const loanKeylet = openLoan(env, fixture, 1'000, 1);
+        env(pay(borrower, issuer, asset(1'000)));
+        env.close();
 
-            Env env(*this, features);
-            auto [issuer, owner, borrower, asset, mpt, fixture] = createMPTLendingSetup(env);
-            auto const loanKeylet = openLoan(env, fixture, 1'000, 1);
-            env(pay(borrower, issuer, asset(1'000)));
-            env.close();
+        mpt.destroy({.err = tecHAS_OBLIGATIONS});
+        env.close();
 
-            mpt.destroy({.err = tecHAS_OBLIGATIONS});
-            env.close();
+        BEAST_EXPECT(referenceCount(env, mpt) == 1);
+        BEAST_EXPECT(env.le(loanKeylet) != nullptr);
+    }
 
-            BEAST_EXPECT(referenceCount(env, mpt) == 1);
-            BEAST_EXPECT(env.le(loanKeylet) != nullptr);
-        }
+    /**
+     * Only the loans of a FixedPrecision vault are counted. A loan of another vault leaves
+     * the issuance alone, with the amendment on as well: it does not stop
+     * MPTokenIssuanceDestroy, and its default has no reference to release.
+     */
+    void
+    testLoanOutsideFixedPrecisionVaultIsNotCounted()
+    {
+        testcase("MPT loan of a vault that is not FixedPrecision is not counted");
+        using namespace test::jtx;
+
+        Env env(*this, features() - fixCleanup3_4_0);
+        auto [issuer, owner, borrower, asset, mpt, fixture] = createMPTLendingSetup(env);
+        auto const loanKeylet = openLoan(env, fixture, 1'000, 1);
+        BEAST_EXPECT(referenceCount(env, mpt) == 0);
+        env(pay(borrower, issuer, asset(1'000)));
+        env.close();
+
+        mpt.destroy();
+        env.close();
+        BEAST_EXPECT(!referenceCount(env, mpt));
+
+        defaultAfterGrace(env, owner, loanKeylet);
+        auto const loan = env.le(loanKeylet);
+        BEAST_EXPECT(loan && loan->at(sfPaymentRemaining) == 0);
     }
 
     /**
@@ -207,7 +235,9 @@ class LoanMPTReferenceCount_test : public LoanManageFixedPrecisionBase
 
     /**
      * The issuer claws the borrowed tokens back, which leaves nothing
-     * outstanding. The loan is still owed, so the issuance stays.
+     * outstanding. The loan is still owed, so the issuance stays. The issuer has no way
+     * to end the loan: only the broker owner can default it, and the issuance can be
+     * destroyed after that.
      */
     void
     testMPTIssuanceDestroyAfterClawback()
@@ -217,14 +247,27 @@ class LoanMPTReferenceCount_test : public LoanManageFixedPrecisionBase
 
         Env env(*this, features());
         auto [issuer, owner, borrower, asset, mpt, fixture] = createMPTLendingSetup(env);
-        openLoan(env, fixture, 1'000, 1);
+        auto const loanKeylet = openLoan(env, fixture, 1'000, 1);
         mpt.claw(issuer, borrower, 1'000);
         env.close();
 
         mpt.destroy({.err = tecHAS_OBLIGATIONS});
         env.close();
-
         BEAST_EXPECT(referenceCount(env, mpt) == 1);
+
+        closePastGrace(env, loanKeylet);
+        env(loan::manage(issuer, loanKeylet.key, tfLoanDefault), Ter(tecNO_PERMISSION));
+        env(loan::del(issuer, loanKeylet.key), Ter(tecHAS_OBLIGATIONS));
+        mpt.destroy({.err = tecHAS_OBLIGATIONS});
+        env.close();
+        BEAST_EXPECT(referenceCount(env, mpt) == 1);
+
+        env(loan::manage(owner, loanKeylet.key, tfLoanDefault));
+        env.close();
+        BEAST_EXPECT(referenceCount(env, mpt) == 0);
+        mpt.destroy();
+        env.close();
+        BEAST_EXPECT(!referenceCount(env, mpt));
     }
 
     // An impaired loan is still owed, so it stays counted until it is defaulted.
@@ -580,6 +623,107 @@ class LoanMPTReferenceCount_test : public LoanManageFixedPrecisionBase
         BEAST_EXPECT(env.le(loanKeylet) == nullptr);
     }
 
+    /**
+     * A loan created before the amendment and a counted loan share an MPT. The older loan
+     * was never counted, so its ending must not release the reference of the counted
+     * loan, and the issuance stays until the counted loan ends as well.
+     */
+    void
+    testLoanCreatedBeforeAmendmentKeepsCountOfLaterLoan()
+    {
+        using namespace test::jtx;
+
+        for (bool const defaulted : {false, true})
+        {
+            testcase(
+                std::string("Loan created before fixLendingProtocolV1_2 is ") +
+                (defaulted ? "defaulted" : "paid off") + " next to a counted loan");
+
+            Env env(*this, features() - fixLendingProtocolV1_2);
+            auto [issuer, owner, borrower, asset, mpt, fixture] = createMPTLendingSetup(env);
+            // The older loan is not due before the second vault is set up.
+            auto const olderLoanKeylet =
+                openLoan(env, fixture, 1'000, 1, {.paymentInterval = 10'000});
+            env.enableFeature(fixLendingProtocolV1_2);
+            env.close();
+
+            // A vault created with the amendment is FixedPrecision, and its loan is counted.
+            env(pay(issuer, borrower, asset(1'000)));
+            env.close();
+            auto const countedFixture = setupLendingVault(env, owner, borrower, asset, 1'000);
+            auto const countedLoanKeylet = openLoan(env, countedFixture, 1'000, 1);
+            BEAST_EXPECT(referenceCount(env, mpt) == 1);
+
+            if (defaulted)
+            {
+                // Nothing is outstanding, so only the count keeps the issuance.
+                env(pay(borrower, issuer, asset(2'000)));
+                env.close();
+                defaultAfterGrace(env, owner, olderLoanKeylet);
+                auto const issuance = env.le(keylet::mptokenIssuance(mpt.issuanceID()));
+                BEAST_EXPECT(issuance && issuance->at(sfOutstandingAmount) == 0);
+            }
+            else
+            {
+                env(loan::pay(borrower, olderLoanKeylet.key, asset(1'000)));
+                env.close();
+            }
+            auto const olderLoan = env.le(olderLoanKeylet);
+            BEAST_EXPECT(olderLoan && olderLoan->at(sfPaymentRemaining) == 0);
+            BEAST_EXPECT(referenceCount(env, mpt) == 1);
+
+            mpt.destroy({.err = tecHAS_OBLIGATIONS});
+            env.close();
+            BEAST_EXPECT(referenceCount(env, mpt) == 1);
+
+            if (defaulted)
+            {
+                defaultAfterGrace(env, owner, countedLoanKeylet);
+                BEAST_EXPECT(referenceCount(env, mpt) == 0);
+                mpt.destroy();
+                env.close();
+                BEAST_EXPECT(!referenceCount(env, mpt));
+            }
+            else
+            {
+                env(loan::pay(borrower, countedLoanKeylet.key, asset(1'000)));
+                env.close();
+                BEAST_EXPECT(referenceCount(env, mpt) == 0);
+            }
+        }
+    }
+
+    // The results of the two helpers that the lending transactions never run into.
+    void
+    testIssuanceReferenceHelpers()
+    {
+        testcase("Issuance reference helpers");
+        using namespace test::jtx;
+
+        Env env(*this, features());
+        auto [issuer, owner, borrower, asset, mpt, fixture] = createMPTLendingSetup(env);
+        MPTIssue const issue = asset.raw().get<MPTIssue>();
+        MPTIssue const missingIssue{makeMptID(1, Account{"nobody"}.id())};
+        auto const issuanceKeylet = keylet::mptokenIssuance(issue.getMptID());
+        Sandbox sb(env.current().get(), TapNone);
+
+        BEAST_EXPECT(addIssuanceReference(sb, missingIssue) == tecOBJECT_NOT_FOUND);
+        BEAST_EXPECT(removeIssuanceReference(sb, missingIssue) == tecINTERNAL);
+        // There is no reference to release.
+        BEAST_EXPECT(removeIssuanceReference(sb, issue) == tecINTERNAL);
+
+        BEAST_EXPECT(isTesSuccess(addIssuanceReference(sb, issue)));
+        BEAST_EXPECT(sb.read(issuanceKeylet)->at(sfReferenceCount) == 1);
+        BEAST_EXPECT(isTesSuccess(removeIssuanceReference(sb, issue)));
+        BEAST_EXPECT(!sb.read(issuanceKeylet)->isFieldPresent(sfReferenceCount));
+
+        // The count does not wrap around.
+        auto const issuance = sb.peek(issuanceKeylet);
+        issuance->at(sfReferenceCount) = std::numeric_limits<std::uint64_t>::max();
+        sb.update(issuance);
+        BEAST_EXPECT(addIssuanceReference(sb, issue) == tecINTERNAL);
+    }
+
 public:
     void
     run() override
@@ -601,6 +745,9 @@ public:
         testAmendmentDisabled();
         testLoanCreatedBeforeAmendment();
         testMPTIssuanceDestroyWithLoanCreatedBeforeAmendment();
+        testLoanCreatedBeforeAmendmentKeepsCountOfLaterLoan();
+        testLoanOutsideFixedPrecisionVaultIsNotCounted();
+        testIssuanceReferenceHelpers();
     }
 };
 

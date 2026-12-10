@@ -16,7 +16,6 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
-#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -505,8 +504,14 @@ LoanPay::doApply()
     view.update(loanSle);
 
     // A paid off loan no longer needs its MPT issuance. Release the count that LoanSet added.
-    if (lendingFixEnabled && loanSle->at(sfPaymentRemaining) == 0 && asset.holds<MPTIssue>())
-        removeIssuanceReference(view, asset.get<MPTIssue>());
+    if (loanSle->at(sfPaymentRemaining) == 0)
+    {
+        if (auto const countedIssue = loanCountedIssue(view.rules(), vaultSle))
+        {
+            if (auto const ter = removeIssuanceReference(view, *countedIssue); !isTesSuccess(ter))
+                return ter;  // LCOV_EXCL_LINE
+        }
+    }
 
     Number const scheduledInterestDelta =
         fixedPrecision ? scheduledInterest() - scheduledInterestBefore : kNumZero;

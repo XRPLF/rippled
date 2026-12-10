@@ -15,7 +15,6 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
-#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -576,9 +575,8 @@ LoanManage::doApply()
                 return ter;
             // A defaulted loan no longer needs its MPT issuance. Release the count that LoanSet
             // added.
-            Asset const asset = vaultAsset;
-            if (view.rules().enabled(fixLendingProtocolV1_2) && asset.holds<MPTIssue>())
-                removeIssuanceReference(view, asset.get<MPTIssue>());
+            if (auto const countedIssue = loanCountedIssue(view.rules(), vaultSle))
+                return removeIssuanceReference(view, *countedIssue);
             return tesSUCCESS;
         }
         if (tx.isFlag(tfLoanImpair))
