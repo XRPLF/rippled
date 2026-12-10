@@ -36,6 +36,7 @@ on:
       - ".github/workflows/reusable-upload-recipe.yml"
       - ".clang-tidy"
       - ".codecov.yml"
+      - "bin/filter-clang-tidy.py"
       - "bin/nix/**"
       - "cfg/**"
       - "cmake/**"
