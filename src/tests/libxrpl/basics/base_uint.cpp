@@ -408,8 +408,8 @@ TEST_F(BaseUintTest, constexpr_constructor_throws_on_a_bad_length)
 TEST_F(BaseUintTest, constexpr_constructor_throws_on_a_bad_character)
 {
     auto const badCharacter = [] {
-        std::vector<char> str(23, '7');
-        str.push_back('G');
+        std::vector<char> str(24, '7');
+        str.back() = 'G';
         std::string_view const sView(str.data(), str.size());
         [[maybe_unused]] BaseUInt96 const t96(sView);
     };
