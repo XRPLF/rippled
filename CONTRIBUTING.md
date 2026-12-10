@@ -20,7 +20,7 @@ The following branches exist in the main project repository:
   where fixes for that line are developed.
 - `release/*` (e.g. `release/3.4.x`): Release branches, one per release line,
   holding the latest public release candidate or release for that line.
-  Releases are published as [tagged releases](https://github.com/XRPLF/rippled/releases).
+  Releases are published as [tagged releases](https://github.com/XRPLF/xrpld/releases).
 
 See [RELEASING.md](./RELEASING.md) for how these branches are used.
 
@@ -379,10 +379,10 @@ specifying both of them. e.g.
 
 ```
 $ git remote -v | grep upstream
-upstream        https://github.com/XRPLF/rippled.git (fetch)
-upstream        https://github.com/XRPLF/rippled.git (push)
-upstream-push   git@github.com:XRPLF/rippled.git (fetch)
-upstream-push   git@github.com:XRPLF/rippled.git (push)
+upstream        https://github.com/XRPLF/xrpld.git (fetch)
+upstream        https://github.com/XRPLF/xrpld.git (push)
+upstream-push   git@github.com:XRPLF/xrpld.git (fetch)
+upstream-push   git@github.com:XRPLF/xrpld.git (push)
 
 $ git config remotes.upstreams
 upstream upstream-push
@@ -457,7 +457,7 @@ are described in [RELEASING.md](./RELEASING.md).
 
 [contrib]: https://docs.github.com/en/get-started/quickstart/contributing-to-projects
 [squash]: https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/about-pull-request-merges#squash-and-merge-your-commits
-[forking]: https://github.com/XRPLF/rippled/fork
-[xrpld]: https://github.com/XRPLF/rippled
+[forking]: https://github.com/XRPLF/xrpld/fork
+[xrpld]: https://github.com/XRPLF/xrpld
 [signing]: https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification
 [setup-upstreams]: ./bin/git/setup-upstreams.sh
