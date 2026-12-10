@@ -6,8 +6,13 @@
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/TimeKeeper.h>
+#include <xrpld/overlay/Message.h>
+#include <xrpld/overlay/Overlay.h>
+#include <xrpld/overlay/Peer.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/consensus/Validations.h>
@@ -15,10 +20,14 @@
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/core/PerfLog.h>
 #include <xrpl/ledger/entries/LedgerHashesEntry.h>
+#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
+
+#include <xrpl.pb.h>
 
 #include <algorithm>
 #include <memory>
@@ -145,32 +154,60 @@ RCLValidationsAdaptor::acquire(LedgerHash const& hash)
     return RCLValidatedLedger(ledger, j_);
 }
 
-void
+std::optional<ValStatus>
 handleNewValidation(
     Application& app,
     std::shared_ptr<STValidation> const& val,
     std::string const& source,
-    BypassAccept const bypassAccept,
-    std::optional<beast::Journal> j)
+    beast::Journal j,
+    BypassAccept const bypassAccept)
 {
     auto const& signingKey = val->getSignerPublic();
     auto const& hash = val->getLedgerHash();
     auto const seq = val->getFieldU32(sfLedgerSequence);
 
-    // Ensure validation is marked as trusted if signer currently trusted
+    // A validation arrives trusted only when this node signed it; a manifest
+    // applied during the round can revoke or replace that signing key.
     auto masterKey = app.getValidators().getTrustedKey(signingKey);
 
     if (!val->isTrusted() && masterKey)
+    {
         val->setTrusted();
+    }
+    else if (val->isTrusted() && !masterKey)
+    {
+        val->setUntrusted();
+        JLOG(j.warn()) << "This node's validation is signed with "
+                       << toBase58(TokenType::NodePublic, signingKey)
+                       << ", a key no longer trusted";
+    }
 
     // If not currently trusted, see if signer is currently listed
     if (!masterKey)
         masterKey = app.getValidators().getListedKey(signingKey);
 
+    // masterKey is set only if the validator is trusted or listed. For an
+    // unlisted signer with a verified signature, record liveness in the
+    // manifest cache. If this promotes the key's manifest out of probation or
+    // releases a throttled update, relay it once so peers learn the key.
+    if (!masterKey)
+    {
+        if (auto const serialized = app.getValidatorManifests().noteKeyUse(signingKey))
+        {
+            protocol::TMManifests tm;
+            tm.add_list()->set_stobject(*serialized);
+            app.getOverlay().foreach([m = std::make_shared<Message>(tm, protocol::mtMANIFESTS)](
+                                         std::shared_ptr<Peer> const& p) { p->send(m); });
+        }
+        return std::nullopt;
+    }
+
     auto& validations = app.getValidations();
 
-    // masterKey is seated only if validator is trusted or listed
-    auto const outcome = validations.add(calcNodeID(masterKey.value_or(signingKey)), val);
+    // A manifest applied since deserialization can change the NodeID
+    auto const nodeID = calcNodeID(*masterKey);
+    val->setNodeID(nodeID);
+    auto const outcome = validations.add(nodeID, val);
 
     if (outcome == ValStatus::Current)
     {
@@ -178,29 +215,23 @@ handleNewValidation(
         {
             if (bypassAccept == BypassAccept::Yes)
             {
-                XRPL_ASSERT(j, "xrpl::handleNewValidation : journal is available");
-                if (j.has_value())
-                {
-                    JLOG(j->trace())
-                        << "Bypassing checkAccept for validation " << val->getLedgerHash();
-                }
+                JLOG(j.trace()) << "Bypassing checkAccept for validation " << val->getLedgerHash();
             }
             else
             {
                 app.getLedgerMaster().checkAccept(hash, seq);
             }
         }
-        return;
+        return outcome;
     }
 
-    // Ensure that problematic validations from validators we trust are
-    // logged at the highest possible level.
+    // Log conflicting and multiple validations, at error level when the
+    // validator is trusted and at info level otherwise.
     //
-    // One might think that we should more than just log: we ought to also
-    // not relay validations that fail these checks. Alas, and somewhat
-    // counterintuitively, we *especially* want to forward such validations,
-    // so that our peers will also observe them and take independent notice of
-    // such validators, informing their operators.
+    // NetworkOPsImp::recvValidation asks for them to be relayed, so that
+    // peers observe them too and can alert the validators' operators: always
+    // when the validator is trusted, and otherwise when [relay_validations]
+    // is "all" and the signer is listed.
     if (auto const ls = val->isTrusted() ? validations.adaptor().journal().error()
                                          : validations.adaptor().journal().info();
         ls.active())
@@ -228,6 +259,14 @@ handleNewValidation(
                << val->getSerializer().slice() << "]";
         }
     }
+
+    return outcome;
+}
+
+UInt256
+validationUniqueId(Slice const& serialized)
+{
+    return sha512Half(HashPrefix::Validation, serialized);
 }
 
 }  // namespace xrpl
