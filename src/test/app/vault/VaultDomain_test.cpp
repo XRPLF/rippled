@@ -879,10 +879,13 @@ public:
         testDomainLossAfterAcquisition();
         testDomainCheckBuyerSideOffer();
         testWithDomainChecXRP();
-        testVaultWithdrawPrivateDestinationDomain(all_ - fixCleanup3_4_0);
-        testVaultWithdrawPrivateDestinationDomain(all_);
-        testWithdrawCredentialDepositPreauth(all_ - fixCleanup3_4_0);
-        testWithdrawCredentialDepositPreauth(all_);
+        // Both pay third parties, which fixLendingProtocolV1_2 refuses before
+        // the domain and credential checks.
+        auto const withoutLendingFix = all_ - fixLendingProtocolV1_2;
+        testVaultWithdrawPrivateDestinationDomain(withoutLendingFix - fixCleanup3_4_0);
+        testVaultWithdrawPrivateDestinationDomain(withoutLendingFix);
+        testWithdrawCredentialDepositPreauth(withoutLendingFix - fixCleanup3_4_0);
+        testWithdrawCredentialDepositPreauth(withoutLendingFix);
     }
 };
 

@@ -432,8 +432,8 @@ LoanPay::doApply()
     // Before fixLendingProtocolV1_2 a deep frozen pseudo-account payee fails the
     // payment even when no fee would reach it. Afterwards the check is done
     // below, only once a nonzero fee is known.
-    bool const lendingFixEnabled = view.rules().enabled(fixLendingProtocolV1_2);
-    if (!sendBrokerFeeToOwner && !lendingFixEnabled)
+    bool const fixLending12Enabled = view.rules().enabled(fixLendingProtocolV1_2);
+    if (!sendBrokerFeeToOwner && !fixLending12Enabled)
     {
         if (auto const ret = checkPayeeDeepFrozen())
             return ret;
@@ -445,7 +445,8 @@ LoanPay::doApply()
     // fixLendingProtocolV1_2 keeps an impaired loan on a FixedPrecision vault impaired through the
     // payment, and lowers the paper loss once the payment is known. See lossReleased below.
     bool const wasImpaired = loanSle->isFlag(lsfLoanImpaired);
-    bool const impairedDuringPayment = wasImpaired && keepsLateLoanImpaired(view.rules(), vaultSle);
+    bool const impairedDuringPayment =
+        wasImpaired && fixLending12OnFixedPrecision(view.rules(), vaultSle);
 
     // Otherwise unimpair the loan before the payment is attempted, so the original values can
     // be used. If the payment fails, this change will be discarded.
@@ -555,7 +556,7 @@ LoanPay::doApply()
     // credit can floor to zero. A late Loan accepts only late payments of one installment each, so
     // round it up to one unit; the excess (under one unit) is the Vault's gain. This includes a
     // late final payment. Credits of one unit or more floor as usual.
-    bool const lateCreditRoundedUp = fixedPrecision && lendingFixEnabled &&
+    bool const lateCreditRoundedUp = fixLending12OnFixedPrecision(view.rules(), vaultSle) &&
         paymentType == LoanPaymentType::Late && flooredCredit == beast::kZero &&
         totalPaidToVaultRaw > beast::kZero;
     STAmount const totalPaidToVaultRounded = lateCreditRoundedUp
@@ -687,7 +688,7 @@ LoanPay::doApply()
                 return tesSUCCESS;
             }
         }
-        else if (lendingFixEnabled && totalPaidToVaultRaw == 0 && paymentParts->feePaid > 0)
+        else if (fixLending12Enabled && totalPaidToVaultRaw == 0 && paymentParts->feePaid > 0)
         {
             // Fee-only instalment: the Vault is owed nothing. On FixedPrecision a fee redirected
             // to CoverAvailable past the Open limit can floor to zero; forgive it rather than
@@ -777,7 +778,7 @@ LoanPay::doApply()
         // The owner is chosen only when it isn't deep frozen, so only the
         // pseudo-account needs the check. Before fixLendingProtocolV1_2 it was checked
         // above.
-        if (lendingFixEnabled && !sendBrokerFeeToOwner)
+        if (fixLending12Enabled && !sendBrokerFeeToOwner)
         {
             if (auto const ret = checkPayeeDeepFrozen())
                 return ret;
