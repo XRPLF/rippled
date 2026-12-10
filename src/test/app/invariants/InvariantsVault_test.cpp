@@ -4429,8 +4429,8 @@ class InvariantsVault_test : public InvariantsBase
     }
 
     // An IOU vault next to a trust line whose balance uses all 16 mantissa digits, so the
-    // line's grid (1000 USD) is far coarser than the vault's. A1 holds the coarse line and a
-    // few shares, A2 funded the vault.
+    // line's grid (1000 USD) is far coarser than the vault's. A1 holds the coarse line and
+    // shares worth 1000 USD, A2 owns the vault and holds as many.
     struct CoarseLineVault
     {
         test::jtx::Account issuer{"issuer"};
@@ -4459,16 +4459,16 @@ class InvariantsVault_test : public InvariantsBase
         env.close();
         // A limit of 1e19 leaves room for the coarse balance.
         env.trust(STAmount{f.usd.issue(), std::uint64_t{1'000'000'000'000'000}, 4}, a1, a2);
-        env(pay(f.issuer, a1, f.usd(100)));
+        env(pay(f.issuer, a1, f.usd(1100)));
         env(pay(f.issuer, a2, f.usd(2000)));
         env.close();
         Vault const vault{env};
         auto [tx, keylet] = vault.create({.owner = a2, .asset = f.usd});
         env(tx);
         env(vault.deposit({.depositor = a2, .id = keylet.key, .amount = f.usd(1000)}));
-        env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = f.usd(10)}));
+        env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = f.usd(1000)}));
         env.close();
-        // 1e18 + 1000 on top of A1's remaining 90 rounds back to exactly 1e18 + 1000.
+        // 1e18 + 1000 on top of A1's remaining 100 rounds back to exactly 1e18 + 1000.
         env(pay(f.issuer, a1, f.coarseBalance));
         env.close();
         if (f.transferRate != 1.0)
@@ -4480,8 +4480,8 @@ class InvariantsVault_test : public InvariantsBase
         return env.le(keylet) != nullptr && env.balance(a1, f.usd).value() == f.coarseBalance;
     }
 
-    // Books a withdrawal by A2 to A1 by hand: the vault's trust line and both asset totals go
-    // down by `vaultOutflow` USD, the matching shares are burnt, and A1's coarse trust line
+    // Books a withdrawal by A1 to itself by hand: the vault's trust line and both asset totals
+    // go down by `vaultOutflow` USD, the matching shares are burnt, and A1's coarse trust line
     // goes up by `destinationInflow` USD, which need not agree with the outflow. A
     // `transferRate` above parity is set on the issuer before the withdrawal.
     void
@@ -4499,7 +4499,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             makeEnv(features),
             expectLogs,
-            [&](Account const& a1, Account const& a2, ApplyContext& ac) -> bool {
+            [&](Account const& a1, Account const&, ApplyContext& ac) -> bool {
                 auto const sleVault = ac.view().peek(f.vaultKeylet);
                 if (!sleVault)
                     return false;
@@ -4510,7 +4510,7 @@ class InvariantsVault_test : public InvariantsBase
                     return false;
                 auto const sharesBurnt =
                     static_cast<std::int64_t>(vaultOutflow * Number{f.kSharesPerUsd});
-                if (!adjustShares(ac.view(), *sleVault, a2.id(), -sharesBurnt))
+                if (!adjustShares(ac.view(), *sleVault, a1.id(), -sharesBurnt))
                     return false;
                 addToVaultField(sleVault, sfAssetsAvailable, -vaultOutflow);
                 addToVaultField(sleVault, sfAssetsTotal, -vaultOutflow);
@@ -4518,14 +4518,12 @@ class InvariantsVault_test : public InvariantsBase
                 return true;
             },
             XRPAmount{},
-            STTx{
-                ttVAULT_WITHDRAW,
-                [](STObject& tx) { tx.setAccountID(sfDestination, Account{"A1"}.id()); }},
+            STTx{ttVAULT_WITHDRAW, [](STObject&) {}},
             ters,
             [&](Account const& a1, Account const& a2, Env& env) -> bool {
                 return setUpCoarseLineVault(f, a1, a2, env);
             },
-            TxAccount::A2);
+            TxAccount::A1);
     }
 
     // Books a deposit by A1 by hand: A1's coarse trust line goes down by `depositorOutflow`
@@ -4669,10 +4667,104 @@ class InvariantsVault_test : public InvariantsBase
             "outflow up to its unit, " +
             amendmentSuffix(features));
         // At a 1.25 transfer rate the vault pays 600 USD to A1, which A1's line rounds to the
-        // nearest 1000. Under fixLendingProtocolV1_2 no withdrawal pays the fee, so the bound
-        // takes the whole 600; net of the fee, 480 would be too little for a unit. Without the
-        // amendment the bound is not checked and the fee-adjusted comparison accepts it.
+        // nearest 1000. A withdrawal to the holder itself pays no transfer fee, so the bound
+        // takes the whole 600; net of the fee, 480 would be too little for a unit.
         checkWithdrawalToCoarseLine(features, 600, 1000, {}, {tesSUCCESS, tesSUCCESS}, 1.25);
+    }
+
+    // A withdrawal from a vault whose only loan defaulted moves no assets: nothing backs the
+    // shares, so the vault's trust line does not change and has no grid. A1 burns some of its
+    // shares and its coarse trust line still gains a whole unit. The older check accepts that,
+    // as one unit of A1's grid is within its tolerance.
+    void
+    testVaultWithdrawCoarseDestinationGainWithoutVaultDelta(FeatureBitset features)
+    {
+        using namespace test::jtx;
+        testcase(
+            "vault withdrawal: destination on a coarse grid gains a unit while the vault does not "
+            "move, " +
+            amendmentSuffix(features));
+
+        CoarseLineVault f;
+        auto const preclose = [&](Account const& a1, Account const& a2, Env& env) -> bool {
+            if (!setUpCoarseLineVault(f, a1, a2, env))
+                return false;
+            Account const borrower{"borrower"};
+            env.fund(XRP(1000), borrower);
+            env.close();
+            env.trust(f.usd(10'000), borrower);
+            env.close();
+
+            // A2 lends all 2000 USD of the vault in one zero-interest loan, which defaults.
+            auto const brokerKeylet =
+                keylet::loanBroker(a2.id(), SeqProxy::rawSequence(env.seq(a2)));
+            env(loan_broker::set(a2, f.vaultKeylet.key));
+            env.close();
+            auto const brokerSle = env.le(brokerKeylet);
+            if (!BEAST_EXPECT(brokerSle))
+                return false;
+            auto const loanKeylet = keylet::loan(
+                brokerKeylet.key, SeqProxy::rawSequence(brokerSle->at(sfLoanSequence)));
+            env(loan::set(borrower, brokerKeylet.key, f.usd(2000).value()),
+                loan::kInterestRate(TenthBips32{0}),
+                loan::kGracePeriod(60),
+                loan::kPaymentInterval(120),
+                loan::kPaymentTotal(1),
+                Sig(sfCounterpartySignature, a2),
+                Fee(env.current()->fees().base * 2));
+            env.close();
+            env.close(std::chrono::seconds{120 + 60});
+            env(loan::manage(a2, loanKeylet.key, tfLoanDefault));
+            env.close();
+
+            auto const sleVault = env.le(f.vaultKeylet);
+            return BEAST_EXPECT(sleVault) &&
+                BEAST_EXPECT(Number(sleVault->at(sfAssetsTotal)) == beast::kZero);
+        };
+
+        // Burn 1 USD worth of A1's shares and move no assets. The vault is touched, unchanged,
+        // as VaultWithdraw does.
+        auto const precheck = [&](Account const& a1, Account const&, ApplyContext& ac) -> bool {
+            auto const sleVault = ac.view().peek(f.vaultKeylet);
+            if (!sleVault)
+                return false;
+            ac.view().update(sleVault);
+            if (!adjustShares(ac.view(), *sleVault, a1.id(), -f.kSharesPerUsd))
+                return false;
+            return adjustTrustLineBalance(ac.view(), a1.id(), f.usd.issue(), Number{1000});
+        };
+
+        // LendingProtocolV1_1 allows a broker only on a closed-ended vault, which refuses a
+        // withdrawal during the Investment phase. Leave it off to use an open-ended vault.
+        FeatureBitset const openEnded = features - featureLendingProtocolV1_1;
+        STTx const tx{ttVAULT_WITHDRAW, [](STObject&) {}};
+        if (features[fixLendingProtocolV1_2])
+        {
+            doInvariantCheck(
+                makeEnv(openEnded),
+                {
+                    "withdrawal must not increase destination balance by more than vault balance "
+                    "decreased",
+                },
+                precheck,
+                XRPAmount{},
+                tx,
+                {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+                preclose,
+                TxAccount::A1);
+        }
+        else
+        {
+            doInvariantCheck(
+                makeEnv(openEnded),
+                {},
+                precheck,
+                XRPAmount{},
+                tx,
+                {tesSUCCESS, tesSUCCESS},
+                preclose,
+                TxAccount::A1);
+        }
     }
 
     void
@@ -4864,6 +4956,8 @@ class InvariantsVault_test : public InvariantsBase
         testVaultWithdrawCoarseDestinationBelowHalfUnit(all_ - fixLendingProtocolV1_2);
         testVaultWithdrawCoarseDestinationTransferFeeWaived(all_);
         testVaultWithdrawCoarseDestinationTransferFeeWaived(all_ - fixLendingProtocolV1_2);
+        testVaultWithdrawCoarseDestinationGainWithoutVaultDelta(all_);
+        testVaultWithdrawCoarseDestinationGainWithoutVaultDelta(all_ - fixLendingProtocolV1_2);
         testVaultDepositCoarseVaultGain(all_);
         testVaultDepositCoarseVaultGain(all_ - fixLendingProtocolV1_2);
         testVaultDepositCoarseDepositorRounding(all_);

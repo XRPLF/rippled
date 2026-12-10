@@ -448,10 +448,13 @@ lessOrEqualPlusOneUnit(Number const& lhs, Number const& rhs, Asset const& asset,
 // then rounded onto the 16-digit grid, so the first step can move it by half a
 // unit two places below the grid. A receiving balance that ends closer to zero
 // than the smallest IOU amount is flushed to zero, which can add up to that
-// amount on top. The deltas themselves, and the transfer-fee multiplication
-// when there is one, are Number arithmetic too: every intermediate value can
-// be off by half an ulp, under 5e-16 of its value, and there are at most four
-// of them. A gain beyond all that was not paid for by the other side.
+// amount on top.
+//
+// The two deltas and their difference are Number arithmetic too. Vault
+// transactions always run with the Large mantissa range, where each of these
+// three operations is off by under 5.5e-19 of its result, so together they are
+// off by under 1.1e-18 of gain + loss. The bound allows 2e-18 of it. A gain
+// beyond all that was not paid for by the other side.
 //
 // agreesWithinOneUnit cannot see this: it rounds both sides to the coarser
 // grid first, so a small payment that rounds to zero there is
@@ -460,31 +463,29 @@ lessOrEqualPlusOneUnit(Number const& lhs, Number const& rhs, Asset const& asset,
 // gain nothing beyond its own rounding noise. XRP and MPT are exact: the
 // receiver may not gain more than the payer lost.
 //
-// This bound does not replace agreesWithinOneUnit. When a transfer is about
-// as large as the receiving balance, the relative term alone is worth tens of
-// units of the receiver's grid, and only the older check limits that case.
-// Keep both checks.
+// This bound is one-sided and does not replace agreesWithinOneUnit, which
+// also catches a receiver that gets too little. Keep both checks.
 [[nodiscard]] bool
-gainIsPaidFor(
-    Number const& gain,
-    std::int32_t gainScale,
-    Number const& loss,
-    std::optional<int> lossScale,
+receiverGainIsPaidFor(
+    ValidVault::DeltaInfo const& receiver,
+    ValidVault::DeltaInfo const& payer,
     Asset const& asset)
 {
+    Number const gain = receiver.delta;
+    Number const loss = payer.delta * -1;
     if (asset.integral())
         return gain <= loss;
-    auto const roundingAllowance = [](int scale) -> Number {
-        Number const halfGridUnit{5, scale - 1};
-        Number const doubleRoundingSlack{5, scale - 3};
+    auto const roundingAllowance = [](std::optional<int> scale) -> Number {
+        if (!scale)
+            return Number{};
+        Number const halfGridUnit{5, *scale - 1};
+        Number const doubleRoundingSlack{5, *scale - 3};
         return halfGridUnit + doubleRoundingSlack;
     };
     Number const smallestIou{static_cast<std::int64_t>(STAmount::kMinValue), STAmount::kMinOffset};
-    Number const relativeArithmeticError{2, -15};
-    Number tolerance =
-        roundingAllowance(gainScale) + smallestIou + (gain + loss) * relativeArithmeticError;
-    if (lossScale)
-        tolerance += roundingAllowance(*lossScale);
+    Number const relativeArithmeticError{2, -18};
+    Number const tolerance = roundingAllowance(receiver.scale) + roundingAllowance(payer.scale) +
+        smallestIou + (gain + loss) * relativeArithmeticError;
     return gain - loss <= tolerance;
 }
 
@@ -1208,12 +1209,8 @@ ValidVault::finalize(
                     // Pre-fixLendingProtocolV1_2: not checked.
                     // Post-fixLendingProtocolV1_2: rejected.
                     bool const vaultGainPaidFor = !fixLending12Enabled ||
-                        gainIsPaidFor(
-                            exactVaultDeltaAssets,
-                            computeCoarsestScale({*maybeVaultDeltaAssets}),
-                            maybeAccDeltaAssets->delta * -1,
-                            depositorScale,
-                            vaultAsset);
+                        receiverGainIsPaidFor(
+                            *maybeVaultDeltaAssets, *maybeAccDeltaAssets, vaultAsset);
                     if (!vaultGainPaidFor)
                     {
                         JLOG(j.fatal()) << "Invariant failed: " <<  //
@@ -1489,20 +1486,14 @@ ValidVault::finalize(
                         // whole outflow is the bound.
                         // Pre-fixLendingProtocolV1_2: not checked.
                         // Post-fixLendingProtocolV1_2: rejected.
-                        if (fixLending12Enabled)
+                        bool const destinationGainPaidFor = !fixLending12Enabled ||
+                            receiverGainIsPaidFor(destinationDelta, vaultDeltaAssets, vaultAsset);
+                        if (!destinationGainPaidFor)
                         {
-                            if (!gainIsPaidFor(
-                                    destinationDelta.delta,
-                                    destinationScale,
-                                    vaultDeltaAssets.delta * -1,
-                                    vaultDeltaAssets.scale,
-                                    vaultAsset))
-                            {
-                                JLOG(j.fatal()) << "Invariant failed: " <<  //
-                                    "withdrawal must not increase destination balance by more "
-                                    "than vault balance decreased";
-                                result = false;
-                            }
+                            JLOG(j.fatal()) << "Invariant failed: " <<  //
+                                "withdrawal must not increase destination balance by more than "
+                                "vault balance decreased";
+                            result = false;
                         }
                     }
                 }
