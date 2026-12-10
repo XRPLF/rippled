@@ -1,3 +1,4 @@
+// cspell:words gatehub numbertodo
 #include <test/jtx/AMM.h>
 #include <test/jtx/AMMTest.h>
 #include <test/jtx/CaptureLogs.h>
@@ -4799,12 +4800,11 @@ private:
     }
 
     void
-    testAutoDelete()
+    testAutoDelete(FeatureBitset all)
     {
         testcase("Auto Delete");
 
         using namespace jtx;
-        FeatureBitset const all{testableAmendments()};
 
         {
             Env env(
@@ -6844,7 +6844,8 @@ private:
         testTradingFee(all - fixAMMv1_3);
         testAdjustedTokens(all);
         testAdjustedTokens(all - fixAMMv1_3);
-        testAutoDelete();
+        testAutoDelete(all);
+        testAutoDelete(all - fixCleanup3_6_0);
         testClawback();
         testAMMID();
         testSelection(all);

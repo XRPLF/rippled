@@ -186,6 +186,7 @@ class FlowOfferStream : public TOfferStreamBase<TIn, TOut>
 {
 private:
     boost::container::flat_set<UInt256> permToRemove_;
+    boost::container::flat_set<UInt256> selfCrossed_;
 
 public:
     using TOfferStreamBase<TIn, TOut>::TOfferStreamBase;
@@ -201,6 +202,24 @@ public:
     permToRemove() const
     {
         return permToRemove_;
+    }
+
+    /**
+     * Remove an offer that the taker crossed with its own new offer. The
+     * removal is also in permToRemove(), but it is caused by the transaction,
+     * so it is not kept after a `tec` reset.
+     */
+    void
+    rmSelfCrossedOffer(UInt256 const& offerIndex)
+    {
+        permRmOffer(offerIndex);
+        selfCrossed_.insert(offerIndex);
+    }
+
+    [[nodiscard]] boost::container::flat_set<UInt256> const&
+    selfCrossed() const
+    {
+        return selfCrossed_;
     }
 };
 }  // namespace xrpl

@@ -1040,7 +1040,6 @@ protected:
 
         describeLoan(env, brokerParams, loanParams, assetType, issuer, lender, borrower);
 
-        // Make the asset
         auto const asset = createAsset(env, assetType, brokerParams, issuer, lender, borrower);
 
         env.close();
@@ -1141,7 +1140,6 @@ protected:
         jtx::Account const& borrower,
         PaymentParameters const& paymentParams = PaymentParameters::defaults())
     {
-        // Make all the individual payments
         using namespace jtx;
         using namespace jtx::loan;
         using namespace std::chrono_literals;
@@ -1164,11 +1162,11 @@ protected:
 
         // Periodic payment amount will consist of
         // 1. principal outstanding (1000)
-        // 2. interest interest rate (at 12%)
+        // 2. interest rate (at 12%)
         // 3. payment interval (600s)
         // 4. loan service fee (2)
         // Calculate these values without the helper functions
-        // to verify they're working correctly The numbers in
+        // to verify they're working correctly. The numbers in
         // the below BEAST_EXPECTs may not hold across assets.
         auto const periodicRate = loanPeriodicRate(state.interestRate, state.paymentInterval);
         STAmount const roundedPeriodicPayment{
@@ -1352,7 +1350,6 @@ protected:
 
             auto const borrowerBalanceBeforePayment = env.balance(borrower, broker.asset);
 
-            // Make the payment
             env(pay(borrower, loanKeylet.key, transactionAmount, paymentParams.flags));
 
             env.close(D{state.paymentInterval / 2});
@@ -1366,7 +1363,6 @@ protected:
                     adjustment = env.current()->fees().base;
                 }
 
-                // Check the result
                 verifyLoanStatus.checkPayment(
                     state.loanScale,
                     borrower,
@@ -2264,7 +2260,6 @@ protected:
                          lender,
                      })
                 {
-                    // Freeze evan
                     deepfreeze(account);
 
                     // Try to create a loan with a deep frozen line
@@ -2273,7 +2268,6 @@ protected:
                         loanSetFee,
                         Ter(expectedResult));
 
-                    // Unfreeze evan
                     BEAST_EXPECT(unfreeze);
                     unfreeze(account);
 
@@ -2423,7 +2417,6 @@ protected:
                                  std::uint32_t baseFlag,
                                  std::uint32_t txFlags) {
             // toEndOfLife
-            //
             verifyLoanStatus(state);
 
             // Send some bogus pay transactions
@@ -2555,7 +2548,6 @@ protected:
             return [&, baseFlag](
                        Keylet const& loanKeylet, VerifyLoanStatus const& verifyLoanStatus) {
                 // toEndOfLife
-                //
                 auto state = getCurrentState(env, broker, loanKeylet, verifyLoanStatus);
                 env.close(state.startDate + 20s);
                 auto const loanAge = (env.now() - state.startDate).count();
@@ -2612,7 +2604,6 @@ protected:
             return
                 [&, baseFlag](Keylet const& loanKeylet, VerifyLoanStatus const& verifyLoanStatus) {
                     // toEndOfLife
-                    //
 
                     auto state = getCurrentState(env, broker, loanKeylet, verifyLoanStatus);
                     env.close();
@@ -2803,7 +2794,7 @@ protected:
 
                 // Periodic payment amount will consist of
                 // 1. principal outstanding (1000)
-                // 2. interest interest rate (at 12%)
+                // 2. interest rate (at 12%)
                 // 3. payment interval (600s)
                 // 4. loan service fee (2)
                 // Calculate these values without the helper functions
@@ -3010,7 +3001,6 @@ protected:
 
                     env.close();
 
-                    // Make the payment
                     env(pay(borrower, loanKeylet.key, transactionAmount));
 
                     env.close();
@@ -3022,7 +3012,6 @@ protected:
                         adjustment = env.current()->fees().base;
                     }
 
-                    // Check the result
                     verifyLoanStatus.checkPayment(
                         state.loanScale,
                         borrower,
@@ -3081,8 +3070,6 @@ protected:
             });
 
 #if LOAN_TODO
-        // TODO
-
         /*
         LoanPay fails with tecINVARIANT_FAILED  error when loan_broker(also
         borrower) tries to do the payment. Here's the scenario: Create a XRP

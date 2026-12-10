@@ -7,7 +7,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/PaymentSandbox.h>
 #include <xrpl/ledger/Sandbox.h>
-#include <xrpl/ledger/helpers/AMMHelpers.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -46,6 +46,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -76,6 +77,8 @@ protected:
      * be partially consumed multiple times during a payment.
      */
     std::uint32_t offersUsed_ = 0;
+    // Offers removed because the taker crossed its own offer, over all runs.
+    boost::container::flat_set<UInt256> selfCrossedOffers_;
     // Per-pass state shared by the whole flow. Its multiPath() flag says
     // whether more than one strand is active in the current pass, i.e. the
     // strands were ranked by qualityUpperBound().
@@ -121,13 +124,13 @@ private:
                 maxIn_.emplace(*max);
         }
 
-        if (auto const ammSle = ctx.view.read(keylet::amm(in, out));
-            ammSle && ammSle->getFieldAmount(sfLPTokenBalance) != beast::kZero)
+        if (AMMEntryR const ammSle(in, out, ctx.view);
+            ammSle && ammSle->at(sfLPTokenBalance) != beast::kZero)
         {
             ammLiquidity_.emplace(
                 ctx.view,
-                (*ammSle)[sfAccount],
-                getTradingFee(ctx.view, *ammSle, ctx.ammContext.account()),
+                ammSle->at(sfAccount),
+                ammSle.tradingFee(ctx.ammContext.account()),
                 in,
                 out,
                 ctx.ammContext,
@@ -178,6 +181,9 @@ public:
 
     [[nodiscard]] std::uint32_t
     offersUsed() const override;
+
+    void
+    addSelfCrossedOffers(boost::container::flat_set<UInt256>& offers) const override;
 
     std::pair<TIn, TOut>
     revImp(
@@ -240,9 +246,13 @@ private:
     // Unfunded offers and bad offers are skipped (and returned).
     // callback is called with the offer SLE, taker pays, taker gets.
     // If callback returns false, don't process any more offers.
-    // Return the unfunded, bad offers and the number of offers consumed.
+    // Return the unfunded, bad offers, the number of offers consumed, and the
+    // self-crossed offers among the removed ones.
     template <class Callback>
-    std::pair<boost::container::flat_set<UInt256>, std::uint32_t>
+    std::tuple<
+        boost::container::flat_set<UInt256>,
+        std::uint32_t,
+        boost::container::flat_set<UInt256>>
     forEachOffer(
         PaymentSandbox& sb,
         ApplyView& afView,
@@ -478,7 +488,7 @@ public:
         {
             // Remove this offer even if no crossing occurs.
             if (auto const key = offer.key())
-                offers.permRmOffer(*key);
+                offers.rmSelfCrossedOffer(*key);
 
             // If no offers have been attempted yet then it's okay to move to
             // a different quality.
@@ -688,6 +698,14 @@ BookStep<TIn, TOut, TDerived>::offersUsed() const
     return offersUsed_;
 }
 
+template <class TIn, class TOut, class TDerived>
+void
+BookStep<TIn, TOut, TDerived>::addSelfCrossedOffers(
+    boost::container::flat_set<UInt256>& offers) const
+{
+    setUnion(offers, selfCrossedOffers_);
+}
+
 // Limit the offer to the given input (net of the taker's transfer fee), and
 // the step output and owner's charge with it. The caller sets stpAmt.in.
 template <class TIn, class TOut, class Offer>
@@ -704,9 +722,6 @@ limitOfferIn(
     // rounding down the ceil_in() result.  By rounding down we guarantee
     // that the quality of an offer left in the ledger is as good or
     // better than the quality of the containing order book page.
-    //
-    // This adjustment changes transaction outcomes, so it must be made
-    // under an amendment.
     ofrAmt = offer.limitIn(ofrAmt, inLmt, /* roundUp */ false);
     stpAmt.out = ofrAmt.out;
     // Round up for MPT output so the offer owner pays the full
@@ -770,7 +785,7 @@ limitStepOut(
 
 template <class TIn, class TOut, class TDerived>
 template <class Callback>
-std::pair<boost::container::flat_set<UInt256>, std::uint32_t>
+std::tuple<boost::container::flat_set<UInt256>, std::uint32_t, boost::container::flat_set<UInt256>>
 BookStep<TIn, TOut, TDerived>::forEachOffer(
     PaymentSandbox& sb,
     ApplyView& afView,
@@ -931,8 +946,7 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
                 stpAmt.out = mulRatio(ownerGives, QUALITY_ONE, ofrOutRate, /*roundUp*/ false);
 
                 // It turns out we can prevent order book blocking by (strictly)
-                // rounding down the ceil_out() result.  This adjustment changes
-                // transaction outcomes, so it must be made under an amendment.
+                // rounding down the ceil_out() result.
                 ofrAmt = offer.limitOut(ofrAmt, stpAmt.out, /*roundUp*/ false);
 
                 stpAmt.in = mulRatio(amtIn(ofrAmt.in), ofrInRate, QUALITY_ONE, /*roundUp*/ true);
@@ -1101,7 +1115,7 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
         tryAMM(rankedTipRemoved ? offers.rawTipQuality() : std::nullopt);
     }
 
-    return {offers.permToRemove(), counter.count()};
+    return {offers.permToRemove(), counter.count(), offers.selfCrossed()};
 }
 
 template <class TIn, class TOut, class TDerived>
@@ -1314,7 +1328,7 @@ BookStep<TIn, TOut, TDerived>::revImp(
     bool const checkIOU = sb.rules().enabled(fixCleanup3_5_0);
 
     /* amt fed will be adjusted by owner funds (and may differ from the offer's
-      amounts - tho always <=)
+      amounts - though always <=)
       Return true to continue to receive offers, false to stop receiving offers.
     */
     auto eachOffer = [&](auto& offer,
@@ -1386,6 +1400,7 @@ BookStep<TIn, TOut, TDerived>::revImp(
         std::uint32_t const offersConsumed = std::get<1>(r);
         offersUsed_ = offersConsumed;
         setUnion(ofrsToRm, toRm);
+        setUnion(selfCrossedOffers_, std::get<2>(r));
 
         // Too many iterations, mark this strand as inactive
         if (offersConsumed >= kMaxOffersToConsume)
@@ -1438,7 +1453,7 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
     bool const checkIOU = sb.rules().enabled(fixCleanup3_5_0);
 
     // amt fed will be adjusted by owner funds (and may differ from the offer's
-    // amounts - tho always <=)
+    // amounts - though always <=)
     auto eachOffer = [&](auto& offer,
                          TAmounts<TIn, TOut> const& ofrAmt,
                          TAmounts<TIn, TOut> const& stpAmt,
@@ -1572,6 +1587,7 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
         std::uint32_t const offersConsumed = std::get<1>(r);
         offersUsed_ = offersConsumed;
         setUnion(ofrsToRm, toRm);
+        setUnion(selfCrossedOffers_, std::get<2>(r));
 
         // Too many iterations, mark this strand as inactive (dry)
         if (offersConsumed >= kMaxOffersToConsume)

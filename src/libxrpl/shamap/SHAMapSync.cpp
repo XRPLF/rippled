@@ -112,7 +112,7 @@ SHAMap::visitNodes(std::function<bool(SHAMapTreeNode&)> const& function) const
             }
             else
             {
-                ++pos;  // move to next position
+                ++pos;
             }
         }
 

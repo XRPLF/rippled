@@ -49,14 +49,12 @@ SQLiteDatabase::makeLedgerDBs(
 std::optional<LedgerIndex>
 SQLiteDatabase::getMinLedgerSeq()
 {
-    /* if databases exists, use it */
     if (existsLedger())
     {
         auto db = checkoutLedger();
         return detail::getMinLedgerSeq(*db, detail::TableType::Ledgers);
     }
 
-    /* else return empty value */
     return {};
 }
 

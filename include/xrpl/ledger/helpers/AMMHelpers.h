@@ -7,6 +7,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/Sandbox.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AMMCore.h>
 #include <xrpl/protocol/AccountID.h>
@@ -86,7 +87,7 @@ lpTokensOut(
  * @param lptAMMBalance AMM LPT balance
  * @param lpTokens LP Tokens
  * @param tfee trading fee in basis points
- * @return
+ * @return asset1 amount to deposit
  */
 STAmount
 ammAssetIn(
@@ -395,7 +396,7 @@ changeSpotPriceQuality(
  * @param pool current AMM pool balances
  * @param assetIn amount to swap in
  * @param tfee trading fee in basis points
- * @return
+ * @return amount to swap out
  */
 template <typename TIn, typename TOut>
 TOut
@@ -454,7 +455,7 @@ swapAssetIn(TAmounts<TIn, TOut> const& pool, TIn const& assetIn, std::uint16_t t
  * @param pool current AMM pool balances
  * @param assetOut amount to swap out
  * @param tfee trading fee in basis points
- * @return
+ * @return amount to swap in
  */
 template <typename TIn, typename TOut>
 TIn
@@ -536,7 +537,7 @@ adjustLPTokens(STAmount const& lptAMMBalance, STAmount const& lpTokens, IsDeposi
  * @param lpTokens LP tokens to deposit or withdraw
  * @param tfee trading fee in basis points
  * @param isDeposit Yes if deposit, No if withdraw
- * @return
+ * @return adjusted asset1 amount, adjusted asset2 amount, and adjusted LP tokens
  */
 std::tuple<STAmount, std::optional<STAmount>, STAmount>
 adjustAmountsByLPTokens(
@@ -752,48 +753,6 @@ checkLPTokenFloor(
     beast::Journal const j);
 
 /**
- * Get AMM pool and LP token balances. If both optIssue are
- * provided then they are used as the AMM token pair issues.
- * Otherwise the missing issues are fetched from ammSle.
- */
-std::expected<std::tuple<STAmount, STAmount, STAmount>, TER>
-ammHolds(
-    ReadView const& view,
-    SLE const& ammSle,
-    std::optional<Asset> const& optAsset1,
-    std::optional<Asset> const& optAsset2,
-    FreezeHandling freezeHandling,
-    AuthHandling authHandling,
-    beast::Journal const j);
-
-/**
- * Get the balance of LP tokens.
- */
-STAmount
-ammLPHolds(
-    ReadView const& view,
-    Asset const& asset1,
-    Asset const& asset2,
-    AccountID const& ammAccount,
-    AccountID const& lpAccount,
-    beast::Journal const j);
-
-STAmount
-ammLPHolds(
-    ReadView const& view,
-    SLE const& ammSle,
-    AccountID const& lpAccount,
-    beast::Journal const j);
-
-/**
- * Get AMM trading fee for the given account. The fee is discounted
- * if the account is the auction slot owner or one of the slot's authorized
- * accounts.
- */
-std::uint16_t
-getTradingFee(ReadView const& view, SLE const& ammSle, AccountID const& account);
-
-/**
  * Returns total amount held by AMM for the given token.
  */
 STAmount
@@ -808,11 +767,19 @@ deleteAMMAccount(Sandbox& view, Asset const& asset, Asset const& asset2, beast::
 
 /**
  * Initialize Auction and Voting slots and set the trading/discounted fee.
+ * The caller must still insert or update ammSle in the view.
+ *
+ * @param view The view that gives the parent close time and rules.
+ * @param ammSle The AMM ledger entry to initialize.
+ * @param account The account that gets the first vote slot and the
+ *        auction slot.
+ * @param lptAsset The LP token asset of the AMM.
+ * @param tfee The trading fee in tenths of a basis point (1000 = 1%).
  */
 void
 initializeFeeAuctionVote(
     ApplyView const& view,
-    SLE::pointer const& ammSle,
+    AMMEntryW& ammSle,
     AccountID const& account,
     Asset const& lptAsset,
     std::uint16_t tfee);
@@ -829,12 +796,18 @@ isOnlyLiquidityProvider(ReadView const& view, Issue const& ammIssue, AccountID c
  * Due to rounding, the LPTokenBalance of the last LP might
  * not match the LP's trustline balance. If it's within the tolerance,
  * update LPTokenBalance to match the LP's trustline balance.
+ *
+ * @param ammSle The AMM ledger entry. Reads and writes go through its view.
+ * @param lpTokens The LP token balance of account.
+ * @param account The liquidity provider account.
+ * @return true on success. Otherwise the error from isOnlyLiquidityProvider,
+ *         or tecAMM_INVALID_TOKENS if account is the only liquidity provider
+ *         and lpTokens is not within the tolerance of LPTokenBalance.
  */
 std::expected<bool, TER>
 verifyAndAdjustLPTokenBalance(
-    Sandbox& sb,
+    AMMEntryW& ammSle,
     STAmount const& lpTokens,
-    SLE::pointer const& ammSle,
     AccountID const& account);
 
 }  // namespace xrpl

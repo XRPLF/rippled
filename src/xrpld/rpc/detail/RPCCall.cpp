@@ -1,3 +1,4 @@
+// cspell:words evented
 #include <xrpld/rpc/RPCCall.h>
 
 #include <xrpld/core/Config.h>
@@ -1840,7 +1841,6 @@ struct RPCCallImp
 {
     explicit RPCCallImp() = default;
 
-    // VFALCO NOTE Is this a to-do comment or a doc comment?
     // Place the async result somewhere useful.
     static void
     callRPCHandler(json::Value* jvOutput, json::Value const& jvInput)
@@ -2151,7 +2151,6 @@ fromNetwork(
 {
     auto const j = logs.journal("HTTPClient");
 
-    // Connect to localhost
     if (!quiet)
     {
         JLOG(j.info()) << (bSSL ? "Securely connecting to " : "Connecting to ") << strIp << ":"
