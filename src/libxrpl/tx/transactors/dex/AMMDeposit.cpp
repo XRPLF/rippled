@@ -519,8 +519,8 @@ AMMDeposit::applyGuts(Sandbox& sb)
                     sb, ammAccountID, ctx_.tx[sfAsset], ctx_.tx[sfAsset2], newLPTokenBalance, j_);
                 !isTesSuccess(ter))
             {
-                UNREACHABLE("xrpl::AMMDeposit::applyGuts : AMM precision loss");
-                return {ter, false};  // LCOV_EXCL_LINE
+                UNREACHABLE("xrpl::AMMDeposit::applyGuts : AMM precision loss");  // LCOV_EXCL_LINE
+                return {ter, false};                                              // LCOV_EXCL_LINE
             }
         }
         ammSle->setFieldAmount(sfLPTokenBalance, newLPTokenBalance);

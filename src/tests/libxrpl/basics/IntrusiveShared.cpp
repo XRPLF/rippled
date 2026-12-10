@@ -1,6 +1,6 @@
-#include <xrpl/basics/IntrusivePointer.h>    // IWYU pragma: keep
-#include <xrpl/basics/IntrusivePointer.ipp>  // IWYU pragma: keep
+#include <xrpl/basics/IntrusivePointer.h>  // IWYU pragma: keep
 #include <xrpl/basics/IntrusiveRefCounts.h>
+#include <xrpl/basics/detail/IntrusivePointer.ipp>  // IWYU pragma: keep
 
 #include <gtest/gtest.h>
 
@@ -23,6 +23,8 @@
 #include <vector>
 
 namespace xrpl::tests {
+
+namespace {
 
 /*
  * Experimentally, we discovered that using std::barrier performs extremely
@@ -76,7 +78,6 @@ struct Barrier
     }
 };
 
-namespace {
 enum class TrackedState : std::uint8_t {
     Uninitialized,
     Alive,

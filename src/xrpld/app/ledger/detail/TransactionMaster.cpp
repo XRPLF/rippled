@@ -4,9 +4,9 @@
 #include <xrpld/app/misc/Transaction.h>
 
 #include <xrpl/basics/RangeSet.h>
-#include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/detail/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/STTx.h>

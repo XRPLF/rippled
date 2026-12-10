@@ -65,14 +65,12 @@ SlotImp::state(State state)
     // Can only become connected from outbound connect state
     XRPL_ASSERT(
         state != State::Connected || (!inbound_ && state_ == State::Connect),
-        "xrpl::peer_finder::SlotImp::state : input state is not connected an "
-        "invalid state");
+        "xrpl::peer_finder::SlotImp::state : connected only from outbound connect");
 
     // Can't gracefully close on an outbound connection attempt
     XRPL_ASSERT(
         state != State::Closing || state_ != State::Connect,
-        "xrpl::peer_finder::SlotImp::state : input state is not closing an "
-        "invalid state");
+        "xrpl::peer_finder::SlotImp::state : closing not from outbound connect");
 
     state_ = state;
 }
