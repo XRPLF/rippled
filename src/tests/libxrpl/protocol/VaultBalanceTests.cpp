@@ -563,26 +563,34 @@ TEST_F(VaultBalance, total_at_asset_range_edge)
     // Number keeps 18 digits above 2^63 - 1, so the next MPT total it can
     // tell apart is 10 units up.
     Row const rows[] = {
-        {.name = "XRP at the edge",
-         .asset = xrpIssue(),
-         .assetsAvailable = xrpAvailable,
-         .inflow = xrpInflow,
-         .expected = tesSUCCESS},
-        {.name = "XRP above the edge",
-         .asset = xrpIssue(),
-         .assetsAvailable = xrpAvailable,
-         .inflow = xrpInflow + 1,
-         .expected = tecLIMIT_EXCEEDED},
-        {.name = "MPT at the edge",
-         .asset = mpt,
-         .assetsAvailable = mptAvailable,
-         .inflow = mptInflow,
-         .expected = tesSUCCESS},
-        {.name = "MPT above the edge",
-         .asset = mpt,
-         .assetsAvailable = mptAvailable,
-         .inflow = mptInflow + 10,
-         .expected = tecLIMIT_EXCEEDED},
+        {
+            .name = "XRP at the edge",
+            .asset = xrpIssue(),
+            .assetsAvailable = xrpAvailable,
+            .inflow = xrpInflow,
+            .expected = tesSUCCESS,
+        },
+        {
+            .name = "XRP above the edge",
+            .asset = xrpIssue(),
+            .assetsAvailable = xrpAvailable,
+            .inflow = xrpInflow + 1,
+            .expected = tecLIMIT_EXCEEDED,
+        },
+        {
+            .name = "MPT at the edge",
+            .asset = mpt,
+            .assetsAvailable = mptAvailable,
+            .inflow = mptInflow,
+            .expected = tesSUCCESS,
+        },
+        {
+            .name = "MPT above the edge",
+            .asset = mpt,
+            .assetsAvailable = mptAvailable,
+            .inflow = mptInflow + 10,
+            .expected = tecLIMIT_EXCEEDED,
+        },
     };
 
     for (auto const& row : rows)

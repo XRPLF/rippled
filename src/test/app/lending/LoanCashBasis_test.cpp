@@ -1334,17 +1334,23 @@ private:
         TenthBips32 const fullCover{percentageToTenthBips(100)};
         Row const rows[] = {
             // AssetsTotal would be about 1.017 * 10^17 drops, DebtTotal 9.89 * 10^16.
-            {.name = "AssetsTotal",
-             .principal = Number{1'600'000'000'000'000LL},
-             .coverRateMin = TenthBips32{0}},
+            {
+                .name = "AssetsTotal",
+                .principal = Number{1'600'000'000'000'000LL},
+                .coverRateMin = TenthBips32{0},
+            },
             // DebtTotal would be about 1.02 * 10^17 drops. With a CoverRateMinimum of 100% the
             // minimum cover is the same amount.
-            {.name = "DebtTotal",
-             .principal = Number{1'700'000'000'000'000LL},
-             .coverRateMin = TenthBips32{0}},
-            {.name = "DebtTotal and the minimum cover",
-             .principal = Number{1'700'000'000'000'000LL},
-             .coverRateMin = fullCover},
+            {
+                .name = "DebtTotal",
+                .principal = Number{1'700'000'000'000'000LL},
+                .coverRateMin = TenthBips32{0},
+            },
+            {
+                .name = "DebtTotal and the minimum cover",
+                .principal = Number{1'700'000'000'000'000LL},
+                .coverRateMin = fullCover,
+            },
         };
 
         for (auto const& row : rows)
