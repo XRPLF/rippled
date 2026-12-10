@@ -120,7 +120,7 @@ manifestKeys(STObject const& manifest)
         .sequence = manifest.getFieldU32(sfSequence),
         .masterKey = PublicKey{makeSlice(manifest.getFieldVL(sfPublicKey))},
         .signingKey = std::nullopt,
-    };
+    };  // LCOV_EXCL_LINE the arc not taken is a cleanup of masterKey that gcc turns off first
     if (manifest.isFieldPresent(sfSigningPubKey))
         keys.signingKey.emplace(makeSlice(manifest.getFieldVL(sfSigningPubKey)));
     return keys;
