@@ -6,6 +6,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/RawView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -16,10 +17,12 @@
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/TxMeta.h>
 #include <xrpl/protocol/XRPAmount.h>
 
@@ -106,7 +109,7 @@ ApplyStateTable::visit(
     }
 }
 
-std::optional<TxMeta>
+ApplyOutcome
 ApplyStateTable::apply(
     OpenView& to,
     STTx const& tx,
@@ -120,7 +123,7 @@ ApplyStateTable::apply(
     auto const sTx = std::make_shared<Serializer>();
     tx.add(*sTx);
     std::shared_ptr<Serializer> sMeta;
-    std::optional<TxMeta> metadata;
+    ApplyOutcome outcome;
     if (!to.open() || isDryRun)
     {
         TxMeta meta(tx.getTransactionID(), to.seq());
@@ -255,6 +258,20 @@ ApplyStateTable::apply(
             }
         }
 
+        sMeta = std::make_shared<Serializer>();
+        meta.addRaw(*sMeta, ter, to.txCount());
+
+        // A transaction entry cannot hold metadata longer than
+        // Serializer::kMaxValueOfLengthFor3ByteHeader bytes.
+        if (sMeta->getDataLength() > Serializer::kMaxValueOfLengthFor3ByteHeader)
+        {
+            JLOG(j.debug()) << "Transaction " << tx.getTransactionID()
+                            << " metadata is too large to record: " << sMeta->getDataLength()
+                            << " bytes";
+            outcome.metaDataTooLarge = true;
+            return outcome;
+        }
+
         if (!isDryRun)
         {
             // add any new modified nodes to the modification set
@@ -262,22 +279,21 @@ ApplyStateTable::apply(
                 to.rawReplace(mod.second);
         }
 
-        sMeta = std::make_shared<Serializer>();
-        meta.addRaw(*sMeta, ter, to.txCount());
-
         // VFALCO For diagnostics do we want to show
         //        metadata even when the base view is open?
         JLOG(j.trace()) << "metadata " << meta.getJson(JsonOptions::Values::None);
 
-        metadata = meta;
+        outcome.metadata = std::move(meta);
     }
 
     if (!isDryRun)
     {
         to.rawTxInsert(tx.getTransactionID(), sTx, sMeta);
+        if (isTesSuccess(ter) && tx.getTxnType() == ttBATCH)
+            to.addInnerTxCount(tx.getFieldArray(sfRawTransactions).size());
         apply(to);
     }
-    return metadata;
+    return outcome;
 }
 
 //---
@@ -310,15 +326,65 @@ ApplyStateTable::succ(
 {
     std::optional<key_type> next = key;
     ItemsT::const_iterator iter;
-    // Find base successor that is
-    // not also deleted in our list
+
+    // If a run of erased base keys starting at `k` has already been proven and
+    // memoized, return its end so the walk can jump past it in one step.
+    auto const skipKnownErasedRun = [this](key_type const& k) -> std::optional<key_type> {
+        if (auto const run = erasedRuns_.find(k); run != erasedRuns_.end())
+            return run->second;
+        return std::nullopt;
+    };
+
+    // Find the base successor that is not also deleted in our list. Erased base
+    // keys are skipped; a contiguous run of them is memoized in erasedRuns_ so
+    // repeated walks over a directory being deleted stay linear, not quadratic.
+    std::optional<key_type> firstErased;
+    std::optional<key_type> lastErased;
+    [[maybe_unused]] bool memoJumped = false;
     do
     {
         next = base.succ(*next, last);
         if (!next)
             break;
         iter = items_.find(*next);
-    } while (iter != items_.end() && iter->second.first == Action::Erase);
+        if (iter == items_.end() || iter->second.first != Action::Erase)
+            break;
+        // The item is erased, see if it's been memoized.
+        if (!firstErased)
+            firstErased = *next;
+        lastErased = *next;
+        if (auto const runEnd = skipKnownErasedRun(*next))
+        {
+            next = runEnd;
+            lastErased = runEnd;
+            memoJumped = true;
+        }
+    } while (true);
+#ifndef NDEBUG
+    // Debug self-check: when the memo was used to jump a run, the memoized
+    // result must match a plain one-at-a-time walk over erased keys, so a stale
+    // memo entry fails here instead of silently returning the wrong key. Only
+    // run it when a jump happened; without a jump the memoized walk is the plain
+    // walk, and the check would just double the base lookups at every stacked
+    // view.
+    if (memoJumped)
+    {
+        std::optional<key_type> verify = key;
+        do
+        {
+            verify = base.succ(*verify, last);
+            if (!verify)
+                break;
+            auto const vit = items_.find(*verify);
+            if (vit == items_.end() || vit->second.first != Action::Erase)
+                break;
+        } while (true);
+        XRPL_ASSERT(
+            verify == next, "xrpl::detail::ApplyStateTable::succ : memo matches plain walk");
+    }
+#endif
+    if (firstErased && lastErased && *lastErased != *firstErased)
+        erasedRuns_[*firstErased] = *lastErased;
     // Find non-deleted successor in our list
     for (iter = items_.upper_bound(key); iter != items_.end(); ++iter)
     {
@@ -466,6 +532,9 @@ ApplyStateTable::insert(ReadView const& base, SLE::Ref sle)
         case Action::Modify:
             Throw<std::logic_error>("ApplyStateTable::insert: already modified");
         case Action::Erase:
+            // Bringing a previously erased key back to life invalidates any
+            // cached erased-run that might span it.
+            erasedRuns_.clear();
             break;
     }
     item.first = Action::Modify;

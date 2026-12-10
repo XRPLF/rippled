@@ -9,6 +9,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/entries/AmendmentsEntry.h>
 #include <xrpl/ledger/entries/DepositPreauthEntry.h>
 #include <xrpl/ledger/entries/LedgerHashesEntry.h>
@@ -36,8 +37,10 @@
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace xrpl {
@@ -196,7 +199,7 @@ canTransferLPToken(
     if (!sleIssuer || !sleIssuer->isFieldPresent(sfAMMID))
         return tesSUCCESS;
 
-    auto const sleAmm = view.read(keylet::amm((*sleIssuer)[sfAMMID]));
+    AMMEntryR const sleAmm(sleIssuer->at(sfAMMID), view);
     if (!sleAmm)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -205,9 +208,65 @@ canTransferLPToken(
             return tesSUCCESS;
         return canTransfer(view, a.get<MPTIssue>(), from, to);
     };
-    if (auto const err = transferable((*sleAmm)[sfAsset]); !isTesSuccess(err))
+    if (auto const err = transferable(sleAmm->at(sfAsset)); !isTesSuccess(err))
         return err;
-    return transferable((*sleAmm)[sfAsset2]);
+    return transferable(sleAmm->at(sfAsset2));
+}
+
+std::expected<std::optional<std::pair<Asset, Asset>>, TER>
+getLPTokenPoolAssets(ReadView const& view, Issue const& issue)
+{
+    auto const sleIssuer = view.read(keylet::account(issue.account));
+    if (!sleIssuer || !sleIssuer->isFieldPresent(sfAMMID))
+        return std::nullopt;
+
+    AMMEntryR const sleAmm(sleIssuer->at(sfAMMID), view);
+    if (!sleAmm)
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::getLPTokenPoolAssets : AMM object missing");
+        return std::unexpected(tecINTERNAL);
+        // LCOV_EXCL_STOP
+    }
+
+    if (issue != sleAmm->at(sfLPTokenBalance).get<Issue>())
+        return std::nullopt;
+
+    return std::pair{sleAmm->at(sfAsset), sleAmm->at(sfAsset2)};
+}
+
+TER
+checkLPTokenAuthorization(ReadView const& view, AccountID const& account, Issue const& issue)
+{
+    auto const poolAssets = getLPTokenPoolAssets(view, issue);
+    if (!poolAssets)
+        return poolAssets.error();  // LCOV_EXCL_LINE
+    if (!*poolAssets)
+        return tesSUCCESS;
+    return checkLPTokenAuthorization(view, account, **poolAssets);
+}
+
+TER
+checkLPTokenAuthorization(
+    ReadView const& view,
+    AccountID const& account,
+    std::pair<Asset, Asset> const& poolAssets)
+{
+    auto const authorized = [&](Asset const& asset) -> TER {
+        // Unlike requireAuth, fail closed on a missing IOU issuer.
+        bool const issuerMissing = asset.visit(
+            [&](Issue const& poolIssue) {
+                return !isXRP(poolIssue) && !view.exists(keylet::account(poolIssue.account));
+            },
+            [](MPTIssue const&) { return false; });
+        if (issuerMissing)
+            return tecNO_ISSUER;
+        // WeakAuth, as in AMMDeposit.
+        return requireAuth(view, asset, account, AuthType::WeakAuth);
+    };
+    if (auto const err = authorized(poolAssets.first); !isTesSuccess(err))
+        return err;
+    return authorized(poolAssets.second);
 }
 
 bool

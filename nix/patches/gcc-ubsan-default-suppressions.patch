@@ -1,0 +1,72 @@
+Backport LLVM's __ubsan_default_suppressions() hook to GCC 15's libsanitizer.
+Upstream: llvm/llvm-project@aec3ce0ac5bd (#194862); GCC 17 gets it from its libsanitizer merge.
+
+diff --git a/libsanitizer/include/sanitizer/ubsan_interface.h b/libsanitizer/include/sanitizer/ubsan_interface.h
+index 30a7fd8..9c8152d 100644
+--- a/libsanitizer/include/sanitizer/ubsan_interface.h
++++ b/libsanitizer/include/sanitizer/ubsan_interface.h
+@@ -27,6 +27,14 @@ extern "C" {
+ /// \returns Default options string.
+ const char *SANITIZER_CDECL __ubsan_default_options(void);
+ 
++/// User-provided default suppressions.
++///
++/// You can provide your own implementation of this function to return a string
++/// containing UBSan suppressions.
++///
++/// \returns Default suppressions string.
++const char *SANITIZER_CDECL __ubsan_default_suppressions(void);
++
+ #ifdef __cplusplus
+ } // extern "C"
+ #endif
+diff --git a/libsanitizer/ubsan/ubsan_diag.cpp b/libsanitizer/ubsan/ubsan_diag.cpp
+index 2146ed3..fb8d93c 100644
+--- a/libsanitizer/ubsan/ubsan_diag.cpp
++++ b/libsanitizer/ubsan/ubsan_diag.cpp
+@@ -26,6 +26,11 @@
+ 
+ using namespace __ubsan;
+ 
++// Can be overriden in frontend.
++SANITIZER_INTERFACE_WEAK_DEF(const char *, __ubsan_default_suppressions, void) {
++  return "";
++}
++
+ // UBSan is combined with runtimes that already provide this functionality
+ // (e.g., ASan) as well as runtimes that lack it (e.g., scudo). Tried to use
+ // weak linkage to resolve this issue which is not portable and breaks on
+@@ -417,6 +422,7 @@ void __ubsan::InitializeSuppressions() {
+   suppression_ctx = new (suppression_placeholder)
+       SuppressionContext(kSuppressionTypes, ARRAY_SIZE(kSuppressionTypes));
+   suppression_ctx->ParseFromFile(flags()->suppressions);
++  suppression_ctx->Parse(__ubsan_default_suppressions());
+ }
+ 
+ bool __ubsan::IsVptrCheckSuppressed(const char *TypeName) {
+diff --git a/libsanitizer/ubsan/ubsan_flags.h b/libsanitizer/ubsan/ubsan_flags.h
+index c47009b..1e4a6dc 100644
+--- a/libsanitizer/ubsan/ubsan_flags.h
++++ b/libsanitizer/ubsan/ubsan_flags.h
+@@ -41,6 +41,10 @@ extern "C" {
+ // override the default flag values.
+ SANITIZER_INTERFACE_ATTRIBUTE SANITIZER_WEAK_ATTRIBUTE
+ const char *__ubsan_default_options();
++// Users may provide their own implementation of __ubsan_default_suppressions to
++// override the default suppression values.
++SANITIZER_INTERFACE_ATTRIBUTE SANITIZER_WEAK_ATTRIBUTE const char *
++__ubsan_default_suppressions();
+ }  // extern "C"
+ 
+ #endif  // UBSAN_FLAGS_H
+diff --git a/libsanitizer/ubsan/ubsan_interface.inc b/libsanitizer/ubsan/ubsan_interface.inc
+index f95f71a..46c630a 100644
+--- a/libsanitizer/ubsan/ubsan_interface.inc
++++ b/libsanitizer/ubsan/ubsan_interface.inc
+@@ -59,5 +59,6 @@ INTERFACE_FUNCTION(__ubsan_handle_type_mismatch_v1_abort)
+ INTERFACE_FUNCTION(__ubsan_handle_vla_bound_not_positive)
+ INTERFACE_FUNCTION(__ubsan_handle_vla_bound_not_positive_abort)
+ INTERFACE_WEAK_FUNCTION(__ubsan_default_options)
++INTERFACE_WEAK_FUNCTION(__ubsan_default_suppressions)
+ INTERFACE_FUNCTION(__ubsan_on_report)
+ INTERFACE_FUNCTION(__ubsan_get_current_report_data)

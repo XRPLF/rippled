@@ -1240,8 +1240,7 @@ computeLatePayment(
         "no extra parts to this payment");
 
     // Create the late payment components by copying the regular periodic
-    // payment and adding the late penalties. We use a lambda to construct
-    // this to keep the logic clear. This preserves all the other fields without
+    // payment and adding the late penalties. This preserves all the other fields without
     // having to enumerate them.
 
     ExtendedPaymentComponents const late{
@@ -1623,10 +1622,9 @@ computePaymentComponents(
         "xrpl::detail::computePaymentComponents",
         "valid fee result");
 
-    XRPL_ASSERT_PARTS(
-        deltas.principal + deltas.interest + deltas.managementFee > beast::kZero,
-        "xrpl::detail::computePaymentComponents",
-        "payment parts add to payment");
+    // The three deltas can all be zero: at a coarse loan scale each rounded
+    // target can land on the stored balance even though the true value moved.
+    // The payment paths decide what to do with such a step.
 
     // Final safety clamp to ensure no value exceeds its outstanding balance
     return PaymentComponents{
@@ -2232,11 +2230,6 @@ computeTheoreticalLoanState(
  * stored in a Loan ledger object. Unlike calculateTheoreticalLoanState(), which
  * computes theoretical unrounded values, this function works with values
  * that have already been rounded to the loan's scale.
- *
- * The key difference from calculateTheoreticalLoanState():
- * - calculateTheoreticalLoanState: Computes theoretical values at full
- * precision
- * - constructRoundedLoanState: Builds state from actual rounded ledger values
  *
  * The interestDue field is derived from the other three values rather than
  * stored directly, since it can be calculated as:

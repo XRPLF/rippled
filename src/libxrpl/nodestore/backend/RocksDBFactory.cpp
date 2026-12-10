@@ -301,7 +301,6 @@ public:
             else
             {
                 // Decoding failed, probably corrupted!
-                //
                 status = Status::DataCorrupt;
             }
         }

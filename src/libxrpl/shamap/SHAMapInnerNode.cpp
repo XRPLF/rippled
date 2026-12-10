@@ -39,7 +39,6 @@ void
 SHAMapInnerNode::partialDestructor()
 {
     SHAMapTreeNodePtr* children = nullptr;
-    // structured bindings can't be captured in c++ 17; use tie instead
     std::tie(std::ignore, std::ignore, children) = hashesAndChildren_.getHashesAndChildren();
     iterNonEmptyChildIndexes([&](auto branchNum, auto indexNum) { children[indexNum].reset(); });
 }
@@ -85,7 +84,6 @@ SHAMapInnerNode::clone(std::uint32_t cowid) const
     SHAMapHash* thisHashes = nullptr;
     SHAMapTreeNodePtr* cloneChildren = nullptr;
     SHAMapTreeNodePtr* thisChildren = nullptr;
-    // structured bindings can't be captured in c++ 17; use tie instead
     std::tie(std::ignore, cloneHashes, cloneChildren) =
         p->hashesAndChildren_.getHashesAndChildren();
     std::tie(std::ignore, thisHashes, thisChildren) = hashesAndChildren_.getHashesAndChildren();
@@ -213,7 +211,6 @@ SHAMapInnerNode::updateHashDeep()
 {
     SHAMapHash* hashes = nullptr;
     SHAMapTreeNodePtr* children = nullptr;
-    // structured bindings can't be captured in c++ 17; use tie instead
     std::tie(std::ignore, hashes, children) = hashesAndChildren_.getHashesAndChildren();
     iterNonEmptyChildIndexes([&](auto branchNum, auto indexNum) {
         if (auto p = children[indexNum].get())

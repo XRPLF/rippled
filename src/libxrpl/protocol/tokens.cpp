@@ -1,4 +1,3 @@
-//
 /* The base58 encoding & decoding routines in the b58_ref namespace are taken
  * from Bitcoin but have been modified from the original.
  *

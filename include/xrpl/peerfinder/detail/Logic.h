@@ -54,9 +54,7 @@ template <class Checker>
 class Logic
 {
 public:
-    // Maps remote endpoints to slots. Since a slot has a
-    // remote endpoint upon construction, this holds all counts_.
-    //
+    // Maps remote endpoints to slots.
     using Slots = std::map<beast::ip::Endpoint, std::shared_ptr<SlotImp>>;
 
     beast::Journal journal;
@@ -90,7 +88,6 @@ public:
     // LiveCache of addresses suitable for gaining initial connections
     Bootcache bootcache;
 
-    // Holds all counts
     Slots slots;
 
     // The addresses (but not port) we are connected to. This includes

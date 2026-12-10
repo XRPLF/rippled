@@ -345,8 +345,6 @@ fillJsonQueue(json::Value& json, LedgerFill const& fill)
 void
 fillJson(json::Value& json, LedgerFill const& fill)
 {
-    // TODO: what happens if bBinary and bExtracted are both set?
-    // Is there a way to report this back?
     auto const bFull = isFull(fill);
     if (isBinary(fill))
     {
