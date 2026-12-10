@@ -7,7 +7,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/PaymentSandbox.h>
 #include <xrpl/ledger/Sandbox.h>
-#include <xrpl/ledger/helpers/AMMHelpers.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -124,13 +124,13 @@ private:
                 maxIn_.emplace(*max);
         }
 
-        if (auto const ammSle = ctx.view.read(keylet::amm(in, out));
-            ammSle && ammSle->getFieldAmount(sfLPTokenBalance) != beast::kZero)
+        if (AMMEntryR const ammSle(in, out, ctx.view);
+            ammSle && ammSle->at(sfLPTokenBalance) != beast::kZero)
         {
             ammLiquidity_.emplace(
                 ctx.view,
-                (*ammSle)[sfAccount],
-                getTradingFee(ctx.view, *ammSle, ctx.ammContext.account()),
+                ammSle->at(sfAccount),
+                ammSle.tradingFee(ctx.ammContext.account()),
                 in,
                 out,
                 ctx.ammContext,
@@ -1848,7 +1848,7 @@ bookStepEqual(Step const& step, xrpl::Book const& book)
             else
             {
                 // LCOV_EXCL_START
-                UNREACHABLE("xrpl::bookStepEqual : invalid book step");
+                UNREACHABLE("xrpl::test::bookStepEqual : invalid book step");
                 return false;
                 // LCOV_EXCL_STOP
             }

@@ -87,7 +87,9 @@ static_assert(!std::is_move_constructible<SHAMapLeafNode>{});
 static_assert(!std::is_move_assignable<SHAMapLeafNode>{});
 #endif
 
-inline bool
+namespace {
+
+bool
 operator!=(SHAMapItem const& a, SHAMapItem const& b)
 {
     return a.key() != b.key();
@@ -108,10 +110,12 @@ shamapBackingModeName(::testing::TestParamInfo<SHAMapBackingMode> const& info)
     return std::string{info.param.testName};
 }
 
-class SHAMapTest : public ::testing::TestWithParam<SHAMapBackingMode>
+}  // namespace
+
+struct SHAMapTest : public ::testing::TestWithParam<SHAMapBackingMode>
 {
-protected:
-    beast::Journal const j_{TestSink::instance()};
+public:
+    beast::Journal const j{TestSink::instance()};
 
     [[nodiscard]] static Buffer
     intToVuc(std::uint8_t v)
@@ -159,7 +163,7 @@ protected:
 
 TEST_P(SHAMapTest, add_and_traverse_in_key_order)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap sMap{SHAMapType::FREE, f};
     applyBackingMode(sMap);
 
@@ -182,7 +186,7 @@ TEST_P(SHAMapTest, add_and_traverse_in_key_order)
 
 TEST_P(SHAMapTest, traverse_after_add_and_delete)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap sMap{SHAMapType::FREE, f};
     applyBackingMode(sMap);
 
@@ -205,7 +209,7 @@ TEST_P(SHAMapTest, traverse_after_add_and_delete)
 
 TEST_P(SHAMapTest, a_snapshot_is_unaffected_by_later_edits)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap sMap{SHAMapType::FREE, f};
     applyBackingMode(sMap);
     addThenDeleteAndReAdd(sMap);
@@ -259,7 +263,7 @@ TEST_P(SHAMapTest, the_hash_after_each_add_is_undone_by_the_matching_delete)
         UInt256{"DF4220E93ADC6F5569063A01B4DC79F8DB9553B6A3222ADE23DEA02BBE7230E5"},
     };
 
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap map{SHAMapType::FREE, f};
     applyBackingMode(map);
 
@@ -297,7 +301,7 @@ TEST_P(SHAMapTest, iteration_yields_keys_in_ascending_order)
         UInt256{"292891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
     };
 
-    tests::TestNodeFamily tf{j_};
+    tests::TestNodeFamily tf{j};
     SHAMap map{SHAMapType::FREE, tf};
     applyBackingMode(map);
     for (auto const& k : kKeys)
@@ -320,10 +324,10 @@ INSTANTIATE_TEST_SUITE_P(
 // Exercises the traversal stacks built by belowHelper. Each stack entry pairs a node with the ID
 // naming its position, and SHAMap asserts that pairing on every push, so these traversals fail
 // loudly in a Debug build if a node ID is ever derived from the wrong branch.
-class SHAMapTraversal : public ::testing::Test
+struct SHAMapTraversal : public ::testing::Test
 {
-protected:
-    beast::Journal const j_{TestSink::instance()};
+public:
+    beast::Journal const j{TestSink::instance()};
 
     // Keys that share a long prefix and then fan out across distinct branches, so the deeper inner
     // nodes have several children and traversal must descend many levels.
@@ -374,7 +378,7 @@ protected:
 
 TEST_F(SHAMapTraversal, forward_iteration_visits_every_key_in_order)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -389,7 +393,7 @@ TEST_F(SHAMapTraversal, forward_iteration_visits_every_key_in_order)
 
 TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -408,7 +412,7 @@ TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map)
 
 TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -427,7 +431,7 @@ TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map)
 
 TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -502,7 +506,7 @@ TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys)
 
 TEST_F(SHAMapTraversal, bounds_on_empty_map_return_end)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap map{SHAMapType::FREE, f};
     map.setUnbacked();
 
@@ -520,7 +524,7 @@ TEST_F(SHAMapTraversal, bounds_on_empty_map_return_end)
 
 TEST_F(SHAMapTraversal, bounds_on_single_item_map_use_the_leaf_below_the_root)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap map{SHAMapType::FREE, f};
 
     auto const key = deepFanOutKeys().front();
@@ -548,7 +552,7 @@ TEST_F(SHAMapTraversal, bounds_on_single_item_map_use_the_leaf_below_the_root)
 
 TEST_F(SHAMapTraversal, iteration_survives_deletions)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -583,7 +587,7 @@ TEST_F(SHAMapTraversal, iteration_survives_deletions)
 
 TEST_F(SHAMapTraversal, iteration_survives_a_collapsed_inner_node)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap map{SHAMapType::FREE, f};
 
     // One key in a separate subtree, diverging from the fan-out group at the very first nibble, so
@@ -633,7 +637,7 @@ TEST_F(SHAMapTraversal, iteration_survives_a_collapsed_inner_node)
 
 TEST_F(SHAMapTraversal, forward_iteration_visits_every_key_in_order_at_leaf_depth)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeysAtLeafDepth();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -648,7 +652,7 @@ TEST_F(SHAMapTraversal, forward_iteration_visits_every_key_in_order_at_leaf_dept
 
 TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map_at_leaf_depth)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeysAtLeafDepth();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -667,7 +671,7 @@ TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map_at_leaf_depth)
 
 TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map_at_leaf_depth)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeysAtLeafDepth();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -686,7 +690,7 @@ TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map_at_leaf_depth)
 
 TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys_at_leaf_depth)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeysAtLeafDepth();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -737,7 +741,7 @@ TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys_at_leaf_dept
 
 TEST_F(SHAMapTraversal, iteration_survives_deletions_at_leaf_depth)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeysAtLeafDepth();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -769,15 +773,15 @@ TEST_F(SHAMapTraversal, iteration_survives_deletions_at_leaf_depth)
     }
 }
 
-class SHAMapPathProof : public ::testing::Test
+struct SHAMapPathProof : public ::testing::Test
 {
-protected:
-    beast::Journal const j_{TestSink::instance()};
+public:
+    beast::Journal const j{TestSink::instance()};
 };
 
 TEST_F(SHAMapPathProof, verify_proof_path)
 {
-    tests::TestNodeFamily tf{j_};
+    tests::TestNodeFamily tf{j};
     SHAMap map{SHAMapType::FREE, tf};
     map.setUnbacked();
 
@@ -852,7 +856,7 @@ TEST_F(SHAMapPathProof, verify_proof_path)
 // the forged-path case below must not simply tighten the length limit.
 TEST_F(SHAMapPathProof, legitimate_deep_path_is_sixty_five_elements)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap map{SHAMapType::FREE, f};
     map.setUnbacked();
 
@@ -915,6 +919,8 @@ TEST_F(SHAMapPathProof, all_inner_path_at_leaf_depth_is_rejected)
     EXPECT_FALSE(SHAMap::verifyProofPath(childHash.asUInt256(), kTestKey, path));
 }
 
+namespace {
+
 /**
  * Wrap a leaf blob in a forged root inner node whose branch for `key` carries that leaf's hash.
  *
@@ -926,7 +932,7 @@ TEST_F(SHAMapPathProof, all_inner_path_at_leaf_depth_is_rejected)
  * @return the path (deepest element first) and the forged root hash, or an empty path if the leaf
  *         blob does not parse.
  */
-[[nodiscard]] static std::pair<std::vector<Blob>, UInt256>
+[[nodiscard]] std::pair<std::vector<Blob>, UInt256>
 forgeRootOverLeaf(Blob const& leafBlob, UInt256 const& key)
 {
     auto const leaf = SHAMapTreeNode::makeFromWire(makeSlice(leafBlob));
@@ -948,12 +954,14 @@ forgeRootOverLeaf(Blob const& leafBlob, UInt256 const& key)
     return {std::vector<Blob>{leafBlob, s.getData()}, root->getHash().asUInt256()};
 }
 
+}  // namespace
+
 // The hash chain above a leaf proves nothing about which key that leaf holds, so a peer can graft a
 // genuine leaf from elsewhere in the map onto a path forged for another key. Comparing the terminal
 // leaf's own key against the key being proved is what rejects it.
 TEST_F(SHAMapPathProof, substituted_leaf_for_other_key_is_rejected)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap map{SHAMapType::FREE, f};
     map.setUnbacked();
 
