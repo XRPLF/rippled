@@ -312,8 +312,7 @@ def _md_snippet(lines: list[str], block: MdBashBlock) -> str:
 
 
 def _split_lines(text: str) -> list[str]:
-    lines = text.split("\n")
-    return lines[:-1] if text.endswith("\n") else lines
+    return text.removesuffix("\n").split("\n")
 
 
 def collect_snippets(path: Path) -> list[str]:
@@ -439,13 +438,15 @@ def main(argv: list[str]) -> int:
     files = gather_files(argv)
     if not files:
         return 0
-    results = shfmt_batch([s for f in files for s in collect_snippets(f)])
+    results = shfmt_batch(
+        [snippet for path in files for snippet in collect_snippets(path)]
+    )
     total = 0
-    for f in files:
-        n = process_file(f, results.__getitem__)
-        if n:
-            print(f"{f.relative_to(REPO)}: reformatted {n} block(s)")
-            total += n
+    for path in files:
+        changed = process_file(path, results.__getitem__)
+        if changed:
+            print(f"{path.relative_to(REPO)}: reformatted {changed} block(s)")
+            total += changed
     return 1 if total else 0
 
 
