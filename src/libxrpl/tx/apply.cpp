@@ -207,7 +207,7 @@ applyBatchTransactions(
 {
     XRPL_ASSERT(
         batchTxn.getTxnType() == ttBATCH && !batchTxn.getFieldArray(sfRawTransactions).empty(),
-        "Batch transaction missing sfRawTransactions");
+        "xrpl::applyBatchTransactions : Batch transaction with sfRawTransactions");
 
     auto const parentBatchId = batchTxn.getTransactionID();
     auto const mode = batchTxn.getFlags();
@@ -218,7 +218,7 @@ applyBatchTransactions(
         auto const ret = apply(registry, perTxBatchView, parentBatchId, tx, TapBatch, j);
         XRPL_ASSERT(
             ret.applied == (isTesSuccess(ret.ter) || isTecClaim(ret.ter)),
-            "Inner transaction should not be applied");
+            "xrpl::applyBatchTransactions::applyOneTransaction : applied flag matches result");
 
         JLOG(j.debug()) << "BatchTrace[" << parentBatchId << "]: " << tx.getTransactionID() << " "
                         << (ret.applied ? "applied" : "failure") << ": " << transToken(ret.ter);
@@ -241,7 +241,7 @@ applyBatchTransactions(
         auto const result = applyOneTransaction(*stx);
         XRPL_ASSERT(
             result.applied == (isTesSuccess(result.ter) || isTecClaim(result.ter)),
-            "Outer Batch failure, inner transaction should not be applied");
+            "xrpl::applyBatchTransactions : inner applied flag matches result");
 
         if (result.applied)
             ++applied;
@@ -272,7 +272,6 @@ applyTransaction(
     ApplyFlags flags,
     beast::Journal j)
 {
-    // Returns false if the transaction has need not be retried.
     if (retryAssured)
         flags = flags | TapRetry;
 
@@ -301,7 +300,6 @@ applyTransaction(
 
         if (isTefFailure(result.ter) || isTemMalformed(result.ter) || isTelLocal(result.ter))
         {
-            // failure
             JLOG(j.debug()) << "Transaction failure: " << transHuman(result.ter);
             return ApplyTransactionResult::Fail;
         }

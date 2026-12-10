@@ -431,17 +431,15 @@ public:
         // in her directory.
 
         // Lambda to close a PayChannel.
-        auto const payChanClose =
-            [](jtx::Account const& account, Keylet const& payChanKeylet, PublicKey const& pk) {
-                json::Value jv;
-                jv[jss::TransactionType] = jss::PaymentChannelClaim;
-                jv[jss::Flags] = tfClose;
-                jv[jss::Account] = account.human();
-                jv[sfChannel.jsonName] = to_string(payChanKeylet.key);
-                jv[sfPublicKey.jsonName] = strHex(pk.slice());
-                return jv;
-            };
-        env(payChanClose(alice, alicePayChanKey, alice.pk()));
+        auto const payChanClose = [](jtx::Account const& account, Keylet const& payChanKeylet) {
+            json::Value jv;
+            jv[jss::TransactionType] = jss::PaymentChannelClaim;
+            jv[jss::Flags] = tfClose;
+            jv[jss::Account] = account.human();
+            jv[sfChannel.jsonName] = to_string(payChanKeylet.key);
+            return jv;
+        };
+        env(payChanClose(alice, alicePayChanKey));
         env.close();
 
         // gw creates a PayChannel with alice as the destination, this should
@@ -459,7 +457,7 @@ public:
 
         // alice closes the PayChannel which should (finally) allow her to
         // delete her account.
-        env(payChanClose(alice, gwPayChanKey, alice.pk()));
+        env(payChanClose(alice, gwPayChanKey));
         env.close();
 
         // Now alice can successfully delete her account.
@@ -946,7 +944,6 @@ public:
                 env(deposit::auth(fred, eaton));
                 env.close();
 
-                // Close enough ledgers to be able to delete becky's account.
                 incLgrSeqForAccDel(env, eaton);
                 auto const acctDelFee{drops(env.current()->fees().increment)};
 
@@ -1115,7 +1112,6 @@ public:
             auto const jv = credentials::ledgerEntry(env, becky, carol, credType);
             std::string const credIdx = jv[jss::result][jss::index].asString();
 
-            // Close enough ledgers to be able to delete carol's account.
             incLgrSeqForAccDel(env, becky);
 
             auto const acctDelFee{drops(env.current()->fees().increment)};

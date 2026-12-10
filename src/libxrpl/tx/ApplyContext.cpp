@@ -10,7 +10,6 @@
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
-#include <xrpl/protocol/TxMeta.h>
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstddef>
@@ -40,6 +39,7 @@ ApplyContext::ApplyContext(
 {
     XRPL_ASSERT(
         parentBatchId.has_value() == ((flags_ & TapBatch) == TapBatch),
+        "xrpl::ApplyContext::ApplyContext : "
         "Parent Batch ID should be set if batch apply flag is set");
 }
 
@@ -49,7 +49,7 @@ ApplyContext::discard()
     viewRef_ = view_.emplace(&base_, flags_);
 }
 
-std::optional<TxMeta>
+ApplyOutcome
 ApplyContext::apply(TER ter)
 {
     return viewRef_.get().apply(
