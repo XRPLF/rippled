@@ -157,13 +157,13 @@ private:
             testcase(
                 "bug: VaultWithdraw to destination at IOU precision boundary fires "
                 "invariant (pre-fixCleanup3_2_0)");
-            runScenario(cashBasisAll_ - fixCleanup3_2_0, tecINVARIANT_FAILED);
+            runScenario(post340PreLendingFix_ - fixCleanup3_2_0, tecINVARIANT_FAILED);
         }
         {
             testcase(
                 "bug: VaultWithdraw to destination at IOU precision boundary succeeds "
                 "when destroyed amount is sub-ULP (post-fixCleanup3_2_0)");
-            runScenario(cashBasisAll_, tesSUCCESS);
+            runScenario(post340PreLendingFix_, tesSUCCESS);
         }
     }
 
@@ -763,13 +763,14 @@ private:
             testcase(
                 "bug: VaultWithdraw to third-party at IOU edge fires invariant "
                 "(pre-fixCleanup3_2_0)");
-            runScenario(cashBasisAll_ - fixCleanup3_2_0, DestKind::ThirdParty, tecINVARIANT_FAILED);
+            runScenario(
+                post340PreLendingFix_ - fixCleanup3_2_0, DestKind::ThirdParty, tecINVARIANT_FAILED);
         }
         {
             testcase(
                 "bug: VaultWithdraw to third-party at IOU edge succeeds "
                 "(post-fixCleanup3_2_0)");
-            runScenario(cashBasisAll_, DestKind::ThirdParty, tesSUCCESS);
+            runScenario(post340PreLendingFix_, DestKind::ThirdParty, tesSUCCESS);
         }
         {
             testcase(
@@ -1109,7 +1110,8 @@ private:
         using namespace test::jtx;
         testcase("Bug6 - limit bypass with share-denominated withdrawal");
 
-        auto const allAmendments = cashBasisAll_ | featureSingleAssetVault;
+        // Both payouts go to a third party, which fixLendingProtocolV1_2 refuses.
+        auto const allAmendments = post340PreLendingFix_ | featureSingleAssetVault;
 
         for (auto const& features : {allAmendments, allAmendments - fixCleanup3_1_3})
         {
@@ -2467,7 +2469,7 @@ private:
         testcase(
             "bug: VaultWithdraw to self succeeds after issuer clears "
             "asfDefaultRipple when the trust line exists (post-fixCleanup3_4_0)");
-        runExistingLine(cashBasisAll_, tesSUCCESS);
+        runExistingLine(post340PreLendingFix_, tesSUCCESS);
 
         testcase(
             "bug: VaultWithdraw to self with an existing line still gets "
@@ -2616,7 +2618,7 @@ private:
         testcase(
             "bug: sponsored XRP withdrawal to a distinct destination succeeds "
             "(post-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_, tesSUCCESS);
+        runScenario(post340PreLendingFix_, tesSUCCESS);
     }
 
     // Bug 2: a co-signed fee sponsor named as the withdrawal's own
@@ -2696,7 +2698,7 @@ private:
         testcase(
             "bug: co-signed sponsor named as withdrawal destination succeeds "
             "(post-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_, tesSUCCESS);
+        runScenario(post340PreLendingFix_, tesSUCCESS);
     }
 
     // Pre-funded fee sponsorship draws the fee from ltSponsorship.sfFeeAmount,
@@ -2794,7 +2796,7 @@ private:
         testcase(
             "pre-funded fee XRP withdrawal to a distinct destination succeeds "
             "(post-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_, tesSUCCESS, false);
+        runScenario(post340PreLendingFix_, tesSUCCESS, false);
 
         testcase(
             "bug: pre-funded sponsor named as withdrawal destination misreads "
@@ -2805,7 +2807,7 @@ private:
         testcase(
             "bug: pre-funded sponsor named as withdrawal destination receives "
             "the full payout (post-fixCleanup3_4_0)");
-        runScenario(cashBasisAll_, tesSUCCESS, true);
+        runScenario(post340PreLendingFix_, tesSUCCESS, true);
     }
 
     // Unsponsored third-party XRP withdrawal: the sender's AccountRoot moves
@@ -3222,6 +3224,65 @@ private:
         }
     }
 
+    // Withdrawing more than 1e17 shares of an XRP vault converts to more drops
+    // than XRP can hold. Pre-fixLendingProtocolV1_2 the conversion throws
+    // AmountOutOfRange, which VaultWithdraw does not catch: tefEXCEPTION.
+    // Post-fix it throws std::overflow_error, which is caught: tecPATH_DRY.
+    void
+    testBugShareWithdrawAboveXrpRange()
+    {
+        using namespace test::jtx;
+
+        auto const runScenario = [this](FeatureBitset features, TER expected) {
+            std::string logs;
+            {
+                Env env(*this, features, std::make_unique<test::CaptureLogs>(&logs));
+                Account const owner{"owner"};
+                Account const depositor{"depositor"};
+                env.fund(XRP(10'000), owner, depositor);
+                env.close();
+
+                Vault const vault{env};
+                auto [tx, keylet] = vault.create({.owner = owner, .asset = xrpIssue()});
+                env(tx);
+                env.close();
+                env(vault.deposit(
+                    {.depositor = depositor, .id = keylet.key, .amount = XRP(1'000)}));
+                env.close();
+
+                auto const vaultSle = env.le(keylet);
+                env.memoize(Account("vault", vaultSle->at(sfAccount)));
+                MPTIssue const share{vaultSle->at(sfShareMPTID)};
+                auto const sharesBefore = env.balance(depositor, share);
+                Number const assetsTotalBefore = vaultSle->at(sfAssetsTotal);
+                std::int64_t const aboveXrpRange =
+                    static_cast<std::int64_t>(STAmount::kMaxNativeN) + 1;
+
+                env(vault.withdraw({
+                        .depositor = depositor,
+                        .id = keylet.key,
+                        .amount = STAmount{share, aboveXrpRange},
+                    }),
+                    Ter(expected));
+                env.close();
+
+                BEAST_EXPECT(env.balance(depositor, share) == sharesBefore);
+                BEAST_EXPECT(Number(env.le(keylet)->at(sfAssetsTotal)) == assetsTotalBefore);
+            }
+            bool const escaped = logs.contains("Native currency amount out of range");
+            BEAST_EXPECT(escaped == (expected == tefEXCEPTION));
+        };
+
+        testcase(
+            "bug: VaultWithdraw of more shares than XRP can represent escapes as "
+            "tefEXCEPTION (pre-fixLendingProtocolV1_2)");
+        runScenario(all_ - fixLendingProtocolV1_2, tefEXCEPTION);
+        testcase(
+            "bug: VaultWithdraw of more shares than XRP can represent fails as "
+            "tecPATH_DRY (post-fixLendingProtocolV1_2)");
+        runScenario(all_, tecPATH_DRY);
+    }
+
 public:
     void
     run() override
@@ -3253,6 +3314,7 @@ public:
         testBugDepositUnderchargesAtFractionalSharePrice();
         testZeroPayoutBelowOneUnitSharePrice();
         testBugDepositDustFromPowerOfTenBalance();
+        testBugShareWithdrawAboveXrpRange();
     }
 };
 

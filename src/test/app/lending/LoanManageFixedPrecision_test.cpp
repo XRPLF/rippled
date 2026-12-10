@@ -540,7 +540,9 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         checkVaultLoanSums(
             env, coarsened, "testCoarsenedVaultMultipleDefaultsAndImpair (after defaultB)");
 
-        // The coarsening loan is many periods overdue, so it can be defaulted too.
+        // Once its next payment is past its grace period, the coarsening loan can be defaulted
+        // too.
+        closePastGracePeriod(env, coarseningLoanKeylet);
         env(manage(owner, coarseningLoanKeylet.key, tfLoanDefault));
         env.close();
         checkVaultLoanSums(
@@ -641,6 +643,7 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         }
         checkVaultLoanSums(env, coarsened, label + " (after overpay)");
 
+        closePastGracePeriod(env, coarseningLoanKeylet);
         env(manage(owner, coarseningLoanKeylet.key, tfLoanDefault));
         env.close();
         checkVaultLoanSums(env, coarsened, label + " (after default)");
@@ -1136,14 +1139,26 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
             .loanC = keylet::loan(fixture.brokerKeylet.key, SeqProxy::rawSequence(2)),
         };
         std::uint32_t const oneDay = 24 * 60 * 60;
+        // Loan A's first payment is paid 800 days past its grace period. With
+        // fixLendingProtocolV1_2 a late payment charges the principal still outstanding after it
+        // for at most one interval past the due date, so loan A's interval spans the overdue
+        // time: its one late payment then charges late interest on all of its principal for all
+        // of it. Loans B and C start one day before loan A's due date, as if loan A's interval
+        // were one day.
+        std::uint32_t const loanAOverdue = kDefaultCoverGrace + (800 * oneDay);
         createZeroInterestLoan(
             env,
             fixture,
             fixture.brokerKeylet,
             Number{700'000'000'000'000LL},
             5,
-            oneDay,
+            loanAOverdue + oneDay,
             lending::kMaxLateInterestRate);
+        auto const loanASle = env.le(loanA);
+        if (!BEAST_EXPECT(loanASle))
+            return setup;
+        std::uint32_t const dueDate = loanASle->at(sfNextPaymentDueDate);
+        env.close(NetClock::time_point{NetClock::duration{dueDate - oneDay}});
         createZeroInterestLoan(
             env, fixture, coverBroker, principalB, paymentTotalB, oneDay, TenthBips32(0));
         createZeroInterestLoan(
@@ -1156,12 +1171,7 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
             TenthBips32(0));
 
         // Loan A's late payment coarsens the vault.
-        auto const loanASle = env.le(loanA);
-        if (!BEAST_EXPECT(loanASle))
-            return setup;
-        std::uint32_t const dueDate = loanASle->at(sfNextPaymentDueDate);
-        env.close(
-            NetClock::time_point{NetClock::duration{dueDate + kDefaultCoverGrace}} + 800 * 24h);
+        env.close(NetClock::time_point{NetClock::duration{dueDate + loanAOverdue}});
         env(loan::pay(
             accounts.depositor,
             loanA.key,

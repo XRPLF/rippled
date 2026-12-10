@@ -463,17 +463,6 @@ computeFullPaymentInterest(
 [[nodiscard]] bool
 isPaymentLate(ReadView const& view, SLE::ConstRef loanSle);
 
-/**
- * Whether LoanPay keeps an impaired loan impaired through the payment while the loan is late.
- * Otherwise LoanPay unimpairs the loan before the payment.
- *
- * @param rules The ledger rules, checked for fixLendingProtocolV1_2.
- * @param vaultSle The loan's Vault, checked for its version.
- * @return true only on a FixedPrecision Vault under fixLendingProtocolV1_2.
- */
-[[nodiscard]] bool
-keepsLateLoanImpaired(Rules const& rules, SLE::ConstRef vaultSle);
-
 // Deltas applied to Vault.AssetsTotal and LoanBroker.DebtTotal at a single
 // accounting touch point (origination, payment, impair/unimpair/default).
 struct AccountingDeltas
@@ -756,6 +745,18 @@ loanLatePaymentInterest(
     TenthBips32 lateInterestRate,
     NetClock::time_point parentCloseTime,
     std::uint32_t nextPaymentDueDate);
+
+// Late interest charged once per overdue second over a catch-up of several late
+// instalments: principalOutstanding for at most one paymentInterval, and
+// principalRepaid (the principal this payment repays) for the rest.
+Number
+loanLatePaymentInterest(
+    Number const& principalOutstanding,
+    Number const& principalRepaid,
+    TenthBips32 lateInterestRate,
+    NetClock::time_point parentCloseTime,
+    std::uint32_t nextPaymentDueDate,
+    std::uint32_t paymentInterval);
 
 Number
 loanAccruedInterest(

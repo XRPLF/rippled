@@ -15,7 +15,6 @@
 #include <test/jtx/permissioned_domains.h>
 #include <test/jtx/seq.h>
 #include <test/jtx/sig.h>
-#include <test/jtx/tag.h>
 #include <test/jtx/tags.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/trust.h>
@@ -34,6 +33,7 @@
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
+#include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -83,6 +83,9 @@ class LoanBroker_test : public beast::unit_test::Suite
     FeatureBitset const all_{
         jtx::testableAmendments() - featureLendingProtocolV1_1 - featureLendingProtocolV1_3,
     };
+    // For tests of the checks on a third-party cover destination, which
+    // fixLendingProtocolV1_2 refuses before any of them.
+    FeatureBitset const withoutLendingFix_{all_ - fixLendingProtocolV1_2};
 
     void
     testDisabled()
@@ -407,14 +410,10 @@ class LoanBroker_test : public beast::unit_test::Suite
             env(coverWithdraw(alice, vault.vaultID, vault.asset(10)), Ter(tecNO_ENTRY));
             env(coverWithdraw(alice, keylet.key, vault.asset(900)), Ter(tecINSUFFICIENT_FUNDS));
 
-            // Skip this test for XRP, because that can always be sent
-            if (!vault.asset.raw().native())
-            {
-                TER const expected = vault.asset.raw().holds<MPTIssue>() ? tecNO_AUTH : tecNO_LINE;
-                env(coverWithdraw(alice, keylet.key, vault.asset(1)),
-                    kDestination(bystander),
-                    Ter(expected));
-            }
+            // A third-party destination is refused (fixLendingProtocolV1_2)
+            env(coverWithdraw(alice, keylet.key, vault.asset(1)),
+                kDestination(bystander),
+                Ter(tecNO_PERMISSION));
 
             // Can not withdraw to the zero address
             env(coverWithdraw(alice, keylet.key, vault.asset(1)),
@@ -431,15 +430,8 @@ class LoanBroker_test : public beast::unit_test::Suite
             env.close();
             verifyCoverAmount(8);
 
-            // Withdraw some more. Send it to Evan. Very generous, considering
-            // how much trouble he's been.
-            env(coverWithdraw(alice, keylet.key, vault.asset(1)), kDestination(evan));
-            env.close();
-            verifyCoverAmount(7);
-
-            // Withdraw some more. Send it to Evan. Very generous, considering
-            // how much trouble he's been.
-            env(coverWithdraw(alice, keylet.key, vault.asset(1)), kDestination(evan), Dtag(3));
+            // Withdraw some more
+            env(coverWithdraw(alice, keylet.key, vault.asset(2)));
             env.close();
             verifyCoverAmount(6);
 
@@ -995,28 +987,13 @@ class LoanBroker_test : public beast::unit_test::Suite
             // preclaim: tecWRONG_ASSET
             env(coverWithdraw(alice, brokerKeylet.key, issuer["BAD"](10)), Ter(tecWRONG_ASSET));
 
-            // preclaim: tecNO_DST
+            // preclaim: tecNO_PERMISSION, a third-party destination
+            // (fixLendingProtocolV1_2), checked before the destination exists
             Account const bogus{"bogus"};
             env(coverWithdraw(alice, brokerKeylet.key, asset(10)),
                 kDestination(bogus),
-                Ter(tecNO_DST));
-
-            // preclaim: tecDST_TAG_NEEDED
-            Account const dest{"dest"};
-            env.fund(XRP(1'000), dest);
-
-            env(fset(dest, asfRequireDest));
-            env(coverWithdraw(alice, brokerKeylet.key, asset(10)),
-                kDestination(dest),
-                Ter(tecDST_TAG_NEEDED));
-            env(fclear(dest, asfRequireDest));
-
-            // preclaim: tecNO_PERMISSION
-            env(fset(dest, asfDepositAuth));
-            env(coverWithdraw(alice, brokerKeylet.key, asset(10)),
-                kDestination(dest),
                 Ter(tecNO_PERMISSION));
-            env(fclear(dest, asfDepositAuth));
+
             // Freeze/lock tests are in testCoverDepositFreezes/testCoverWithdrawFreezes
 
             // preclaim: tecPSEUDO_ACCOUNT
@@ -2751,7 +2728,7 @@ class LoanBroker_test : public beast::unit_test::Suite
         Account const issuer{"issuer"};
         Account const alice{"alice"};
         Account const dest{"dest"};
-        Env env{*this, all_};
+        Env env{*this, withoutLendingFix_};
         Vault const vault{env};
 
         env.fund(XRP(100'000), issuer, alice, dest);
@@ -2817,7 +2794,7 @@ class LoanBroker_test : public beast::unit_test::Suite
         // === IOU ===
         {
             testcase("LoanBrokerCoverWithdraw IOU freeze checks");
-            Env env(*this, all_);
+            Env env(*this, withoutLendingFix_);
             Vault const vault{env};
 
             env.fund(XRP(100'000), issuer, alice);
@@ -2929,7 +2906,7 @@ class LoanBroker_test : public beast::unit_test::Suite
         // === MPT ===
         {
             testcase("LoanBrokerCoverWithdraw MPT lock checks");
-            Env env(*this, all_);
+            Env env(*this, withoutLendingFix_);
             Vault const vault{env};
 
             env.fund(XRP(100'000), issuer, alice);
@@ -3050,7 +3027,7 @@ class LoanBroker_test : public beast::unit_test::Suite
         };
 
         auto const test = [&](TrustState trustState) {
-            Env env(*this, all_);
+            Env env(*this, withoutLendingFix_);
 
             testcase << "RIPD-4274 IOU with state: " << static_cast<int>(trustState);
 
@@ -3175,7 +3152,7 @@ class LoanBroker_test : public beast::unit_test::Suite
         };
 
         auto const test = [&](MPTState mptState) {
-            Env env(*this, all_);
+            Env env(*this, withoutLendingFix_);
 
             testcase << "RIPD-4274 MPT with state: " << static_cast<int>(mptState);
 
@@ -3500,22 +3477,6 @@ class LoanBroker_test : public beast::unit_test::Suite
             BEAST_EXPECT(pseudoBefore - pseudoBalance() == debited);
         }
 
-        // A third-party destination is checked against the rounded amount
-        // actually sent: 1.8e-6 rounds to 1e-6, which fits bob's 1.5e-6 limit
-        // even though the requested amount does not.
-        {
-            Account const bob{"bob"};
-            env.fund(XRP(1'000), bob);
-            env(trust(bob, iou(Number{15, -7})));
-            env.close();
-            Number const coverBefore = coverAvailable();
-            env(coverWithdraw(alice, brokerKeylet.key, iou(Number{18, -7})), kDestination(bob));
-            BEAST_EXPECT(coverBefore - coverAvailable() == (Number{1, -6}));
-            BEAST_EXPECT(Number(env.balance(bob, iou).value()) == (Number{1, -6}));
-            // Undo, so the clawback expectations below stay unchanged.
-            env(coverDeposit(alice, brokerKeylet.key, iou(Number{1, -6})));
-        }
-
         {
             Number const coverBefore = coverAvailable();
             Number const pseudoBefore = pseudoBalance();
@@ -3572,6 +3533,65 @@ class LoanBroker_test : public beast::unit_test::Suite
             env(coverWithdraw(alice, mptBroker.key, mpt(1).value()));
             env(coverClawback(issuer), kLoanBrokerId(mptBroker.key), kAmount(mpt(1)));
         }
+    }
+
+    // Without fixLendingProtocolV1_2, a FixedPrecision cover withdrawal to a
+    // third party is checked against the rounded amount actually sent: 1.8e-6
+    // rounds to 1e-6, which fits bob's 1.5e-6 limit even though the requested
+    // amount does not.
+    void
+    testFixedPrecisionCoverThirdPartyRounded()
+    {
+        using namespace jtx;
+        using namespace loan_broker;
+
+        testcase("FixedPrecision LoanBroker cover third-party withdrawal rounding");
+
+        Account const issuer{"issuer"};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        // As in 3.5.0, LendingProtocolV1_3 makes the vault FixedPrecision.
+        Env env{
+            *this,
+            (all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_3) -
+                fixLendingProtocolV1_2};
+        env.fund(XRP(100'000), issuer, alice, bob);
+        env.close();
+
+        PrettyAsset const iou = issuer["IOU"];
+        env(trust(alice, iou(Number{10, 10})));
+        env(trust(bob, iou(Number{15, -7})));
+        env(pay(issuer, alice, iou(Number{10, 9})));
+
+        Vault const vault{env};
+        [[maybe_unused]] auto [createTx, vaultKeylet, subscriptionDate] =
+            vault.createClosedEnded({.owner = alice, .asset = iou});
+        createTx[sfScale] = 6;
+        env(createTx);
+        env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = iou(100)}));
+        vault.closePastSubscription(subscriptionDate);
+        auto const vaultSle = env.le(vaultKeylet);
+        BEAST_EXPECT(vaultSle && getVaultVersion(vaultSle) == VaultVersion::FixedPrecision);
+
+        auto const brokerKeylet =
+            keylet::loanBroker(alice.id(), SeqProxy::rawSequence(env.seq(alice)));
+        env(set(alice, vaultKeylet.key));
+        env(coverDeposit(alice, brokerKeylet.key, iou(10)));
+        env.close();
+
+        auto const brokerBefore = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(brokerBefore))
+            return;
+        Number const coverBefore = brokerBefore->at(sfCoverAvailable);
+
+        env(coverWithdraw(alice, brokerKeylet.key, iou(Number{18, -7})), kDestination(bob));
+        env.close();
+
+        auto const brokerAfter = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(brokerAfter))
+            return;
+        BEAST_EXPECT(coverBefore - brokerAfter->at(sfCoverAvailable) == (Number{1, -6}));
+        BEAST_EXPECT(Number(env.balance(bob, iou).value()) == (Number{1, -6}));
     }
 
     // Cover credit and debit stay exact at the 16-digit grid boundary and at
@@ -4185,6 +4205,7 @@ public:
         testCoverWithdrawSelfWhileFrozen();
 
         testFixedPrecisionCover();
+        testFixedPrecisionCoverThirdPartyRounded();
         testFixedPrecisionCoverExactAtGridBoundaries();
         testCoverPrecisionGuard();
 
@@ -4202,8 +4223,8 @@ public:
 
         testRIPD4274();
 
-        testCoverWithdrawCredentialDepositPreauth(all_ - fixCleanup3_4_0);
-        testCoverWithdrawCredentialDepositPreauth(all_);
+        testCoverWithdrawCredentialDepositPreauth(withoutLendingFix_ - fixCleanup3_4_0);
+        testCoverWithdrawCredentialDepositPreauth(withoutLendingFix_);
 
         testLoanBrokerDeleteLockedMPT(all_);
         testLoanBrokerDeleteLockedMPT(all_ - fixCleanup3_2_0);
