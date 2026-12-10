@@ -22,10 +22,6 @@ systemName()
 }
 
 /**
- * Configure the native currency.
- */
-
-/**
  * Number of drops in the genesis account.
  */
 constexpr XRPAmount kInitialXrp{100'000'000'000 * kDropsPerXrp};

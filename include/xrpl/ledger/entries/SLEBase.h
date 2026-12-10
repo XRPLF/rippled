@@ -41,7 +41,7 @@ namespace detail {
  *       guarantee the codebase makes: the unit tests already build
  *       genuinely const ApplyView-derived objects (`Sandbox const` in
  *       Directory_test.cpp and View_test.cpp, `PaymentSandbox const` in
- *       TheoreticalQuality_test.cpp and View_test.cpp). Constructing a
+ *       View_test.cpp). Constructing a
  *       read-only entry over one of those would be undefined behavior, so
  *       do not, until #8069 removes the cast -- by giving ApplyView a
  *       const-qualified peek(), which needs no amendment because
@@ -146,7 +146,7 @@ public:
 
     // --- Constructors that adopt/resolve an SLE (public so the ReadOnlySLE /
     //     WritableSLE aliases and the per-type entries can be built directly
-    //     from a keylet, or -- read-only only -- from an already-fetched
+    //     from a keylet, or -- only read-only -- from an already-fetched
     //     SLE). ---
 
     /**
@@ -216,7 +216,7 @@ public:
     {
         XRPL_ASSERT(
             !kIsTyped || key.type == kEntryType,
-            "xrpl::SLEBase::SLEBase : keylet matches bound entry type");
+            "xrpl::SLEBase::SLEBase(ApplyView) : keylet matches bound entry type");
     }
 
     /**

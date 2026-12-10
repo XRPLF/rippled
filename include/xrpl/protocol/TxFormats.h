@@ -18,11 +18,6 @@ namespace xrpl {
 /**
  * Transaction type identifiers
  *
- * Each ledger object requires a unique type identifier, which is stored
- * within the object itself; this makes it possible to iterate the entire
- * ledger and determine each object's type and verify that the object you
- * retrieved from a given hash matches the expected type.
- *
  * @warning Since these values are included in transactions, which are signed
  *          objects, and used by the code to determine the type of transaction
  *          being invoked, they are part of the protocol. **Changing them

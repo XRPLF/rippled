@@ -1,5 +1,5 @@
-#include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/OpenLedger.h>
+#include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/rpc/Context.h>
@@ -79,7 +79,8 @@ getAutofillSequence(json::Value const& txJson, rpc::JsonContext& context)
 static std::optional<json::Value>
 autofillSignature(json::Value& sigObject, std::string const& fieldPrefix = "tx")
 {
-    if (!sigObject.isMember(jss::SigningPubKey))
+    bool const isInnerMultiSig = fieldPrefix != "tx" && sigObject.isMember(jss::Signers);
+    if (!sigObject.isMember(jss::SigningPubKey) && !isInnerMultiSig)
     {
         // autofill SigningPubKey
         sigObject[jss::SigningPubKey] = "";
