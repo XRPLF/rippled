@@ -402,7 +402,7 @@ public:
                 void const* const key = it->key().data();
                 void const* const data = it->value().data();
                 auto const size = it->value().size();
-                std::unique_ptr<char[]> const clean(new char[size]);
+                auto const clean = std::make_unique_for_overwrite<char[]>(size);
                 std::memcpy(clean.get(), data, size);
                 filterInner(clean.get(), size);
                 auto const out = nodeobjectCompress(clean.get(), size, buf);

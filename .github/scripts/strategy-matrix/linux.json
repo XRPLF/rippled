@@ -64,7 +64,13 @@
         "compiler": ["gcc", "clang"],
         "build_type": ["Debug"],
         "arch": ["amd64"],
-        "events": ["schedule", "workflow_dispatch"],
+        "events": [
+          "ready_to_merge",
+          "merge_group",
+          "push",
+          "schedule",
+          "workflow_dispatch"
+        ],
         "sanitizers": ["address", "undefinedbehavior"]
       },
 
@@ -148,7 +154,7 @@
         }
       },
       {
-        "compiler": ["clang"],
+        "compiler": ["gcc", "clang"],
         "build_type": ["Release"],
         "arch": ["amd64"],
         "events": [

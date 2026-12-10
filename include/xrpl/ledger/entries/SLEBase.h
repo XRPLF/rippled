@@ -216,7 +216,7 @@ public:
     {
         XRPL_ASSERT(
             !kIsTyped || key.type == kEntryType,
-            "xrpl::SLEBase::SLEBase : keylet matches bound entry type");
+            "xrpl::SLEBase::SLEBase(ApplyView) : keylet matches bound entry type");
     }
 
     /**
