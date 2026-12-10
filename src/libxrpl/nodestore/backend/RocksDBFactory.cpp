@@ -63,11 +63,11 @@ public:
     static void
     threadEntry(void* ptr)
     {
-        ThreadParams const* const p(reinterpret_cast<ThreadParams*>(ptr));
+        // Take back the parameters StartThread handed off, freeing them before the thread runs.
+        std::unique_ptr<ThreadParams const> p{static_cast<ThreadParams const*>(ptr)};
         auto const f = p->f;
-
-        void* a(p->a);
-        delete p;
+        void* const a = p->a;
+        p.reset();
 
         static std::atomic<std::size_t> kN;
         std::size_t const id(++kN);
@@ -79,8 +79,8 @@ public:
     void
     StartThread(void (*f)(void*), void* a) override
     {
-        auto* const p = new ThreadParams(f, a);
-        EnvWrapper::StartThread(&RocksDBEnv::threadEntry, p);
+        auto p = std::make_unique<ThreadParams>(f, a);
+        EnvWrapper::StartThread(&RocksDBEnv::threadEntry, p.release());
     }
 };
 
@@ -301,7 +301,6 @@ public:
             else
             {
                 // Decoding failed, probably corrupted!
-                //
                 status = Status::DataCorrupt;
             }
         }

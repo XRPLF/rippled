@@ -441,7 +441,7 @@ struct FlowMPT_test : public beast::unit_test::Suite
                     env.require(Balance(bob, eur(999)));
 
                     // Show that bob's USD offer is now a blocker.
-                    SLE::const_pointer const usdOffer = env.le(bobUsdOffer);
+                    SLE::ConstPointer const usdOffer = env.le(bobUsdOffer);
                     if (BEAST_EXPECT(usdOffer))
                     {
                         std::uint64_t const bookRate = [&usdOffer] {
@@ -585,7 +585,6 @@ struct FlowMPT_test : public beast::unit_test::Suite
                     Path(~usd, ~eur),
                     Sendmax(XRP(40)),
                     Txflags(tfPartialPayment));
-                // +1 for fset in helperIssueIOU
                 using TEur = std::decay_t<decltype(eur)>;
                 auto const fee = txFee(env, 3);
                 // bob pays 25% on 40USD (40 since sendmax is 40XRP)
@@ -1449,10 +1448,10 @@ struct FlowMPT_test : public beast::unit_test::Suite
     }
 
     // Helper function that returns the Offers on an account.
-    static std::vector<SLE::const_pointer>
+    static std::vector<SLE::ConstPointer>
     offersOnAccount(jtx::Env& env, jtx::Account account)
     {
-        std::vector<SLE::const_pointer> result;
+        std::vector<SLE::ConstPointer> result;
         forEachItem(*env.current(), account, [&result](SLE::ConstRef sle) {
             if (sle->getType() == ltOFFER)
                 result.push_back(sle);
@@ -1627,8 +1626,6 @@ struct FlowMPT_test : public beast::unit_test::Suite
         // amount of money to move.  Fortunately the new code's
         // re-execute check catches the problem and throws out the
         // transaction.
-        //
-        // The old payment code handles the payment correctly.
         using namespace jtx;
 
         auto const test = [&](auto&& issue1, auto&& issue2) {

@@ -3412,8 +3412,6 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
 
             if (features[fixCleanup3_1_3])
             {
-                // The buy offer was deleted, so no need to cancel it
-                // The sell offer still exists, so we can cancel it
                 env(token::cancelOffer(buyer, {buyOffer1}));
                 buyerCount--;
             }
@@ -3583,7 +3581,6 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             env(token::brokerOffers(issuer, buyOffer1, sellOffer1), Ter(tecEXPIRED));
             env.close();
 
-            // The expired offers are still in the ledger.
             BEAST_EXPECT(ownerCount(env, issuer) == 0);
             if (!features[fixCleanup3_1_3])
             {
@@ -6099,8 +6096,6 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             auto const acctDelFee{drops(env.current()->fees().increment)};
 
             // alice tries to delete her account, but is unsuccessful.
-            // Due to authorized minting, alice's account sequence does not
-            // advance while minter mints NFTokens for her using tickets.
             // The new account deletion restriction <FirstNFTokenSequence +
             // MintedNFTokens + 256> enabled by this amendment will enforce
             // alice to wait for more ledgers to close before she can
@@ -6144,8 +6139,6 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
             env(token::burn(alice, remintNFTokenID));
             env.close();
 
-            // The new NFT minted will not have the same ID
-            // as any of the NFTs authorized minter minted using tickets
             BEAST_EXPECT(std::ranges::find(nftIDs, remintNFTokenID) == nftIDs.end());
         }
         // When an authorized minter mints and burns a batch of NFTokens using
@@ -7812,6 +7805,7 @@ public:
     run() override
     {
         testWithFeats(allFeatures_ - featureNFTokenMintOffer - featureDynamicNFT - fixCleanup3_1_3);
+        testCreateOfferExpiration(allFeatures_ - fixCleanup3_6_0);
     }
 };
 

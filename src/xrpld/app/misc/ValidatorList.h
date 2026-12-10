@@ -493,7 +493,7 @@ public:
      * @param seenValidators Set of NodeIDs of validators that have signed
      * recently received validations
      *
-     * @return TrustedKeyChanges instance with newly trusted or untrusted
+     * @return TrustChanges instance with newly trusted or untrusted
      * node identities.
      *
      * @par Thread Safety
@@ -503,7 +503,7 @@ public:
     TrustChanges
     updateTrusted(
         HashSet<NodeID> const& seenValidators,
-        NetClock::time_point closeTime,
+        NetClock::TimePoint closeTime,
         NetworkOPs& ops,
         Overlay& overlay,
         HashRouter& hashRouter);

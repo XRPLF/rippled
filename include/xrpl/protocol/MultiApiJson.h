@@ -125,8 +125,7 @@ struct MultiApiJson
         {
             XRPL_ASSERT(
                 valid(version) && index(version) >= 0 && index(version) < kSize,
-                "xrpl::detail::MultiApijson::operator<Args...>() : valid "
-                "version");
+                "xrpl::detail::MultiApiJson::VisitorT::operator()(Args...) : valid version");
             return std::invoke(fn, json.val[index(version)], version, std::forward<Args>(args)...);
         }
 
@@ -140,7 +139,7 @@ struct MultiApiJson
         {
             XRPL_ASSERT(
                 valid(version) && index(version) >= 0 && index(version) < kSize,
-                "xrpl::detail::MultiApijson::operator() : valid version");
+                "xrpl::detail::MultiApiJson::VisitorT::operator() : valid version");
             return std::invoke(fn, json.val[index(version)]);
         }
     } kVisitor = {};

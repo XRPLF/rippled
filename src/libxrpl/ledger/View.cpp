@@ -9,6 +9,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/entries/AmendmentsEntry.h>
 #include <xrpl/ledger/entries/DepositPreauthEntry.h>
 #include <xrpl/ledger/entries/LedgerHashesEntry.h>
@@ -56,8 +57,8 @@ hasExpired(
     std::optional<std::uint32_t> const& exp,
     ExpiryComparison comparison)
 {
-    using D = NetClock::duration;
-    using Tp = NetClock::time_point;
+    using D = NetClock::Duration;
+    using Tp = NetClock::TimePoint;
 
     if (!exp)
         return false;
@@ -78,8 +79,7 @@ checkVaultPseudoAccountFrozenPreconditions(ReadView const& view, std::uint8_t de
     if (depth >= kMaxAssetCheckDepth)
     {
         // LCOV_EXCL_START
-        UNREACHABLE(
-            "xrpl::View::checkVaultPseudoAccountFrozenPreconditions : reached asset check depth");
+        UNREACHABLE("xrpl::checkVaultPseudoAccountFrozenPreconditions : reached asset check depth");
         return true;
         // LCOV_EXCL_STOP
     }
@@ -112,7 +112,8 @@ isVaultPseudoAccountFrozenForIssuance(
         if (!sleHolding)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : dangling sfReferenceHolding");
+            UNREACHABLE(
+                "xrpl::isVaultPseudoAccountFrozenForIssuance : dangling sfReferenceHolding");
             return false;
             // LCOV_EXCL_STOP
         }
@@ -124,7 +125,7 @@ isVaultPseudoAccountFrozenForIssuance(
     if (mptIssuer == nullptr)
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : null MPToken issuer");
+        UNREACHABLE("xrpl::isVaultPseudoAccountFrozenForIssuance : null MPToken issuer");
         return false;
         // LCOV_EXCL_STOP
     }
@@ -135,7 +136,7 @@ isVaultPseudoAccountFrozenForIssuance(
     auto const vault = view.read(keylet::vault(mptIssuer->getFieldH256(sfVaultID)));
     if (vault == nullptr)
     {  // LCOV_EXCL_START
-        UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : null vault");
+        UNREACHABLE("xrpl::isVaultPseudoAccountFrozenForIssuance : null vault");
         return false;
         // LCOV_EXCL_STOP
     }
@@ -198,7 +199,7 @@ canTransferLPToken(
     if (!sleIssuer || !sleIssuer->isFieldPresent(sfAMMID))
         return tesSUCCESS;
 
-    auto const sleAmm = view.read(keylet::amm((*sleIssuer)[sfAMMID]));
+    AMMEntryR const sleAmm(sleIssuer->at(sfAMMID), view);
     if (!sleAmm)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -207,9 +208,9 @@ canTransferLPToken(
             return tesSUCCESS;
         return canTransfer(view, a.get<MPTIssue>(), from, to);
     };
-    if (auto const err = transferable((*sleAmm)[sfAsset]); !isTesSuccess(err))
+    if (auto const err = transferable(sleAmm->at(sfAsset)); !isTesSuccess(err))
         return err;
-    return transferable((*sleAmm)[sfAsset2]);
+    return transferable(sleAmm->at(sfAsset2));
 }
 
 std::expected<std::optional<std::pair<Asset, Asset>>, TER>
@@ -219,7 +220,7 @@ getLPTokenPoolAssets(ReadView const& view, Issue const& issue)
     if (!sleIssuer || !sleIssuer->isFieldPresent(sfAMMID))
         return std::nullopt;
 
-    auto const sleAmm = view.read(keylet::amm((*sleIssuer)[sfAMMID]));
+    AMMEntryR const sleAmm(sleIssuer->at(sfAMMID), view);
     if (!sleAmm)
     {
         // LCOV_EXCL_START
@@ -228,10 +229,10 @@ getLPTokenPoolAssets(ReadView const& view, Issue const& issue)
         // LCOV_EXCL_STOP
     }
 
-    if (issue != (*sleAmm)[sfLPTokenBalance].get<Issue>())
+    if (issue != sleAmm->at(sfLPTokenBalance).get<Issue>())
         return std::nullopt;
 
-    return std::pair{(*sleAmm)[sfAsset], (*sleAmm)[sfAsset2]};
+    return std::pair{sleAmm->at(sfAsset), sleAmm->at(sfAsset2)};
 }
 
 TER
@@ -440,7 +441,7 @@ hashOfSeq(ReadView const& ledger, LedgerIndex seq, beast::Journal journal)
 //------------------------------------------------------------------------------
 
 TER
-dirLink(ApplyView& view, AccountID const& owner, SLE::pointer const& object, SF_UINT64 const& node)
+dirLink(ApplyView& view, AccountID const& owner, SLE::Pointer const& object, SF_UINT64 const& node)
 {
     auto const page =
         view.dirInsert(keylet::ownerDir(owner), object->key(), describeOwnerDir(owner));
@@ -508,30 +509,27 @@ canWithdraw(
     if (from == to)
         return tesSUCCESS;
 
-    if (toSle->isFlag(lsfDepositAuth))
+    if (toSle->isFlag(lsfDepositAuth) && !DepositPreauthEntryR(to, from, view))
     {
-        if (!DepositPreauthEntryR(to, from, view))
+        if (credentialIDs.has_value())
         {
-            if (credentialIDs.has_value())
-            {
-                STVector256 const credIDs{*credentialIDs};
+            STVector256 const credIDs{*credentialIDs};
 
-                // Callers must have validated these in preclaim, so a missing
-                // credential here is an invariant violation.
-                for (auto const& h : credIDs)
-                {
-                    if (!view.exists(keylet::credential(h)))
-                        return tecINTERNAL;  // LCOV_EXCL_LINE
-                }
-
-                if (auto const ret = credentials::authorizedDepositPreauth(view, credIDs, to);
-                    !isTesSuccess(ret))
-                    return ret;
-            }
-            else
+            // Callers must have validated these in preclaim, so a missing
+            // credential here is an invariant violation.
+            for (auto const& h : credIDs)
             {
-                return tecNO_PERMISSION;
+                if (!view.exists(keylet::credential(h)))
+                    return tecINTERNAL;  // LCOV_EXCL_LINE
             }
+
+            if (auto const ret = credentials::authorizedDepositPreauth(view, credIDs, to);
+                !isTesSuccess(ret))
+                return ret;
+        }
+        else
+        {
+            return tecNO_PERMISSION;
         }
     }
 
@@ -1137,7 +1135,7 @@ cleanupOnAccountDelete(
     std::optional<uint16_t> maxNodesToDelete)
 {
     // Delete all the entries in the account directory.
-    SLE::pointer sleDirNode{};
+    SLE::Pointer sleDirNode{};
     unsigned int uDirEntry{0};
     UInt256 dirEntry{beast::kZero};
     std::uint32_t deleted = 0;
@@ -1206,7 +1204,7 @@ cleanupOnAccountDelete(
 }
 
 bool
-after(NetClock::time_point now, std::uint32_t mark)
+after(NetClock::TimePoint now, std::uint32_t mark)
 {
     return now.time_since_epoch().count() > mark;
 }

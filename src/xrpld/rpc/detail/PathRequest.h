@@ -35,7 +35,6 @@ namespace xrpl {
 class AssetCache;
 class PathRequestManager;
 
-// Return values from parseJson <0 = invalid, >0 = valid
 #define PFR_PJ_INVALID (-1)
 #define PFR_PJ_NOCHANGE 0
 
@@ -45,8 +44,8 @@ class PathRequest final : public InfoSubRequest,
 {
 public:
     using Wptr = std::weak_ptr<PathRequest>;
-    using pointer = std::shared_ptr<PathRequest>;
-    using Ref = pointer const&;
+    using Pointer = std::shared_ptr<PathRequest>;
+    using Ref = Pointer const&;
     using Wref = Wptr const&;
 
 public:
@@ -101,7 +100,7 @@ public:
         std::shared_ptr<AssetCache> const&,
         bool fast,
         std::function<bool()> const& continueCallback = {});
-    InfoSub::pointer
+    InfoSub::Pointer
     getSubscriber() const;
     bool
     hasCompletion();
