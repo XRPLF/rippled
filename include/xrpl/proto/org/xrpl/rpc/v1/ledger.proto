@@ -22,7 +22,6 @@ message LedgerSpecifier {
   }
 }
 
-// Next field: 3
 message RawLedgerObject {
   // Raw data of the ledger object. In GetLedgerResponse and
   // GetLedgerDiffResponse, data will be empty if the object was deleted.

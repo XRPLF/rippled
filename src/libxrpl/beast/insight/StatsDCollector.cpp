@@ -372,7 +372,6 @@ public:
 
         // Break up the array of strings into blocks
         // that each fit into one UDP packet.
-        //
         std::vector<boost::asio::const_buffer> buffers;
         buffers.reserve(data_.size());
         std::size_t size(0);

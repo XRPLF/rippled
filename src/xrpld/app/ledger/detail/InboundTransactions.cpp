@@ -9,7 +9,6 @@
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/beast/insight/Collector.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
-#include <xrpl/resource/Fees.h>
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapMissingNode.h>
@@ -84,25 +83,37 @@ public:
         return {};
     }
 
+    bool
+    isAcquiring(UInt256 const& hash) override
+    {
+        std::scoped_lock const sl{lock_};
+        auto const it = map_.find(hash);
+        return it != map_.end() && it->second.acquire != nullptr;
+    }
+
     std::shared_ptr<SHAMap>
     getSet(UInt256 const& hash, bool acquire) override
     {
         TransactionAcquire::pointer ta;
 
         {
-            std::scoped_lock const sl(lock_);
+            std::unique_lock sl{lock_};
 
             if (auto const it = map_.find(hash); it != map_.end())
             {
+                auto set{it->second.set};
                 if (acquire)
                 {
                     it->second.seq = seq_;
-                    if (it->second.acquire)
+                    // Revived after the lock is released, since it takes the acquisition's own
+                    // lock, which a batch of nodes holds a while.
+                    if (auto const existing{it->second.acquire})
                     {
-                        it->second.acquire->stillNeed();
+                        sl.unlock();
+                        existing->stillNeed();
                     }
                 }
-                return it->second.set;
+                return set;
             }
 
             if (!acquire || stopping_)
@@ -127,7 +138,8 @@ public:
     gotData(
         LedgerHash const& hash,
         std::shared_ptr<Peer> peer,
-        std::shared_ptr<protocol::TMLedgerData> packetPtr) override
+        std::shared_ptr<protocol::TMLedgerData> packetPtr,
+        bool requested) override
     {
         protocol::TMLedgerData const& packet = *packetPtr;
 
@@ -135,10 +147,15 @@ public:
                          << ") for acquiring ledger: " << hash;
 
         TransactionAcquire::pointer const ta = getAcquire(hash);
-
         if (ta == nullptr)
+            return;
+
+        // A failed set stays registered until consensus drops it or it falls more than
+        // kSetKeepRounds behind, and a complete one until giveSet() runs. takeNodes() would use
+        // none of their nodes, so they are not parsed.
+        if (!ta->wantsNodes())
         {
-            peer->charge(resource::kFeeUselessData, "ledger_data useless");
+            JLOG(j_.trace()) << "Got data for TX set " << hash << " that is complete or failed";
             return;
         }
 
@@ -150,33 +167,23 @@ public:
             auto treeNode = getTreeNode(ledgerNode.nodedata());
             if (!treeNode)
             {
-                JLOG(j_.warn()) << "Got invalid node data for TX set " << hash << " from peer "
-                                << peer->id();
-                peer->charge(resource::kFeeInvalidData, "ledger_node.node_data invalid");
+                JLOG(ledgerDataStream(j_, requested))
+                    << "Got invalid node data for TX set " << hash << " from peer " << peer->id();
                 return;
             }
 
             auto const nodeID = getSHAMapNodeID(ledgerNode, *treeNode);
             if (!nodeID)
             {
-                JLOG(j_.warn()) << "Got invalid node id for TX set " << hash << " from peer "
-                                << peer->id();
-                peer->charge(resource::kFeeInvalidData, "ledger_node.node_id invalid");
+                JLOG(ledgerDataStream(j_, requested))
+                    << "Got invalid node id for TX set " << hash << " from peer " << peer->id();
                 return;
             }
 
             data.emplace_back(*nodeID, std::move(treeNode));
         }
 
-        auto const san = ta->takeNodes(std::move(data), peer);
-        if (san.isInvalid())
-        {
-            peer->charge(resource::kFeeInvalidData, "ledger_data invalid");
-        }
-        else if (!san.isUseful())
-        {
-            peer->charge(resource::kFeeUselessData, "ledger_data useless");
-        }
+        ta->takeNodes(std::move(data), peer, requested);
     }
 
     void
