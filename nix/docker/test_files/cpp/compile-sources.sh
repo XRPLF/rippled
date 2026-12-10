@@ -16,7 +16,7 @@ mkdir -p "${dst_dir}"
 function compile() {
     local compiler="${1}"
     local name="${2}"
-    local flags=("${@:3}")
+    local extra_flags=("${@:3}")
 
     local src="${src_dir}/${name}.cpp"
     local binary="${dst_dir}/${name}-${compiler}"
@@ -28,7 +28,7 @@ function compile() {
         "${compiler}" -std=c++23 -O1 -g
         -pthread
         -static-libstdc++
-        "${flags[@]}"
+        "${extra_flags[@]}"
         "${src}" -o "${binary}"
     )
     echo "Compile cmd: ${compile_cmd[*]}"

@@ -219,7 +219,7 @@ errorCodeHttpStatus(ErrorCodeI code)
 std::string
 rpcErrorString(json::Value const& jv)
 {
-    XRPL_ASSERT(rpc::containsError(jv), "xrpl::rpc::rpcErrorString : input contains an error");
+    XRPL_ASSERT(rpc::containsError(jv), "xrpl::rpcErrorString : input contains an error");
     return jv[jss::error].asString() + jv[jss::error_message].asString();
 }
 

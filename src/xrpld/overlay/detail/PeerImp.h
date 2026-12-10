@@ -1101,7 +1101,7 @@ private:
     onDuplicateValidation(
         protocol::TMValidation const& packet,
         UInt256 const& key,
-        std::optional<Stopwatch::time_point> const& relayed);
+        std::optional<Stopwatch::TimePoint> const& relayed);
 
     /**
      * A validation deserialized from a peer, with its signer's trust status.

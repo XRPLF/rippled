@@ -22,7 +22,7 @@ private:
     std::size_t size_ = 0;
 
 public:
-    using const_iterator = std::uint8_t const*;
+    using ConstIterator = std::uint8_t const*;
 
     Buffer() = default;
 
@@ -30,7 +30,8 @@ public:
      * Create an uninitialized buffer with the given size.
      */
     explicit Buffer(std::size_t size)
-        : p_((size != 0u) ? new std::uint8_t[size] : nullptr), size_(size)
+        : p_((size != 0u) ? std::make_unique_for_overwrite<std::uint8_t[]>(size) : nullptr)
+        , size_(size)
     {
     }
 
@@ -190,7 +191,7 @@ public:
     {
         if (n != size_)
         {
-            p_.reset((n != 0u) ? new std::uint8_t[n] : nullptr);
+            p_ = (n != 0u) ? std::make_unique_for_overwrite<std::uint8_t[]>(n) : nullptr;
             size_ = n;
         }
         return p_.get();
@@ -203,25 +204,25 @@ public:
         return alloc(n);
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     begin() const noexcept
     {
         return p_.get();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cbegin() const noexcept
     {
         return p_.get();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     end() const noexcept
     {
         return p_.get() + size_;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cend() const noexcept
     {
         return p_.get() + size_;
