@@ -327,13 +327,11 @@ decodeBase58(std::string const& s)
 std::size_t
 maxTokenPayload(TokenType type)
 {
-    // A key that a signed object carries by reference only is never in a token.
     auto const largestPublicKey = [](KeyRole roles) {
         std::size_t result = 0;
         for (auto const& algorithm : kKeyAlgorithms)
         {
-            if (algorithm.carriage != KeyCarriage::ReferenceRequired &&
-                intersects(algorithm.roles, roles))
+            if (intersects(algorithm.roles, roles))
                 result = std::max(result, algorithm.publicKeySize);
         }
         return result;

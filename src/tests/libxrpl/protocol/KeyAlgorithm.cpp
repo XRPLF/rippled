@@ -107,25 +107,14 @@ TEST(KeyAlgorithm, row_data)
     auto const* const secp256k1 = keyAlgorithm(KeyType::Secp256k1);
     ASSERT_NE(secp256k1, nullptr);
     EXPECT_EQ(secp256k1->publicKeySize, 33u);
-    EXPECT_EQ(secp256k1->minSignatureSize, 64u);
     EXPECT_EQ(secp256k1->maxSignatureSize, 72u);
     EXPECT_EQ(secp256k1->amendment, nullptr);
 
     auto const* const ed25519 = keyAlgorithm(KeyType::Ed25519);
     ASSERT_NE(ed25519, nullptr);
     EXPECT_EQ(ed25519->publicKeySize, 33u);
-    EXPECT_EQ(ed25519->minSignatureSize, 64u);
     EXPECT_EQ(ed25519->maxSignatureSize, 64u);
     EXPECT_EQ(ed25519->amendment, nullptr);
-
-    // No row has a key form: a signed object carries the key itself.
-    for (auto const& row : kKeyAlgorithms)
-    {
-        SCOPED_TRACE(to_string(row.type));
-        EXPECT_EQ(row.keyFormType, 0u);
-        EXPECT_EQ(row.carriage, KeyCarriage::Inline);
-        EXPECT_EQ(row.keyIdRule, KeyIdRule::RawKey);
-    }
 
     // A SecretKey of each row holds 32 bytes.
     for (auto const& row : kKeyAlgorithms)
@@ -281,7 +270,6 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
 
         auto const sig = operations.signMessage(pk, sk, message);
         ASSERT_FALSE(sig.empty());
-        EXPECT_GE(sig.size(), row.minSignatureSize);
         EXPECT_LE(sig.size(), row.maxSignatureSize);
         EXPECT_EQ(sig, sign(pk, sk, message));
         EXPECT_TRUE(operations.verifyMessage(pk, message, sig));
@@ -299,7 +287,6 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
         if (operations.signDigest != nullptr)
         {
             auto const digestSig = operations.signDigest(sk, digest);
-            EXPECT_GE(digestSig.size(), row.minSignatureSize);
             EXPECT_LE(digestSig.size(), row.maxSignatureSize);
             EXPECT_EQ(digestSig, signDigest(pk, sk, digest));
             EXPECT_TRUE(operations.verifyDigest(pk, digest, digestSig, true));

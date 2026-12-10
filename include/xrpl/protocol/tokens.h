@@ -74,9 +74,8 @@ decodeBase58(std::string const& s);
  *
  * @param type The token type.
  * @return For a public key type, the largest publicKeySize of a row of
- *         kKeyAlgorithms that has a role of that type and whose key a signed
- *         object can carry. For a secret key type, the largest secretKeySize
- *         of a row. 0 for each other type.
+ *         kKeyAlgorithms that has a role of that type. For a secret key type,
+ *         the largest secretKeySize of a row. 0 for each other type.
  */
 [[nodiscard]] std::size_t
 maxTokenPayload(TokenType type);

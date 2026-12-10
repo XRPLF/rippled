@@ -3,9 +3,8 @@
 #endif
 
 /**
- * KEY_ALGORITHM(type, value, name, publicKeySize, headers, minSignatureSize,
- *               maxSignatureSize, roles, amendment, keyFormType, carriage,
- *               keyIdRule, secretKeySize)
+ * KEY_ALGORITHM(type, value, name, publicKeySize, headers, maxSignatureSize,
+ *               roles, amendment, secretKeySize)
  *
  * One row per signature algorithm. To ease maintenance, you may replace any
  * unneeded values with "..."
@@ -22,19 +21,10 @@
  *                    the keys have no header byte: the size alone then
  *                    identifies the key, and no other row has that
  *                    publicKeySize
- * minSignatureSize  the smallest signature size that a size check accepts
- *                    before the signature is verified
  * maxSignatureSize  the size of the largest signature
  * roles              the KeyRole values a key of this algorithm can have
  * amendment          the address of the amendment that enables the row, or
  *                    nullptr when the row needs none
- * keyFormType        the type byte of the key form of a key: see
- *                    <xrpl/protocol/KeyForm.h>. 0 when the keys have no key
- *                    form; no two rows share another value
- * carriage           the KeyCarriage value: how a signed object carries a
- *                    key. KeyCarriage::Inline exactly when keyFormType is 0
- * keyIdRule          the KeyIdRule value: the bytes that the key id of a key
- *                    is the hash of
  * secretKeySize     the size of the bytes a SecretKey of this algorithm
  *                    holds
  *
@@ -49,16 +39,10 @@ KEY_ALGORITHM(
     "secp256k1",
     33,
     (0x02, 0x03),
-    // The proposal size check accepts 64 to 72 bytes. A DER signature can be
-    // shorter.
-    64,
     72,
     KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::ValidatorSigning |
         KeyRole::PublisherKey | KeyRole::NodeIdentity,
     nullptr,
-    0,
-    KeyCarriage::Inline,
-    KeyIdRule::RawKey,
     32)
 
 KEY_ALGORITHM(
@@ -68,10 +52,6 @@ KEY_ALGORITHM(
     33,
     (0xED),
     64,
-    64,
     KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::PublisherKey,
     nullptr,
-    0,
-    KeyCarriage::Inline,
-    KeyIdRule::RawKey,
     32)
