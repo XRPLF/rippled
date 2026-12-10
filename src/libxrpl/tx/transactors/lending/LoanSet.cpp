@@ -441,7 +441,11 @@ LoanSet::preclaim(PreclaimContext const& ctx)
     // brokerPseudo is the fallback account to receive LoanPay fees, even if the
     // broker owner is unable to accept them. Don't create the loan if it is
     // deep frozen.
-    if (auto const ret = checkDeepFrozen(ctx.view, brokerPseudo, asset))
+    // It also holds the First-Loss Capital, so under fixLendingProtocolV1_2
+    // it can't be frozen at all, the same as vaultPseudo.
+    if (auto const ret = ctx.view.rules().enabled(fixLendingProtocolV1_2)
+            ? checkFrozen(ctx.view, brokerPseudo, asset)
+            : checkDeepFrozen(ctx.view, brokerPseudo, asset))
     {
         JLOG(ctx.j.warn()) << "Broker pseudo-account is frozen.";
         return ret;
@@ -457,8 +461,11 @@ LoanSet::preclaim(PreclaimContext const& ctx)
         return ret;
     }
     // brokerOwner is going to receive funds if there's an origination fee, so
-    // it can't be deep frozen
-    if (auto const ret = checkDeepFrozen(ctx.view, brokerOwner, asset))
+    // it can't be deep frozen. Under fixLendingProtocolV1_2 it can't be frozen
+    // at all: every party to a new loan must be in good standing.
+    if (auto const ret = ctx.view.rules().enabled(fixLendingProtocolV1_2)
+            ? checkFrozen(ctx.view, brokerOwner, asset)
+            : checkDeepFrozen(ctx.view, brokerOwner, asset))
     {
         JLOG(ctx.j.warn()) << "Broker owner account is frozen.";
         return ret;
