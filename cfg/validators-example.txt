@@ -62,7 +62,7 @@ ED2677ABFFD1B33AC6FBC3062B71F1E8397C1505E1C42C64D11AD1B28FF73F4734
 #unl.xrplf.org
 ED42AEC58B701EEBB77356FFFEC26F83C1F0407263530F068C7C73D392C7E06FD1
 
-# To use the test network (see https://xrpl.org/connect-your-rippled-to-the-xrp-test-net.html),
+# To use the test network (see https://xrpl.org/docs/infrastructure/configuration/connect-your-xrpld-to-the-xrp-test-net),
 # use the following configuration instead:
 #
 # [validator_list_sites]
