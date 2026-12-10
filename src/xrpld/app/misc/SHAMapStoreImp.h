@@ -215,11 +215,19 @@ private:
     bool
     freshenCache(CacheInstance& cache)
     {
-        std::uint64_t check = 0;
-
         // Returning false abandons the walk, so an unhealthy check skips the
         // remaining partitions instead of copying keys nobody will fetch.
         return !cache.forEachKeyPartition([&](auto const& keys) {
+            // The last significant thing the caller does before this function is to release the
+            // cache lock. If the node got unhealthy while the lock was held, wait for it to recover
+            // before attempting any work.
+            if (healthWait() != HealthResult::KeepGoing)
+            {
+                // Deliberately making rotation unhealthy in tests is very difficult to
+                // reproduce reliably, so this is excluded from coverage.
+                return false;  // LCOV_EXCL_LINE
+            }
+            std::uint64_t check = 0;
             for (auto const& key : keys)
             {
                 dbRotating_->fetchNodeObject(key, 0, node_store::FetchType::Synchronous, true);
@@ -229,6 +237,16 @@ private:
                     // reproduce reliably, so this is excluded from coverage.
                     return false;  // LCOV_EXCL_LINE
                 }
+            }
+            // Regardless of the size of `keys`, and whether the `keys` loop checked health
+            // recently, check health before returning. On every loop but the last, the first thing
+            // the caller is going to do is take a lock on the cache. If rotation is unhealthy, it's
+            // better to delay that operation so anything that needs the lock to recover can do so.
+            if (healthWait() != HealthResult::KeepGoing)
+            {
+                // Deliberately making rotation unhealthy in tests is very difficult to
+                // reproduce reliably, so this is excluded from coverage.
+                return false;  // LCOV_EXCL_LINE
             }
             return true;
         });
