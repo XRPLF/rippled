@@ -4,7 +4,6 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
-#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/Sandbox.h>
 #include <xrpl/ledger/entries/AMMEntry.h>
@@ -764,25 +763,6 @@ ammAccountHolds(ReadView const& view, AccountID const& ammAccountID, Asset const
  */
 TER
 deleteAMMAccount(Sandbox& view, Asset const& asset, Asset const& asset2, beast::Journal j);
-
-/**
- * Initialize Auction and Voting slots and set the trading/discounted fee.
- * The caller must still insert or update ammSle in the view.
- *
- * @param view The view that gives the parent close time and rules.
- * @param ammSle The AMM ledger entry to initialize.
- * @param account The account that gets the first vote slot and the
- *        auction slot.
- * @param lptAsset The LP token asset of the AMM.
- * @param tfee The trading fee in tenths of a basis point (1000 = 1%).
- */
-void
-initializeFeeAuctionVote(
-    ApplyView const& view,
-    AMMEntryW& ammSle,
-    AccountID const& account,
-    Asset const& lptAsset,
-    std::uint16_t tfee);
 
 /**
  * Return true if the Liquidity Provider is the only AMM provider, false
