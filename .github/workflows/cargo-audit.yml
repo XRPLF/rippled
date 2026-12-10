@@ -35,7 +35,7 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
-    container: ghcr.io/xrplf/xrpld/nix-ubuntu:sha-d3a71b2
+    container: ghcr.io/xrplf/xrpld/nix-ubuntu:sha-235164e
     permissions:
       contents: read
       # Needed to open an issue on scheduled failures.

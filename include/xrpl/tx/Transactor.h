@@ -572,6 +572,14 @@ private:
     reset(XRPAmount fee);
 
     /**
+     * Reset the view like reset(), but keep `result` unless the reset itself fails.
+     *
+     * @return `result` (or the reset error) and the fee actually charged.
+     */
+    std::pair<TER, XRPAmount>
+    resetKeepResult(TER result, XRPAmount fee);
+
+    /**
      * Roll the transaction's effects back to a fee claim for `result` and
      * re-check the protocol invariants against it.
      *
@@ -596,6 +604,9 @@ private:
 
     std::tuple<TER, XRPAmount, bool>
     processPersistentChanges(TER result, XRPAmount fee);
+
+    std::tuple<TER, XRPAmount, bool>
+    replayPersistentDeletes(TER result, XRPAmount fee);
 
     void trapTransaction(UInt256) const;
 

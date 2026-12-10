@@ -8048,11 +8048,85 @@ public:
     }
 
     void
+    testPersistentDeleteIssuerSelfIssue(FeatureBitset features)
+    {
+        // The issuer's two USD offers share its self-issue capacity. Flow takes
+        // the direct offer first, then finds the bridged offer unfunded. When
+        // the fill-or-kill offer fails, the capacity is restored, so the
+        // bridged offer stays.
+        testcase("Persistent delete: MPT issuer self-issue capacity");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const issuer{"issuer"};
+        Account const buyer{"buyer"};
+        Account const ed{"ed"};
+        env.fund(XRP(10'000), issuer, buyer, ed);
+        env.close();
+
+        MPTTester const meur({.env = env, .issuer = issuer, .holders = {buyer}, .maxAmt = 10});
+        MPT const eur = meur;
+        IOU const usd = issuer["USD"];
+        env(trust(buyer, usd(100)));
+        env(trust(ed, usd(100)));
+        env(pay(issuer, buyer, usd(100)));
+        env.close();
+
+        auto const directOffer = keylet::offer(issuer, SeqProxy::rawSequence(env.seq(issuer)));
+        env(offer(issuer, usd(9), eur(10)));
+        auto const bridgedOffer = keylet::offer(issuer, SeqProxy::rawSequence(env.seq(issuer)));
+        env(offer(issuer, XRP(10), eur(10)));
+        env(offer(ed, usd(10), XRP(10)));
+        env.close();
+
+        env(offer(buyer, eur(20), usd(20)), Txflags(tfFillOrKill), Ter(tecKILLED));
+        env.close();
+        BEAST_EXPECT(env.le(directOffer));
+        BEAST_EXPECT(env.le(bridgedOffer));
+    }
+
+    void
+    testPersistentDeleteIssuerOwnOffer(FeatureBitset features)
+    {
+        // An MPT issuer can place an offer without a balance, but the offer
+        // stream funds it with its remaining self-issue capacity. Once the
+        // issuer has paid out the maximum amount, the offer is dead. The
+        // replay after tecKILLED removes it, whatever the amendment.
+        testcase("Persistent delete: MPT issuer own offer without capacity");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const issuer{"issuer"};
+        Account const holder{"holder"};
+        env.fund(XRP(10'000), issuer, holder);
+        env.close();
+
+        MPTTester const meur({.env = env, .issuer = issuer, .holders = {holder}, .maxAmt = 10});
+        MPT const eur = meur;
+
+        auto const issuerOffer = keylet::offer(issuer, SeqProxy::rawSequence(env.seq(issuer)));
+        env(offer(issuer, XRP(10), eur(10)));
+        env.close();
+        BEAST_EXPECT(env.le(issuerOffer));
+
+        env(pay(issuer, holder, eur(10)));
+        env.close();
+
+        env(offer(issuer, eur(10), XRP(10)), Txflags(tfFillOrKill), Ter(tecKILLED));
+        env.close();
+        BEAST_EXPECT(!env.le(issuerOffer));
+    }
+
+    void
     run() override
     {
         using namespace jtx;
         static FeatureBitset const kAll{testableAmendments()};
         testAll(kAll);
+        testPersistentDeleteIssuerSelfIssue(kAll - fixCleanup3_6_0);
+        testPersistentDeleteIssuerSelfIssue(kAll);
+        testPersistentDeleteIssuerOwnOffer(kAll - fixCleanup3_6_0);
+        testPersistentDeleteIssuerOwnOffer(kAll);
     }
 };
 
