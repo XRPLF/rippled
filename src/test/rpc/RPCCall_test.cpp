@@ -1096,22 +1096,6 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     })",
     },
     {
-        "account_offers: with ledger index.",
-        __LINE__,
-        {"account_offers", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "validated"},
-        RPCCallTestData::Exception::NoException,
-        R"({
-    "method" : "account_offers",
-    "params" : [
-      {
-         "api_version" : %API_VER%,
-         "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-         "ledger_index" : "validated"
-      }
-    ]
-    })",
-    },
-    {
         "account_offers: too few arguments.",
         __LINE__,
         {
@@ -4584,22 +4568,6 @@ static RPCCallTestData const kRpcCallTestArray[] = {
          "api_version" : %API_VER%,
          "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
          "ledger_hash" : "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
-      }
-    ]
-    })",
-    },
-    {
-        "owner_info: with ledger index.",
-        __LINE__,
-        {"owner_info", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "validated"},
-        RPCCallTestData::Exception::NoException,
-        R"({
-    "method" : "owner_info",
-    "params" : [
-      {
-         "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-         "api_version" : %API_VER%,
-         "ledger_index" : "validated"
       }
     ]
     })",

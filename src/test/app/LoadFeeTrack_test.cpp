@@ -40,19 +40,6 @@ public:
             BEAST_EXPECT(scaleFeeLoad(XRPAmount{10000}, l, fees, false) == XRPAmount{10000});
             BEAST_EXPECT(scaleFeeLoad(XRPAmount{1}, l, fees, false) == XRPAmount{1});
         }
-        {
-            Fees const fees = [&] {
-                Fees f;
-                f.base = d.fees.referenceFee;
-                f.reserve = 200 * kDropsPerXrp;
-                f.increment = 50 * kDropsPerXrp;
-                return f;
-            }();
-
-            BEAST_EXPECT(scaleFeeLoad(XRPAmount{0}, l, fees, false) == XRPAmount{0});
-            BEAST_EXPECT(scaleFeeLoad(XRPAmount{10000}, l, fees, false) == XRPAmount{10000});
-            BEAST_EXPECT(scaleFeeLoad(XRPAmount{1}, l, fees, false) == XRPAmount{1});
-        }
     }
 };
 

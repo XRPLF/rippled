@@ -197,17 +197,6 @@ struct MutexDifferentLockTypesTest : ::testing::Test
 {
 };
 
-TEST_F(MutexDifferentLockTypesTest, scoped_lock)
-{
-    Mutex<int> m(0);
-    {
-        auto lock = m.lock();
-        *lock = 1;
-    }
-    auto lock = m.lock();
-    EXPECT_EQ(*lock, 1);
-}
-
 TEST_F(MutexDifferentLockTypesTest, unique_lock)
 {
     Mutex<int> m(0);

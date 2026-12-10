@@ -1377,6 +1377,7 @@ struct Flow_test : public beast::unit_test::Suite
         auto const sa = testableAmendments();
         testWithFeats(sa - featurePermissionedDEX);
         testWithFeats(sa);
+        testEmptyStrand(sa - featurePermissionedDEX);
         testEmptyStrand(sa);
         testPersistentKeys(sa);
     }

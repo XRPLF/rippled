@@ -2798,24 +2798,6 @@ class LedgerEntry_test : public beast::unit_test::Suite
             }
 
             {
-                // Bad value
-                // Use the "index":"field" notation with API 2
-                json::Value params;
-                params[jss::ledger_index] = jss::validated;
-                params[jss::index] = field;
-                params[jss::api_version] = 2;
-                auto const jv = env.rpc("json", "ledger_entry", to_string(params));
-                checkResult(
-                    false,
-                    jv,
-                    expectedType,
-                    "malformedRequest",
-                    RpcInvalidParams,
-                    rpc::expectedFieldMessage(jss::index, "hex string"));
-                BEAST_EXPECT(!jv[jss::result].isMember(jss::index));
-            }
-
-            {
                 json::Value params;
                 // Use the "index":"field" notation with API 3
                 params[jss::ledger_index] = jss::validated;

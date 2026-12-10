@@ -606,11 +606,6 @@ class Transaction_test : public beast::unit_test::Suite
         // Test case 12: ctid not exactly 16 nibbles
         BEAST_EXPECT(!rpc::decodeCTID(0xC003'FFFF'FFFF'FFF));
 
-        // Test case 13: ctid too large to be a valid CTID value
-        // this test case is not possible in c++ because it would overflow the
-        // type, left in for completeness
-        // BEAST_EXPECT(!rpc::decodeCTID(0xCFFFFFFFFFFFFFFFFULL));
-
         // Test case 14: ctid doesn't start with a C nibble
         BEAST_EXPECT(!rpc::decodeCTID(0xFFFF'FFFF'FFFF'FFFFULL));
     }

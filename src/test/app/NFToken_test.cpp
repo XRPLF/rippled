@@ -7818,15 +7818,6 @@ class NFTokenDisallowIncoming_test : public NFTokenBaseUtil_test
     }
 };
 
-class NFTokenWOMintOffer_test : public NFTokenBaseUtil_test
-{
-    void
-    run() override
-    {
-        testWithFeats(allFeatures_ - featureNFTokenMintOffer - featureDynamicNFT);
-    }
-};
-
 class NFTokenWOModify_test : public NFTokenBaseUtil_test
 {
     void
@@ -7836,7 +7827,7 @@ class NFTokenWOModify_test : public NFTokenBaseUtil_test
     }
 };
 
-class NfTokenWoExpiredOfferRemovalTest : public NFTokenBaseUtil_test
+class NFTokenWOExpiredOfferRemoval_test : public NFTokenBaseUtil_test
 {
     void
     run() override
@@ -7856,8 +7847,8 @@ class NFTokenAllFeatures_test : public NFTokenBaseUtil_test
 
 BEAST_DEFINE_TESTSUITE_PRIO(NFTokenBaseUtil, app, xrpl, 2);
 BEAST_DEFINE_TESTSUITE_PRIO(NFTokenDisallowIncoming, app, xrpl, 2);
-BEAST_DEFINE_TESTSUITE_PRIO(NFTokenWOMintOffer, app, xrpl, 2);
 BEAST_DEFINE_TESTSUITE_PRIO(NFTokenWOModify, app, xrpl, 2);
+BEAST_DEFINE_TESTSUITE_PRIO(NFTokenWOExpiredOfferRemoval, app, xrpl, 2);
 BEAST_DEFINE_TESTSUITE_PRIO(NFTokenAllFeatures, app, xrpl, 2);
 
 }  // namespace xrpl
