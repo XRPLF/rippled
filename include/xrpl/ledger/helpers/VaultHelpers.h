@@ -470,6 +470,11 @@ assetsToSharesWithdraw(
  *              loss when computing the exchange rate.
  *
  * @return The number of assets, or nullopt on error.
+ * @throws std::overflow_error if the payout does not fit the vault asset,
+ *         e.g. more shares of an XRP vault than there are drops.
+ *         Pre-fixLendingProtocolV1_2 an XRP vault throws AmountOutOfRange
+ *         instead, which VaultWithdraw::preclaim does not catch, so the
+ *         transaction fails with tefEXCEPTION.
  */
 [[nodiscard]] std::optional<STAmount>
 sharesToAssetsWithdraw(
@@ -561,6 +566,18 @@ decodeVaultVersion(std::optional<std::uint8_t> leVersion);
  */
 [[nodiscard]] VaultVersion
 getVaultDefaultVersion(Rules const& rules);
+
+/**
+ * Whether the fixLendingProtocolV1_2 behaviour of a FixedPrecision Vault applies: the amendment
+ * is enabled and the Vault is FixedPrecision.
+ *
+ * @param rules The ledger rules, checked for fixLendingProtocolV1_2.
+ * @param vault The Vault SLE, checked for its version.
+ *
+ * @return true only on a FixedPrecision Vault under fixLendingProtocolV1_2.
+ */
+[[nodiscard]] bool
+fixLending12OnFixedPrecision(Rules const& rules, SLE::ConstRef vault);
 
 /**
  * Resolves the VaultKind of a vault SLE. Returns VaultKind::ClosedEnded when

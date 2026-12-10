@@ -8,6 +8,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
+#include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -445,7 +446,8 @@ LoanPay::doApply()
     // fixLendingProtocolV1_2 keeps an impaired loan on a FixedPrecision vault impaired through the
     // payment, and lowers the paper loss once the payment is known. See lossReleased below.
     bool const wasImpaired = loanSle->isFlag(lsfLoanImpaired);
-    bool const impairedDuringPayment = wasImpaired && keepsLateLoanImpaired(view.rules(), vaultSle);
+    bool const impairedDuringPayment =
+        wasImpaired && fixLending12OnFixedPrecision(view.rules(), vaultSle);
 
     // Otherwise unimpair the loan before the payment is attempted, so the original values can
     // be used. If the payment fails, this change will be discarded.
@@ -502,6 +504,16 @@ LoanPay::doApply()
     // If the payment computation completed without error, the loanSle object has been modified.
     view.update(loanSle);
 
+    // A paid off loan no longer needs its MPT issuance. Release the count that LoanSet added.
+    if (loanSle->at(sfPaymentRemaining) == 0)
+    {
+        if (auto const countedIssue = loanCountedIssue(view.rules(), vaultSle))
+        {
+            if (auto const ter = removeIssuanceReference(view, *countedIssue); !isTesSuccess(ter))
+                return ter;  // LCOV_EXCL_LINE
+        }
+    }
+
     Number const scheduledInterestDelta =
         fixedPrecision ? scheduledInterest() - scheduledInterestBefore : kNumZero;
 
@@ -555,7 +567,7 @@ LoanPay::doApply()
     // credit can floor to zero. A late Loan accepts only late payments of one installment each, so
     // round it up to one unit; the excess (under one unit) is the Vault's gain. This includes a
     // late final payment. Credits of one unit or more floor as usual.
-    bool const lateCreditRoundedUp = fixedPrecision && fixLending12Enabled &&
+    bool const lateCreditRoundedUp = fixLending12OnFixedPrecision(view.rules(), vaultSle) &&
         paymentType == LoanPaymentType::Late && flooredCredit == beast::kZero &&
         totalPaidToVaultRaw > beast::kZero;
     STAmount const totalPaidToVaultRounded = lateCreditRoundedUp
