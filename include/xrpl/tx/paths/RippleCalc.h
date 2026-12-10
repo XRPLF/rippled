@@ -51,11 +51,6 @@ public:
         // useful for offer crossing, which does remove the offers.
         boost::container::flat_set<UInt256> removableOffers;
 
-        // Hybrid offers that a domain book walk removed from the domain book
-        // because their owner left the domain. They stay in the open book.
-        // Like removableOffers, these are only set when the payment fails.
-        boost::container::flat_set<UInt256> offersToOpenBook;
-
     private:
         TER calculationResult_ = temUNKNOWN;
 

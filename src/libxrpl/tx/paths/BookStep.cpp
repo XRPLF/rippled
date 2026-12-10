@@ -46,7 +46,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -185,7 +184,6 @@ public:
         PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
-        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         TOut const& out);
 
     std::pair<TIn, TOut>
@@ -193,7 +191,6 @@ public:
         PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
-        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         TIn const& in);
 
     std::pair<bool, EitherAmount>
@@ -243,13 +240,9 @@ private:
     // Unfunded offers and bad offers are skipped (and returned).
     // callback is called with the offer SLE, taker pays, taker gets.
     // If callback returns false, don't process any more offers.
-    // Return the unfunded, bad offers, the hybrid offers moved to the open
-    // book, and the number of offers consumed.
+    // Return the unfunded, bad offers and the number of offers consumed.
     template <class Callback>
-    std::tuple<
-        boost::container::flat_set<UInt256>,
-        boost::container::flat_set<UInt256>,
-        std::uint32_t>
+    std::pair<boost::container::flat_set<UInt256>, std::uint32_t>
     forEachOffer(
         PaymentSandbox& sb,
         ApplyView& afView,
@@ -774,7 +767,7 @@ limitStepOut(
 
 template <class TIn, class TOut, class TDerived>
 template <class Callback>
-std::tuple<boost::container::flat_set<UInt256>, boost::container::flat_set<UInt256>, std::uint32_t>
+std::pair<boost::container::flat_set<UInt256>, std::uint32_t>
 BookStep<TIn, TOut, TDerived>::forEachOffer(
     PaymentSandbox& sb,
     ApplyView& afView,
@@ -800,8 +793,7 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
     // book tip, and the step only consumes offers in that quality directory.
     // The stream reads the same raw tip. If the first usable offer is in a
     // worse directory (the tip offers were unfunded, expired, or otherwise
-    // unusable), the step consumes nothing; flow() removes those offers (a
-    // hybrid offer whose owner left the domain moves to the open book) and
+    // unusable), the step consumes nothing; flow() removes those offers and
     // ranks the strands again, so the pass is filled at the quality the
     // ranking saw. Offers the step itself removes (see removeOffer below)
     // are all removed in this pass, whatever their directory, so the next
@@ -1028,7 +1020,7 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
             // removals are applied and the strands are ranked again. The
             // removals are what make flow() retry the pass; with none, a
             // retry would change nothing, so the fill goes ahead.
-            if (strandsRanked && *ofrQ != *rankedQ && offers.tookOffersOutOfBook())
+            if (strandsRanked && *ofrQ != *rankedQ && !offers.permToRemove().empty())
                 return false;
 
             offerAttempted = true;
@@ -1077,7 +1069,7 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
         // strand was ranked by. (An entry skipped without removal would be at
         // the tip again next pass, so that case fills as before.)
         auto const rawTipQuality = offers.rawTipQuality();
-        bool const staleTip = strandsRanked && offers.tookOffersOutOfBook() &&
+        bool const staleTip = strandsRanked && !offers.permToRemove().empty() &&
             rawTipQuality.has_value() && *rawTipQuality != offers.tip().quality();
         if (staleTip)
         {
@@ -1101,11 +1093,11 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
         // removed every offer it stepped over, the strand was ranked by the
         // raw tip, and the AMM fills at that quality or waits for the next
         // pass, as above.
-        bool const rankedTipRemoved = strandsRanked && offers.tookOffersOutOfBook();
+        bool const rankedTipRemoved = strandsRanked && !offers.permToRemove().empty();
         tryAMM(rankedTipRemoved ? offers.rawTipQuality() : std::nullopt);
     }
 
-    return {offers.permToRemove(), offers.permToOpenBook(), counter.count()};
+    return {offers.permToRemove(), counter.count()};
 }
 
 template <class TIn, class TOut, class TDerived>
@@ -1302,7 +1294,6 @@ BookStep<TIn, TOut, TDerived>::revImp(
     PaymentSandbox& sb,
     ApplyView& afView,
     boost::container::flat_set<UInt256>& ofrsToRm,
-    boost::container::flat_set<UInt256>& ofrsToOpenBook,
     TOut const& out)
 {
     cache_.reset();
@@ -1388,11 +1379,9 @@ BookStep<TIn, TOut, TDerived>::revImp(
         }();
         auto const r = forEachOffer(sb, afView, prevStepDebtDir, eachOffer);
         boost::container::flat_set<UInt256> const toRm = std::move(std::get<0>(r));
-        boost::container::flat_set<UInt256> const toOpenBook = std::move(std::get<1>(r));
-        std::uint32_t const offersConsumed = std::get<2>(r);
+        std::uint32_t const offersConsumed = std::get<1>(r);
         offersUsed_ = offersConsumed;
         setUnion(ofrsToRm, toRm);
-        setUnion(ofrsToOpenBook, toOpenBook);
 
         // Too many iterations, mark this strand as inactive
         if (offersConsumed >= kMaxOffersToConsume)
@@ -1429,7 +1418,6 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
     PaymentSandbox& sb,
     ApplyView& afView,
     boost::container::flat_set<UInt256>& ofrsToRm,
-    boost::container::flat_set<UInt256>& ofrsToOpenBook,
     TIn const& in)
 {
     XRPL_ASSERT(cache_, "xrpl::BookStep::fwdImp : cache is set");
@@ -1577,11 +1565,9 @@ BookStep<TIn, TOut, TDerived>::fwdImp(
         }();
         auto const r = forEachOffer(sb, afView, prevStepDebtDir, eachOffer);
         boost::container::flat_set<UInt256> const toRm = std::move(std::get<0>(r));
-        boost::container::flat_set<UInt256> const toOpenBook = std::move(std::get<1>(r));
-        std::uint32_t const offersConsumed = std::get<2>(r);
+        std::uint32_t const offersConsumed = std::get<1>(r);
         offersUsed_ = offersConsumed;
         setUnion(ofrsToRm, toRm);
-        setUnion(ofrsToOpenBook, toOpenBook);
 
         // Too many iterations, mark this strand as inactive (dry)
         if (offersConsumed >= kMaxOffersToConsume)
@@ -1630,7 +1616,7 @@ BookStep<TIn, TOut, TDerived>::validFwd(
     try
     {
         boost::container::flat_set<UInt256> dummy;
-        fwdImp(sb, afView, dummy, dummy, get<TIn>(in));  // changes cache
+        fwdImp(sb, afView, dummy, get<TIn>(in));  // changes cache
     }
     catch (FlowException const&)
     {

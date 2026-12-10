@@ -161,7 +161,6 @@ public:
         PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
-        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         IOUAmount const& out);
 
     std::pair<IOUAmount, IOUAmount>
@@ -169,7 +168,6 @@ public:
         PaymentSandbox& sb,
         ApplyView& afView,
         boost::container::flat_set<UInt256>& ofrsToRm,
-        boost::container::flat_set<UInt256>& ofrsToOpenBook,
         IOUAmount const& in);
 
     std::pair<bool, EitherAmount>
@@ -527,7 +525,6 @@ DirectStepI<TDerived>::revImp(
     PaymentSandbox& sb,
     ApplyView& /*afView*/,
     boost::container::flat_set<UInt256>& /*ofrsToRm*/,
-    boost::container::flat_set<UInt256>& /*ofrsToOpenBook*/,
     IOUAmount const& out)
 {
     cache_.reset();
@@ -642,7 +639,6 @@ DirectStepI<TDerived>::fwdImp(
     PaymentSandbox& sb,
     ApplyView& /*afView*/,
     boost::container::flat_set<UInt256>& /*ofrsToRm*/,
-    boost::container::flat_set<UInt256>& /*ofrsToOpenBook*/,
     IOUAmount const& in)
 {
     XRPL_ASSERT(cache_, "xrpl::DirectStepI::fwdImp : cache is set");
@@ -727,7 +723,7 @@ DirectStepI<TDerived>::validFwd(PaymentSandbox& sb, ApplyView& afView, EitherAmo
     try
     {
         boost::container::flat_set<UInt256> dummy;
-        fwdImp(sb, afView, dummy, dummy, in.get<IOUAmount>());  // changes cache
+        fwdImp(sb, afView, dummy, in.get<IOUAmount>());  // changes cache
     }
     catch (FlowException const&)
     {

@@ -30,7 +30,7 @@ Version 3.6.0 is not yet released.
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
 - `Payment`: With `fixCleanup3_6_0` enabled, a payment can no longer add an issuer's IOU to a trust line that the issuer has not authorized while the issuer requires authorization. Before, only an empty line was refused, so a line that held a balance could keep growing, and a payment could cross zero into an unauthorized holding. Such a payment now fails with `tecPATH_DRY` or `tecPATH_PARTIAL`. Returning the IOU to its issuer still works. ([#8650](https://github.com/XRPLF/rippled/pull/8650))
-- `OfferCreate`, `Payment`: With the `fixCleanup3_6_0` amendment enabled, a domain transaction can reach a hybrid offer whose owner is no longer in the domain. The transaction now removes that offer from the domain book only. The offer stays in the open book as a regular offer without `DomainID`, `AdditionalBooks` or `lsfHybrid`. The metadata shows it as modified instead of deleted, also for a domain `OfferCreate` that fails with `tecKILLED`. ([#8849](https://github.com/XRPLF/rippled/pull/8849))
+- `OfferCreate`, `Payment`: With the `fixCleanup3_6_0` amendment enabled, a successful domain transaction can reach a hybrid offer whose owner is no longer in the domain. The transaction now removes that offer from the domain book only. The offer stays in the open book as a regular offer without `DomainID`, `AdditionalBooks` or `lsfHybrid`. The metadata shows it as modified instead of deleted. ([#8849](https://github.com/XRPLF/rippled/pull/8849))
 
 ## XRP Ledger server version 3.5.0
 

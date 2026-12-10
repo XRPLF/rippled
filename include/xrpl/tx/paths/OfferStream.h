@@ -97,9 +97,6 @@ protected:
     virtual void
     permRmOffer(UInt256 const& offerIndex) = 0;
 
-    virtual void
-    permMoveToOpenBook(UInt256 const& offerIndex) = 0;
-
     template <class TTakerPays, class TTakerGets>
         requires ValidTaker<TTakerPays, TTakerGets>
     [[nodiscard]] bool
@@ -183,19 +180,12 @@ public:
  * An offer is found unfunded when the corresponding balance is zero
  * and the caller has not modified the balance. This is accomplished
  * by also looking up the balance in the cancel view.
- *
- * The `permToOpenBook` collection identifies hybrid offers that a domain
- * book walk removed from the domain book because their owner left the
- * domain. Like the offers in `permToRemove`, they are removed from the
- * domain book even if the strand is not applied, and they stay in the
- * open book.
  */
 template <StepAmount TIn, StepAmount TOut>
 class FlowOfferStream : public TOfferStreamBase<TIn, TOut>
 {
 private:
     boost::container::flat_set<UInt256> permToRemove_;
-    boost::container::flat_set<UInt256> permToOpenBook_;
 
 public:
     using TOfferStreamBase<TIn, TOut>::TOfferStreamBase;
@@ -211,25 +201,6 @@ public:
     permToRemove() const
     {
         return permToRemove_;
-    }
-
-    void
-    permMoveToOpenBook(UInt256 const& offerIndex) override;
-
-    [[nodiscard]] boost::container::flat_set<UInt256> const&
-    permToOpenBook() const
-    {
-        return permToOpenBook_;
-    }
-
-    /**
-     * Whether the stream took any offer it stepped over out of this book,
-     * by removing it or by moving it to the open book.
-     */
-    [[nodiscard]] bool
-    tookOffersOutOfBook() const
-    {
-        return !permToRemove_.empty() || !permToOpenBook_.empty();
     }
 };
 }  // namespace xrpl

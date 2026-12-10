@@ -587,14 +587,6 @@ OfferCreate::flowCross(
                 offerDelete(psbCancel, otr, j_);
         }
 
-        // Hybrid offers of owners who left the domain leave the domain book
-        // and stay in the open book.
-        for (auto const& toOpenBook : result.offersToOpenBook)
-        {
-            offerMoveToOpenBook(psb, toOpenBook);
-            offerMoveToOpenBook(psbCancel, toOpenBook);
-        }
-
         // Determine the size of the final offer after crossing.
         auto afterCross = takerAmount;  // If !tesSUCCESS offer unchanged
         if (isTesSuccess(result.result()))
