@@ -9,18 +9,26 @@
 #include <xrpl/server/NetworkOPs.h>
 
 #include <chrono>
+#include <expected>
 #include <functional>
 #include <memory>
 
 namespace xrpl {
 
-// Forward declarations
 class Application;
 class LoadFeeTrack;
 class Transaction;
 class TxQ;
 
 namespace rpc {
+
+/**
+ * The `deprecated` field of the `sign` and `sign_for` responses.
+ */
+inline constexpr char const* kSigningDeprecatedMessage =
+    "This command has been deprecated and will be "
+    "removed in a future version of the server. Please "
+    "migrate to a standalone signing tool.";
 
 json::Value
 getCurrentNetworkFee(
@@ -55,9 +63,14 @@ getCurrentNetworkFee(
  *                 are both used such that the maximum fee will be
  *                 `base * fee_mult_max / fee_div_max` as an integer.
  *
- * @param tx       The JSON corresponding to the transaction to fill in.
- * @param ledger   A ledger for retrieving the current fee schedule.
- * @param roll     Identifies if this is called by an administrative endpoint.
+ * @param request    The JSON request. Its "tx_json" field is the
+ *                   transaction to fill in.
+ * @param role       Identifies if this is called by an administrative endpoint.
+ * @param doAutoFill If false, a missing fee is an error.
+ * @param config     The server configuration.
+ * @param feeTrack   The load-based fee tracker.
+ * @param txQ        The transaction queue.
+ * @param app        The application.
  *
  * @return         A JSON object containing the error results, if any
  */
@@ -89,6 +102,15 @@ getProcessTxnFn(NetworkOPs& netOPs)
         netOPs.processTransaction(transaction, bUnlimited, bLocal, failType);
     };
 }
+
+/**
+ * Read the optional `fail_hard` request field.
+ *
+ * @return The requested FailHard mode, or an invalidParams error if
+ *         `fail_hard` is present but not a boolean.
+ */
+std::expected<NetworkOPs::FailHard, json::Value>
+getFailHard(json::Value const& params);
 
 /**
  * Returns a json::ValueType::Object.

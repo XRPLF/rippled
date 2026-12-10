@@ -192,11 +192,6 @@ public:
     }
 
     void
-    gotStaleData(std::shared_ptr<protocol::TMLedgerData> packet) override
-    {
-    }
-
-    void
     logFailure(UInt256 const& h, std::uint32_t seq) override
     {
     }
@@ -325,6 +320,7 @@ struct TestPeerSet : public PeerSet
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+        Candidates candidates,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) override
     {
         hasItem(dummyPeer);
@@ -704,20 +700,16 @@ public:
         TaskStatus skiplistExpect,
         std::vector<TaskStatus> const& deltaExpects)
     {
-        if (taskStatus(task) == taskExpect)
+        if (taskStatus(task) == taskExpect &&
+            taskStatus(task->skipListAcquirer_) == skiplistExpect &&
+            task->deltas_.size() == deltaExpects.size())
         {
-            if (taskStatus(task->skipListAcquirer_) == skiplistExpect)
+            for (int i = 0; i < deltaExpects.size(); ++i)
             {
-                if (task->deltas_.size() == deltaExpects.size())
-                {
-                    for (int i = 0; i < deltaExpects.size(); ++i)
-                    {
-                        if (taskStatus(task->deltas_[i]) != deltaExpects[i])
-                            return false;
-                    }
-                    return true;
-                }
+                if (taskStatus(task->deltas_[i]) != deltaExpects[i])
+                    return false;
             }
+            return true;
         }
         return false;
     }

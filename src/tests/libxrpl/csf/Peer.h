@@ -33,7 +33,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
-#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -80,7 +80,7 @@ struct Peer
             return proposal_.getJson();
         }
 
-        static std::string
+        static std::string_view
         render()
         {
             return "";
@@ -464,11 +464,8 @@ struct Peer
 
         // Don't retry if we already are acquiring it and haven't timed out
         auto const aIt = acquiringLedgers.find(ledgerID);
-        if (aIt != acquiringLedgers.end())
-        {
-            if (scheduler.now() < aIt->second)
-                return nullptr;
-        }
+        if (aIt != acquiringLedgers.end() && scheduler.now() < aIt->second)
+            return nullptr;
 
         using namespace std::chrono_literals;
         SimDuration minDuration{10s};
@@ -509,11 +506,8 @@ struct Peer
 
         // Don't retry if we already are acquiring it and haven't timed out
         auto const aIt = acquiringTxSets.find(setId);
-        if (aIt != acquiringTxSets.end())
-        {
-            if (scheduler.now() < aIt->second)
-                return nullptr;
-        }
+        if (aIt != acquiringTxSets.end() && scheduler.now() < aIt->second)
+            return nullptr;
 
         using namespace std::chrono_literals;
         SimDuration minDuration{10s};
@@ -880,17 +874,17 @@ struct Peer
         return earliestAllowedSeq();
     }
 
-    std::pair<std::size_t, HashSet<NodeKeyT>>
+    std::pair<std::size_t, HashSet<NodeIDT>>
     getQuorumKeys()
     {
-        HashSet<NodeKeyT> keys;
+        HashSet<NodeIDT> nodes;
         for (auto const p : trustGraph.trustedPeers(this))
-            keys.insert(p->key);
-        return {quorum, keys};
+            nodes.insert(p->id);
+        return {quorum, nodes};
     }
 
     std::size_t
-    laggards(Ledger::Seq const seq, HashSet<NodeKeyT>& trusted)
+    getLaggards(Ledger::Seq const seq, HashSet<NodeIDT>& trusted)
     {
         return validations.laggards(seq, trusted);
     }

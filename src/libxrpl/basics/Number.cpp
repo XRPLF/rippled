@@ -1,3 +1,4 @@
+// cspell:words overcorrects
 #include <xrpl/basics/Number.h>
 
 #include <xrpl/basics/contract.h>
@@ -537,7 +538,7 @@ Number::Guard::round() const noexcept
     }
 
     XRPL_ASSERT(
-        mode == RoundingMode::ToNearest, "xrpl::Number::Guard::Round : fallthrough to ToNearest");
+        mode == RoundingMode::ToNearest, "xrpl::Number::Guard::round : fallthrough to ToNearest");
     // assume round to nearest if mode is not one of the predefined values
     if (digits_ > 0x5000'0000'0000'0000)
         return Round::Up;
@@ -1017,13 +1018,14 @@ Number::operator+=(Number const& y)
 
         adjust(xm, xe, ym, ye);
     }
-    else if (g.cuspRoundingFix == MantissaRange::CuspRoundingFix::Enabled330)
+    else if (
+        g.cuspRoundingFix == MantissaRange::CuspRoundingFix::Enabled330 &&
+        ((xm < ym && xn) || (ym < xm && yn)))
     {
         // Both values have the same exponent.
         // Set the sign of the Guard based on the sign of the Number with the smallest
         // unsigned _mantissa_
-        if ((xm < ym && xn) || (ym < xm && yn))
-            g.setNegative();
+        g.setNegative();
     }
 
     if (xn == yn)
