@@ -777,8 +777,9 @@ operator+(LoanState const& lhs, detail::LoanStateDeltas const& rhs);
  * Scheduled TotalValueOutstanding: periodicPayment * paymentsRemaining on loanScale,
  * rounded as LoanSet does (upward with interest, to nearest when periodicRate == 0).
  *
- * Post-fixLendingProtocolV1_2 a new zero-interest loan does not take its value from this product:
- * computeLoanProperties sets it to the principal, which the product can miss by a unit.
+ * This is the value at a point in the payment schedule. A new loan's value comes from
+ * computeLoanProperties instead: post-fixLendingProtocolV1_2 a zero-interest loan is worth its
+ * principal, which this product can miss by a unit.
  *
  * @param asset The loan asset.
  * @param periodicPayment The unrounded payment due each period.
