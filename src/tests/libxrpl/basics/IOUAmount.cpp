@@ -29,7 +29,7 @@ TEST(IOUAmountTest, zero)
     IOUAmount const zz(beast::kZero);
     EXPECT_EQ(z, zz);
 
-    // https://github.com/XRPLF/rippled/issues/5170
+    // https://github.com/XRPLF/xrpld/issues/5170
     IOUAmount const zzz{};
     EXPECT_EQ(zzz, beast::kZero);
     // EXPECT_EQ(zzz, zz);

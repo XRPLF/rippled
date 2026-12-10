@@ -7071,7 +7071,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
         IOU const gwAUD(gw["AUD"]);
 
         // This test case covers issue...
-        // https://github.com/XRPLF/rippled/issues/4925
+        // https://github.com/XRPLF/xrpld/issues/4925
         //
         // For an NFToken with a transfer fee, the issuer must be able to
         // accept the transfer fee or else a transfer should fail.  If the
@@ -7235,7 +7235,7 @@ class NFTokenBaseUtil_test : public beast::unit_test::Suite
         IOU const isISU(issuer["ISU"]);
 
         // This test case covers issue...
-        // https://github.com/XRPLF/rippled/issues/4941
+        // https://github.com/XRPLF/xrpld/issues/4941
         //
         // If an NFToken has a transfer fee then, when an offer is accepted,
         // a portion of the sale price goes to the issuer.
