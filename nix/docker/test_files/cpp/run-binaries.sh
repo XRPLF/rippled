@@ -55,7 +55,7 @@ function run() {
     fi
 }
 
-declare -A expect=(
+declare -A expect_output=(
     [regular]="Hello from main thread"
 
     [asan]="heap-use-after-free"
@@ -95,7 +95,7 @@ for compiler in g++ clang++ msan-clang++; do
             continue
         fi
 
-        run "${binary}" "${expect[${name}]}" "${expect_rc[${name}]}"
+        run "${binary}" "${expect_output[${name}]}" "${expect_rc[${name}]}"
     done
 done
 
