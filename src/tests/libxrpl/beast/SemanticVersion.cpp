@@ -223,7 +223,7 @@ constexpr auto kOrderCases = std::to_array<OrderCase>({
 
 }  // namespace
 
-class SemanticVersionParse : public ::testing::TestWithParam<ParseCase>
+struct SemanticVersionParse : public ::testing::TestWithParam<ParseCase>
 {
 };
 
@@ -260,7 +260,7 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::ValuesIn(kParseCases),
     parseCaseName);
 
-class SemanticVersionValues : public ::testing::TestWithParam<ValuesCase>
+struct SemanticVersionValues : public ::testing::TestWithParam<ValuesCase>
 {
 };
 
@@ -285,7 +285,7 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::ValuesIn(kValuesCases),
     valuesCaseName);
 
-class SemanticVersionOrder : public ::testing::TestWithParam<OrderCase>
+struct SemanticVersionOrder : public ::testing::TestWithParam<OrderCase>
 {
 };
 
