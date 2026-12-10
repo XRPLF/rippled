@@ -44,9 +44,7 @@ enum class AbortT { NoAbortOnFail, AbortOnFail };
  * A testsuite class.
  *
  * Derived classes execute a series of testcases, where each testcase is
- * a series of pass/fail tests. To provide a unit test using this class,
- * derive from it and use the BEAST_DEFINE_UNIT_TEST macro in a
- * translation unit.
+ * a series of pass/fail tests.
  */
 class Suite
 {
@@ -535,7 +533,6 @@ Suite::pass()
     runner_->pass();
 }
 
-// ::fail
 template <class>
 void
 Suite::fail(std::string const& reason)
@@ -622,7 +619,6 @@ Suite::run(Runner& r)
 
 // If this is already defined, don't redefine it. This allows
 // programs to provide custom behavior for testsuite definitions
-//
 #ifndef BEAST_DEFINE_TESTSUITE
 
 /**

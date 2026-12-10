@@ -51,8 +51,6 @@ carryingAdd(std::uint64_t a, std::uint64_t b)
 // Add a u64 to a "big uint" value inplace.
 // The bigint value is stored with the smallest coefficients first
 // (i.e a[0] is the 2^0 coefficient, a[n] is the 2^(64*n) coefficient)
-// panics if overflows (this is a specialized adder for b58 decoding.
-// it should never overflow).
 [[nodiscard]] inline TokenCodecErrc
 inplaceBigintAdd(std::span<std::uint64_t> a, std::uint64_t b)
 {

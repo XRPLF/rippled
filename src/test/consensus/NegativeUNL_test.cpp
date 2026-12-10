@@ -56,7 +56,7 @@ namespace xrpl::test {
  * @param l the ledger
  * @param size the expected negative UNL size
  * @param hasToDisable if expect ToDisable in ledger
- * @param hasToReEnable if expect ToDisable in ledger
+ * @param hasToReEnable if expect ToReEnable in ledger
  * @return true if meet all three expectation
  */
 bool
@@ -565,7 +565,7 @@ struct NetworkHistory
 
     /**
      * create ledger history and apply needed ttUNL_MODIFY tx at flag ledgers
-     * @return
+     * @return true if the last ledger has the expected negative UNL
      */
     bool
     createLedgerHistory()

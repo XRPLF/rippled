@@ -1,6 +1,6 @@
 {
   "image": {
-    "build": "ghcr.io/xrplf/xrpld/nix-{distro}:sha-d3a71b2",
+    "build": "ghcr.io/xrplf/xrpld/nix-{distro}:sha-235164e",
     "package": "ghcr.io/xrplf/xrpld/packaging-{distro}:sha-d3a71b2"
   },
   "configs": {
@@ -156,13 +156,12 @@
           "merge_group",
           "push",
           "schedule",
+          "tag",
           "workflow_dispatch"
         ],
         "sanitizers": ["address", "undefinedbehavior"],
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
-        "package": {
-          "publish": false
-        }
+        "package": {}
       },
       {
         "compiler": ["clang"],
@@ -171,9 +170,7 @@
         "events": ["schedule", "workflow_dispatch"],
         "sanitizers": ["thread"],
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
-        "package": {
-          "publish": false
-        }
+        "package": {}
       }
     ],
 

@@ -1172,8 +1172,6 @@ class View_test : public beast::unit_test::Suite
         eA.close();
         auto const rdViewA4 = eA.closed();
 
-        // The two Env's can't share the same ports, so modify the config
-        // of the second Env to use higher port numbers
         Env eB{*this, envconfig(), nullptr, beast::Severity::Disabled};
 
         // Make ledgers that are incompatible with the first ledgers.  Note
@@ -1296,7 +1294,7 @@ class GetAmendments_test : public beast::unit_test::Suite
                 break;
         }
 
-        // There should be at least 3 amendments.  Don't do exact comparison
+        // Don't do exact comparison
         // to avoid maintenance as more amendments are added in the future.
         BEAST_EXPECT(i == 254);
         BEAST_EXPECT(majorities.size() >= 2);
