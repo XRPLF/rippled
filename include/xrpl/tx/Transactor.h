@@ -60,11 +60,13 @@ public:
         , parentBatchId(parentBatchId)
         , j(j)
     {
-        XRPL_ASSERT((flags & TapBatch) == TapBatch, "Batch apply flag should be set");
+        XRPL_ASSERT(
+            (flags & TapBatch) == TapBatch,
+            "xrpl::PreflightContext::PreflightContext : Batch apply flag should be set");
         XRPL_ASSERT_IF(
             (flags & TapProposal) != TapNone,
             (flags & TapDryRun) != TapNone,
-            "xrpl::PreflightContext : proposal preflight implies dry run");
+            "xrpl::PreflightContext::PreflightContext : proposal preflight implies dry run");
     }
 
     PreflightContext(
@@ -75,11 +77,13 @@ public:
         beast::Journal j = beast::Journal{beast::Journal::getNullSink()})
         : registry(registry), tx(tx), rules(std::move(rules)), flags(flags), j(j)
     {
-        XRPL_ASSERT((flags & TapBatch) == 0, "Batch apply flag should not be set");
+        XRPL_ASSERT(
+            (flags & TapBatch) == 0,
+            "xrpl::PreflightContext::PreflightContext : Batch apply flag should not be set");
         XRPL_ASSERT_IF(
             (flags & TapProposal) != TapNone,
             (flags & TapDryRun) != TapNone,
-            "xrpl::PreflightContext : proposal preflight implies dry run");
+            "xrpl::PreflightContext::PreflightContext : proposal preflight implies dry run");
     }
 
     PreflightContext&
@@ -118,7 +122,8 @@ public:
     {
         XRPL_ASSERT(
             parentBatchId.has_value() == ((flags & TapBatch) == TapBatch),
-            "Parent Batch ID should be set if batch apply flag is set");
+            "xrpl::PreclaimContext::PreclaimContext : Parent Batch ID should be set if batch apply "
+            "flag is set");
     }
 
     PreclaimContext(
@@ -130,7 +135,9 @@ public:
         beast::Journal j = beast::Journal{beast::Journal::getNullSink()})
         : PreclaimContext(registry, view, preflightResult, tx, flags, std::nullopt, j)
     {
-        XRPL_ASSERT((flags & TapBatch) == 0, "Batch apply flag should not be set");
+        XRPL_ASSERT(
+            (flags & TapBatch) == 0,
+            "xrpl::PreclaimContext::PreclaimContext : Batch apply flag should not be set");
     }
 
     PreclaimContext&
@@ -404,8 +411,8 @@ public:
      * @param ticketIndex  ticketIndex is used to construct the ledger-entry ID of Ticket object.
      * @param j            the journal reference used to log messages.
      *
-     * @return the final TER after all invariant checks. `tefBAD_LEDGER` is returned if Ticket,
-     * Owner AccountRoot is not found in the apply-view ledger.
+     * @return `tesSUCCESS` on success. `tefBAD_LEDGER` if the Ticket or its
+     * owner's AccountRoot is not found in the apply-view ledger.
      */
     static TER
     ticketDelete(
@@ -483,7 +490,7 @@ protected:
      * @param baseFee The base fee of a candidate transaction
      * @see xrpl::calculateBaseFee
      * @param fees Fee settings from the current ledger
-     * @param flags Transaction processing fees
+     * @param flags Transaction processing flags
      */
     static XRPAmount
     minimumFee(ServiceRegistry& registry, XRPAmount baseFee, Fees const& fees, ApplyFlags flags);
@@ -555,7 +562,7 @@ protected:
         ReadView const& view,
         AccountID const& idSigner,
         AccountID const& idAccount,
-        SLE::const_pointer sleAccount,
+        SLE::ConstPointer sleAccount,
         beast::Journal const j);
 
     static NotTEC
@@ -577,6 +584,14 @@ private:
     reset(XRPAmount fee);
 
     /**
+     * Reset the view like reset(), but keep `result` unless the reset itself fails.
+     *
+     * @return `result` (or the reset error) and the fee actually charged.
+     */
+    std::pair<TER, XRPAmount>
+    resetKeepResult(TER result, XRPAmount fee);
+
+    /**
      * Roll the transaction's effects back to a fee claim for `result` and
      * re-check the protocol invariants against it.
      *
@@ -595,12 +610,15 @@ private:
     resetToFeeClaim(TER result, XRPAmount fee);
 
     TER
-    consumeSeqProxy(SLE::pointer const& sleAccount);
+    consumeSeqProxy(SLE::Pointer const& sleAccount);
     TER
     payFee();
 
     std::tuple<TER, XRPAmount, bool>
     processPersistentChanges(TER result, XRPAmount fee);
+
+    std::tuple<TER, XRPAmount, bool>
+    replayPersistentDeletes(TER result, XRPAmount fee);
 
     void trapTransaction(UInt256) const;
 

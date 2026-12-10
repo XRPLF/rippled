@@ -2110,7 +2110,7 @@ class MPToken_test : public beast::unit_test::Suite
         Account const bob{"bob"};
         Account const gw{"gw"};
 
-        using MPTValue = MPTAmount::value_type;
+        using MPTValue = MPTAmount::ValueType;
         MPTValue const mptMin = std::numeric_limits<MPTValue>::min();
         MPTValue const mptMax = std::numeric_limits<MPTValue>::max();
         std::uint64_t const u64Max = std::numeric_limits<std::uint64_t>::max();
@@ -4741,7 +4741,6 @@ class MPToken_test : public beast::unit_test::Suite
             env(pay(ed, gw, btc(10)), Path(~btc), Sendmax(eth(10)));
             // BTC is transferred from issuer to bob
             env(pay(gw, ed, eth(10)), Path(~eth), Sendmax(btc(10)));
-            //
             // BTC is transferred from ed to bob, ed is not authorized
             env(pay(ed, gw, eth(10)), Path(~eth), Sendmax(btc(10)), Ter(tecNO_AUTH));
             env.close();

@@ -13,7 +13,6 @@
 
 namespace xrpl {
 
-// Forward declarations
 class STObject;
 
 // Support for SignerEntries that is needed by a few Transactors.

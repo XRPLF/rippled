@@ -468,9 +468,6 @@ private:
          * when fee escalation kicks in.
          */
         FeeLevel64 escalationMultiplier_;
-        /**
-         * Journal
-         */
         beast::Journal const j_;
 
     public:
@@ -887,9 +884,6 @@ private:
      * Setup parameters used to control the behavior of the queue
      */
     Setup const setup_;
-    /**
-     * Journal
-     */
     beast::Journal const j_;
 
     /**

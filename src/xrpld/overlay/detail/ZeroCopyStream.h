@@ -24,20 +24,20 @@ template <class Buffers>
 class ZeroCopyInputStream : public ::google::protobuf::io::ZeroCopyInputStream
 {
 private:
-    using iterator = Buffers::const_iterator;
+    using Iterator = Buffers::const_iterator;
     using ConstBuffer = boost::asio::const_buffer;
 
     // BackUp walks the sequence backwards, which a ConstBufferSequence supports: its iterators are
     // required to be bidirectional.
     static_assert(
-        std::bidirectional_iterator<iterator>,
+        std::bidirectional_iterator<Iterator>,
         "xrpl::ZeroCopyInputStream : Buffers must have bidirectional iterators");
 
     std::size_t count_ = 0;
-    iterator first_;  // Where pos_ comes from
-    iterator end_;
+    Iterator first_;  // Where pos_ comes from
+    Iterator end_;
     ConstBuffer pos_;  // What Next() will return: the unread tail of *first_
-    iterator begin_;   // Where the sequence starts; only BackUp reads it
+    Iterator begin_;   // Where the sequence starts; only BackUp reads it
 
     /**
      * Reads the block the stream is positioned on, so the end of the sequence needs no special case

@@ -137,7 +137,7 @@ subscribeAccountHistory(
 json::Value
 doSubscribe(rpc::JsonContext& context)
 {
-    InfoSub::pointer ispSub;
+    InfoSub::Pointer ispSub;
     json::Value jvResult(json::ValueType::Object);
 
     if (!context.infoSub && !context.params.isMember(jss::url))
@@ -324,12 +324,12 @@ doSubscribe(rpc::JsonContext& context)
             return rpcError(RpcActMalformed);
     }
 
-    if (hasProposed || hasAccounts)
+    // Atomic check-and-reserve, so two concurrent requests sharing this
+    // InfoSub (admin subscribe-by-url) cannot both pass the cap check.
+    if ((hasProposed || hasAccounts) &&
+        !ispSub->tryReserveAccountSubscriptions(proposedIds, accountIds, subscriptionCap))
     {
-        // Atomic check-and-reserve, so two concurrent requests sharing this
-        // InfoSub (admin subscribe-by-url) cannot both pass the cap check.
-        if (!ispSub->tryReserveAccountSubscriptions(proposedIds, accountIds, subscriptionCap))
-            return rpc::makeParamError("Too many subscriptions for this connection.");
+        return rpc::makeParamError("Too many subscriptions for this connection.");
     }
 
     if (hasProposed)

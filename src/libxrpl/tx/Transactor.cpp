@@ -250,14 +250,11 @@ preflight1Sponsor(PreflightContext const& ctx)
 
         // Reserve sponsorship is only permitted for an explicit allow-list of
         // transaction types, for v1. All other tx types reject spfSponsorReserve here.
-        if (isReserveSponsored(ctx.tx))
+        if (isReserveSponsored(ctx.tx) && !isReserveSponsorAllowed(ctx.tx.getTxnType()))
         {
-            if (!isReserveSponsorAllowed(ctx.tx.getTxnType()))
-            {
-                JLOG(ctx.j.debug())
-                    << "preflight1: spfSponsorReserve not allowed for this transaction type";
-                return temINVALID_FLAG;
-            }
+            JLOG(ctx.j.debug())
+                << "preflight1: spfSponsorReserve not allowed for this transaction type";
+            return temINVALID_FLAG;
         }
     }
 
@@ -510,8 +507,6 @@ Transactor::checkSponsor(ReadView const& view, STTx const& tx)
 XRPAmount
 Transactor::calculateBaseFee(ReadView const& view, STTx const& tx)
 {
-    // Returns the fee in fee units.
-
     // The computation has two parts:
     //  * The base fee, which is the same for most transactions.
     //  * The additional cost of each multisignature on the transaction.
@@ -543,7 +538,6 @@ Transactor::calculateBaseFee(
     return calculateBaseFee(view, tx) + view.fees().base * extraBaseFeeMultiplier;
 }
 
-// Returns the fee in fee units, not scaled for load.
 XRPAmount
 Transactor::calculateOwnerReserveFee(ReadView const& view, STTx const& tx)
 {
@@ -863,7 +857,7 @@ Transactor::checkPriorTxAndLastLedger(PreclaimContext const& ctx)
 }
 
 TER
-Transactor::consumeSeqProxy(SLE::pointer const& sleAccount)
+Transactor::consumeSeqProxy(SLE::Pointer const& sleAccount)
 {
     XRPL_ASSERT(sleAccount, "xrpl::Transactor::consumeSeqProxy : non-null account");
     SeqProxy const seqProxy = ctx_.tx.getSeqProxy();
@@ -889,7 +883,7 @@ Transactor::ticketDelete(
 {
     // Delete the Ticket, adjust the account root ticket count, and
     // reduce the owner count.
-    SLE::pointer const sleTicket = view.peek(keylet::ticket(ticketIndex));
+    SLE::Pointer const sleTicket = view.peek(keylet::ticket(ticketIndex));
     if (!sleTicket)
     {
         // LCOV_EXCL_START
@@ -942,7 +936,6 @@ Transactor::ticketDelete(
 
     std::uint32_t const ticketSeq{(*sleTicket)[sfTicketSequence]};
 
-    // Remove Ticket from ledger.
     view.erase(sleTicket);
 
     // Once the Ticket is gone, a TransactionProposal keyed to it can never
@@ -1125,7 +1118,7 @@ Transactor::checkSingleSign(
     ReadView const& view,
     AccountID const& idSigner,
     AccountID const& idAccount,
-    SLE::const_pointer sleAccount,
+    SLE::ConstPointer sleAccount,
     beast::Journal const j)
 {
     bool const isMasterDisabled = sleAccount->isFlag(lsfDisableMaster);
@@ -1161,7 +1154,7 @@ Transactor::checkMultiSign(
     beast::Journal const j)
 {
     // Get id's SignerList and Quorum.
-    STLedgerEntry::const_pointer const sleAccountSigners = view.read(keylet::signerList(id));
+    STLedgerEntry::ConstPointer const sleAccountSigners = view.read(keylet::signerList(id));
     // If the signer list doesn't exist the account is not multi-signing.
     if (!sleAccountSigners)
     {
@@ -1313,6 +1306,27 @@ Transactor::checkMultiSign(
 }
 
 //------------------------------------------------------------------------------
+
+// The entry types whose deletions a `tec` result keeps.
+static std::unordered_set<LedgerEntryType>
+typesForResult(TER const ter)
+{
+    std::unordered_set<LedgerEntryType> types;
+    if ((ter == tecOVERSIZE) || (ter == tecKILLED))
+    {
+        types.insert(ltOFFER);
+    }
+    else if (ter == tecINCOMPLETE)
+    {
+        types.insert(ltRIPPLE_STATE);
+    }
+    else if (ter == tecEXPIRED)
+    {
+        types.insert(ltNFTOKEN_OFFER);
+        types.insert(ltCREDENTIAL);
+    }
+    return types;
+}
 
 static void
 removeUnfundedOffers(ApplyView& view, std::vector<UInt256> const& offers, beast::Journal viewJ)
@@ -1483,6 +1497,13 @@ Transactor::reset(XRPAmount fee)
 }
 
 std::pair<TER, XRPAmount>
+Transactor::resetKeepResult(TER result, XRPAmount fee)
+{
+    auto const [resetTer, resetFee] = reset(fee);
+    return {isTesSuccess(resetTer) ? result : resetTer, resetFee};
+}
+
+std::pair<TER, XRPAmount>
 Transactor::resetToFeeClaim(TER result, XRPAmount fee)
 {
     auto const [resetResult, resetFee] = reset(fee);
@@ -1524,7 +1545,7 @@ Transactor::getFeePayer(ReadView const& view, STTx const& tx)
         // Checked in Transactor::checkSponsor
         XRPL_ASSERT(
             tx.isFieldPresent(sfSponsorSignature),
-            "xrpl::getFeePayer has sponsor signature without a sponsorship object");
+            "xrpl::Transactor::getFeePayer : sponsor signature without a sponsorship object");
 
         // co-signed
         return FeePayer{
@@ -1577,8 +1598,81 @@ Transactor::typesForResult(TER const ter)
 }
 
 std::tuple<TER, XRPAmount, bool>
+Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
+{
+    JLOG(j_.trace()) << "reapplying persistent deletes because of " << transToken(result);
+
+    // Copy the keys, because reset() replaces the view that holds them.
+    auto const keys = ctx_.persistentKeys();
+
+    std::tie(result, fee) = resetKeepResult(result, fee);
+    // A failed reset replaces the result with a non-tec error.
+    if (!isTecClaim(result))
+        return {result, fee, false};
+
+    std::size_t erased = 0;
+    auto const viewJ = ctx_.registry.get().getJournal("View");
+    for (auto const& key : keys)
+    {
+        // One limit covers all entry types.
+        if (erased == kMaxPersistentDeletes)
+            break;
+
+        // A recorded entry can be missing from the reset view: the
+        // transaction can create and then erase it.
+        auto const sle = view().peek(keylet::unchecked(key));
+        if (!sle)
+            continue;
+
+        // AMMWithdraw and AMMClawback also delete AMM trust lines, but only
+        // AMMDelete returns a tec result (tecINCOMPLETE) after it deletes
+        // them. Other tec results can follow a balance change.
+        if (sle->getType() == ltRIPPLE_STATE && result != tecINCOMPLETE)
+            continue;
+        ++erased;
+
+        switch (sle->getType())
+        {
+            case ltOFFER:
+                offerDelete(view(), sle, viewJ);
+                break;
+            case ltNFTOKEN_OFFER:
+                nft::deleteTokenOffer(view(), sle);
+                break;
+            case ltCREDENTIAL:
+                if (auto const ter = credentials::deleteSLE(view(), sle, viewJ); !isTesSuccess(ter))
+                {
+                    JLOG(viewJ.error()) << "replayPersistentDeletes: failed to delete "
+                                           "expired credential. Err: "
+                                        << transToken(ter);
+                }
+                break;
+            case ltRIPPLE_STATE:
+                if (!isTesSuccess(deleteAMMTrustLine(view(), sle, std::nullopt, viewJ)))
+                {
+                    JLOG(viewJ.error())
+                        << "replayPersistentDeletes: failed to delete AMM trustline";
+                }
+                break;
+            // LCOV_EXCL_START
+            default:
+                UNREACHABLE(
+                    "xrpl::Transactor::replayPersistentDeletes : unexpected "
+                    "type");
+                return {tefINTERNAL, fee, false};
+                // LCOV_EXCL_STOP
+        }
+    }
+
+    return {result, fee, true};
+}
+
+std::tuple<TER, XRPAmount, bool>
 Transactor::processPersistentChanges(TER result, XRPAmount fee)
 {
+    if (view().rules().enabled(fixCleanup3_6_0))
+        return replayPersistentDeletes(result, fee);
+
     JLOG(j_.trace()) << "reapplying because of " << transToken(result);
 
     // FIXME: This mechanism for doing work while returning a `tec` is
@@ -1623,13 +1717,7 @@ Transactor::processPersistentChanges(TER result, XRPAmount fee)
     }
 
     // Reset the context, potentially adjusting the fee.
-    {
-        auto const resetResult = reset(fee);
-        if (!isTesSuccess(resetResult.first))
-            result = resetResult.first;
-
-        fee = resetResult.second;
-    }
+    std::tie(result, fee) = resetKeepResult(result, fee);
 
     // Re-apply the collected deletions, but only if the reset succeeded
     // and the post-reset result still allows the same deletion type.
@@ -1686,8 +1774,7 @@ Transactor::operator()()
     JLOG(j_.trace()) << "apply: " << ctx_.tx.getTransactionID();
 
     // These global updates really should have been for every Transaction
-    // step: preflight, preclaim, and doApply. And even calculateBaseFee. See
-    // with_txn_type().
+    // step: preflight, preclaim, and doApply. And even calculateBaseFee.
     //
     // raii classes for the current ledger rules.
     CurrentTransactionRulesGuard const currentTransactionRulesGuard(view().rules());

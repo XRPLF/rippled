@@ -9,6 +9,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
@@ -269,7 +270,7 @@ checkDepositFreeze(
 //
 //------------------------------------------------------------------------------
 
-static SLE::const_pointer
+static SLE::ConstPointer
 getLineIfUsable(
     ReadView const& view,
     AccountID const& account,
@@ -304,10 +305,10 @@ getLineIfUsable(
             }
             if (sleIssuer->isFieldPresent(sfAMMID))
             {
-                auto const sleAmm = view.read(keylet::amm((*sleIssuer)[sfAMMID]));
+                AMMEntryR const sleAmm(sleIssuer->at(sfAMMID), view);
 
                 if (!sleAmm ||
-                    isLPTokenFrozen(view, account, (*sleAmm)[sfAsset], (*sleAmm)[sfAsset2]))
+                    isLPTokenFrozen(view, account, sleAmm->at(sfAsset), sleAmm->at(sfAsset2)))
                 {
                     return nullptr;
                 }
@@ -390,8 +391,7 @@ accountHolds(
     }
 
     // IOU: Return balance on trust line modulo freeze
-    SLE::const_pointer const sle =
-        getLineIfUsable(view, account, currency, issuer, zeroIfFrozen, j);
+    SLE::ConstPointer const sle = getLineIfUsable(view, account, currency, issuer, zeroIfFrozen, j);
 
     return getTrustLineBalance(view, sle, account, currency, issuer, returnSpendable, j);
 }
@@ -506,7 +506,7 @@ accountFunds(
     FreezeHandling freezeHandling,
     beast::Journal j)
 {
-    XRPL_ASSERT(saDefault.holds<Issue>(), "xrpl::accountFunds: saDefault holds Issue");
+    XRPL_ASSERT(saDefault.holds<Issue>(), "xrpl::accountFunds : saDefault holds Issue");
 
     if (!saDefault.native() && saDefault.getIssuer() == id)
         return saDefault;
@@ -785,7 +785,6 @@ directSendNoFeeIOU(
             removeSponsorFromLedgerEntry(
                 sleRippleState, !bSenderHigh ? sfLowSponsor : sfHighSponsor);
 
-            // Clear reserve flag.
             sleRippleState->clearFlag(senderReserveFlag);
 
             // Balance is zero, receiver reserve is clear.
@@ -1022,10 +1021,10 @@ accountSendIOU(
      */
     TER terResult(tesSUCCESS);
 
-    SLE::pointer const sender =
-        uSenderID != beast::kZero ? view.peek(keylet::account(uSenderID)) : SLE::pointer();
-    SLE::pointer const receiver =
-        uReceiverID != beast::kZero ? view.peek(keylet::account(uReceiverID)) : SLE::pointer();
+    SLE::Pointer const sender =
+        uSenderID != beast::kZero ? view.peek(keylet::account(uSenderID)) : SLE::Pointer();
+    SLE::Pointer const receiver =
+        uReceiverID != beast::kZero ? view.peek(keylet::account(uReceiverID)) : SLE::Pointer();
 
     if (auto const stream = j.trace())
     {
@@ -1118,8 +1117,8 @@ accountSendMultiIOU(
      * ensure that transfers are balanced.
      */
 
-    SLE::pointer const sender =
-        senderID != beast::kZero ? view.peek(keylet::account(senderID)) : SLE::pointer();
+    SLE::Pointer const sender =
+        senderID != beast::kZero ? view.peek(keylet::account(senderID)) : SLE::Pointer();
 
     if (auto const stream = j.trace())
     {
@@ -1150,8 +1149,8 @@ accountSendMultiIOU(
         if (!amount || (senderID == receiverID))
             continue;
 
-        SLE::pointer const receiver =
-            receiverID != beast::kZero ? view.peek(keylet::account(receiverID)) : SLE::pointer();
+        SLE::Pointer const receiver =
+            receiverID != beast::kZero ? view.peek(keylet::account(receiverID)) : SLE::Pointer();
 
         if (auto const stream = j.trace())
         {
@@ -1244,11 +1243,9 @@ directSendNoFeeMPT(
 
     if (uSenderID == issuer)
     {
-        if (view.rules().enabled(featureMPTokensV2))
-        {
-            if (isMPTOverflow(amt, outstanding, maxAmount, AllowMPTOverflow::Yes))
-                return tecPATH_DRY;
-        }
+        if (view.rules().enabled(featureMPTokensV2) &&
+            isMPTOverflow(amt, outstanding, maxAmount, AllowMPTOverflow::Yes))
+            return tecPATH_DRY;
         (*sleIssuance)[sfOutstandingAmount] += amt;
         view.update(sleIssuance);
     }
@@ -1642,8 +1639,8 @@ transferXRP(
     XRPL_ASSERT(from != to, "xrpl::transferXRP : sender is not receiver");
     XRPL_ASSERT(amount.native(), "xrpl::transferXRP : amount is XRP");
 
-    SLE::pointer const sender = view.peek(keylet::account(from));
-    SLE::pointer const receiver = view.peek(keylet::account(to));
+    SLE::Pointer const sender = view.peek(keylet::account(from));
+    SLE::Pointer const receiver = view.peek(keylet::account(to));
     if (!sender || !receiver)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

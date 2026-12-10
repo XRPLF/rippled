@@ -224,7 +224,7 @@ class TxQApplyImpl
 
     AccountID const accID_;
     Keylet const accKey_;
-    SLE::const_pointer accSle_;
+    SLE::ConstPointer accSle_;
     SeqProxy accSeq_ = SeqProxy(SeqProxy::Type::Seq, 0);
 
     uint256 const txID_;
@@ -286,7 +286,6 @@ private:
     ApplyResult
     applyImpl();
 
-    // Retrieve prevTxs_.
     void
     retrievePrevTxs();
 
@@ -555,8 +554,8 @@ TxQApplyImpl::calcSpendAndFee() const
 
     if (!prevTxs_)
     {
-        UNREACHABLE("xrpl::TxQApplyImpl::calcSpendAndFee !prevTxs_");  // LCOV_EXCL_LINE
-        return {potentialSpend, totalFee};                             // LCOV_EXCL_LINE
+        UNREACHABLE("xrpl::TxQApplyImpl::calcSpendAndFee : !prevTxs_");  // LCOV_EXCL_LINE
+        return {potentialSpend, totalFee};                               // LCOV_EXCL_LINE
     }
 
     for (auto iter = prevTxs_->first, end = prevTxs_->second; iter != end; ++iter)
@@ -618,8 +617,8 @@ TxQApplyImpl::processAccountTxs()
     // transaction, if one does.
     if (!prevTxs_)
     {
-        UNREACHABLE("xrpl::TxQApplyImpl::processAccountTxs !prevTxs_");  // LCOV_EXCL_LINE
-        return ApplyResult{tefINTERNAL, false};                          // LCOV_EXCL_LINE
+        UNREACHABLE("xrpl::TxQApplyImpl::processAccountTxs : !prevTxs_");  // LCOV_EXCL_LINE
+        return ApplyResult{tefINTERNAL, false};                            // LCOV_EXCL_LINE
     }
     TxQ::TxQAccount const& txQAcct = byAccountIter_->second;
     if (auto const err = checkFrontTx(txQAcct.getPrevTx(txSeq_), prevTxs_->second); err.has_value())
@@ -1018,7 +1017,6 @@ sumOfFirstSquares(std::size_t xIn)
     return {true, (x * (x + 1) * ((2 * x) + 1)) / 6};
 }
 
-// Unit tests for sumOfSquares()
 static_assert(sumOfFirstSquares(1).first);
 static_assert(sumOfFirstSquares(1).second == 1);
 
