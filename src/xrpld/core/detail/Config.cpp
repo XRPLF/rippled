@@ -252,6 +252,8 @@ getSingleSection(
     return false;
 }
 
+namespace {
+
 /**
  * Report a config value that its section does not accept.
  *
@@ -306,6 +308,8 @@ parseSingleSection(IniFileSections& secSource, std::string const& strSection, be
 
     return parseSectionValue<T>(strSection, strValue);
 }
+
+}  // namespace
 
 //------------------------------------------------------------------------------
 //
