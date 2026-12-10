@@ -111,14 +111,15 @@ jobs:
         # This step determines whether the rest of the workflow should
         # run. The rest of the workflow will run if this job runs AND at
         # least one of:
-        # * Any of the files checked in the `changes` step were modified
+        # * Any of the files checked in the `changes` step were modified or
+        #   deleted (`any_changed` ignores deletions)
         # * The PR is labeled "Merge CI" or "Full CI" (draft or not)
         # A change that touches none of those files builds nothing, even with
         # the "Ready to merge" label or in the merge queue. The skipped jobs
         # count as passed, so such a change still merges.
         id: go
         env:
-          FILES: ${{ steps.changes.outputs.any_changed }}
+          FILES: ${{ steps.changes.outputs.any_modified }}
           MERGE_CI: ${{ contains(github.event.pull_request.labels.*.name, 'Merge CI') }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'Full CI') }}
         run: |
