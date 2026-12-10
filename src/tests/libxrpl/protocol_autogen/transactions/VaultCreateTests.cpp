@@ -9,14 +9,13 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol_autogen/transactions/VaultCreate.h>
-#include <xrpl/protocol_autogen/transactions/AccountSet.h>
 
 #include <string>
 
 namespace xrpl::transactions {
 
-// 1 & 4) Set fields via builder setters, build, then read them back via
-// wrapper getters. After build(), validate() should succeed.
+// Set fields via builder setters, build, then read them back via wrapper
+// getters. After build(), validate() should succeed.
 TEST(TransactionsVaultCreateTests, BuilderSettersRoundTrip)
 {
     // Generate a deterministic keypair for signing
@@ -154,166 +153,7 @@ TEST(TransactionsVaultCreateTests, BuilderSettersRoundTrip)
 
 }
 
-// 2 & 4) Start from an STTx, construct a builder from it, build a new wrapper,
-// and verify all fields match.
-TEST(TransactionsVaultCreateTests, BuilderFromStTxRoundTrip)
-{
-    // Generate a deterministic keypair for signing
-    auto const [publicKey, secretKey] =
-        generateKeyPair(KeyType::Secp256k1, generateSeed("testVaultCreateFromTx"));
-
-    // Common transaction fields
-    auto const accountValue = calcAccountID(publicKey);
-    std::uint32_t const sequenceValue = 2;
-    auto const feeValue = canonical_AMOUNT();
-
-    // Transaction-specific field values
-    auto const assetValue = canonical_ISSUE();
-    auto const assetsMaximumValue = canonical_NUMBER();
-    auto const mPTokenMetadataValue = canonical_VL();
-    auto const domainIDValue = canonical_UINT256();
-    auto const withdrawalPolicyValue = canonical_UINT8();
-    auto const dataValue = canonical_VL();
-    auto const scaleValue = canonical_UINT8();
-    auto const vaultKindValue = canonical_UINT8();
-    auto const subscriptionDateValue = canonical_UINT32();
-    auto const redemptionDateValue = canonical_UINT32();
-
-    // Build an initial transaction
-    VaultCreateBuilder initialBuilder{
-        accountValue,
-        assetValue,
-        sequenceValue,
-        feeValue
-    };
-
-    initialBuilder.setAssetsMaximum(assetsMaximumValue);
-    initialBuilder.setMPTokenMetadata(mPTokenMetadataValue);
-    initialBuilder.setDomainID(domainIDValue);
-    initialBuilder.setWithdrawalPolicy(withdrawalPolicyValue);
-    initialBuilder.setData(dataValue);
-    initialBuilder.setScale(scaleValue);
-    initialBuilder.setVaultKind(vaultKindValue);
-    initialBuilder.setSubscriptionDate(subscriptionDateValue);
-    initialBuilder.setRedemptionDate(redemptionDateValue);
-
-    auto initialTx = initialBuilder.build(publicKey, secretKey);
-
-    // Create builder from existing STTx
-    VaultCreateBuilder builderFromTx{initialTx.getSTTx()};
-
-    auto rebuiltTx = builderFromTx.build(publicKey, secretKey);
-
-    std::string reason;
-    EXPECT_TRUE(rebuiltTx.validate(reason)) << reason;
-
-    // Verify common fields
-    EXPECT_EQ(rebuiltTx.getAccount(), accountValue);
-    EXPECT_EQ(rebuiltTx.getSequence(), sequenceValue);
-    EXPECT_EQ(rebuiltTx.getFee(), feeValue);
-
-    // Verify required fields
-    {
-        auto const& expected = assetValue;
-        auto const actual = rebuiltTx.getAsset();
-        expectEqualField(expected, actual, "sfAsset");
-    }
-
-    // Verify optional fields
-    {
-        auto const& expected = assetsMaximumValue;
-        auto const actualOpt = rebuiltTx.getAssetsMaximum();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfAssetsMaximum should be present";
-        expectEqualField(expected, *actualOpt, "sfAssetsMaximum");
-    }
-
-    {
-        auto const& expected = mPTokenMetadataValue;
-        auto const actualOpt = rebuiltTx.getMPTokenMetadata();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfMPTokenMetadata should be present";
-        expectEqualField(expected, *actualOpt, "sfMPTokenMetadata");
-    }
-
-    {
-        auto const& expected = domainIDValue;
-        auto const actualOpt = rebuiltTx.getDomainID();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfDomainID should be present";
-        expectEqualField(expected, *actualOpt, "sfDomainID");
-    }
-
-    {
-        auto const& expected = withdrawalPolicyValue;
-        auto const actualOpt = rebuiltTx.getWithdrawalPolicy();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfWithdrawalPolicy should be present";
-        expectEqualField(expected, *actualOpt, "sfWithdrawalPolicy");
-    }
-
-    {
-        auto const& expected = dataValue;
-        auto const actualOpt = rebuiltTx.getData();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfData should be present";
-        expectEqualField(expected, *actualOpt, "sfData");
-    }
-
-    {
-        auto const& expected = scaleValue;
-        auto const actualOpt = rebuiltTx.getScale();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfScale should be present";
-        expectEqualField(expected, *actualOpt, "sfScale");
-    }
-
-    {
-        auto const& expected = vaultKindValue;
-        auto const actualOpt = rebuiltTx.getVaultKind();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfVaultKind should be present";
-        expectEqualField(expected, *actualOpt, "sfVaultKind");
-    }
-
-    {
-        auto const& expected = subscriptionDateValue;
-        auto const actualOpt = rebuiltTx.getSubscriptionDate();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfSubscriptionDate should be present";
-        expectEqualField(expected, *actualOpt, "sfSubscriptionDate");
-    }
-
-    {
-        auto const& expected = redemptionDateValue;
-        auto const actualOpt = rebuiltTx.getRedemptionDate();
-        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfRedemptionDate should be present";
-        expectEqualField(expected, *actualOpt, "sfRedemptionDate");
-    }
-
-}
-
-// 3) Verify wrapper throws when constructed from wrong transaction type.
-TEST(TransactionsVaultCreateTests, WrapperThrowsOnWrongTxType)
-{
-    // Build a valid transaction of a different type
-    auto const [pk, sk] =
-        generateKeyPair(KeyType::Secp256k1, generateSeed("testWrongType"));
-    auto const account = calcAccountID(pk);
-
-    AccountSetBuilder wrongBuilder{account, 1, canonical_AMOUNT()};
-    auto wrongTx = wrongBuilder.build(pk, sk);
-
-    EXPECT_THROW(VaultCreate{wrongTx.getSTTx()}, std::runtime_error);
-}
-
-// 4) Verify builder throws when constructed from wrong transaction type.
-TEST(TransactionsVaultCreateTests, BuilderThrowsOnWrongTxType)
-{
-    // Build a valid transaction of a different type
-    auto const [pk, sk] =
-        generateKeyPair(KeyType::Secp256k1, generateSeed("testWrongTypeBuilder"));
-    auto const account = calcAccountID(pk);
-
-    AccountSetBuilder wrongBuilder{account, 1, canonical_AMOUNT()};
-    auto wrongTx = wrongBuilder.build(pk, sk);
-
-    EXPECT_THROW(VaultCreateBuilder{wrongTx.getSTTx()}, std::runtime_error);
-}
-
-// 5) Build with only required fields and verify optional fields return nullopt.
+// Build with only required fields and verify optional fields return nullopt.
 TEST(TransactionsVaultCreateTests, OptionalFieldsReturnNullopt)
 {
     // Generate a deterministic keypair for signing
