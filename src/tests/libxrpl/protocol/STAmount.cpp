@@ -403,3 +403,56 @@ TEST(STAmount, mul_div_round_avoids_double_rounding)
         mulDivRound(big, bigOne, bigPlus, assets.mptAsset, kUp),
         STAmount(assets.mpt, std::int64_t{99'999'999'999'999'999}));
 }
+
+TEST(STAmount, amount_out_of_range_xrp)
+{
+    Number const aboveRange{static_cast<std::int64_t>(STAmount::kMaxNativeN) + 1};
+    Number const atRange{static_cast<std::int64_t>(STAmount::kMaxNativeN)};
+
+    EXPECT_TRUE(isRepresentable(xrpIssue(), atRange));
+    EXPECT_FALSE(isRepresentable(xrpIssue(), aboveRange));
+    EXPECT_NO_THROW((void)STAmount(xrpIssue(), atRange));
+    EXPECT_THROW((void)STAmount(xrpIssue(), aboveRange), AmountOutOfRange);
+
+    // The native fast path in multiply refuses the product before building it.
+    STAmount const big{XRPAmount{4'000'000'000}};
+    EXPECT_THROW((void)multiply(big, big, xrpIssue()), AmountOutOfRange);
+    EXPECT_THROW((void)mulRound(big, big, xrpIssue(), false), AmountOutOfRange);
+
+    // Each factor is below sqrt(kMaxNativeN), the product is not.
+    STAmount const small{XRPAmount{3'000'000'000}};
+    STAmount const large{XRPAmount{std::int64_t{1} << 32}};
+    EXPECT_THROW((void)multiply(small, large, xrpIssue()), AmountOutOfRange);
+    EXPECT_THROW((void)mulRound(small, large, xrpIssue(), false), AmountOutOfRange);
+
+    // A power of ten past the largest XRP amount is refused by its exponent.
+    EXPECT_NO_THROW((void)STAmount(xrpIssue(), std::uint64_t{1}, 17));
+    EXPECT_THROW((void)STAmount(xrpIssue(), std::uint64_t{1}, 18), AmountOutOfRange);
+}
+
+TEST(STAmount, amount_out_of_range_mpt)
+{
+    TestAssets const assets;
+
+    // A power of ten past the largest MPT amount is refused by its exponent.
+    EXPECT_NO_THROW((void)STAmount(assets.mptAsset, std::uint64_t{1}, 18));
+    EXPECT_THROW((void)STAmount(assets.mptAsset, std::uint64_t{1}, 19), AmountOutOfRange);
+    // Below that exponent the std::int64_t conversion refuses it first.
+    EXPECT_THROW((void)STAmount(assets.mptAsset, std::uint64_t{93}, 17), std::overflow_error);
+
+    // The MPT fast path in mulRound refuses the product before building it.
+    STAmount const big{assets.mpt, std::int64_t{4'000'000'000}};
+    EXPECT_THROW((void)mulRound(big, big, assets.mptAsset, false), AmountOutOfRange);
+
+    // Each factor is below sqrt(kMaxMpTokenAmount), the product is not.
+    STAmount const small{assets.mpt, std::int64_t{3'037'000'499}};
+    STAmount const large{assets.mpt, std::int64_t{1} << 32};
+    EXPECT_THROW((void)mulRound(small, large, assets.mptAsset, false), AmountOutOfRange);
+}
+
+TEST(STAmount, amount_out_of_range_is_runtime_error)
+{
+    // Existing handlers that catch std::runtime_error keep working.
+    Number const aboveRange{static_cast<std::int64_t>(STAmount::kMaxNativeN) + 1};
+    EXPECT_THROW((void)STAmount(xrpIssue(), aboveRange), std::runtime_error);
+}

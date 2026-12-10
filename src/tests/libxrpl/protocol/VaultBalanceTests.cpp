@@ -514,6 +514,113 @@ TEST_F(VaultBalance, mpt_control)
     checkIntegralControl(MPTIssue{makeMptID(1, issuer_.id())});
 }
 
+// AssetsTotal counts the principal that is lent out on top of the cash the
+// Vault holds, so it can pass the largest amount an XRP or MPT asset is able
+// to hold while each balance still fits. The change is then refused and the
+// Vault is left as it was.
+TEST_F(VaultBalance, total_above_asset_range_rejected)
+{
+    for (auto const& row : makeAboveAssetRangeRows(MPTIssue{makeMptID(1, issuer_.id())}))
+    {
+        SCOPED_TRACE(row.name);
+        auto const vault = makeVault(
+            row.asset,
+            Number{0},
+            VaultVersion::FixedPrecision,
+            0,
+            row.assetsDeployed,
+            row.assetsAvailable);
+        BalanceSnapshot const before = BalanceSnapshot::of(vault);
+
+        TER const result =
+            adjustVaultBalances(vault, {.cash = STAmount{row.asset, row.inflow}}, kNullJournal);
+
+        EXPECT_EQ(result, tecLIMIT_EXCEEDED);
+        EXPECT_EQ(BalanceSnapshot::of(vault), before);
+    }
+}
+
+// The edge of the range: a total of exactly the largest amount is stored, and
+// the next total above it is refused. Each Vault lends out 4.5 * 10^15.
+TEST_F(VaultBalance, total_at_asset_range_edge)
+{
+    struct Row
+    {
+        char const* name = nullptr;
+        Asset asset;
+        Number assetsAvailable;
+        Number inflow;
+        TER expected;
+    };
+    MPTIssue const mpt{makeMptID(1, issuer_.id())};
+    Number const assetsDeployed{4'500'000'000'000'000LL};
+    // 9.4 * 10^16 + 4.5 * 10^15 + 1.5 * 10^15 = 10^17.
+    Number const xrpAvailable{94'000'000'000'000'000LL};
+    Number const xrpInflow{1'500'000'000'000'000LL};
+    // 9.21 * 10^18 + 4.5 * 10^15 + 8'872'036'854'775'807 = 2^63 - 1.
+    Number const mptAvailable{9'210'000'000'000'000'000LL};
+    Number const mptInflow{8'872'036'854'775'807LL};
+    // Number keeps 18 digits above 2^63 - 1, so the next MPT total it can
+    // tell apart is 10 units up.
+    Row const rows[] = {
+        {
+            .name = "XRP at the edge",
+            .asset = xrpIssue(),
+            .assetsAvailable = xrpAvailable,
+            .inflow = xrpInflow,
+            .expected = tesSUCCESS,
+        },
+        {
+            .name = "XRP above the edge",
+            .asset = xrpIssue(),
+            .assetsAvailable = xrpAvailable,
+            .inflow = xrpInflow + 1,
+            .expected = tecLIMIT_EXCEEDED,
+        },
+        {
+            .name = "MPT at the edge",
+            .asset = mpt,
+            .assetsAvailable = mptAvailable,
+            .inflow = mptInflow,
+            .expected = tesSUCCESS,
+        },
+        {
+            .name = "MPT above the edge",
+            .asset = mpt,
+            .assetsAvailable = mptAvailable,
+            .inflow = mptInflow + 10,
+            .expected = tecLIMIT_EXCEEDED,
+        },
+    };
+
+    for (auto const& row : rows)
+    {
+        SCOPED_TRACE(row.name);
+        auto const vault = makeVault(
+            row.asset,
+            Number{0},
+            VaultVersion::FixedPrecision,
+            0,
+            assetsDeployed,
+            row.assetsAvailable);
+        BalanceSnapshot const before = BalanceSnapshot::of(vault);
+
+        TER const result =
+            adjustVaultBalances(vault, {.cash = STAmount{row.asset, row.inflow}}, kNullJournal);
+
+        EXPECT_EQ(result, row.expected);
+        if (isTesSuccess(row.expected))
+        {
+            EXPECT_EQ(vault->at(sfAssetsAvailable), row.assetsAvailable + row.inflow);
+            EXPECT_EQ(vault->at(sfAssetsTotal), getAssetsTotal(vault));
+        }
+        else
+        {
+            EXPECT_EQ(BalanceSnapshot::of(vault), before);
+        }
+    }
+}
+
 TEST_F(VaultBalance, credit_to_posterior_scale_ignores_ambient_rounding_mode)
 {
     // reference is on a fine grid (scale -10); raw needs a coarser atScale once

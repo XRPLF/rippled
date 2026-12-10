@@ -37,6 +37,10 @@ These transaction changes take effect once the `fixLendingProtocolV1_2` amendmen
 - `VaultDeposit`, `VaultWithdraw` and `VaultClawback` transactions: Conversions between assets and shares are exact and round in the vault's favour, so a payout or recovery can be zero.
 - `VaultDeposit` transaction: A deposit that rounds to no change in the depositor's balance returns `tecPRECISION_LOSS`. The asset's issuer is not checked.
 - `VaultWithdraw` and `VaultClawback` transactions: A withdrawal or clawback that burns shares for zero assets returns `tecPRECISION_LOSS` while the vault holds any assets, unless it burns a holder's whole balance of shares that are worth less than one unit of the asset.
+- `VaultWithdraw` transaction: A withdrawal of more shares of an XRP vault than convert to a valid XRP amount returns `tecPATH_DRY`. Previously it returned `tefEXCEPTION`.
+- `VaultDeposit` transaction: A deposit that would take the vault's `AssetsTotal` past the largest XRP or MPT amount returns `tecLIMIT_EXCEEDED`. Previously it returned `tefEXCEPTION`.
+- `LoanSet` transaction: A loan whose total value, or the vault's `AssetsTotal` or the loan broker's `DebtTotal` after it, would be past the largest XRP or MPT amount returns `tecLIMIT_EXCEEDED`. Previously it returned `tefEXCEPTION`.
+- `LoanPay` transaction: A late payment whose late interest is past the largest XRP or MPT amount returns `tecINSUFFICIENT_PAYMENT`, and one that would take the vault's `AssetsTotal` past it returns `tecLIMIT_EXCEEDED`. Previously these returned `tefEXCEPTION`.
 - `VaultWithdraw` and `LoanBrokerCoverWithdraw` transactions: A `Destination` other than the submitter returns `tecNO_PERMISSION`, unless it is the asset's issuer. A `Destination` that does not exist also returns `tecNO_PERMISSION` instead of `tecNO_DST`. `LoanBrokerCoverWithdraw` checks for a pseudo-account `Destination` first, so that still returns `tecPSEUDO_ACCOUNT`. An XRP payout can go only to the submitter. Withdrawals carry no transfer fee.
 - `VaultSet` transaction: On a FixedPrecision vault, `AssetsMaximum` must be exactly representable at the vault's scale, or the transaction returns `tecPRECISION_LOSS`. Previously this was checked only under `LendingProtocolV1_3` (called `LendingProtocolV1_2` in 3.5.0).
 - `LoanSet` transaction: A loan whose late or full payment, including fixed fees, is too large to hold at the loan's scale returns `tecPRECISION_LOSS`.
@@ -51,6 +55,9 @@ These transaction changes take effect once the `fixLendingProtocolV1_2` amendmen
 - `LoanManage` transaction: `tfLoanUnimpair` on a loan whose next payment is overdue returns `tecNO_PERMISSION`. Previously it succeeded.
 - `LoanManage` transaction: On a FixedPrecision vault, the first-loss cover paid on a default rounds up to the vault's grid when the broker's `CoverAvailable` can pay it. Otherwise it rounds down as before.
 - `LoanBrokerCoverClawback` transaction: The amount clawed back rounds down, so `CoverAvailable` cannot drop below the minimum cover.
+- `MPTokenIssuanceDestroy` transaction: Destroying an issuance returns `tecHAS_OBLIGATIONS` while a loan in a FixedPrecision vault of that MPT still has payments remaining. Loans in other vaults are not counted.
+- `ledger_entry`, `account_objects`: The `MPTokenIssuance` ledger entry has a new optional `ReferenceCount` field, the number of loans in FixedPrecision vaults of that MPT that are not yet paid off or defaulted. `LoanSet` adds one, and the `LoanPay` that pays the loan off or the `LoanManage` that defaults it takes one off. The field is present only while the count is above zero. The value is a hexadecimal string, like other 64-bit fields that are not amounts.
+- `LoanSet`, `LoanPay`, `LoanManage` transactions: The metadata of a `LoanSet` in a FixedPrecision vault of an MPT, and of the `LoanPay` or `LoanManage` that ends such a loan, now includes the modified `MPTokenIssuance`.
 
 ## XRP Ledger server version 3.5.0
 

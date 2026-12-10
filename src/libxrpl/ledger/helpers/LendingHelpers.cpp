@@ -243,6 +243,32 @@ checkLendingProtocolDependencies(Rules const& rules, STTx const& tx)
     return true;
 }
 
+LoanBrokerAndVault
+readLoanBrokerAndVault(ReadView const& view, SLE::ConstRef loanSle)
+{
+    XRPL_ASSERT(
+        loanSle && loanSle->getType() == ltLOAN, "xrpl::readLoanBrokerAndVault : valid Loan sle");
+    auto broker = view.read(keylet::loanBroker(loanSle->at(sfLoanBrokerID)));
+    if (!broker)
+        return {};
+
+    auto vault = view.read(keylet::vault(broker->at(sfVaultID)));
+    return {.broker = std::move(broker), .vault = std::move(vault)};
+}
+
+std::optional<MPTIssue>
+loanCountedIssue(Rules const& rules, SLE::ConstRef vaultSle)
+{
+    if (!rules.enabled(fixLendingProtocolV1_2) ||
+        getVaultVersion(vaultSle) != VaultVersion::FixedPrecision)
+        return std::nullopt;
+
+    Asset const asset = vaultSle->at(sfAsset);
+    if (!asset.holds<MPTIssue>())
+        return std::nullopt;
+    return asset.get<MPTIssue>();
+}
+
 std::optional<LoanDefaultFreezeExemptAccounts>
 getLoanDefaultFreezeExemptAccounts(ReadView const& view, STTx const& tx)
 {
@@ -257,16 +283,10 @@ getLoanDefaultFreezeExemptAccounts(ReadView const& view, STTx const& tx)
     if (!loanSle)
         return std::nullopt;
 
-    // A Loan can't outlive its LoanBroker (LoanBrokerDelete's preclaim
-    // rejects deletion while DebtTotal != 0), and a LoanBroker can't outlive
-    // its Vault (VaultDelete's preclaim has the equivalent guard) -- so these
-    // two lookups are structurally guaranteed to succeed here.
-    auto const brokerSle = view.read(keylet::loanBroker(loanSle->at(sfLoanBrokerID)));
-    if (!brokerSle)
-        return std::nullopt;  // LCOV_EXCL_LINE
-
-    auto const vaultSle = view.read(keylet::vault(brokerSle->at(sfVaultID)));
-    if (!vaultSle)
+    // A Loan cannot outlive its LoanBroker and a LoanBroker cannot outlive its Vault,
+    // because LoanBrokerDelete and VaultDelete both refuse. So both lookups succeed.
+    auto const [brokerSle, vaultSle] = readLoanBrokerAndVault(view, loanSle);
+    if (!brokerSle || !vaultSle)
         return std::nullopt;  // LCOV_EXCL_LINE
 
     Asset const vaultAsset = vaultSle->at(sfAsset);
@@ -1567,8 +1587,23 @@ computeLatePayment(
 
     // Round the late interest and split it between the vault (net interest)
     // and the broker (management fee portion).
-    auto const [roundedLateInterest, roundedLateManagementFee] = roundAndSplitInterest(
-        view.rules(), asset, latePaymentInterest, managementFeeRate, loanScale);
+    //
+    // Late interest grows with the time overdue and has no upper limit, so
+    // rounding it to the asset throws once it is past the largest amount the
+    // asset is able to hold. Pre-fixLendingProtocolV1_2 that is tefEXCEPTION.
+    auto const lateInterestParts = computeIfRepresentable(view.rules(), [&] {
+        return roundAndSplitInterest(
+            view.rules(), asset, latePaymentInterest, managementFeeRate, loanScale);
+    });
+    if (!lateInterestParts)
+    {
+        // The payment is a valid amount of the asset, so it is below the late
+        // interest and cannot cover the amount due.
+        JLOG(j.warn()) << "Late loan payment amount is insufficient. Late interest "
+                       << latePaymentInterest << " does not fit the asset, paid: " << amount;
+        return std::unexpected(tecINSUFFICIENT_PAYMENT);
+    }
+    auto const [roundedLateInterest, roundedLateManagementFee] = *lateInterestParts;
 
     XRPL_ASSERT(roundedLateInterest >= 0, "xrpl::detail::computeLatePayment : valid late interest");
     XRPL_ASSERT_PARTS(
