@@ -10,6 +10,7 @@
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
+#include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
@@ -541,15 +542,27 @@ LoanSet::doApply()
     auto const paymentInterval = tx[~sfPaymentInterval].value_or(kDefaultPaymentInterval);
     auto const paymentTotal = tx[~sfPaymentTotal].value_or(kDefaultPaymentTotal);
 
-    auto const properties = computeLoanProperties(
-        view.rules(),
-        vaultAsset,
-        principalRequested,
-        interestRate,
-        paymentInterval,
-        paymentTotal,
-        TenthBips16{brokerSle->at(sfManagementFeeRate)},
-        vaultScale);
+    // computeLoanProperties rounds the loan's total value, principal plus
+    // interest, to the vault asset, and throws if it is past the largest
+    // amount the asset is able to hold. Pre-fixLendingProtocolV1_2 that is
+    // tefEXCEPTION.
+    auto const maybeProperties = computeIfRepresentable(view.rules(), [&] {
+        return computeLoanProperties(
+            view.rules(),
+            vaultAsset,
+            principalRequested,
+            interestRate,
+            paymentInterval,
+            paymentTotal,
+            TenthBips16{brokerSle->at(sfManagementFeeRate)},
+            vaultScale);
+    });
+    if (!maybeProperties)
+    {
+        JLOG(j_.warn()) << "Loan total value does not fit the vault asset.";
+        return tecLIMIT_EXCEEDED;
+    }
+    LoanProperties const& properties = *maybeProperties;
 
     LoanState const state = constructLoanState(
         properties.loanState.valueOutstanding,
@@ -670,6 +683,16 @@ LoanSet::doApply()
     auto const [assetsTotalDelta, debtTotalDelta] =
         loanOriginationDeltas(vaultSle, principalRequested, state.interestDue);
     auto const newDebtTotal = brokerSle->at(sfDebtTotal) + debtTotalDelta;
+    // On a Legacy Vault DebtTotal counts the interest of every loan, so it can
+    // pass the largest amount the asset is able to hold while each loan's own
+    // value still fits. The minimum cover is at most DebtTotal, so it fits
+    // too once this passes. Pre-fixLendingProtocolV1_2 that throws later, as
+    // tefEXCEPTION.
+    if (view.rules().enabled(fixLendingProtocolV1_2) && !isRepresentable(vaultAsset, newDebtTotal))
+    {
+        JLOG(j_.warn()) << "LoanBroker debt total does not fit the vault asset.";
+        return tecLIMIT_EXCEEDED;
+    }
     if (auto const debtMaximum = brokerSle->at(sfDebtMaximum);
         debtMaximum != 0 && debtMaximum < newDebtTotal)
     {
@@ -811,6 +834,14 @@ LoanSet::doApply()
     loan->at(sfPaymentRemaining) = paymentTotal;
     view.insert(loan);
 
+    // Count the loan on its MPT asset, so that the issuance stays until the loan is paid off
+    // or defaulted.
+    if (auto const countedIssue = loanCountedIssue(view.rules(), vaultSle))
+    {
+        if (auto const ter = addIssuanceReference(view, *countedIssue); !isTesSuccess(ter))
+            return ter;  // LCOV_EXCL_LINE
+    }
+
     // Update the balances in the vault
     if (vaultVersion == VaultVersion::FixedPrecision)
     {
@@ -827,6 +858,12 @@ LoanSet::doApply()
     }
     else
     {
+        // A Legacy Vault adds the loan's interest to AssetsTotal, which can
+        // take it past the largest amount the asset is able to hold.
+        // Pre-fixLendingProtocolV1_2 that throws later, as tefEXCEPTION.
+        if (view.rules().enabled(fixLendingProtocolV1_2) &&
+            !isRepresentable(vaultAsset, *vaultTotalProxy + assetsTotalDelta))
+            return tecLIMIT_EXCEEDED;
         vaultAvailableProxy -= principalRequested;
         vaultTotalProxy += assetsTotalDelta;
     }

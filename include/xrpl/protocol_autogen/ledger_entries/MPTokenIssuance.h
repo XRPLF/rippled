@@ -446,6 +446,30 @@ public:
     {
         return this->sle_->isFieldPresent(sfConfidentialOutstandingAmount);
     }
+
+    /**
+     * @brief Get sfReferenceCount (SoeDefault)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT64::type::value_type>
+    getReferenceCount() const
+    {
+        if (hasReferenceCount())
+            return this->sle_->at(sfReferenceCount);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfReferenceCount is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasReferenceCount() const
+    {
+        return this->sle_->isFieldPresent(sfReferenceCount);
+    }
 };
 
 /**
@@ -713,6 +737,17 @@ public:
     setConfidentialOutstandingAmount(std::decay_t<typename SF_UINT64::type::value_type> const& value)
     {
         object_[sfConfidentialOutstandingAmount] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfReferenceCount (SoeDefault)
+     * @return Reference to this builder for method chaining.
+     */
+    MPTokenIssuanceBuilder&
+    setReferenceCount(std::decay_t<typename SF_UINT64::type::value_type> const& value)
+    {
+        object_[sfReferenceCount] = value;
         return *this;
     }
 

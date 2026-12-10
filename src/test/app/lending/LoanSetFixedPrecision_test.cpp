@@ -17,6 +17,7 @@
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
@@ -832,6 +833,45 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
             fee == expectedFee, "expected " + to_string(expectedFee) + ", got " + to_string(fee));
     }
 
+    // LoanSet rounds the loan's total value, principal plus interest, to the vault asset before it
+    // checks any limit. A total above the largest XRP amount, 10^17 drops, cannot be built, and
+    // gets the same result as a loan that is only above the Open limit.
+    void
+    testTotalValueAboveXrpRange()
+    {
+        using namespace test::jtx;
+
+        runWithAndWithoutFix(
+            *this,
+            "LoanSet total value above the largest XRP amount",
+            features(),
+            tecLIMIT_EXCEEDED,
+            [this](FeatureBitset const& amendments, TER expected) {
+                // Arrange: an XRP vault with 3.3 * 10^15 drops and a broker with no cover
+                // requirement.
+                Env env(*this, amendments);
+                Account const owner{"owner"};
+                Account const depositor{"depositor"};
+                env.fund(XRP(4'000'000'000LL), owner, depositor);
+                env.close();
+                PrettyAsset const asset{xrpIssue()};
+                Number const principal{3'300'000'000'000'000LL};
+                auto const fixture = setupLendingVault(
+                    env, owner, depositor, asset, principal, std::chrono::seconds{946'000'000});
+
+                // Act and Assert: the whole vault at 100% with one payment after 943,000,000
+                // seconds has a total value above 10^17 drops.
+                env(loan::set(depositor, fixture.brokerKeylet.key, principal),
+                    loan::kInterestRate(percentageToTenthBips(100)),
+                    loan::kGracePeriod(60),
+                    loan::kPaymentInterval(943'000'000),
+                    loan::kPaymentTotal(1),
+                    Sig(sfCounterpartySignature, owner),
+                    Fee(env.current()->fees().base * 2),
+                    Ter(expected));
+            });
+    }
+
 public:
     void
     run() override
@@ -846,6 +886,7 @@ public:
         testLoanSetTransferLegShapes();
         testAssetsMaximumBelowDerivedTotalRefused();
         testVaultDeleteRefusedWhileDebtOutstanding();
+        testTotalValueAboveXrpRange();
         testManagementFeeRoundsDown();
     }
 };

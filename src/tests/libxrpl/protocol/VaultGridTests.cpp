@@ -178,6 +178,57 @@ TEST(VaultGrid, optional_inflow_capacity_boundaries)
     EXPECT_EQ(checkOptionalVaultInflow(coarsening, coarseningDelta), tecLIMIT_EXCEEDED);
 }
 
+// AssetsTotal counts the principal that is lent out, so AssetsTotal plus an
+// inflow can pass the largest amount an XRP or MPT asset is able to hold. Such
+// an inflow is over the Open limit.
+TEST(VaultGrid, optional_inflow_above_asset_range_rejected)
+{
+    test::Account const issuer{"issuer"};
+
+    for (auto const& row : makeAboveAssetRangeRows(MPTIssue{makeMptID(1, issuer.id())}))
+    {
+        SCOPED_TRACE(row.name);
+        auto const vault = makeVault(
+            row.asset,
+            Number{0},
+            VaultVersion::FixedPrecision,
+            0,
+            row.assetsDeployed,
+            row.assetsAvailable);
+        STAmount const inflow{row.asset, row.inflow};
+
+        TER const result = checkOptionalVaultInflow(vault, inflow);
+
+        EXPECT_EQ(result, tecLIMIT_EXCEEDED);
+    }
+}
+
+// The same at the edge of the MPT range, 2^63 - 1, where Number keeps 18
+// digits: the sum must be refused, not thrown, one unit either side of it.
+TEST(VaultGrid, optional_inflow_at_mpt_range_edge_rejected)
+{
+    test::Account const issuer{"issuer"};
+    MPTIssue const mpt{makeMptID(1, issuer.id())};
+    // 9.21 * 10^18 + 4.5 * 10^15 + 8'872'036'854'775'807 = 2^63 - 1.
+    auto const vault = makeVault(
+        mpt,
+        Number{0},
+        VaultVersion::FixedPrecision,
+        0,
+        Number{4'500'000'000'000'000LL},
+        Number{9'210'000'000'000'000'000LL});
+
+    for (std::int64_t const above : {-1, 0, 1, 2, 5, 10})
+    {
+        SCOPED_TRACE(above);
+        STAmount const inflow{mpt, Number{8'872'036'854'775'807LL} + above};
+
+        TER const result = checkOptionalVaultInflow(vault, inflow);
+
+        EXPECT_EQ(result, tecLIMIT_EXCEEDED);
+    }
+}
+
 TEST(VaultGrid, optional_inflow_includes_yield_unrealized)
 {
     test::Account const issuer{"issuer"};
