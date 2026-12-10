@@ -614,7 +614,6 @@ LoanPay::doApply()
         // AssetsDeployed drops by the principal paid in the Loan's own split, not debtTotalDelta.
         // The paper loss drops in the same call, so it is checked against the new AssetsDeployed.
         if (auto const ter = adjustVaultBalances(
-                view.rules(),
                 vaultSle,
                 {
                     .cash = totalPaidToVaultRounded,
@@ -628,12 +627,14 @@ LoanPay::doApply()
     }
     else
     {
-        // A late payment adds its late interest to AssetsTotal, which has no
-        // upper limit, so the new total may not fit the asset.
-        if (auto const ter = adjustVaultAvailableAndTotal(
-                view.rules(), vaultSle, totalPaidToVaultRounded, assetsTotalDelta, j_);
-            !isTesSuccess(ter))
-            return ter;
+        // Late interest has no upper limit, so it can take AssetsTotal past
+        // the largest amount the asset is able to hold.
+        // Pre-fixLendingProtocolV1_2 that throws later, as tefEXCEPTION.
+        if (view.rules().enabled(fixLendingProtocolV1_2) &&
+            !isRepresentable(asset, *vaultSle->at(sfAssetsTotal) + assetsTotalDelta))
+            return tecLIMIT_EXCEEDED;
+        vaultSle->at(sfAssetsAvailable) += totalPaidToVaultRounded;
+        vaultSle->at(sfAssetsTotal) += assetsTotalDelta;
     }
 
     // Move funds

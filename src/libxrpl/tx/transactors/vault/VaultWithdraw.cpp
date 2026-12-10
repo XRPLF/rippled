@@ -598,9 +598,7 @@ VaultWithdraw::doApply()
         vault->at(sfAssetsTotal) = 0;
         vault->at(sfAssetsAvailable) = 0;
     }
-    else if (
-        auto const ter = adjustVaultCash(view().rules(), vault, -assetsWithdrawn, j_);
-        !isTesSuccess(ter))
+    else if (auto const ter = adjustVaultCash(vault, -assetsWithdrawn, j_); !isTesSuccess(ter))
     {
         return ter;  // LCOV_EXCL_LINE
     }

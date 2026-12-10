@@ -2,7 +2,6 @@
 
 #include <xrpl/basics/CountedObject.h>
 #include <xrpl/basics/Number.h>
-#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/Journal.h>
@@ -17,23 +16,19 @@
 #include <xrpl/protocol/MPTAmount.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
-#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STBase.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/json_get_or_throw.h>
 
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
 
 namespace xrpl {
@@ -56,50 +51,6 @@ class AmountOutOfRange : public std::runtime_error
 public:
     using std::runtime_error::runtime_error;
 };
-
-/**
- * Runs a computation and returns its result, or `std::nullopt` if a value it
- * builds is too large for the asset.
- *
- * Such a value throws `AmountOutOfRange` or `std::overflow_error`, depending
- * on which check it reaches first. Both XRP and MPT can throw either one. See
- * `AmountOutOfRange`. This catches both, so the caller can turn the failure
- * into a result code. Any other exception passes through.
- *
- * `std::overflow_error` also covers a `Number` computation that overflows on
- * its own. Use this only where that should get the same result code.
- *
- * @param rules The rules of the ledger the transaction applies to.
- * @param fix The amendment that gates the handling. While it is not enabled
- *            both exceptions pass through, which is what the caller did before
- *            the amendment.
- * @param compute The computation to run. It takes no arguments and returns a
- *                value.
- *
- * @return The result of `compute`, or `std::nullopt` if it threw one of the
- *         two exceptions while `fix` is enabled.
- */
-template <std::invocable Compute>
-    requires(!std::is_void_v<std::invoke_result_t<Compute>>)
-[[nodiscard]] std::optional<std::invoke_result_t<Compute>>
-computeIfRepresentable(Rules const& rules, UInt256 const& fix, Compute&& compute)
-{
-    if (!rules.enabled(fix))
-        return std::invoke(std::forward<Compute>(compute));
-
-    try
-    {
-        return std::invoke(std::forward<Compute>(compute));
-    }
-    catch (AmountOutOfRange const&)
-    {
-        return std::nullopt;
-    }
-    catch (std::overflow_error const&)
-    {
-        return std::nullopt;
-    }
-}
 
 // Internal form:
 // 1: If amount is zero, then value is zero and offset is -100

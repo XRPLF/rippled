@@ -526,8 +526,8 @@ LoanSet::doApply()
 
     auto const principalRequested = tx[sfPrincipalRequested];
 
-    auto const vaultAvailableProxy = vaultSle->at(sfAssetsAvailable);
-    auto const vaultTotalProxy = vaultSle->at(sfAssetsTotal);
+    auto vaultAvailableProxy = vaultSle->at(sfAssetsAvailable);
+    auto vaultTotalProxy = vaultSle->at(sfAssetsTotal);
     // For Legacy/CashBasis, getVaultBaseScale falls through to getVaultScale.
     auto const vaultScale = getVaultBaseScale(vaultSle);
     if (vaultAvailableProxy < principalRequested)
@@ -542,14 +542,10 @@ LoanSet::doApply()
     auto const paymentTotal = tx[~sfPaymentTotal].value_or(kDefaultPaymentTotal);
 
     // computeLoanProperties rounds the loan's total value, principal plus
-    // interest, to the vault asset. Only the transaction's own amount fields
-    // are range checked in preclaim, so the total can pass the largest amount
-    // the asset is able to hold. Building it then throws AmountOutOfRange for
-    // XRP above STAmount::kMaxNativeN and std::overflow_error for an MPT above
-    // kMaxMpTokenAmount.
-    // Pre-fixLendingProtocolV1_2: the exception escaped the transactor and the
-    // framework reported tefEXCEPTION. Kept so ledger replay matches.
-    auto const maybeProperties = computeIfRepresentable(view.rules(), fixLendingProtocolV1_2, [&] {
+    // interest, to the vault asset, and throws if it is past the largest
+    // amount the asset is able to hold. Pre-fixLendingProtocolV1_2 that is
+    // tefEXCEPTION.
+    auto const maybeProperties = computeIfRepresentable(view.rules(), [&] {
         return computeLoanProperties(
             view.rules(),
             vaultAsset,
@@ -686,6 +682,16 @@ LoanSet::doApply()
     auto const [assetsTotalDelta, debtTotalDelta] =
         loanOriginationDeltas(vaultSle, principalRequested, state.interestDue);
     auto const newDebtTotal = brokerSle->at(sfDebtTotal) + debtTotalDelta;
+    // On a Legacy Vault DebtTotal counts the interest of every loan, so it can
+    // pass the largest amount the asset is able to hold while each loan's own
+    // value still fits. The minimum cover is at most DebtTotal, so it fits
+    // too once this passes. Pre-fixLendingProtocolV1_2 that throws later, as
+    // tefEXCEPTION.
+    if (view.rules().enabled(fixLendingProtocolV1_2) && !isRepresentable(vaultAsset, newDebtTotal))
+    {
+        JLOG(j_.warn()) << "LoanBroker debt total does not fit the vault asset.";
+        return tecLIMIT_EXCEEDED;
+    }
     if (auto const debtMaximum = brokerSle->at(sfDebtMaximum);
         debtMaximum != 0 && debtMaximum < newDebtTotal)
     {
@@ -694,16 +700,7 @@ LoanSet::doApply()
     }
     TenthBips32 const coverRateMinimum{brokerSle->at(sfCoverRateMinimum)};
     {
-        // minimumBrokerCover rounds the minimum cover to the vault asset. The
-        // DebtTotal of a Legacy Vault's broker counts the interest of every
-        // loan, so the new DebtTotal can pass the largest amount the asset is
-        // able to hold while each loan's own value still fits. The minimum
-        // cover can then pass it too, and building it throws. CoverAvailable
-        // is an amount the broker holds, so it always fits the asset and can
-        // never meet such a minimum.
-        // Pre-fixLendingProtocolV1_2: the exception escaped the transactor and the
-        // framework reported tefEXCEPTION. Kept so ledger replay matches.
-        auto const minCover = computeIfRepresentable(view.rules(), fixLendingProtocolV1_2, [&] {
+        auto const minCover = [&] {
             if (ctx_.view().rules().enabled(fixCleanup3_2_0))
             {
                 return minimumBrokerCover(newDebtTotal, coverRateMinimum, vaultSle);
@@ -714,8 +711,8 @@ LoanSet::doApply()
             // the broker's solvency.
             NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
             return tenthBipsOfValue(newDebtTotal, coverRateMinimum);
-        });
-        if (!minCover || brokerSle->at(sfCoverAvailable) < *minCover)
+        }();
+        if (brokerSle->at(sfCoverAvailable) < minCover)
         {
             JLOG(j_.warn()) << "Insufficient first-loss capital to cover the loan.";
             return tecINSUFFICIENT_FUNDS;
@@ -840,7 +837,6 @@ LoanSet::doApply()
     if (vaultVersion == VaultVersion::FixedPrecision)
     {
         if (auto const ter = adjustVaultBalances(
-                view.rules(),
                 vaultSle,
                 {
                     .cash = -STAmount{vaultAsset, principalRequested},
@@ -853,13 +849,14 @@ LoanSet::doApply()
     }
     else
     {
-        // A Legacy Vault adds the loan's interest to AssetsTotal at
-        // origination, so the new total may not fit the asset. A CashBasis
-        // Vault adds nothing here.
-        if (auto const ter = adjustVaultAvailableAndTotal(
-                view.rules(), vaultSle, -principalRequested, assetsTotalDelta, j_);
-            !isTesSuccess(ter))
-            return ter;
+        // A Legacy Vault adds the loan's interest to AssetsTotal, which can
+        // take it past the largest amount the asset is able to hold.
+        // Pre-fixLendingProtocolV1_2 that throws later, as tefEXCEPTION.
+        if (view.rules().enabled(fixLendingProtocolV1_2) &&
+            !isRepresentable(vaultAsset, *vaultTotalProxy + assetsTotalDelta))
+            return tecLIMIT_EXCEEDED;
+        vaultAvailableProxy -= principalRequested;
+        vaultTotalProxy += assetsTotalDelta;
     }
     XRPL_ASSERT_PARTS(
         *vaultAvailableProxy <= *vaultTotalProxy,

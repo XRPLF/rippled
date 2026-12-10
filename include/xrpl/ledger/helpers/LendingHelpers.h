@@ -10,6 +10,7 @@
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/LedgerFormats.h>  // IWYU pragma: keep
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
@@ -20,13 +21,59 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/Units.h>
 
+#include <concepts>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace xrpl {
+
+/**
+ * Runs a lending computation and returns its result, or `std::nullopt` if a
+ * value it builds is too large for the asset.
+ *
+ * Such a value throws `AmountOutOfRange` or `std::overflow_error`, depending
+ * on which check it reaches first. See `AmountOutOfRange`. Any other exception
+ * passes through. `std::overflow_error` also covers a `Number` computation
+ * that overflows on its own, so use this only where that should get the same
+ * result code.
+ *
+ * Without fixLendingProtocolV1_2 both exceptions pass through, as before the
+ * amendment.
+ *
+ * @param rules The rules of the ledger the transaction applies to.
+ * @param compute The computation to run. It takes no arguments and returns a
+ *                value.
+ *
+ * @return The result of `compute`, or `std::nullopt` if it threw one of the
+ *         two exceptions while fixLendingProtocolV1_2 is enabled.
+ */
+template <std::invocable Compute>
+    requires(!std::is_void_v<std::invoke_result_t<Compute>>)
+[[nodiscard]] std::optional<std::invoke_result_t<Compute>>
+computeIfRepresentable(Rules const& rules, Compute&& compute)
+{
+    if (!rules.enabled(fixLendingProtocolV1_2))
+        return std::invoke(std::forward<Compute>(compute));
+
+    try
+    {
+        return std::invoke(std::forward<Compute>(compute));
+    }
+    catch (AmountOutOfRange const&)
+    {
+        return std::nullopt;
+    }
+    catch (std::overflow_error const&)
+    {
+        return std::nullopt;
+    }
+}
 
 /**
  * Broker cover preclaim precision guard (fixCleanup3_2_0).

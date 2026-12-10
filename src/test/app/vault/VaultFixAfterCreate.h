@@ -7,6 +7,10 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/TER.h>
+
+#include <concepts>
+#include <string>
 
 namespace xrpl {
 
@@ -49,6 +53,24 @@ enableFixAfterCreate(
         env.enableFeature(featureLendingProtocolV1_3);
     if (features[fixLendingProtocolV1_2] || features[featureLendingProtocolV1_3])
         env.close();
+}
+
+// Runs scenario(features, expected) as two test cases for an amount that is too large for its
+// asset: without fixLendingProtocolV1_2, where building the amount throws and the transaction
+// fails with tefEXCEPTION, and with it, where the transaction fails with fixedResult.
+template <std::invocable<FeatureBitset const&, TER> Scenario>
+void
+runWithAndWithoutFix(
+    beast::unit_test::Suite& suite,
+    std::string const& name,
+    FeatureBitset const& features,
+    TER fixedResult,
+    Scenario const& scenario)
+{
+    suite.testcase(name + " (pre-fixLendingProtocolV1_2)");
+    scenario(features - fixLendingProtocolV1_2, TER{tefEXCEPTION});
+    suite.testcase(name + " (post-fixLendingProtocolV1_2)");
+    scenario(features, fixedResult);
 }
 
 }  // namespace xrpl
