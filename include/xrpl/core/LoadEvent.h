@@ -11,7 +11,6 @@ class LoadMonitor;
 // VFALCO TODO Rename LoadEvent to ScopedLoadSample
 //
 //        This looks like a scoped elapsed time measuring class
-//
 class LoadEvent
 {
 public:

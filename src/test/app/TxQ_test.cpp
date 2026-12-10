@@ -3271,7 +3271,9 @@ public:
         using namespace jtx;
         testcase("server info");
 
-        Env env(*this, makeConfig({{Keys::kMinimumTxnInLedgerStandalone, "3"}}));
+        auto cfg = makeConfig({{Keys::kMinimumTxnInLedgerStandalone, "3"}});
+        cfg->localLoadFeeUpdatesEnabled = false;
+        Env env(*this, std::move(cfg));
         auto const baseFee = env.current()->fees().base.drops();
         EnvSs envs(env);
 
@@ -3393,10 +3395,14 @@ public:
 
         env.app().getFeeTrack().setRemoteFee(256);
 
-        // Increase the server load
+        static constexpr std::uint32_t kRaisedLoadFactor = 625;
+        static constexpr double kRaisedLoadRatioMin = 2.4414;
+        static constexpr double kRaisedLoadRatioMax = 2.4415;
+
         for (int i = 0; i < 5; ++i)
             env.app().getFeeTrack().raiseLocalFee();
-        BEAST_EXPECT(env.app().getFeeTrack().getLoadFactor() == 625);
+
+        BEAST_EXPECT(env.app().getFeeTrack().getLoadFactor() == kRaisedLoadFactor);
 
         {
             auto const serverInfo = env.rpc("server_info");
@@ -3407,15 +3413,14 @@ public:
             BEAST_EXPECT(
                 info.isMember(jss::load_factor) && info[jss::load_factor] > 888.88 &&
                 info[jss::load_factor] < 888.89);
-            // There can be a race between LoadManager lowering the fee,
-            // and the call to server_info, so check a wide range.
-            // The important thing is that it's not 1.
             BEAST_EXPECT(
-                info.isMember(jss::load_factor_server) && info[jss::load_factor_server] > 1.245 &&
-                info[jss::load_factor_server] < 2.4415);
+                info.isMember(jss::load_factor_server) &&
+                info[jss::load_factor_server] > kRaisedLoadRatioMin &&
+                info[jss::load_factor_server] < kRaisedLoadRatioMax);
             BEAST_EXPECT(
-                info.isMember(jss::load_factor_local) && info[jss::load_factor_local] > 1.245 &&
-                info[jss::load_factor_local] < 2.4415);
+                info.isMember(jss::load_factor_local) &&
+                info[jss::load_factor_local] > kRaisedLoadRatioMin &&
+                info[jss::load_factor_local] < kRaisedLoadRatioMax);
             BEAST_EXPECT(!info.isMember(jss::load_factor_net));
             BEAST_EXPECT(
                 info.isMember(jss::load_factor_fee_escalation) &&
@@ -3427,12 +3432,9 @@ public:
             auto const& state = serverState[jss::result][jss::state];
             BEAST_EXPECT(state.isMember(jss::load_factor) && state[jss::load_factor] == 227555);
             BEAST_EXPECT(state.isMember(jss::load_base) && state[jss::load_base] == 256);
-            // There can be a race between LoadManager lowering the fee,
-            // and the call to server_info, so check a wide range.
-            // The important thing is that it's not 256.
             BEAST_EXPECT(
-                state.isMember(jss::load_factor_server) && state[jss::load_factor_server] >= 320 &&
-                state[jss::load_factor_server] <= 625);
+                state.isMember(jss::load_factor_server) &&
+                state[jss::load_factor_server] == kRaisedLoadFactor);
             BEAST_EXPECT(
                 state.isMember(jss::load_factor_fee_escalation) &&
                 state[jss::load_factor_fee_escalation] == 227555);
@@ -3452,17 +3454,14 @@ public:
                 serverInfo.isMember(jss::result) && serverInfo[jss::result].isMember(jss::info));
             auto const& info = serverInfo[jss::result][jss::info];
             // Avoid double rounding issues by comparing to a range.
-
-            // There can be a race between LoadManager lowering the fee,
-            // and the call to server_info, so check a wide range.
-            // The important thing is that it's not 1.
             BEAST_EXPECT(
-                info.isMember(jss::load_factor) && info[jss::load_factor] > 1.245 &&
-                info[jss::load_factor] < 2.4415);
+                info.isMember(jss::load_factor) && info[jss::load_factor] > kRaisedLoadRatioMin &&
+                info[jss::load_factor] < kRaisedLoadRatioMax);
             BEAST_EXPECT(!info.isMember(jss::load_factor_server));
             BEAST_EXPECT(
-                info.isMember(jss::load_factor_local) && info[jss::load_factor_local] > 1.245 &&
-                info[jss::load_factor_local] < 2.4415);
+                info.isMember(jss::load_factor_local) &&
+                info[jss::load_factor_local] > kRaisedLoadRatioMin &&
+                info[jss::load_factor_local] < kRaisedLoadRatioMax);
             BEAST_EXPECT(!info.isMember(jss::load_factor_net));
             BEAST_EXPECT(!info.isMember(jss::load_factor_fee_escalation));
         }
@@ -3470,15 +3469,11 @@ public:
             auto const serverState = env.rpc("server_state");
             auto const& state = serverState[jss::result][jss::state];
             BEAST_EXPECT(
-                state.isMember(jss::load_factor) && state[jss::load_factor] >= 320 &&
-                state[jss::load_factor] <= 625);
+                state.isMember(jss::load_factor) && state[jss::load_factor] == kRaisedLoadFactor);
             BEAST_EXPECT(state.isMember(jss::load_base) && state[jss::load_base] == 256);
-            // There can be a race between LoadManager lowering the fee,
-            // and the call to server_info, so check a wide range.
-            // The important thing is that it's not 256.
             BEAST_EXPECT(
-                state.isMember(jss::load_factor_server) && state[jss::load_factor_server] >= 320 &&
-                state[jss::load_factor_server] <= 625);
+                state.isMember(jss::load_factor_server) &&
+                state[jss::load_factor_server] == kRaisedLoadFactor);
             BEAST_EXPECT(
                 state.isMember(jss::load_factor_fee_escalation) &&
                 state[jss::load_factor_fee_escalation] == 256);
@@ -4329,6 +4324,7 @@ public:
             {Keys::kMinimumQueueSize, "50"},
         });
 
+        cfg->localLoadFeeUpdatesEnabled = false;
         Env env(*this, std::move(cfg));
         auto const baseFee = env.current()->fees().base.drops();
 
@@ -4439,11 +4435,6 @@ public:
 
         // Now induce a fee jump which should cause all the transactions
         // in the queue to fail with telINSUF_FEE_P.
-        //
-        // *NOTE* raiseLocalFee() is tricky to use since the local fee is
-        // asynchronously lowered by LoadManager.  Here we're just
-        // pushing the local fee up really high and then hoping that we
-        // outrace LoadManager undoing our work.
         for (int i = 0; i < 30; ++i)
         {
             env.app().getFeeTrack().raiseLocalFee();

@@ -89,11 +89,9 @@ EscrowCreate::checkExtraFeatures(PreflightContext const& ctx)
 {
     // Only require featureMPTokensV1 when the escrow amount is an MPT and
     // fixCleanup3_2_0 is active; XRP/IOU escrows are unaffected by this gate.
-    if (ctx.rules.enabled(fixCleanup3_2_0) && ctx.tx[sfAmount].holds<MPTIssue>())
-    {
-        if (!ctx.rules.enabled(featureMPTokensV1))
-            return false;
-    }
+    if (ctx.rules.enabled(fixCleanup3_2_0) && ctx.tx[sfAmount].holds<MPTIssue>() &&
+        !ctx.rules.enabled(featureMPTokensV1))
+        return false;
 
     return (!ctx.tx.isFieldPresent(sfBytecode) && !ctx.tx.isFieldPresent(sfData)) ||
         ctx.rules.enabled(featureSmartEscrow);
@@ -357,7 +355,7 @@ EscrowCreate::doApply()
     // sequence or ticket.  For more explanation see comments in SeqProxy.h.
     EscrowEntryW escrow(accountID_, ctx_.tx.getSeqProxy(), ctx_.view(), j_);
     Keylet const escrowKeylet = escrow.keylet();
-    escrow.newSLE();
+    escrow.newSle();
     (*escrow)[sfAmount] = amount;
     (*escrow)[sfAccount] = accountID_;
     (*escrow)[~sfCondition] = ctx_.tx[~sfCondition];
@@ -381,7 +379,7 @@ EscrowCreate::doApply()
             (*escrow)[sfTransferRate] = xferRate.value;
     }
 
-    escrow.insert();
+    escrow.insertIntoView();
 
     // Add escrow to sender's owner directory
     {

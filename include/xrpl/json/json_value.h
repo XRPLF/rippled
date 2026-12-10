@@ -90,7 +90,7 @@ operator==(StaticString x, std::string const& y)
 }
 
 /**
- * @brief Represents a <a HREF="http://www.json.org">JSON</a> value.
+ * @brief Represents a [JSON](https://www.json.org) value.
  *
  * This class is a discriminated union wrapper that can represent a:
  * - signed integer [range: Value::kMinInt - Value::kMaxInt]
@@ -264,10 +264,8 @@ public:
     [[nodiscard]] UInt
     asAbsUInt() const;
 
-    // TODO: What is the "empty()" method this docstring mentions?
     /**
-     * isNull() tests to see if this field is null.  Don't use this method to
-     * test for emptiness: use empty().
+     * isNull() tests to see if this field is null.
      */
     [[nodiscard]] bool
     isNull() const;
