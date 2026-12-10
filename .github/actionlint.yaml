@@ -1,0 +1,7 @@
+# Configuration for actionlint, see `.pre-commit-config.yaml`.
+self-hosted-runner:
+  # Labels of runners that GitHub does not provide, which actionlint would
+  # otherwise report as unknown.
+  labels:
+    - heavy
+    - macos-26-apple-clang-21

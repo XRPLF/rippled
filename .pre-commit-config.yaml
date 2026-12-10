@@ -167,6 +167,11 @@ repos:
         language: python
         files: \.md$
 
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # frozen: v1.7.12
+    hooks:
+      - id: actionlint
+
   - repo: https://github.com/streetsidesoftware/cspell-cli
     rev: f6467e1f1ebecf5020560405c7b26e01786a43c8 # frozen: v10.4.0
     hooks:
