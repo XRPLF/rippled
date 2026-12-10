@@ -889,10 +889,14 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
         using namespace test::jtx;
         using namespace loan;
 
-        auto const runScenario = [this](FeatureBitset const& amendments, TER expected) {
+        auto const runScenario = [this](bool enableFix, TER expected) {
             // Arrange: an MPT that allows 2^63 - 1 units, all of them held by
-            // the depositor.
-            Env env(*this, amendments);
+            // the depositor. The vault grows as in 3.5.0, where each late
+            // payment charges the whole principal for every overdue second.
+            // With fixLendingProtocolV1_2 an overdue second is charged once,
+            // which is too little to reach this size before the vault's
+            // RedemptionDate.
+            Env env(*this, fixedPrecisionAsIn350(features()));
             auto const [issuer, owner, depositor, asset] = setupMpt(
                 env,
                 {
@@ -919,7 +923,7 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
             env.close();
 
             // The first loan is paid 945,000,000 seconds late. Its late
-            // interest takes AssetsAvailable to about 2.8 * 10^17 units.
+            // interest takes AssetsAvailable to about 1.5 * 10^18 units.
             std::uint32_t const dueDate = env.le(firstLoan)->at(sfNextPaymentDueDate);
             env.close(
                 NetClock::time_point{NetClock::duration{dueDate}} +
@@ -937,6 +941,14 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
             Number const available = env.le(fixture.vaultKeylet)->at(sfAssetsAvailable);
             BEAST_EXPECTS(available >= principal, to_string(available));
 
+            // The grown vault meets fixLendingProtocolV1_2, as a 3.5.0 vault
+            // does on the network.
+            if (enableFix)
+            {
+                env.enableFeature(fixLendingProtocolV1_2);
+                env.close();
+            }
+
             // Act and Assert: 907,570,483,007,799,151 units at 0% in 97
             // payments.
             env(set(depositor, fixture.brokerKeylet.key, principal),
@@ -949,9 +961,9 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
         };
 
         testcase("Zero-interest LoanSet on a grown MPT vault (pre-fixLendingProtocolV1_2)");
-        runScenario(fixedPrecisionAsIn350(features()), tecINTERNAL);
+        runScenario(false, tecINTERNAL);
         testcase("Zero-interest LoanSet on a grown MPT vault (post-fixLendingProtocolV1_2)");
-        runScenario(features(), tecLIMIT_EXCEEDED);
+        runScenario(true, tecLIMIT_EXCEEDED);
     }
 
 public:
