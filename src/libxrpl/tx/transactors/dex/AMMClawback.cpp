@@ -110,8 +110,8 @@ AMMClawback::preclaim(PreclaimContext const& ctx)
     if (!ctx.view.read(keylet::account(ctx.tx[sfHolder])))
         return terNO_ACCOUNT;
 
-    AMMEntryR const ammSle(asset, asset2, ctx.view);
-    if (!ammSle)
+    AMMEntryR const ammEntry(asset, asset2, ctx.view);
+    if (!ammEntry)
     {
         JLOG(ctx.j.debug()) << "AMM Clawback: Invalid asset pair.";
         return terNO_AMM;
@@ -172,11 +172,11 @@ AMMClawback::applyGuts(Sandbox& sb)
     Asset const asset = ctx_.tx[sfAsset];
     Asset const asset2 = ctx_.tx[sfAsset2];
 
-    AMMEntryW ammSle(asset, asset2, sb, j_);
-    if (!ammSle)
+    AMMEntryW ammEntry(asset, asset2, sb, j_);
+    if (!ammEntry)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
-    auto const ammAccount = ammSle->at(sfAccount);
+    auto const ammAccount = ammEntry->at(sfAccount);
     auto const accountSle = sb.read(keylet::account(ammAccount));
     if (!accountSle)
         return tecINTERNAL;  // LCOV_EXCL_LINE
@@ -184,16 +184,16 @@ AMMClawback::applyGuts(Sandbox& sb)
     if (sb.rules().enabled(fixAMMClawbackRounding))
     {
         // retrieve LP token balance inside the amendment gate to avoid inconsistent error behavior
-        auto const lpTokenBalance = ammSle.lpHolds(holder);
+        auto const lpTokenBalance = ammEntry.lpHolds(holder);
         if (lpTokenBalance == beast::kZero)
             return tecAMM_BALANCE;
 
-        if (auto const res = ammSle.verifyAndAdjustLPTokenBalance(lpTokenBalance, holder); !res)
+        if (auto const res = ammEntry.verifyAndAdjustLPTokenBalance(lpTokenBalance, holder); !res)
             return res.error();  // LCOV_EXCL_LINE
     }
 
     auto const expected =
-        ammSle.holds(asset, asset2, FreezeHandling::IgnoreFreeze, AuthHandling::IgnoreAuth);
+        ammEntry.holds(asset, asset2, FreezeHandling::IgnoreFreeze, AuthHandling::IgnoreAuth);
 
     if (!expected)
         return expected.error();  // LCOV_EXCL_LINE
@@ -206,7 +206,7 @@ AMMClawback::applyGuts(Sandbox& sb)
 
     // calling a second time on purpose since `verifyAndAdjustLPTokenBalance` rounds and may adjust
     // the balance
-    auto const holdLPtokens = ammSle.lpHolds(holder);
+    auto const holdLPtokens = ammEntry.lpHolds(holder);
     if (holdLPtokens == beast::kZero)
         return tecAMM_BALANCE;
 
@@ -217,7 +217,7 @@ AMMClawback::applyGuts(Sandbox& sb)
         std::tie(result, newLPTokenBalance, amountWithdraw, amount2Withdraw) =
             AMMWithdraw::equalWithdrawTokens(
                 sb,
-                ammSle,
+                ammEntry,
                 holder,
                 issuer,
                 ammAccount,
@@ -239,7 +239,7 @@ AMMClawback::applyGuts(Sandbox& sb)
         std::tie(result, newLPTokenBalance, amountWithdraw, amount2Withdraw) =
             equalWithdrawMatchingOneAmount(
                 sb,
-                ammSle,
+                ammEntry,
                 holder,
                 ammAccount,
                 amountBalance,
@@ -263,7 +263,7 @@ AMMClawback::applyGuts(Sandbox& sb)
     }
 
     auto const res =
-        AMMWithdraw::deleteAMMAccountIfEmpty(sb, ammSle, newLPTokenBalance, asset, asset2, j_);
+        AMMWithdraw::deleteAMMAccountIfEmpty(sb, ammEntry, newLPTokenBalance, asset, asset2, j_);
     if (!res.second)
         return res.first;  // LCOV_EXCL_LINE
 
@@ -296,7 +296,7 @@ AMMClawback::applyGuts(Sandbox& sb)
 std::tuple<TER, STAmount, STAmount, std::optional<STAmount>>
 AMMClawback::equalWithdrawMatchingOneAmount(
     Sandbox& sb,
-    AMMEntryR const& ammSle,
+    AMMEntryR const& ammEntry,
     AccountID const& holder,
     AccountID const& ammAccount,
     STAmount const& amountBalance,
@@ -326,7 +326,7 @@ AMMClawback::equalWithdrawMatchingOneAmount(
     {
         return AMMWithdraw::equalWithdrawTokens(
             sb,
-            ammSle,
+            ammEntry,
             holder,
             issuer,
             ammAccount,
@@ -367,7 +367,7 @@ AMMClawback::equalWithdrawMatchingOneAmount(
 
         return AMMWithdraw::withdraw(
             sb,
-            ammSle,
+            ammEntry,
             ammAccount,
             issuer,
             holder,
@@ -389,7 +389,7 @@ AMMClawback::equalWithdrawMatchingOneAmount(
     // tfee is actually not used, so pass tfee as 0.
     return AMMWithdraw::withdraw(
         sb,
-        ammSle,
+        ammEntry,
         ammAccount,
         issuer,
         holder,
