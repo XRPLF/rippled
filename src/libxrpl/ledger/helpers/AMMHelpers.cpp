@@ -740,29 +740,4 @@ isOnlyLiquidityProvider(ReadView const& view, Issue const& ammIssue, AccountID c
     return std::unexpected<TER>(tecINTERNAL);  // LCOV_EXCL_LINE
 }
 
-std::expected<bool, TER>
-verifyAndAdjustLPTokenBalance(AMMEntryW& ammSle, STAmount const& lpTokens, AccountID const& account)
-{
-    auto const res = isOnlyLiquidityProvider(ammSle.readView(), lpTokens.get<Issue>(), account);
-    if (!res.has_value())
-    {
-        return std::unexpected<TER>(res.error());
-    }
-
-    if (res.value())
-    {
-        if (withinRelativeDistance(
-                lpTokens, ammSle->getFieldAmount(sfLPTokenBalance), Number{1, -3}))
-        {
-            ammSle->setFieldAmount(sfLPTokenBalance, lpTokens);
-            ammSle.updateInView();
-        }
-        else
-        {
-            return std::unexpected<TER>(tecAMM_INVALID_TOKENS);  // LCOV_EXCL_LINE
-        }
-    }
-    return true;
-}
-
 }  // namespace xrpl

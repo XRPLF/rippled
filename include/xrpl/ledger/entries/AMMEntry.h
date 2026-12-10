@@ -100,6 +100,22 @@ public:
     void
     initializeFeeAuctionVote(AccountID const& account, Asset const& lptAsset, std::uint16_t tfee)
         requires Base::kIsWritable;
+
+    /**
+     * Due to rounding, the LPTokenBalance of the last LP might not match the
+     * LP's trustline balance. If account is the only LP and lpTokens is
+     * within the tolerance, set LPTokenBalance to lpTokens.
+     *
+     * @param lpTokens The LP token balance of account.
+     * @param account The liquidity provider account.
+     * @return true on success. Otherwise the error from
+     *         isOnlyLiquidityProvider, or tecAMM_INVALID_TOKENS if account is
+     *         the only liquidity provider and lpTokens is not within the
+     *         tolerance of LPTokenBalance.
+     */
+    [[nodiscard]] std::expected<bool, TER>
+    verifyAndAdjustLPTokenBalance(STAmount const& lpTokens, AccountID const& account)
+        requires Base::kIsWritable;
 };
 
 using AMMEntryR = AMMEntry<ReadView>;
