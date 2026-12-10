@@ -7,6 +7,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 
 #include <algorithm>
+#include <utility>
 
 namespace xrpl {
 
@@ -656,6 +657,64 @@ TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash,
     }
 
     return v;
+}
+
+template <
+    class Key,
+    class T,
+    bool IsKeyCache,
+    class SharedWeakUnionPointer,
+    class SharedPointerType,
+    class Hash,
+    class KeyEqual,
+    class Mutex>
+template <class F>
+inline bool
+TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash, KeyEqual, Mutex>::
+    forEachKeyPartition(F&& f) const
+{
+    // One buffer for the whole walk. clear() keeps the capacity, so it only
+    // reallocates for a partition larger than the buffer.
+    std::vector<key_type> keys;
+    {
+        std::size_t largestPartition = 0;
+        {
+            std::scoped_lock const lock(mutex_);
+            for (auto const& partition : cache_.map())
+                largestPartition = std::max(largestPartition, partition.size());
+        }
+        // Every partition is empty, so there is nothing to visit.
+        if (largestPartition == 0)
+            return true;
+        // A new allocation is mapped only when it is first written. resize()
+        // writes every element, so those page faults happen here, with the
+        // mutex released, and not in the copies below.
+        keys.resize(largestPartition);
+        // The buffer must be empty before the first copy. It is not cleared
+        // here only because the loop clears it before every copy. If that
+        // clear() moves or goes away, clear the buffer here.
+    }
+    // The list of partitions is fixed at construction, so walking it needs no
+    // lock. Only the contents of a partition do.
+    for (auto const& partition : cache_.map())
+    {
+        keys.clear();
+        {
+            std::scoped_lock const lock(mutex_);
+            // Allocates only if this partition grew past the size read above.
+            keys.reserve(partition.size());
+            for (auto const& entry : partition)
+                keys.push_back(entry.first);
+        }
+        // An empty partition has no keys to hand to f.
+        if (keys.empty())
+            continue;
+        // as_const so the documented `const&` parameter is the enforced one: f
+        // must not mutate or move from the buffer the next partition reuses.
+        if (!f(std::as_const(keys)))
+            return false;
+    }
+    return true;
 }
 
 template <
