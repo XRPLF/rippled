@@ -23,6 +23,8 @@ repos:
         args: [--maxkb=400, --enforce-all]
       - id: check-executables-have-shebangs
       - id: trailing-whitespace
+        # A blank context line in a patch is a single space.
+        exclude: \.patch$
       - id: end-of-file-fixer
       - id: check-merge-conflict
         args: [--assume-in-merge]
