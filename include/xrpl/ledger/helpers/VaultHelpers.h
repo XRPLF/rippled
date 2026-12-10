@@ -70,73 +70,33 @@ struct VaultBalanceChange
  * AssetsAvailable, AssetsDeployed, AssetsTotal, YieldUnrealized and
  * LossUnrealized on these Vaults after creation.
  *
- * @param rules The rules of the ledger the transaction applies to.
  * @param vault The vault SLE. Must be FixedPrecision.
  * @param change The balance change to apply.
  * @param j Journal for logging the fatal (tefBAD_LEDGER) case.
  *
  * @return tesSUCCESS; tecLIMIT_EXCEEDED if LossUnrealized would exceed
- *         AssetsDeployed, or, post-fixLendingProtocolV1_2, if AssetsTotal would pass
- *         the largest amount the asset is able to hold, in which case the
- *         Vault is left unchanged; tefBAD_LEDGER if AssetsAvailable,
- *         AssetsDeployed, LossUnrealized or YieldUnrealized would become
- *         negative.
- * @throws AmountOutOfRange or std::overflow_error pre-fixLendingProtocolV1_2, if
- *         AssetsTotal would pass the largest amount the asset is able to hold.
+ *         AssetsDeployed, or if AssetsTotal would pass the largest amount the
+ *         asset is able to hold, in which case the Vault is left unchanged;
+ *         tefBAD_LEDGER if AssetsAvailable, AssetsDeployed, LossUnrealized or
+ *         YieldUnrealized would become negative.
  */
 [[nodiscard]] TER
-adjustVaultBalances(
-    Rules const& rules,
-    SLE::Ref vault,
-    VaultBalanceChange const& change,
-    beast::Journal j);
-
-/**
- * @brief Apply signed changes to AssetsAvailable and AssetsTotal of a Legacy
- * or CashBasis Vault. The counterpart of adjustVaultBalances for the Vault
- * versions that store AssetsTotal instead of deriving it.
- *
- * AssetsTotal counts what is lent out on top of the cash the Vault holds, so
- * it can pass the largest amount an XRP or MPT asset is able to hold while
- * AssetsAvailable still fits.
- *
- * @param rules The rules of the ledger the transaction applies to.
- * @param vault The vault SLE. Must be Legacy or CashBasis.
- * @param availableDelta Signed change to AssetsAvailable.
- * @param totalDelta Signed change to AssetsTotal.
- * @param j Journal for logging a refused change.
- *
- * @return tesSUCCESS; tecLIMIT_EXCEEDED post-fixLendingProtocolV1_2 if AssetsTotal
- *         would pass the largest amount the asset is able to hold, in which
- *         case the Vault is left unchanged. Pre-fixLendingProtocolV1_2 such a total
- *         is stored, and the transactor's associateAsset call then throws
- *         AmountOutOfRange or std::overflow_error.
- */
-[[nodiscard]] TER
-adjustVaultAvailableAndTotal(
-    Rules const& rules,
-    SLE::Ref vault,
-    Number const& availableDelta,
-    Number const& totalDelta,
-    beast::Journal j);
+adjustVaultBalances(SLE::Ref vault, VaultBalanceChange const& change, beast::Journal j);
 
 /**
  * @brief Apply a signed cash movement to a Vault of any version. FixedPrecision
- * Vaults go through adjustVaultBalances. Legacy and CashBasis Vaults go
- * through adjustVaultAvailableAndTotal, which adds the amount to both
- * AssetsAvailable and AssetsTotal.
+ * Vaults go through adjustVaultBalances; Legacy and CashBasis Vaults add the
+ * amount to both AssetsTotal and AssetsAvailable.
  *
- * @param rules The rules of the ledger the transaction applies to. Passed
- *              through to the helper for the Vault's version.
  * @param vault The vault SLE.
  * @param delta Signed change to AssetsAvailable; the exact amount moved on the
  *              Vault pseudo-account.
- * @param j Journal passed through to the helper for the Vault's version.
+ * @param j Journal passed through to adjustVaultBalances.
  *
- * @return tesSUCCESS, or the error of the helper for the Vault's version.
+ * @return tesSUCCESS, or the adjustVaultBalances error for FixedPrecision Vaults.
  */
 [[nodiscard]] TER
-adjustVaultCash(Rules const& rules, SLE::Ref vault, STAmount const& delta, beast::Journal j);
+adjustVaultCash(SLE::Ref vault, STAmount const& delta, beast::Journal j);
 
 /**
  * Return the Vault's current live exponent.
@@ -277,22 +237,13 @@ getVaultOpenLimit(SLE::ConstRef vault);
  * Legacy and CashBasis Vaults always succeed. FixedPrecision Vaults must
  * remain at their base scale after applying the rounded amount, and the
  * posterior capacity (AssetsTotal + YieldUnrealized + rounded amount) must
- * stay within the Open zone.
+ * stay within the Open zone. An inflow that takes AssetsTotal past the largest
+ * amount the asset is able to hold is rejected with tecLIMIT_EXCEEDED.
  *
  * The amount is rounded toward zero at the posterior live exponent.
- *
- * AssetsTotal plus the amount can pass the largest amount an XRP or MPT asset
- * is able to hold. Post-fixLendingProtocolV1_2 such an inflow is rejected with
- * tecLIMIT_EXCEEDED. Before it, AmountOutOfRange or std::overflow_error is
- * thrown.
- *
- * @param rules The rules of the ledger the transaction applies to.
- * @param vault The vault SLE.
- * @param amount The inflow to check. Must be in the Vault's asset and not
- *               negative.
  */
 [[nodiscard]] TER
-checkOptionalVaultInflow(Rules const& rules, SLE::ConstRef vault, STAmount const& amount);
+checkOptionalVaultInflow(SLE::ConstRef vault, STAmount const& amount);
 
 /**
  * Open-zone capacity after adding roundedAmount: AssetsTotal + YieldUnrealized

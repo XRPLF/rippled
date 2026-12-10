@@ -1,17 +1,13 @@
 #include <xrpl/protocol/STAmount.h>
 
 #include <xrpl/basics/Number.h>
-#include <xrpl/basics/base_uint.h>
-#include <xrpl/beast/hash/uhash.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
-#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/Quality.h>
-#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 
@@ -19,7 +15,6 @@
 
 #include <cstdint>
 #include <stdexcept>
-#include <unordered_set>
 #include <utility>
 
 using namespace xrpl;
@@ -30,16 +25,6 @@ namespace {
 constexpr std::uint32_t kTransferRate125 = 1'250'000'000;
 
 AccountID const kUsdIssuer{1};
-
-// Rules with fixLendingProtocolV1_2 enabled or not, and nothing else. Rules keeps a
-// reference to its preset set, so the sets are function statics.
-Rules
-makeRules(bool fixEnabled)
-{
-    static std::unordered_set<UInt256, beast::Uhash<>> const kWithFix{fixLendingProtocolV1_2};
-    static std::unordered_set<UInt256, beast::Uhash<>> const kWithoutFix{};
-    return Rules{fixEnabled ? kWithFix : kWithoutFix};
-}
 
 }  // namespace
 
@@ -470,68 +455,4 @@ TEST(STAmount, amount_out_of_range_is_runtime_error)
     // Existing handlers that catch std::runtime_error keep working.
     Number const aboveRange{static_cast<std::int64_t>(STAmount::kMaxNativeN) + 1};
     EXPECT_THROW((void)STAmount(xrpIssue(), aboveRange), std::runtime_error);
-}
-
-TEST(STAmount, compute_if_representable_returns_the_result)
-{
-    Rules const rules = makeRules(/* fixEnabled */ true);
-    Number const atRange{static_cast<std::int64_t>(STAmount::kMaxNativeN)};
-
-    auto const result = computeIfRepresentable(
-        rules, fixLendingProtocolV1_2, [&] { return STAmount{xrpIssue(), atRange}; });
-
-    EXPECT_EQ(result, STAmount(xrpIssue(), atRange));
-}
-
-TEST(STAmount, compute_if_representable_xrp_above_range)
-{
-    // Building the amount throws AmountOutOfRange.
-    Rules const rules = makeRules(/* fixEnabled */ true);
-    Number const aboveRange{static_cast<std::int64_t>(STAmount::kMaxNativeN) + 1};
-
-    auto const result = computeIfRepresentable(
-        rules, fixLendingProtocolV1_2, [&] { return STAmount{xrpIssue(), aboveRange}; });
-
-    EXPECT_FALSE(result.has_value());
-}
-
-TEST(STAmount, compute_if_representable_mpt_above_range)
-{
-    // 10^19 is above the largest MPT amount, 2^63 - 1. Building the amount
-    // throws std::overflow_error from the conversion to an integer.
-    Rules const rules = makeRules(/* fixEnabled */ true);
-    MPTIssue const mpt{makeMptID(1, kUsdIssuer)};
-    Number const aboveRange{1, 19};
-
-    auto const result = computeIfRepresentable(
-        rules, fixLendingProtocolV1_2, [&] { return STAmount{mpt, aboveRange}; });
-
-    EXPECT_FALSE(result.has_value());
-}
-
-TEST(STAmount, compute_if_representable_lets_both_exceptions_through_before_the_fix)
-{
-    Rules const rules = makeRules(/* fixEnabled */ false);
-    MPTIssue const mpt{makeMptID(1, kUsdIssuer)};
-    Number const aboveXrpRange{static_cast<std::int64_t>(STAmount::kMaxNativeN) + 1};
-    Number const aboveMptRange{1, 19};
-
-    EXPECT_THROW(
-        (void)computeIfRepresentable(
-            rules, fixLendingProtocolV1_2, [&] { return STAmount{xrpIssue(), aboveXrpRange}; }),
-        AmountOutOfRange);
-    EXPECT_THROW(
-        (void)computeIfRepresentable(
-            rules, fixLendingProtocolV1_2, [&] { return STAmount{mpt, aboveMptRange}; }),
-        std::overflow_error);
-}
-
-TEST(STAmount, compute_if_representable_lets_other_exceptions_through)
-{
-    Rules const rules = makeRules(/* fixEnabled */ true);
-    auto const failUnrelated = [] -> int { throw std::logic_error("unrelated"); };
-
-    EXPECT_THROW(
-        (void)computeIfRepresentable(rules, fixLendingProtocolV1_2, failUnrelated),
-        std::logic_error);
 }

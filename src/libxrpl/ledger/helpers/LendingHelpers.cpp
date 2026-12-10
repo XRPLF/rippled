@@ -193,9 +193,8 @@ checkOptionalBrokerCoverInflow(
     // maximum, so such an inflow is over the limit.
     // Pre-fixLendingProtocolV1_2: the exception escaped the transactor and the
     // framework reported tefEXCEPTION. Kept so ledger replay matches.
-    auto const maybePosteriorScale = computeIfRepresentable(rules, fixLendingProtocolV1_2, [&] {
-        return detail::getPosteriorBrokerCoverScale(vault, broker, rounded);
-    });
+    auto const maybePosteriorScale = computeIfRepresentable(
+        rules, [&] { return detail::getPosteriorBrokerCoverScale(vault, broker, rounded); });
     // Keep this explicit even though the Open-limit capacity check below rejects
     // every coarsening transition too. The protocol defines both conditions
     // independently.
@@ -1532,18 +1531,13 @@ computeLatePayment(
     // Round the late interest and split it between the vault (net interest)
     // and the broker (management fee portion).
     //
-    // Late interest grows with the time overdue and has no upper limit, so it
-    // can pass the largest amount the asset is able to hold. Rounding such a
-    // value to the asset throws AmountOutOfRange for XRP above
-    // STAmount::kMaxNativeN and std::overflow_error for an MPT above
-    // kMaxMpTokenAmount.
-    // Pre-fixLendingProtocolV1_2: the exception escaped the transactor and the
-    // framework reported tefEXCEPTION. Kept so ledger replay matches.
-    auto const lateInterestParts =
-        computeIfRepresentable(view.rules(), fixLendingProtocolV1_2, [&] {
-            return roundAndSplitInterest(
-                view.rules(), asset, latePaymentInterest, managementFeeRate, loanScale);
-        });
+    // Late interest grows with the time overdue and has no upper limit, so
+    // rounding it to the asset throws once it is past the largest amount the
+    // asset is able to hold. Pre-fixLendingProtocolV1_2 that is tefEXCEPTION.
+    auto const lateInterestParts = computeIfRepresentable(view.rules(), [&] {
+        return roundAndSplitInterest(
+            view.rules(), asset, latePaymentInterest, managementFeeRate, loanScale);
+    });
     if (!lateInterestParts)
     {
         // The payment is a valid amount of the asset, so it is below the late

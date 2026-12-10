@@ -25,7 +25,6 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <unordered_set>
 
 namespace xrpl {
@@ -79,7 +78,7 @@ TEST(VaultGrid, pre_fixed_precision_behavior_is_preserved)
         EXPECT_EQ(getVaultBaseScale(vault), expectedLive);
         EXPECT_EQ(detail::getPosteriorVaultScale(vault, onGrid), expectedPosterior);
         EXPECT_EQ(roundToPosteriorVaultScale(vault, dust, downward), expectedPosteriorRound);
-        EXPECT_EQ(checkOptionalVaultInflow(getLendingFixRules(), vault, overOpen), tesSUCCESS);
+        EXPECT_EQ(checkOptionalVaultInflow(vault, overOpen), tesSUCCESS);
     }
 }
 
@@ -161,25 +160,22 @@ TEST(VaultGrid, optional_inflow_capacity_boundaries)
     auto const fixedIou = makeVault(iou, Number{9, 5}, VaultVersion::FixedPrecision, 10);
     STAmount const iouDust{iou, Number{1, -10}};
     EXPECT_EQ(getVaultOpenLimit(fixedIou), (Number{9, 5}));
-    EXPECT_EQ(checkOptionalVaultInflow(getLendingFixRules(), fixedIou, STAmount{iou}), tesSUCCESS);
-    EXPECT_EQ(checkOptionalVaultInflow(getLendingFixRules(), fixedIou, iouDust), tecLIMIT_EXCEEDED);
+    EXPECT_EQ(checkOptionalVaultInflow(fixedIou, STAmount{iou}), tesSUCCESS);
+    EXPECT_EQ(checkOptionalVaultInflow(fixedIou, iouDust), tecLIMIT_EXCEEDED);
 
     auto const fixedXrp = makeVault(xrpIssue(), Number{9, 15}, VaultVersion::FixedPrecision, 0);
     STAmount const xrpUnit{xrpIssue(), 1};
     EXPECT_EQ(getVaultOpenLimit(fixedXrp), (Number{9, 15}));
-    EXPECT_EQ(
-        checkOptionalVaultInflow(getLendingFixRules(), fixedXrp, STAmount{xrpIssue()}), tesSUCCESS);
-    EXPECT_EQ(checkOptionalVaultInflow(getLendingFixRules(), fixedXrp, xrpUnit), tecLIMIT_EXCEEDED);
+    EXPECT_EQ(checkOptionalVaultInflow(fixedXrp, STAmount{xrpIssue()}), tesSUCCESS);
+    EXPECT_EQ(checkOptionalVaultInflow(fixedXrp, xrpUnit), tecLIMIT_EXCEEDED);
 
     auto const legacy = makeVault(iou, Number{10, 5}, VaultVersion::Legacy, 10);
-    EXPECT_EQ(checkOptionalVaultInflow(getLendingFixRules(), legacy, iouDust), tesSUCCESS);
+    EXPECT_EQ(checkOptionalVaultInflow(legacy, iouDust), tesSUCCESS);
 
     auto const coarsening =
         makeVault(iou, Number{9'999'999'999'999'999, -6}, VaultVersion::FixedPrecision, 6);
     STAmount const coarseningDelta{iou, Number{21, -6}};
-    EXPECT_EQ(
-        checkOptionalVaultInflow(getLendingFixRules(), coarsening, coarseningDelta),
-        tecLIMIT_EXCEEDED);
+    EXPECT_EQ(checkOptionalVaultInflow(coarsening, coarseningDelta), tecLIMIT_EXCEEDED);
 }
 
 // AssetsTotal counts the principal that is lent out, so AssetsTotal plus an
@@ -201,44 +197,36 @@ TEST(VaultGrid, optional_inflow_above_asset_range_rejected)
             row.assetsAvailable);
         STAmount const inflow{row.asset, row.inflow};
 
-        TER const result = checkOptionalVaultInflow(getLendingFixRules(), vault, inflow);
+        TER const result = checkOptionalVaultInflow(vault, inflow);
 
         EXPECT_EQ(result, tecLIMIT_EXCEEDED);
     }
 }
 
-// Pre-fixLendingProtocolV1_2 the same check throws, which a transactor reports as
-// tefEXCEPTION. An XRP sum fails the range check and an MPT sum overflows the
-// conversion to an integer.
-TEST(VaultGrid, optional_inflow_above_asset_range_throws_before_the_fix)
+// The same at the edge of the MPT range, 2^63 - 1, where Number keeps 18
+// digits: the sum must be refused, not thrown, one unit either side of it.
+TEST(VaultGrid, optional_inflow_at_mpt_range_edge_rejected)
 {
     test::Account const issuer{"issuer"};
-    auto const rows = makeAboveAssetRangeRows(MPTIssue{makeMptID(1, issuer.id())});
-    AboveAssetRangeRow const& xrpRow = rows[0];
-    AboveAssetRangeRow const& mptRow = rows[1];
-    auto const xrpVault = makeVault(
-        xrpRow.asset,
+    MPTIssue const mpt{makeMptID(1, issuer.id())};
+    // 9.21 * 10^18 + 4.5 * 10^15 + 8'872'036'854'775'807 = 2^63 - 1.
+    auto const vault = makeVault(
+        mpt,
         Number{0},
         VaultVersion::FixedPrecision,
         0,
-        xrpRow.assetsDeployed,
-        xrpRow.assetsAvailable);
-    auto const mptVault = makeVault(
-        mptRow.asset,
-        Number{0},
-        VaultVersion::FixedPrecision,
-        0,
-        mptRow.assetsDeployed,
-        mptRow.assetsAvailable);
+        Number{4'500'000'000'000'000LL},
+        Number{9'210'000'000'000'000'000LL});
 
-    EXPECT_THROW(
-        (void)checkOptionalVaultInflow(
-            getPreLendingFixRules(), xrpVault, STAmount{xrpRow.asset, xrpRow.inflow}),
-        AmountOutOfRange);
-    EXPECT_THROW(
-        (void)checkOptionalVaultInflow(
-            getPreLendingFixRules(), mptVault, STAmount{mptRow.asset, mptRow.inflow}),
-        std::overflow_error);
+    for (std::int64_t const above : {-1, 0, 1, 2, 5, 10})
+    {
+        SCOPED_TRACE(above);
+        STAmount const inflow{mpt, Number{8'872'036'854'775'807LL} + above};
+
+        TER const result = checkOptionalVaultInflow(vault, inflow);
+
+        EXPECT_EQ(result, tecLIMIT_EXCEEDED);
+    }
 }
 
 TEST(VaultGrid, optional_inflow_includes_yield_unrealized)
@@ -248,11 +236,11 @@ TEST(VaultGrid, optional_inflow_includes_yield_unrealized)
     auto const vault = makeVault(iou, Number{8'999'999'999}, VaultVersion::FixedPrecision, 6);
     STAmount const amount{iou, Number{1}};
 
-    EXPECT_EQ(checkOptionalVaultInflow(getLendingFixRules(), vault, amount), tesSUCCESS);
+    EXPECT_EQ(checkOptionalVaultInflow(vault, amount), tesSUCCESS);
 
     vault->at(sfYieldUnrealized) = Number{1};
     associateAsset(*vault, iou);
-    EXPECT_EQ(checkOptionalVaultInflow(getLendingFixRules(), vault, amount), tecLIMIT_EXCEEDED);
+    EXPECT_EQ(checkOptionalVaultInflow(vault, amount), tecLIMIT_EXCEEDED);
 }
 
 // AssetsAvailable + raw needs 20 digits. Under the ToNearest ambient mode the

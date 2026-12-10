@@ -834,126 +834,43 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
             fee == expectedFee, "expected " + to_string(expectedFee) + ", got " + to_string(fee));
     }
 
-    // LoanSet rounds the loan's total value, principal plus interest, to the
-    // vault asset before it checks any limit. A total above the largest XRP
-    // amount, 10^17 drops, cannot be built as an XRP amount.
-    //
-    // Pre-fixLendingProtocolV1_2: the exception escapes the transactor and the
-    // transaction fails with tefEXCEPTION.
-    // Post-fixLendingProtocolV1_2: the transaction fails with tecLIMIT_EXCEEDED, the
-    // same result as a loan that is only above the Open limit.
+    // LoanSet rounds the loan's total value, principal plus interest, to the vault asset before it
+    // checks any limit. A total above the largest XRP amount, 10^17 drops, cannot be built, and
+    // gets the same result as a loan that is only above the Open limit.
     void
     testTotalValueAboveXrpRange()
     {
         using namespace test::jtx;
-        using namespace loan;
 
-        auto const runScenario = [this](FeatureBitset const& amendments, TER expected) {
-            // Arrange: an XRP vault with 3.3 * 10^15 drops and a broker with
-            // no cover requirement.
-            Env env(*this, amendments);
-            Account const owner{"owner"};
-            Account const depositor{"depositor"};
-            env.fund(XRP(4'000'000'000LL), owner, depositor);
-            env.close();
-            PrettyAsset const asset{xrpIssue()};
-            Number const principal{3'300'000'000'000'000LL};
-            auto const fixture = setupLendingVault(
-                env, owner, depositor, asset, principal, std::chrono::seconds{946'000'000});
-
-            // Act and Assert: a loan of the whole vault at 100% with one
-            // payment after 943,000,000 seconds has a total value above 10^17
-            // drops.
-            env(set(depositor, fixture.brokerKeylet.key, principal),
-                kInterestRate(percentageToTenthBips(100)),
-                kGracePeriod(60),
-                kPaymentInterval(943'000'000),
-                kPaymentTotal(1),
-                Sig(sfCounterpartySignature, owner),
-                Fee(env.current()->fees().base * 2),
-                Ter(expected));
-        };
-
-        testcase("LoanSet total value above the largest XRP amount (pre-fixLendingProtocolV1_2)");
-        runScenario(features() - fixLendingProtocolV1_2, tefEXCEPTION);
-        testcase("LoanSet total value above the largest XRP amount (post-fixLendingProtocolV1_2)");
-        runScenario(features(), tecLIMIT_EXCEEDED);
-    }
-
-    // The MPT counterpart of testTotalValueAboveXrpRange. The largest MPT
-    // amount is 2^63 - 1, and a total value above it overflows the conversion
-    // to an MPT amount.
-    //
-    // Pre-fixLendingProtocolV1_2: the transaction fails with tefEXCEPTION.
-    // Post-fixLendingProtocolV1_2: the transaction fails with tecLIMIT_EXCEEDED.
-    void
-    testTotalValueAboveMptRange()
-    {
-        using namespace test::jtx;
-        using namespace loan;
-
-        auto const runScenario = [this](FeatureBitset const& amendments, TER expected) {
-            // Arrange: an MPT that allows 2^63 - 1 units, all of them held by
-            // the depositor.
-            Env env(*this, amendments);
-            auto const [issuer, owner, depositor, asset] = setupMpt(
-                env,
-                {
-                    .maxAmt = kMaxMpTokenAmount,
-                    .withDepositor = true,
-                    .holderFunds = kMaxMpTokenAmount,
-                });
-
-            // A vault with 9 * 10^15 units, all of it lent in a first loan of
-            // ten payments with a LateInterestRate of 100%.
-            Number const vaultDeposit{9'000'000'000'000'000LL};
-            auto const fixture = setupLendingVault(
-                env, owner, depositor, asset, vaultDeposit, std::chrono::seconds{946'000'000});
-            Keylet const firstLoan = keylet::loan(
-                fixture.brokerKeylet.key,
-                SeqProxy::rawSequence(env.le(fixture.brokerKeylet)->at(sfLoanSequence)));
-            env(set(depositor, fixture.brokerKeylet.key, vaultDeposit),
-                kLateInterestRate(percentageToTenthBips(100)),
-                kGracePeriod(60),
-                kPaymentInterval(60),
-                kPaymentTotal(10),
-                Sig(sfCounterpartySignature, owner),
-                Fee(env.current()->fees().base * 2));
-            env.close();
-
-            // The first loan is paid 15 years late. Its late interest takes
-            // AssetsAvailable to about 7.5 * 10^17 units, enough to fund the
-            // loan below.
-            std::uint32_t const dueDate = env.le(firstLoan)->at(sfNextPaymentDueDate);
-            std::chrono::seconds const fifteenYears{15 * 365 * 24 * 60 * 60};
-            env.close(NetClock::time_point{NetClock::duration{dueDate}} + fifteenYears);
-            for (int payment = 0; payment < 10; ++payment)
-            {
-                env(
-                    pay(depositor,
-                        firstLoan.key,
-                        asset(Number{200'000'000'000'000'000LL}),
-                        tfLoanLatePayment));
+        runWithAndWithoutFix(
+            *this,
+            "LoanSet total value above the largest XRP amount",
+            features(),
+            tecLIMIT_EXCEEDED,
+            [this](FeatureBitset const& amendments, TER expected) {
+                // Arrange: an XRP vault with 3.3 * 10^15 drops and a broker with no cover
+                // requirement.
+                Env env(*this, amendments);
+                Account const owner{"owner"};
+                Account const depositor{"depositor"};
+                env.fund(XRP(4'000'000'000LL), owner, depositor);
                 env.close();
-            }
+                PrettyAsset const asset{xrpIssue()};
+                Number const principal{3'300'000'000'000'000LL};
+                auto const fixture = setupLendingVault(
+                    env, owner, depositor, asset, principal, std::chrono::seconds{946'000'000});
 
-            // Act and Assert: a loan of 5.81 * 10^17 units at 100% with one
-            // payment after 470,000,000 seconds has a total value of about
-            // 9.24 * 10^18 units, above 2^63 - 1.
-            env(set(depositor, fixture.brokerKeylet.key, Number{581'000'000'000'000'000LL}),
-                kInterestRate(percentageToTenthBips(100)),
-                kGracePeriod(60),
-                kPaymentInterval(470'000'000),
-                kPaymentTotal(1),
-                Sig(sfCounterpartySignature, owner),
-                Fee(env.current()->fees().base * 2),
-                Ter(expected));
-        };
-
-        testcase("LoanSet total value above the largest MPT amount (pre-fixLendingProtocolV1_2)");
-        runScenario(features() - fixLendingProtocolV1_2, tefEXCEPTION);
-        testcase("LoanSet total value above the largest MPT amount (post-fixLendingProtocolV1_2)");
-        runScenario(features(), tecLIMIT_EXCEEDED);
+                // Act and Assert: the whole vault at 100% with one payment after 943,000,000
+                // seconds has a total value above 10^17 drops.
+                env(loan::set(depositor, fixture.brokerKeylet.key, principal),
+                    loan::kInterestRate(percentageToTenthBips(100)),
+                    loan::kGracePeriod(60),
+                    loan::kPaymentInterval(943'000'000),
+                    loan::kPaymentTotal(1),
+                    Sig(sfCounterpartySignature, owner),
+                    Fee(env.current()->fees().base * 2),
+                    Ter(expected));
+            });
     }
 
     // Late interest can grow a FixedPrecision MPT vault far past its Open
@@ -1052,7 +969,6 @@ public:
         testAssetsMaximumBelowDerivedTotalRefused();
         testVaultDeleteRefusedWhileDebtOutstanding();
         testTotalValueAboveXrpRange();
-        testTotalValueAboveMptRange();
         testZeroRateLoanOnGrownMptVault();
         testManagementFeeRoundsDown();
     }

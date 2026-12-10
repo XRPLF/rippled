@@ -491,8 +491,7 @@ VaultClawback::doApply()
             return ter;  // LCOV_EXCL_LINE
     }
 
-    if (auto const ter = adjustVaultCash(view().rules(), vault, -assetsRecovered, j_);
-        !isTesSuccess(ter))
+    if (auto const ter = adjustVaultCash(vault, -assetsRecovered, j_); !isTesSuccess(ter))
         return ter;  // LCOV_EXCL_LINE
     view().update(vault);
 

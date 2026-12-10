@@ -4319,7 +4319,7 @@ class InvariantsVault_test : public InvariantsBase
                 // (1:1 initial price at the default IOU share scale of 6).
                 STAmount const gross = asset(500);
                 STAmount const shares{MPTIssue{sleVault->at(sfShareMPTID)}, Number{500'000'000}};
-                if (!isTesSuccess(adjustVaultCash(ac.view().rules(), sleVault, -gross, ac.journal)))
+                if (!isTesSuccess(adjustVaultCash(sleVault, -gross, ac.journal)))
                 {
                     return false;
                 }
