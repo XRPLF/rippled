@@ -69,7 +69,6 @@ httpReply(int nStatus, std::string const& content, json::Output const& output, b
         return;
     }
 
-    // NOLINTNEXTLINE(bugprone-switch-missing-default-case)
     switch (nStatus)
     {
         case 200:
@@ -105,6 +104,8 @@ httpReply(int nStatus, std::string const& content, json::Output const& output, b
         case 503:
             output("HTTP/1.1 503 Server is overloaded\r\n");
             break;
+        default:
+            break;
     }
 
     output(getHTTPHeaderTimestamp());
@@ -112,10 +113,6 @@ httpReply(int nStatus, std::string const& content, json::Output const& output, b
     output(
         "Connection: Keep-Alive\r\n"
         "Content-Length: ");
-
-    // VFALCO TODO Determine if/when this header should be added
-    // if (context.app.config().RPC_ALLOW_REMOTE)
-    //    output ("Access-Control-Allow-Origin: *\r\n");
 
     output(std::to_string(content.size() + 2));
     output(

@@ -313,12 +313,8 @@ private:
     //
     // Post-conditions:
     //  job is a valid Job object.
-    //  job is removed from jobQueue_.
     //  Waiting job count of its type is decremented
     //  Running job count of its type is incremented
-    //
-    // Invariants:
-    //  The calling thread owns the JobLock
     void
     getNextJob(Job& job);
 
@@ -419,7 +415,7 @@ private:
 
 }  // namespace xrpl
 
-#include <xrpl/core/Coro.ipp>  // IWYU pragma: keep
+#include <xrpl/core/detail/Coro.ipp>  // IWYU pragma: keep
 
 namespace xrpl {
 

@@ -324,7 +324,7 @@ public:
  * The transaction is checked against all possible
  * validity constraints that do not require a ledger.
  *
- * @param app The current running `Application`.
+ * @param registry The service registry.
  * @param rules The `Rules` in effect at the time of the check.
  * @param tx The transaction to be checked.
  * @param flags `ApplyFlags` describing processing options.
@@ -373,7 +373,7 @@ preflight(
  *
  * @param preflightResult The result of a previous
  *     call to `preflight` for the transaction.
- * @param app The current running `Application`.
+ * @param registry The service registry.
  * @param view The open ledger that the transaction
  *     will attempt to be applied to.
  *

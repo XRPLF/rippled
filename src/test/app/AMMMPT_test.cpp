@@ -307,7 +307,6 @@ private:
         // AMM already exists XRP/MPT
         testAMM(
             [&](AMM& ammAlice, Env& env) {
-                // Account bob1("bob1");
                 env.fund(XRP(30'000), bob_);
                 env.close();
                 AMM const ammBob(env, bob_, XRP(1'000), MPT(ammAlice[1])(1'000), Ter(tecDUPLICATE));
@@ -4354,7 +4353,7 @@ private:
             [&](AMM& ammAlice, Env& env) {
                 auto const pk = carol_.pk();
                 auto const settleDelay = 10s;
-                NetClock::time_point const cancelAfter =
+                NetClock::TimePoint const cancelAfter =
                     env.current()->header().parentCloseTime + 20s;
                 env(create(
                         carol_,

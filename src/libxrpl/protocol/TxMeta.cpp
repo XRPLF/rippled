@@ -101,14 +101,15 @@ TxMeta::getAffectedAccounts() const
         if (index != -1)
         {
             auto const* inner = dynamic_cast<STObject const*>(&node.peekAtIndex(index));
-            XRPL_ASSERT(inner, "xrpl::getAffectedAccounts : STObject type cast succeeded");
+            XRPL_ASSERT(inner, "xrpl::TxMeta::getAffectedAccounts : STObject type cast succeeded");
             if (inner != nullptr)
             {
                 for (auto const& field : *inner)
                 {
                     if (auto sa = dynamic_cast<STAccount const*>(&field))
                     {
-                        XRPL_ASSERT(!sa->isDefault(), "xrpl::getAffectedAccounts : account is set");
+                        XRPL_ASSERT(
+                            !sa->isDefault(), "xrpl::TxMeta::getAffectedAccounts : account is set");
                         if (!sa->isDefault())
                             list.insert(sa->value());
                     }
@@ -119,7 +120,7 @@ TxMeta::getAffectedAccounts() const
                         auto lim = dynamic_cast<STAmount const*>(&field);
                         XRPL_ASSERT(
                             lim,
-                            "xrpl::getAffectedAccounts : STAmount type cast "
+                            "xrpl::TxMeta::getAffectedAccounts : STAmount type cast "
                             "succeeded");
 
                         if (lim != nullptr)
@@ -162,7 +163,7 @@ TxMeta::getAffectedMPTs() const
         if (index != -1)
         {
             auto inner = dynamic_cast<STObject const*>(&it.peekAtIndex(index));
-            XRPL_ASSERT(inner, "xrpl::getAffectedMPTs : STObject type cast succeeded");
+            XRPL_ASSERT(inner, "xrpl::TxMeta::getAffectedMPTs : STObject type cast succeeded");
             if (inner != nullptr)
             {
                 // An MPTokenIssuance entry does not store its own issuance id;

@@ -418,7 +418,7 @@ CheckCash::doApply()
 
             // Check reserve. Return destination account SLE if enough reserve,
             // otherwise return nullptr.
-            auto checkDstReserve = [&] -> SLE::pointer {
+            auto checkDstReserve = [&] -> SLE::Pointer {
                 auto sleDst = psb.peek(keylet::account(accountID_));
 
                 // Can the account cover the trust line's or MPT reserve?
@@ -628,7 +628,6 @@ CheckCash::doApply()
     // If we succeeded, update the check owner's reserve.
     decreaseOwnerCountForObject(psb, srcId, sleCheck.mutableRawSle(), 1, viewJ);
 
-    // Remove check from ledger.
     sleCheck.eraseFromView();
 
     psb.apply(ctx_.rawView());
