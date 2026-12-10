@@ -94,14 +94,18 @@ TEST(LendingHelpers, compute_if_representable_above_range)
         bool overflowError = false;
     };
     Row const rows[] = {
-        {.name = "XRP",
-         .asset = xrpIssue(),
-         .aboveRange = Number{static_cast<std::int64_t>(STAmount::kMaxNativeN) + 1},
-         .overflowError = false},
-        {.name = "MPT",
-         .asset = MPTIssue{makeMptID(1, AccountID{1})},
-         .aboveRange = Number{1, 19},
-         .overflowError = true},
+        {
+            .name = "XRP",
+            .asset = xrpIssue(),
+            .aboveRange = Number{static_cast<std::int64_t>(STAmount::kMaxNativeN) + 1},
+            .overflowError = false,
+        },
+        {
+            .name = "MPT",
+            .asset = MPTIssue{makeMptID(1, AccountID{1})},
+            .aboveRange = Number{1, 19},
+            .overflowError = true,
+        },
     };
 
     for (auto const& row : rows)

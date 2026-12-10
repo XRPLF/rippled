@@ -86,12 +86,16 @@ TEST(LoanBrokerCover, minimum_cover_fits_when_debt_total_fits)
         Number largest;
     };
     Row const rows[] = {
-        {.name = "XRP",
-         .asset = xrpIssue(),
-         .largest = Number{static_cast<std::int64_t>(STAmount::kMaxNativeN)}},
-        {.name = "MPT",
-         .asset = MPTIssue{makeMptID(1, issuer.id())},
-         .largest = Number{static_cast<std::int64_t>(kMaxMpTokenAmount)}},
+        {
+            .name = "XRP",
+            .asset = xrpIssue(),
+            .largest = Number{static_cast<std::int64_t>(STAmount::kMaxNativeN)},
+        },
+        {
+            .name = "MPT",
+            .asset = MPTIssue{makeMptID(1, issuer.id())},
+            .largest = Number{static_cast<std::int64_t>(kMaxMpTokenAmount)},
+        },
     };
 
     for (auto const& row : rows)
