@@ -290,7 +290,6 @@ class NFTokenBurn_test : public beast::unit_test::Suite
         BEAST_EXPECT(ownerCount(env, becky) == 424);
         BEAST_EXPECT(ownerCount(env, minter) == 424);
 
-        // Now each of the 270 NFTs has six offers associated with it.
         // Randomly select an NFT out of the pile and burn it.  Continue
         // the process until all NFTs are burned.
         AcctStat* const stats[3] = {&alice, &becky, &minter};
@@ -375,7 +374,7 @@ class NFTokenBurn_test : public beast::unit_test::Suite
             //
             // By manipulating the internal form of the taxon we can force
             // creation of NFT pages that are completely full.  This lambda
-            // tells us the taxon value we should pass in in order for the
+            // tells us the taxon value we should pass in, in order for the
             // internal representation to match the passed in value.
             auto const internalTaxon =
                 [&env](Account const& acct, std::uint32_t taxon) -> std::uint32_t {
@@ -473,7 +472,7 @@ class NFTokenBurn_test : public beast::unit_test::Suite
             BEAST_EXPECT(nftCount(env, alice) == 96);
             BEAST_EXPECT(ownerCount(env, alice) == 3);
 
-            // Verify that that all three pages are present and remember the
+            // Verify that all three pages are present and remember the
             // indexes.
             auto lastNFTokenPage = env.le(keylet::nftokenPageMax(alice));
             if (!BEAST_EXPECT(lastNFTokenPage))
@@ -577,7 +576,7 @@ class NFTokenBurn_test : public beast::unit_test::Suite
             BEAST_EXPECT(nftCount(env, alice) == 96);
             BEAST_EXPECT(ownerCount(env, alice) == 3);
 
-            // Verify that that all three pages are present and remember the
+            // Verify that all three pages are present and remember the
             // indexes.
             auto lastNFTokenPage = env.le(keylet::nftokenPageMax(alice));
             if (!BEAST_EXPECT(lastNFTokenPage))
@@ -638,7 +637,7 @@ class NFTokenBurn_test : public beast::unit_test::Suite
             BEAST_EXPECT(nftCount(env, alice) == 96);
             BEAST_EXPECT(ownerCount(env, alice) == 3);
 
-            // Verify that that all three pages are present and remember the
+            // Verify that all three pages are present and remember the
             // indexes.
             auto lastNFTokenPage = env.le(keylet::nftokenPageMax(alice));
             if (!BEAST_EXPECT(lastNFTokenPage))
@@ -897,7 +896,6 @@ class NFTokenBurn_test : public beast::unit_test::Suite
             BEAST_EXPECT(ownerCount(env, becky) == 0);
         }
 
-        // Test that up to 500 buy offers are removed when NFT is burned.
         {
             Env env{*this, features};
 
@@ -1022,7 +1020,7 @@ class NFTokenBurn_test : public beast::unit_test::Suite
             //
             // By manipulating the internal form of the taxon we can force
             // creation of NFT pages that are completely full.  This lambda
-            // tells us the taxon value we should pass in in order for the
+            // tells us the taxon value we should pass in, in order for the
             // internal representation to match the passed in value.
             auto const internalTaxon =
                 [&env](Account const& acct, std::uint32_t taxon) -> std::uint32_t {
@@ -1094,7 +1092,7 @@ class NFTokenBurn_test : public beast::unit_test::Suite
         BEAST_EXPECT(nftCount(env, alice) == 96);
         BEAST_EXPECT(ownerCount(env, alice) == 3);
 
-        // Verify that that all three pages are present and remember the
+        // Verify that all three pages are present and remember the
         // indexes.
         auto lastNFTokenPage = env.le(keylet::nftokenPageMax(alice));
         if (!BEAST_EXPECT(lastNFTokenPage))

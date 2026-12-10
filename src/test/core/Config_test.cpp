@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <regex>
@@ -647,6 +648,21 @@ port_wss_admin
     }
 
     void
+    testDisabledPublicRpcs()
+    {
+        testcase("disabled_public_rpcs");
+
+        Config c;
+        c.loadFromString("");
+        BEAST_EXPECT(c.disabledPublicRpcs().empty());
+
+        c.loadFromString("[disabled_public_rpcs]\ngateway_balances\nsimulate\n");
+        BEAST_EXPECT(c.disabledPublicRpcs().contains("gateway_balances"));
+        BEAST_EXPECT(c.disabledPublicRpcs().contains("simulate"));
+        BEAST_EXPECT(!c.disabledPublicRpcs().contains("account_info"));
+    }
+
+    void
     testNetworkID()
     {
         testcase("network id");
@@ -892,7 +908,7 @@ value = 2
             BEAST_EXPECT(error == expectedError);
         }
         {
-            // load should throw if [validator_list_threshold] is negative
+            // The load throws if [validator_list_threshold] is negative.
             Config c;
             std::string const toLoad(R"xrpldConfig(
 [validator_list_sites]
@@ -906,7 +922,8 @@ trust-these-validators.gov
 -1
 )xrpldConfig");
             std::string error;
-            auto const expectedError = "Invalid value '-1' in [validator_list_threshold] section";
+            auto const expectedError = std::format(
+                "Invalid value '-1' in [{}] section", Sections::kValidatorListThreshold);
             try
             {
                 c.loadFromString(toLoad);
@@ -1677,7 +1694,6 @@ r.ripple.com:51235
 
         testcase("overlay: diverged time");
 
-        // In bounds:
         auto const testDiverged = [](std::string value) -> std::optional<std::chrono::seconds> {
             try
             {
@@ -1913,16 +1929,18 @@ r.ripple.com:51235
     {
         testcase("invalid value names the section");
 
-        // A value that does not parse must surface as std::runtime_error
-        // naming the section and the text, not as the std::bad_cast the
-        // underlying parse throws.
+        constexpr std::uint64_t kMaxDrops = std::numeric_limits<XRPAmount::value_type>::max();
+        constexpr std::uint64_t kWrappedInterval = (std::uint64_t{1} << 32) + 60;
+
+        // A value that does not parse throws std::runtime_error, which names
+        // the section and the text.
         auto const load = [this](std::string const& section, std::string const& value) {
             std::string error;
             try
             {
                 Config c;
-                c.loadFromString("[" + section + "]\n" + value + "\n");
-                fail("no exception for [" + section + "] " + value);
+                c.loadFromString(std::format("[{}]\n{}\n", section, value));
+                fail(std::format("no exception for [{}] {}", section, value));
             }
             catch (std::runtime_error const& e)
             {
@@ -1934,11 +1952,26 @@ r.ripple.com:51235
 
         // One site of each shape: a typed read, a typed read followed by a
         // range check, a read whose named values come first, and a read
-        // whose target type differs from the member.
-        load(Sections::kPeerPrivate, "maybe");
-        load(Sections::kWorkers, "many");
-        load(Sections::kNetworkId, "abc!");
-        load(Sections::kFeeDefault, "ten");
+        // whose target type differs from the member. The last three rows
+        // are a negative fee, one more than the largest count of drops that
+        // an XRPAmount holds, and a sweep interval whose low 32 bits are a
+        // valid interval.
+        struct InvalidCase
+        {
+            std::string section;
+            std::string value;
+        };
+        auto const cases = std::to_array<InvalidCase>({
+            {.section = Sections::kPeerPrivate, .value = "maybe"},
+            {.section = Sections::kWorkers, .value = "many"},
+            {.section = Sections::kNetworkId, .value = "abc!"},
+            {.section = Sections::kFeeDefault, .value = "ten"},
+            {.section = Sections::kFeeDefault, .value = "-1"},
+            {.section = Sections::kFeeDefault, .value = std::to_string(kMaxDrops + 1)},
+            {.section = Sections::kSweepInterval, .value = std::to_string(kWrappedInterval)},
+        });
+        for (auto const& [section, value] : cases)
+            load(section, value);
     }
 
     void
@@ -1946,9 +1979,8 @@ r.ripple.com:51235
     {
         testcase("valid value is parsed");
 
-        // The typed parse sites in Config::loadFromString had no test that
-        // supplied a numeric value. Each load below sets one section, then
-        // checks the member it fills and the clamp or bound applied to it.
+        // Each load below sets one section, then checks the member it fills
+        // and the clamp or bound applied to it.
         auto const load = [](std::string const& text) {
             Config c;
             c.loadFromString(text);
@@ -1968,8 +2000,57 @@ r.ripple.com:51235
             BEAST_EXPECT(c.peersOutMax == 20);
         }
 
+        // An absent section keeps the default of its member.
+        BEAST_EXPECT(load("").sslVerify == Config{}.sslVerify);
+
+        // Each of these sections fills one bool member, which is off by
+        // default.
+        struct BoolCase
+        {
+            std::string section;
+            bool Config::* member;
+        };
+        auto const boolCases = std::to_array<BoolCase>({
+            {.section = Sections::kPeerPrivate, .member = &Config::peerPrivate},
+            {.section = Sections::kElbSupport, .member = &Config::elbSupport},
+            {.section = Sections::kCompression, .member = &Config::compression},
+            {.section = Sections::kLedgerReplay, .member = &Config::ledgerReplay},
+            {.section = Sections::kBetaRpcApi, .member = &Config::betaRpcApi},
+        });
+        for (auto const& [section, member] : boolCases)
+            BEAST_EXPECTS(single(section, "1").*member, section);
+
+        // Each of these sections fills one int member, and no default is 7.
+        struct IntCase
+        {
+            std::string section;
+            int Config::* member;
+        };
+        auto const intCases = std::to_array<IntCase>({
+            {.section = Sections::kPathSearchOld, .member = &Config::pathSearchOld},
+            {.section = Sections::kPathSearch, .member = &Config::pathSearch},
+            {.section = Sections::kPathSearchFast, .member = &Config::pathSearchFast},
+            {.section = Sections::kPathSearchMax, .member = &Config::pathSearchMax},
+            {.section = Sections::kWorkers, .member = &Config::workers},
+            {.section = Sections::kIoWorkers, .member = &Config::ioWorkers},
+            {.section = Sections::kPrefetchWorkers, .member = &Config::prefetchWorkers},
+        });
+        for (auto const& [section, member] : intCases)
+            BEAST_EXPECTS(single(section, "7").*member == 7, section);
+
+        BEAST_EXPECT(single(Sections::kPeersMax, "30").peersMax == 30);
+        BEAST_EXPECT(single(Sections::kSigningSupport, "1").canSign());
+        BEAST_EXPECT(!single(Sections::kSslVerify, "0").sslVerify);
+        BEAST_EXPECT(single(Sections::kNetworkQuorum, "5").networkQuorum == 5);
+
+        // The largest count of drops that an XRPAmount holds is accepted.
+        constexpr auto kMaxDrops = std::numeric_limits<XRPAmount::value_type>::max();
+        BEAST_EXPECT(
+            single(Sections::kFeeDefault, std::to_string(kMaxDrops)).fees.referenceFee ==
+            XRPAmount{kMaxDrops});
+
         BEAST_EXPECT(single(Sections::kNodeSize, "3").nodeSize == 3);
-        BEAST_EXPECT(single(Sections::kNodeSize, "9").nodeSize == 4);
+        BEAST_EXPECT(single(Sections::kNodeSize, "9").nodeSize == kMaxNodeSize);
         BEAST_EXPECT(
             single(Sections::kMaxSubscriptionsPerConnection, "500").maxSubscriptionsPerConnection ==
             500);
@@ -2005,6 +2086,7 @@ r.ripple.com:51235
         testNetworkID();
         testSingleSection();
         testSectionParsing();
+        testDisabledPublicRpcs();
         testToFees();
         testInvalidValue();
         testValidValue();

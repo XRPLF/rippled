@@ -281,7 +281,6 @@ public:
         auto const dp = db.dat_path();
         auto const kp = db.key_path();
         auto const lp = db.log_path();
-        // auto const appnum = db_.appnum();
         nudb::error_code ec;
         db.close(ec);
         if (ec)

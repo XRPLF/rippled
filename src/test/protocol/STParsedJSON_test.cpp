@@ -1220,7 +1220,6 @@ class STParsedJSON_test : public beast::unit_test::Suite
             BEAST_EXPECT(!obj.object.has_value());
         }
 
-        // Empty string for currency (should fail)
         {
             json::Value j;
             j[sfBaseAsset] = "";

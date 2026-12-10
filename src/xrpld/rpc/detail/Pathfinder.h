@@ -29,15 +29,15 @@ namespace xrpl {
 /**
  * Calculates payment paths.
  *
- * The @ref RippleCalc determines the quality of the found paths.
+ * The @ref path::RippleCalc determines the quality of the found paths.
  *
- * @see RippleCalc
+ * @see path::RippleCalc
  */
 class Pathfinder : public CountedObject<Pathfinder>
 {
 public:
     /**
-     * Construct a pathfinder without an issuer.
+     * Construct a pathfinder.
      */
     Pathfinder(
         std::shared_ptr<AssetCache> const& cache,

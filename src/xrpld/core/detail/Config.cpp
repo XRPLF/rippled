@@ -1,3 +1,4 @@
+// cspell:words totalram
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/FileUtilities.h>
@@ -5,6 +6,7 @@
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/core/LexicalCast.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -14,6 +16,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/SystemParameters.h>
+#include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/rdb/DBInit.h>
 #include <xrpl/rdb/DatabaseCon.h>
 
@@ -44,6 +47,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <type_traits>
@@ -112,7 +116,7 @@ namespace xrpl {
 
 // clang-format off
 // The configurable node sizes are "tiny", "small", "medium", "large", "huge"
-inline constexpr std::array<std::pair<SizedItem, std::array<int, 5>>, 13>
+inline constexpr std::array<std::pair<SizedItem, std::array<int, kMaxNodeSize + 1>>, 13>
 kSizedItems
 {{
     // FIXME: We should document each of these items, explaining exactly
@@ -154,9 +158,7 @@ static_assert(
     }(),
     "Mismatch between sized item enum & array indices");
 
-//
 // TODO: Check permissions on config file before using it.
-//
 
 IniFileSections
 parseIniFile(std::string const& strInput, bool const bTrim)
@@ -247,6 +249,22 @@ getSingleSection(
     return false;
 }
 
+namespace {
+
+/**
+ * Report a config value that its section does not accept.
+ *
+ * @param strSection The section the value came from.
+ * @param strValue The rejected text.
+ * @throws std::runtime_error always, naming the value and the section.
+ */
+[[noreturn]] void
+throwInvalidSectionValue(std::string const& strSection, std::string const& strValue)
+{
+    Throw<std::runtime_error>(
+        std::format("Invalid value '{}' in [{}] section", strValue, strSection));
+}
+
 /**
  * Parse a config value, naming its section if the text does not parse.
  *
@@ -259,39 +277,36 @@ template <class T>
 T
 parseSectionValue(std::string const& strSection, std::string const& strValue)
 {
-    if (T out; beast::lexicalCastChecked(out, strValue))
+    if (T out{}; beast::lexicalCastChecked(out, strValue))
         return out;
 
-    Throw<std::runtime_error>(
-        std::format("Invalid value '{}' in [{}] section", strValue, strSection));
+    throwInvalidSectionValue(strSection, strValue);
 }
 
 /**
  * Read a single-value section and parse its value.
  *
+ * @tparam T The type to parse the value as.
  * @param secSource The parsed config file.
  * @param strSection The section to read.
- * @param value Receives the parsed value when the section holds one line.
  * @param j Journal for the warning when the section is present but empty.
- * @return true if the section holds exactly one line.
- * @throws std::runtime_error if the section is repeated, or if its line does
- *         not parse as T.
+ * @return The parsed value, or std::nullopt if the section does not hold
+ *         exactly one line.
+ * @throws std::runtime_error if its line does not parse as T. Propagates the
+ *         error that getSingleSection throws for a repeated section.
  */
 template <class T>
-bool
-getSingleSection(
-    IniFileSections& secSource,
-    std::string const& strSection,
-    T& value,
-    beast::Journal j)
+std::optional<T>
+parseSingleSection(IniFileSections& secSource, std::string const& strSection, beast::Journal j)
 {
     std::string strValue;
     if (!getSingleSection(secSource, strSection, strValue, j))
-        return false;
+        return std::nullopt;
 
-    value = parseSectionValue<T>(strSection, strValue);
-    return true;
+    return parseSectionValue<T>(strSection, strValue);
 }
+
+}  // namespace
 
 // Maps "all", "trusted" and "drop_untrusted" to 1, 0 and -1.
 static int
@@ -312,11 +327,8 @@ parseRelayPolicy(std::string const& strValue, std::string const& strSection)
 static std::optional<int>
 readWorkerCount(IniFileSections& secSource, std::string const& strSection, beast::Journal j)
 {
-    int count = 0;
-    if (!getSingleSection(secSource, strSection, count, j))
-        return std::nullopt;
-
-    if (count < 1 || count > 1024)
+    auto const count = parseSingleSection<int>(secSource, strSection, j);
+    if (count && (*count < 1 || *count > 1024))
     {
         Throw<std::runtime_error>(
             std::format("Invalid {}: must be between 1 and 1024 inclusive.", strSection));
@@ -337,6 +349,64 @@ getEnvVar(char const* name)
     auto const* const v = std::getenv(name);
     return v != nullptr ? v : "";
 }
+
+namespace {
+
+/**
+ * A config directory, paired with its data directory.
+ */
+struct Candidate
+{
+    std::filesystem::path configDir;
+    std::filesystem::path dataDir;
+};
+
+/**
+ * List the directories to search for a config file, in order.
+ *
+ * These are the current working directory, then the XDG directories when the
+ * home directory is set, then the system directory.
+ *
+ * @return The candidates, in search order.
+ */
+[[nodiscard]] std::vector<Candidate>
+configCandidates()
+{
+    std::vector<Candidate> candidates;
+
+    // The current working directory, with the databases in a subdirectory.
+    auto const cwd = std::filesystem::current_path();
+    candidates.emplace_back(cwd, cwd / Config::kDatabaseDirName);
+
+    // The XDG config and data directories, which only apply when the home
+    // directory is set. See
+    // http://standards.freedesktop.org/basedir-spec/basedir-spec-latest.html.
+    if (std::filesystem::path const home = getEnvVar("HOME"); !home.empty())
+    {
+        std::filesystem::path xdgConfigHome = getEnvVar("XDG_CONFIG_HOME");
+        if (xdgConfigHome.empty())
+        {
+            // $XDG_CONFIG_HOME was not set, use default based on $HOME.
+            xdgConfigHome = home / ".config";
+        }
+        std::filesystem::path xdgDataHome = getEnvVar("XDG_DATA_HOME");
+        if (xdgDataHome.empty())
+        {
+            // $XDG_DATA_HOME was not set, use default based on $HOME.
+            xdgDataHome = home / ".local" / "share";
+        }
+        candidates.emplace_back(xdgConfigHome / systemName(), xdgDataHome / systemName());
+    }
+
+    // The system config directory, as a last resort.
+    candidates.emplace_back(
+        std::filesystem::path("/etc") / systemName(),
+        std::filesystem::path("/var/lib") / systemName());
+
+    return candidates;
+}
+
+}  // namespace
 
 Config::Config()
     : j_(beast::Journal::getNullSink()), ramSize_(detail::getMemorySize() / (1024 * 1024 * 1024))
@@ -375,7 +445,7 @@ Config::setupControl(bool bQuiet, bool bSilent, bool bStandalone)
             nodeSize = std::min<std::size_t>(hc / 2, nodeSize);
     }
 
-    XRPL_ASSERT(nodeSize <= 4, "xrpl::Config::setupControl : node size is set");
+    XRPL_ASSERT(nodeSize <= kMaxNodeSize, "xrpl::Config::setupControl : node size is set");
 }
 
 void
@@ -400,59 +470,29 @@ Config::setup(std::string const& strConf, bool bQuiet, bool bSilent, bool bStand
     }
     else
     {
-        do
+        auto const candidates = configCandidates();
+
+        // Take the first candidate holding a config file under either name.
+        // When none does, the last candidate's values stand.
+        for (auto const& candidate : candidates)
         {
-            // Check if either of the config files exist in the current working
-            // directory, in which case the databases will be stored in a
-            // subdirectory.
-            configDir = std::filesystem::current_path();
-            dataDir = configDir / kDatabaseDirName;
-            configFile_ = configDir / kConfigFileName;
-            if (std::filesystem::exists(configFile_))
-                break;
-            configFile_ = configDir / kConfigLegacyName;
-            if (std::filesystem::exists(configFile_))
-                break;
+            configDir = candidate.configDir;
+            dataDir = candidate.dataDir;
 
-            // Check if the home directory is set, and optionally the XDG config
-            // and/or data directories, as the config may be there. See
-            // http://standards.freedesktop.org/basedir-spec/basedir-spec-latest.html.
-            auto const strHome = getEnvVar("HOME");
-            if (!strHome.empty())
+            bool found = false;
+            for (std::string_view const fileName : {kConfigFileName, kConfigLegacyName})
             {
-                auto strXdgConfigHome = getEnvVar("XDG_CONFIG_HOME");
-                auto strXdgDataHome = getEnvVar("XDG_DATA_HOME");
-                if (strXdgConfigHome.empty())
-                {
-                    // $XDG_CONFIG_HOME was not set, use default based on $HOME.
-                    strXdgConfigHome = strHome + "/.config";
-                }
-                if (strXdgDataHome.empty())
-                {
-                    // $XDG_DATA_HOME was not set, use default based on $HOME.
-                    strXdgDataHome = strHome + "/.local/share";
-                }
-
-                // Check if either of the config files exist in the XDG config
-                // dir.
-                dataDir = strXdgDataHome + "/" + systemName();
-                configDir = strXdgConfigHome + "/" + systemName();
-                configFile_ = configDir / kConfigFileName;
+                configFile_ = configDir / fileName;
                 if (std::filesystem::exists(configFile_))
+                {
+                    found = true;
                     break;
-                configFile_ = configDir / kConfigLegacyName;
-                if (std::filesystem::exists(configFile_))
-                    break;
+                }
             }
 
-            // As a last resort, check the system config directory.
-            dataDir = "/var/lib/" + systemName();
-            configDir = "/etc/" + systemName();
-            configFile_ = configDir / kConfigFileName;
-            if (std::filesystem::exists(configFile_))
+            if (found)
                 break;
-            configFile_ = configDir / kConfigLegacyName;
-        } while (false);
+        }
     }
 
     // Update default values
@@ -610,9 +650,14 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    getSingleSection(secConfig, Sections::kPeerPrivate, peerPrivate, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kPeerPrivate, j_))
+        peerPrivate = *value;
 
-    if (!getSingleSection(secConfig, Sections::kPeersMax, peersMax, j_))
+    if (auto const value = parseSingleSection<std::size_t>(secConfig, Sections::kPeersMax, j_))
+    {
+        peersMax = *value;
+    }
+    else
     {
         std::optional<std::size_t> peersInMaxOpt{};
         if (getSingleSection(secConfig, Sections::kPeersInMax, strTemp, j_))
@@ -639,7 +684,7 @@ Config::loadFromString(std::string const& fileContents)
             }
         }
 
-        // if one section is configured then the other must be configured too
+        // If one section is configured, the other must be configured too.
         if ((peersInMaxOpt && !peersOutMaxOpt) || (peersOutMaxOpt && !peersInMaxOpt))
         {
             Throw<std::runtime_error>(std::format(
@@ -680,18 +725,31 @@ Config::loadFromString(std::string const& fileContents)
         else
         {
             nodeSize = std::min<std::size_t>(
-                4, parseSectionValue<std::size_t>(Sections::kNodeSize, strTemp));
+                kMaxNodeSize, parseSectionValue<std::size_t>(Sections::kNodeSize, strTemp));
         }
     }
 
-    getSingleSection(secConfig, Sections::kSigningSupport, signingEnabled_, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kSigningSupport, j_))
+        signingEnabled_ = *value;
 
-    getSingleSection(secConfig, Sections::kElbSupport, elbSupport, j_);
+    if (auto const s = getIniFileSection(secConfig, Sections::kDisabledPublicRpcs))
+        disabledPublicRpcs_.insert_range(*s);
+
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kElbSupport, j_))
+        elbSupport = *value;
+
+    if (getSingleSection(secConfig, Sections::kLocalLoadFeeUpdates, strTemp, j_) &&
+        !beast::lexicalCastChecked(localLoadFeeUpdatesEnabled, strTemp))
+    {
+        Throw<std::runtime_error>(std::format(
+            "Invalid value in [{}]: must be 0, 1, true or false.", Sections::kLocalLoadFeeUpdates));
+    }
 
     getSingleSection(secConfig, Sections::kSslVerifyFile, sslVerifyFile, j_);
     getSingleSection(secConfig, Sections::kSslVerifyDir, sslVerifyDir, j_);
 
-    getSingleSection(secConfig, Sections::kSslVerify, sslVerify, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kSslVerify, j_))
+        sslVerify = *value;
 
     if (getSingleSection(secConfig, Sections::kRelayValidations, strTemp, j_))
         relayUntrustedValidations = parseRelayPolicy(strTemp, Sections::kRelayValidations);
@@ -707,7 +765,8 @@ Config::loadFromString(std::string const& fileContents)
             Sections::kValidatorToken));
     }
 
-    getSingleSection(secConfig, Sections::kNetworkQuorum, networkQuorum, j_);
+    if (auto const value = parseSingleSection<std::size_t>(secConfig, Sections::kNetworkQuorum, j_))
+        networkQuorum = *value;
 
     if (getSingleSection(secConfig, Sections::kMaxSubscriptionsPerConnection, strTemp, j_))
     {
@@ -720,7 +779,15 @@ Config::loadFromString(std::string const& fileContents)
      * things like offline transaction signing. Until that's completely
      * deprecated, allow it to override the [voting] section. */
     if (getSingleSection(secConfig, Sections::kFeeDefault, strTemp, j_))
-        fees.referenceFee = parseSectionValue<std::uint64_t>(Sections::kFeeDefault, strTemp);
+    {
+        // The unsigned parse rejects a negative fee. An XRPAmount holds a
+        // signed count of drops, so a larger value is rejected too.
+        auto const drops = parseSectionValue<std::uint64_t>(Sections::kFeeDefault, strTemp);
+        if (std::cmp_greater(drops, std::numeric_limits<XRPAmount::value_type>::max()))
+            throwInvalidSectionValue(Sections::kFeeDefault, strTemp);
+
+        fees.referenceFee = unsafeCast<XRPAmount::value_type>(drops);
+    }
 
     if (getSingleSection(secConfig, Sections::kLedgerHistory, strTemp, j_))
     {
@@ -761,17 +828,21 @@ Config::loadFromString(std::string const& fileContents)
     if (exists(Sections::kValidationSeed) || exists(Sections::kValidatorToken))
         pathSearchMax = 0;
 
-    getSingleSection(secConfig, Sections::kPathSearchOld, pathSearchOld, j_);
-    getSingleSection(secConfig, Sections::kPathSearch, pathSearch, j_);
-    getSingleSection(secConfig, Sections::kPathSearchFast, pathSearchFast, j_);
-    getSingleSection(secConfig, Sections::kPathSearchMax, pathSearchMax, j_);
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearchOld, j_))
+        pathSearchOld = *value;
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearch, j_))
+        pathSearch = *value;
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearchFast, j_))
+        pathSearchFast = *value;
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearchMax, j_))
+        pathSearchMax = *value;
 
     if (getSingleSection(secConfig, Sections::kDebugLogfile, strTemp, j_))
         debugLogfile_ = strTemp;
 
     if (getSingleSection(secConfig, Sections::kSweepInterval, strTemp, j_))
     {
-        sweepInterval = parseSectionValue<std::size_t>(Sections::kSweepInterval, strTemp);
+        sweepInterval = parseSectionValue<int>(Sections::kSweepInterval, strTemp);
 
         if (sweepInterval < 10 || sweepInterval > 600)
         {
@@ -789,9 +860,41 @@ Config::loadFromString(std::string const& fileContents)
     if (auto const v = readWorkerCount(secConfig, Sections::kPrefetchWorkers, j_))
         prefetchWorkers = *v;
 
-    getSingleSection(secConfig, Sections::kCompression, compression, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kCompression, j_))
+        compression = *value;
 
-    getSingleSection(secConfig, Sections::kLedgerReplay, ledgerReplay, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kLedgerReplay, j_))
+        ledgerReplay = *value;
+
+    if (exists(Sections::kLedgerBuild))
+    {
+        auto const sec = section(Sections::kLedgerBuild);
+
+        try
+        {
+            if (auto val = sec.get(Keys::kMaxCachedItems))
+                ledgerBuildEntryCacheMaxEntries = beast::lexicalCastThrow<std::size_t>(*val);
+        }
+        catch (...)
+        {
+            Throw<std::runtime_error>(std::format(
+                "Invalid value '{}' in {}: must be of the form '<number>' representing a count "
+                "of ledger entries.",
+                Keys::kMaxCachedItems,
+                Sections::kLedgerBuild));
+        }
+
+        if (ledgerBuildEntryCacheMaxEntries &&
+            *ledgerBuildEntryCacheMaxEntries > kMaxLedgerBuildEntryCacheMaxEntries)
+        {
+            Throw<std::runtime_error>(std::format(
+                "Invalid value '{}' in {}: the count must be between 0 and {}, inclusive. 0 "
+                "turns the cache off.",
+                Keys::kMaxCachedItems,
+                Sections::kLedgerBuild,
+                kMaxLedgerBuildEntryCacheMaxEntries));
+        }
+    }
 
     if (exists(Sections::kReduceRelay))
     {
@@ -995,9 +1098,10 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    getSingleSection(secConfig, Sections::kBetaRpcApi, betaRpcApi, j_);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kBetaRpcApi, j_))
+        betaRpcApi = *value;
 
-    // Do not load trusted validator configuration for standalone mode
+    // Standalone mode does not load the trusted validator configuration.
     if (!runStandalone_)
     {
         // If a file was explicitly specified, then throw if the
@@ -1115,7 +1219,7 @@ Config::loadFromString(std::string const& fileContents)
                 Sections::kValidatorListThreshold, listThreshold.values()[0]);
             if (threshold == 0)
             {
-                return std::nullopt;  // NOTE: Explicitly ask for computed
+                return std::nullopt;  // Zero asks for the computed threshold.
             }
             if (threshold > section(Sections::kValidatorListKeys).values().size())
             {
@@ -1210,7 +1314,7 @@ Config::getValueFor(SizedItem item, std::optional<std::size_t> node) const
 {
     auto const index = static_cast<std::underlying_type_t<SizedItem>>(item);
     XRPL_ASSERT(index < kSizedItems.size(), "xrpl::Config::getValueFor : valid index input");
-    XRPL_ASSERT(!node || *node <= 4, "xrpl::Config::getValueFor : unset or valid node");
+    XRPL_ASSERT(!node || *node <= kMaxNodeSize, "xrpl::Config::getValueFor : unset or valid node");
     return kSizedItems.at(index).second.at(node.value_or(nodeSize));
 }
 

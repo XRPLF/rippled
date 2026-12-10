@@ -213,7 +213,6 @@ private:
             env(pay(issuer, depositor, asset(1000)));
             env.close();
 
-            // Create vault
             auto [tx, keylet] = vault.create({.owner = owner, .asset = asset});
             env(tx);
             env.close();

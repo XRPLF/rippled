@@ -785,7 +785,6 @@ directSendNoFeeIOU(
             removeSponsorFromLedgerEntry(
                 sleRippleState, !bSenderHigh ? sfLowSponsor : sfHighSponsor);
 
-            // Clear reserve flag.
             sleRippleState->clearFlag(senderReserveFlag);
 
             // Balance is zero, receiver reserve is clear.

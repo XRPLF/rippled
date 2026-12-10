@@ -1,3 +1,4 @@
+// cspell:words fundable
 #include <test/jtx/AMM.h>
 #include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
@@ -182,7 +183,6 @@ public:
             isOffer(env, alice, XRP(300), usd(100)) && !isOffer(env, alice, XRP(500), usd(100)));
 
         // Test canceling non-existent offer.
-        //      auto const offer3Seq = env.seq (alice);
 
         env(offer(alice, XRP(400), usd(200)),
             Json(jss::OfferSequence, offer1Seq),
@@ -531,7 +531,6 @@ public:
 
                 // alice places an offer that crosses carol's; depending on
                 // "crossBothOffers" it may cross bob's as well
-                // Whatever
                 auto const aliceTakerGets = crossBothOffers ? eur(2) : eur(1);
                 env(offer(alice, usd(1'000), aliceTakerGets));
                 env.close();
@@ -539,9 +538,9 @@ public:
                 // carol's offer can be partially crossed when EUR is IOU:
                 // 10e-3EUR/1USD
                 using TEur = std::decay_t<decltype(eur)>;
-                static constexpr bool kIsEuriou = std::is_same_v<TEur, IOU>;
+                static constexpr bool kIsEurIou = std::is_same_v<TEur, IOU>;
                 // partially crossed if IOU, removed but not taken if MPT
-                auto const balanceCarolUSD = kIsEuriou ? usd(0) : initialCarolUSD;
+                auto const balanceCarolUSD = kIsEurIou ? usd(0) : initialCarolUSD;
 
                 env.require(Offers(carol, 0), Balance(carol, balanceCarolUSD));
                 if (crossBothOffers)
@@ -552,7 +551,7 @@ public:
                 else
                 {
                     // partially crossed if IOU, not crossed if MPT
-                    auto const balanceAliceUSD = kIsEuriou ? usd(1) : usd(0);
+                    auto const balanceAliceUSD = kIsEurIou ? usd(1) : usd(0);
                     env.require(Offers(alice, 1), Balance(alice, balanceAliceUSD));
                 }
             }
@@ -609,9 +608,9 @@ public:
                     // carol's offer can be partially crossed when EUR is IOU:
                     // 10e-3EUR/1USD
                     using TEur = std::decay_t<decltype(eur)>;
-                    static constexpr bool kIsEuriou = std::is_same_v<TEur, IOU>;
+                    static constexpr bool kIsEurIou = std::is_same_v<TEur, IOU>;
                     // partially crossed if IOU, removed but not taken if MPT
-                    auto const balanceCarolUSD = kIsEuriou ? usd(0) : initialCarolUSD;
+                    auto const balanceCarolUSD = kIsEurIou ? usd(0) : initialCarolUSD;
                     env.require(Offers(carol, 0));
                     env.require(Balance(carol, balanceCarolUSD));
                 }
@@ -2541,7 +2540,7 @@ public:
     testNegativeBalance(FeatureBitset features)
     {
         // This test creates an offer test for negative balance
-        // with transfer fees and miniscule funds.
+        // with transfer fees and minuscule funds.
         testcase("Negative Balance");
 
         using namespace jtx;
@@ -2856,7 +2855,7 @@ public:
         BEAST_EXPECT(jro[jss::error_message] == "Entry not found.");
 
         // verify balances look right after the partial payment
-        // only 300 XRP should have been payed since that's all
+        // only 300 XRP should have been paid since that's all
         // that remained in the offer from bob. The alice balance is now
         // 100 USD because another 60 USD were transferred to bob in the second
         // payment
@@ -3179,7 +3178,6 @@ public:
 
         env(offer(bob, XRP(200), usd(200)), Json(jss::Flags, tfSell));
         // Alice has 350 + fees - a reserve of 50 = 250 reserve = 100 available.
-        // Alice has 350 + fees - a reserve of 50 = 250 reserve = 100 available.
         // Ask for more than available to prove reserve works.
         env(offer(alice, usd(200), XRP(200)), Json(jss::Flags, tfSell));
 
@@ -3286,8 +3284,7 @@ public:
             BEAST_EXPECT(jrr[jss::result][jss::engine_result] == "tesSUCCESS");
             if (wsc->version() == 2)
             {
-                BEAST_EXPECT(jrr.isMember(jss::jsonrpc) && jrr[jss::jsonrpc] == "2.0");
-                BEAST_EXPECT(jrr.isMember(jss::ripplerpc) && jrr[jss::ripplerpc] == "2.0");
+                BEAST_EXPECT(hasEnvelope2(jrr));
                 BEAST_EXPECT(jrr.isMember(jss::id) && jrr[jss::id] == 5);
             }
 
@@ -5619,7 +5616,7 @@ public:
                 //  takerGets:2230.682446713524, takerPays: 0.035378
                 // MPT test has the same order of magnitude for the scaled
                 // values and the first 5 digits match. Is the difference due to
-                // int arithmetics?
+                // int arithmetic?
                 BEAST_EXPECT(offer[sfTakerGets] == jpy(2'230'659'191'281'247));
                 BEAST_EXPECT(offer[sfTakerPays] == btc(3'537'743'015'958'622));
             }
@@ -6407,7 +6404,6 @@ public:
         env(offer(bob, usd(50), XRP(50)));
         env.close();
 
-        // Verify that the third offer alice created was consumed.
         {
             auto const offers = sortedOffersOnAccount(env, alice);
             BEAST_EXPECT(offers.empty());
@@ -8053,11 +8049,85 @@ public:
     }
 
     void
+    testPersistentDeleteIssuerSelfIssue(FeatureBitset features)
+    {
+        // The issuer's two USD offers share its self-issue capacity. Flow takes
+        // the direct offer first, then finds the bridged offer unfunded. When
+        // the fill-or-kill offer fails, the capacity is restored, so the
+        // bridged offer stays.
+        testcase("Persistent delete: MPT issuer self-issue capacity");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const issuer{"issuer"};
+        Account const buyer{"buyer"};
+        Account const ed{"ed"};
+        env.fund(XRP(10'000), issuer, buyer, ed);
+        env.close();
+
+        MPTTester const meur({.env = env, .issuer = issuer, .holders = {buyer}, .maxAmt = 10});
+        MPT const eur = meur;
+        IOU const usd = issuer["USD"];
+        env(trust(buyer, usd(100)));
+        env(trust(ed, usd(100)));
+        env(pay(issuer, buyer, usd(100)));
+        env.close();
+
+        auto const directOffer = keylet::offer(issuer, SeqProxy::rawSequence(env.seq(issuer)));
+        env(offer(issuer, usd(9), eur(10)));
+        auto const bridgedOffer = keylet::offer(issuer, SeqProxy::rawSequence(env.seq(issuer)));
+        env(offer(issuer, XRP(10), eur(10)));
+        env(offer(ed, usd(10), XRP(10)));
+        env.close();
+
+        env(offer(buyer, eur(20), usd(20)), Txflags(tfFillOrKill), Ter(tecKILLED));
+        env.close();
+        BEAST_EXPECT(env.le(directOffer));
+        BEAST_EXPECT(env.le(bridgedOffer));
+    }
+
+    void
+    testPersistentDeleteIssuerOwnOffer(FeatureBitset features)
+    {
+        // An MPT issuer can place an offer without a balance, but the offer
+        // stream funds it with its remaining self-issue capacity. Once the
+        // issuer has paid out the maximum amount, the offer is dead. The
+        // replay after tecKILLED removes it, whatever the amendment.
+        testcase("Persistent delete: MPT issuer own offer without capacity");
+        using namespace jtx;
+
+        Env env{*this, features};
+        Account const issuer{"issuer"};
+        Account const holder{"holder"};
+        env.fund(XRP(10'000), issuer, holder);
+        env.close();
+
+        MPTTester const meur({.env = env, .issuer = issuer, .holders = {holder}, .maxAmt = 10});
+        MPT const eur = meur;
+
+        auto const issuerOffer = keylet::offer(issuer, SeqProxy::rawSequence(env.seq(issuer)));
+        env(offer(issuer, XRP(10), eur(10)));
+        env.close();
+        BEAST_EXPECT(env.le(issuerOffer));
+
+        env(pay(issuer, holder, eur(10)));
+        env.close();
+
+        env(offer(issuer, eur(10), XRP(10)), Txflags(tfFillOrKill), Ter(tecKILLED));
+        env.close();
+        BEAST_EXPECT(!env.le(issuerOffer));
+    }
+
+    void
     run() override
     {
         using namespace jtx;
         static FeatureBitset const kAll{testableAmendments()};
         testAll(kAll);
+        testPersistentDeleteIssuerSelfIssue(kAll - fixCleanup3_6_0);
+        testPersistentDeleteIssuerSelfIssue(kAll);
+        testPersistentDeleteIssuerOwnOffer(kAll - fixCleanup3_6_0);
+        testPersistentDeleteIssuerOwnOffer(kAll);
     }
 };
 

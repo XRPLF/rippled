@@ -38,6 +38,8 @@ namespace detail {
 Number
 reduceOffer(auto const& amount)
 {
+    // Safe to store: it is exactly representable in both mantissa ranges and
+    // is only used in multiplication. Do not change it without an amendment.
     static Number const kReducedOfferPct(9999, -4);
 
     // Make sure the result is always less than amount or zero.
@@ -49,6 +51,9 @@ reduceOffer(auto const& amount)
 
 enum class IsDeposit : bool { No = false, Yes = true };
 
+// This constant is built at startup under the Large MantissaRange. Under the
+// Small range it compares as about 1e-13, not 1e-11. See the note on storing a
+// Number in the Number.h class comment.
 inline Number const kAMMInvariantRelativeTolerance{1, -11};
 
 /**
@@ -81,7 +86,7 @@ lpTokensOut(
  * @param lptAMMBalance AMM LPT balance
  * @param lpTokens LP Tokens
  * @param tfee trading fee in basis points
- * @return
+ * @return asset1 amount to deposit
  */
 STAmount
 ammAssetIn(
@@ -390,7 +395,7 @@ changeSpotPriceQuality(
  * @param pool current AMM pool balances
  * @param assetIn amount to swap in
  * @param tfee trading fee in basis points
- * @return
+ * @return amount to swap out
  */
 template <typename TIn, typename TOut>
 TOut
@@ -449,7 +454,7 @@ swapAssetIn(TAmounts<TIn, TOut> const& pool, TIn const& assetIn, std::uint16_t t
  * @param pool current AMM pool balances
  * @param assetOut amount to swap out
  * @param tfee trading fee in basis points
- * @return
+ * @return amount to swap in
  */
 template <typename TIn, typename TOut>
 TIn
@@ -531,7 +536,7 @@ adjustLPTokens(STAmount const& lptAMMBalance, STAmount const& lpTokens, IsDeposi
  * @param lpTokens LP tokens to deposit or withdraw
  * @param tfee trading fee in basis points
  * @param isDeposit Yes if deposit, No if withdraw
- * @return
+ * @return adjusted asset1 amount, adjusted asset2 amount, and adjusted LP tokens
  */
 std::tuple<STAmount, std::optional<STAmount>, STAmount>
 adjustAmountsByLPTokens(
@@ -724,6 +729,21 @@ checkAMMPrecisionLoss(Number const& poolProductMean, STAmount const& newLPTokenB
  */
 TER
 checkAMMPrecisionLoss(
+    ReadView const& view,
+    AccountID const& ammAccountID,
+    Asset const& asset1,
+    Asset const& asset2,
+    STAmount const& newLPTokenBalance,
+    beast::Journal const j);
+
+/**
+ * Check the LP token floor after an AMM operation that burns LP tokens
+ * without changing the pool (bid). The mirror of checkAMMPrecisionLoss.
+ * Returns tecAMM_FAILED if newLPTokenBalance <
+ * sqrt(asset1 * asset2) / kLPTokenFloorDivisor, tesSUCCESS otherwise.
+ */
+TER
+checkLPTokenFloor(
     ReadView const& view,
     AccountID const& ammAccountID,
     Asset const& asset1,
