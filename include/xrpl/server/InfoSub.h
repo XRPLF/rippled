@@ -22,9 +22,6 @@
 
 namespace xrpl {
 
-// Operations that clients may wish to perform against the network
-// Master operational handler, server sequencer, network tracker
-
 /**
  * Maximum number of subscriptions a single client connection may hold at once.
  *
@@ -61,7 +58,7 @@ exceedsSubscriptionCap(
 class InfoSubRequest : public CountedObject<InfoSubRequest>
 {
 public:
-    using pointer = std::shared_ptr<InfoSubRequest>;
+    using Pointer = std::shared_ptr<InfoSubRequest>;
 
     virtual ~InfoSubRequest() = default;
 
@@ -90,7 +87,7 @@ public:
 class InfoSub : public CountedObject<InfoSub>
 {
 public:
-    using pointer = std::shared_ptr<InfoSub>;
+    using Pointer = std::shared_ptr<InfoSub>;
 
     // VFALCO TODO Standardize on the names of weak / strong pointer type
     // aliases.
@@ -302,9 +299,9 @@ public:
         //             This was added for one particular partner, it
         //             "pushes" subscription data to a particular URL.
         //
-        virtual pointer
+        virtual Pointer
         findRpcSub(std::string const& strUrl) = 0;
-        virtual pointer
+        virtual Pointer
         addRpcSub(std::string const& strUrl, Ref rspEntry) = 0;
         virtual bool
         tryRemoveRpcSub(std::string const& strUrl) = 0;

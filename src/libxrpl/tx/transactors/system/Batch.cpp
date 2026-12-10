@@ -68,7 +68,7 @@ using InlineSet =
 std::optional<XRPAmount>
 Batch::calculateBaseFeeImpl(ReadView const& view, STTx const& tx)
 {
-    XRPAmount const maxAmount{std::numeric_limits<XRPAmount::value_type>::max()};
+    XRPAmount const maxAmount{std::numeric_limits<XRPAmount::ValueType>::max()};
 
     // batchBase: view.fees().base for batch processing + default base fee
     XRPAmount const baseFee = Transactor::calculateBaseFee(view, tx);
@@ -100,7 +100,8 @@ Batch::calculateBaseFeeImpl(ReadView const& view, STTx const& tx)
         // LCOV_EXCL_START
         if (txnFees > maxAmount - *fee)
         {
-            UNREACHABLE("XRPAmount overflow in txnFees calculation");
+            UNREACHABLE(
+                "xrpl::Batch::calculateBaseFeeImpl : XRPAmount overflow in txnFees calculation");
             JLOG(debugLog().error()) << "BatchTrace: XRPAmount overflow in txnFees calculation.";
             return std::nullopt;
         }
@@ -168,7 +169,6 @@ Batch::calculateBaseFeeImpl(ReadView const& view, STTx const& tx)
     }
     // LCOV_EXCL_STOP
 
-    // 10 drops per batch signature + sum of inner tx fees + batchBase
     return innerFees + batchBase;
 }
 
@@ -294,14 +294,11 @@ Batch::preflight(PreflightContext const& ctx)
         return temINVALID_FLAG;
     }
 
-    if (ctx.tx.isFieldPresent(sfSponsorFlags))
+    if (ctx.tx.isFieldPresent(sfSponsorFlags) && isReserveSponsored(ctx.tx))
     {
-        if (isReserveSponsored(ctx.tx))
-        {
-            JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]:"
-                                << "spfSponsorReserve is not allowed on outer Batch.";
-            return temINVALID_FLAG;
-        }
+        JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]:"
+                            << "spfSponsorReserve is not allowed on outer Batch.";
+        return temINVALID_FLAG;
     }
 
     auto const& rawTxns = ctx.tx.getFieldArray(sfRawTransactions);
@@ -438,8 +435,6 @@ Batch::preflight(PreflightContext const& ctx)
         // temINVALID_INNER_BATCH. Spec §6.1.1 names an inner Sponsor as a
         // collectable slot, so forward TapProposal/TapDryRun. Always OR in
         // TapBatch — PreflightContext with a parentBatchId requires it.
-        // LoanSet already short-circuits on tfInnerBatchTxn; it is also in
-        // kDisabledTxTypes, so it never reaches this call.
         ApplyFlags const innerFlags = TapBatch | (ctx.flags & (TapProposal | TapDryRun));
         if (auto const preflightResult =
                 xrpl::preflight(ctx.registry, ctx.rules, parentBatchId, stx, innerFlags, ctx.j);

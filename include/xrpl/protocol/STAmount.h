@@ -47,7 +47,7 @@ class STAmount final : public STBase, public CountedObject<STAmount>
 public:
     using MantissaType = std::uint64_t;
     using ExponentType = int;
-    using rep = std::pair<MantissaType, ExponentType>;
+    using Rep = std::pair<MantissaType, ExponentType>;
 
 private:
     Asset asset_;
@@ -56,12 +56,11 @@ private:
     bool isNegative_{};
 
 public:
-    using value_type = STAmount;
+    using ValueType = STAmount;
 
     static constexpr int kMinOffset = -96;
     static constexpr int kMaxOffset = 80;
 
-    // Maximum native value supported by the code
     static constexpr std::uint64_t kMinValue = 1'000'000'000'000'000ull;
     static_assert(isPowerOfTen(kMinValue));
     static constexpr std::uint64_t kMaxValue = (kMinValue * 10) - 1;

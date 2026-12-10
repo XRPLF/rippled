@@ -69,7 +69,7 @@ copyFrom(json::Value& to, json::Value const& from)
     {
         // TODO: figure out if there is a way to remove this clause
         // or check that it does/needs to do a deep copy
-        XRPL_ASSERT(from.isObjectOrNull(), "copyFrom : invalid input type");
+        XRPL_ASSERT(from.isObjectOrNull(), "xrpl::copyFrom : valid input type");
         auto const members = from.getMemberNames();
         for (auto const& m : members)
             to[m] = from[m];
@@ -105,7 +105,7 @@ fillJson(json::Value& json, bool closed, LedgerHeader const& info, bool bFull, u
     json[jss::close_time] = info.closeTime.time_since_epoch().count();
     json[jss::close_time_resolution] = info.closeTimeResolution.count();
 
-    if (info.closeTime != NetClock::time_point{})
+    if (info.closeTime != NetClock::TimePoint{})
     {
         json[jss::close_time_human] = to_string(info.closeTime);
         if (!getCloseAgree(info))
@@ -345,8 +345,6 @@ fillJsonQueue(json::Value& json, LedgerFill const& fill)
 void
 fillJson(json::Value& json, LedgerFill const& fill)
 {
-    // TODO: what happens if bBinary and bExtracted are both set?
-    // Is there a way to report this back?
     auto const bFull = isFull(fill);
     if (isBinary(fill))
     {

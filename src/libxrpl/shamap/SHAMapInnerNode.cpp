@@ -1,11 +1,11 @@
 #include <xrpl/shamap/SHAMapInnerNode.h>
 
-#include <xrpl/basics/IntrusivePointer.h>    // IWYU pragma: keep
-#include <xrpl/basics/IntrusivePointer.ipp>  // IWYU pragma: keep
+#include <xrpl/basics/IntrusivePointer.h>  // IWYU pragma: keep
 #include <xrpl/basics/SHAMapHash.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/detail/IntrusivePointer.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/spinlock.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/HashPrefix.h>
@@ -39,7 +39,6 @@ void
 SHAMapInnerNode::partialDestructor()
 {
     SHAMapTreeNodePtr* children = nullptr;
-    // structured bindings can't be captured in c++ 17; use tie instead
     std::tie(std::ignore, std::ignore, children) = hashesAndChildren_.getHashesAndChildren();
     iterNonEmptyChildIndexes([&](auto branchNum, auto indexNum) { children[indexNum].reset(); });
 }
@@ -85,7 +84,6 @@ SHAMapInnerNode::clone(std::uint32_t cowid) const
     SHAMapHash* thisHashes = nullptr;
     SHAMapTreeNodePtr* cloneChildren = nullptr;
     SHAMapTreeNodePtr* thisChildren = nullptr;
-    // structured bindings can't be captured in c++ 17; use tie instead
     std::tie(std::ignore, cloneHashes, cloneChildren) =
         p->hashesAndChildren_.getHashesAndChildren();
     std::tie(std::ignore, thisHashes, thisChildren) = hashesAndChildren_.getHashesAndChildren();
@@ -203,7 +201,7 @@ SHAMapInnerNode::updateHash()
         using beast::hash_append;
         hash_append(h, HashPrefix::InnerNode);
         iterChildren([&](SHAMapHash const& hh) { hash_append(h, hh); });
-        nh = static_cast<Sha512HalfHasher::result_type>(h);
+        nh = static_cast<Sha512HalfHasher::ResultType>(h);
     }
     hash_ = SHAMapHash{nh};
 }
@@ -213,7 +211,6 @@ SHAMapInnerNode::updateHashDeep()
 {
     SHAMapHash* hashes = nullptr;
     SHAMapTreeNodePtr* children = nullptr;
-    // structured bindings can't be captured in c++ 17; use tie instead
     std::tie(std::ignore, hashes, children) = hashesAndChildren_.getHashesAndChildren();
     iterNonEmptyChildIndexes([&](auto branchNum, auto indexNum) {
         if (auto p = children[indexNum].get())

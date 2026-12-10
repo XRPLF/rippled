@@ -27,21 +27,21 @@ namespace xrpl::test {
  * A funded alice over an open ledger, plus a signed transaction to build an
  * ApplyContext around.
  */
-class ApplyContextTests : public ::testing::Test
+struct ApplyContextTests : public ::testing::Test
 {
-protected:
-    TxTest env_;
-    Account const alice_{"alice"};
-    XRPAmount const fee_{10};
-    std::shared_ptr<STTx const> tx_;
+public:
+    TxTest env;
+    Account const alice{"alice"};
+    XRPAmount const fee{10};
+    std::shared_ptr<STTx const> tx;
 
     ApplyContextTests()
     {
-        env_.createAccount(alice_, XRP(10'000));
-        transactions::AccountSetBuilder builder{alice_.id()};
-        builder.setSequence(env_.getAccountRoot(alice_.id()).getSequence());
-        builder.setFee(fee_);
-        tx_ = builder.build(alice_.pk(), alice_.sk()).getSTTx();
+        env.createAccount(alice, XRP(10'000));
+        transactions::AccountSetBuilder builder{alice.id()};
+        builder.setSequence(env.getAccountRoot(alice.id()).getSequence());
+        builder.setFee(fee);
+        tx = builder.build(alice.pk(), alice.sk()).getSTTx();
     }
 
     /**
@@ -50,11 +50,11 @@ protected:
      * @param seq The raw ticket sequence.
      * @return The new entry.
      */
-    SLE::pointer
+    SLE::Pointer
     makeTicket(std::uint32_t seq) const
     {
-        auto sle = std::make_shared<SLE>(keylet::ticket(alice_.id(), SeqProxy::rawTicket(seq)));
-        sle->setAccountID(sfAccount, alice_.id());
+        auto sle = std::make_shared<SLE>(keylet::ticket(alice.id(), SeqProxy::rawTicket(seq)));
+        sle->setAccountID(sfAccount, alice.id());
         sle->setFieldU32(sfTicketSequence, seq);
         sle->setFieldU64(sfOwnerNode, 0);
         return sle;
@@ -63,7 +63,7 @@ protected:
 
 TEST_F(ApplyContextTests, discard_drops_pending_state_and_keeps_the_context_usable)
 {
-    ASSERT_NE(tx_, nullptr);
+    ASSERT_NE(tx, nullptr);
     // Drops burned and amount delivered before the discard, and drops burned
     // after it. Only the last may reach the ledger.
     XRPAmount const discardedBurn{10};
@@ -72,14 +72,14 @@ TEST_F(ApplyContextTests, discard_drops_pending_state_and_keeps_the_context_usab
 
     // A closed base makes apply() produce metadata, which an open ledger
     // does not.
-    OpenView open(&env_.getClosedLedger());
-    ApplyContext ctx(env_.getServiceRegistry(), open, *tx_, tesSUCCESS, fee_, TapRetry);
+    OpenView open(&env.getClosedLedger());
+    ApplyContext ctx(env.getServiceRegistry(), open, *tx, tesSUCCESS, fee, TapRetry);
 
     // Buffer an inserted entry, a modified entry, destroyed drops and a
     // delivered amount through the context's own surface.
     auto const stale = makeTicket(1);
     ctx.view().insert(stale);
-    auto const account = ctx.view().peek(keylet::account(alice_.id()));
+    auto const account = ctx.view().peek(keylet::account(alice.id()));
     ASSERT_NE(account, nullptr);
     auto const baseSeq = account->getFieldU32(sfSequence);
     account->setFieldU32(sfSequence, baseSeq + 1);
@@ -93,7 +93,7 @@ TEST_F(ApplyContextTests, discard_drops_pending_state_and_keeps_the_context_usab
     // Reads fall through to the open ledger again and the flags survive.
     EXPECT_EQ(ctx.size(), 0);
     EXPECT_FALSE(ctx.view().exists(keylet::unchecked(stale->key())));
-    auto const reread = ctx.view().read(keylet::account(alice_.id()));
+    auto const reread = ctx.view().read(keylet::account(alice.id()));
     ASSERT_NE(reread, nullptr);
     EXPECT_EQ(reread->getFieldU32(sfSequence), baseSeq);
     EXPECT_EQ(ctx.view().flags(), TapRetry);
@@ -107,14 +107,14 @@ TEST_F(ApplyContextTests, discard_drops_pending_state_and_keeps_the_context_usab
     EXPECT_FALSE(outcome.metadata->getDeliveredAmount().has_value());
     EXPECT_FALSE(open.exists(keylet::unchecked(stale->key())));
     EXPECT_TRUE(open.exists(keylet::unchecked(fresh->key())));
-    auto const applied = open.read(keylet::account(alice_.id()));
+    auto const applied = open.read(keylet::account(alice.id()));
     ASSERT_NE(applied, nullptr);
     EXPECT_EQ(applied->getFieldU32(sfSequence), baseSeq);
 
     // OpenView buffers the burn without touching its header, so flush into a
     // real Ledger to see it: only the post-discard burn is gone, not the
     // discarded one as well.
-    Ledger const& prev = env_.getClosedLedger();
+    Ledger const& prev = env.getClosedLedger();
     Ledger next(prev, prev.header().closeTime + prev.header().closeTimeResolution);
     open.apply(next);
     EXPECT_EQ(next.header().drops, prev.header().drops - keptBurn);

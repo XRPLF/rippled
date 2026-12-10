@@ -238,7 +238,7 @@ TransfersNotFrozen::recordBalanceChanges(SLE::ConstRef after, EffectiveBalances 
         lowIsIssuer);
 }
 
-SLE::const_pointer
+SLE::ConstPointer
 TransfersNotFrozen::findIssuer(AccountID const& issuerID, ReadView const& view)
 {
     if (auto const it = possibleIssuers_.find(issuerID); it != possibleIssuers_.end())

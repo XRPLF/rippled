@@ -933,7 +933,6 @@ ValidatorList::applyLists(
         {
             result.mergeDispositions(stats);
         }
-        /////////
     }
 
     // Clean up the collection, because some of the processing may have made it
@@ -1150,7 +1149,6 @@ ValidatorList::applyList(
         publisher = std::move(pubCollection.remaining[sequence]);
         // Remove the entry in "remaining"
         pubCollection.remaining.erase(sequence);
-        // Done
         XRPL_ASSERT(
             publisher.sequence == sequence,
             "xrpl::ValidatorList::applyList : publisher sequence match");
@@ -1720,7 +1718,7 @@ ValidatorList::forEachAvailable(
             continue;
         XRPL_ASSERT(
             plCollection.maxSequence.value_or(0) != 0,
-            "xrpl::ValidatorList::for_each_available : nonzero maxSequence");
+            "xrpl::ValidatorList::forEachAvailable : nonzero maxSequence");
         func(
             plCollection.rawManifest,
             plCollection.rawVersion,
@@ -1853,7 +1851,7 @@ ValidatorList::calculateQuorum(
 TrustChanges
 ValidatorList::updateTrusted(
     HashSet<NodeID> const& seenValidators,
-    NetClock::time_point closeTime,
+    NetClock::TimePoint closeTime,
     NetworkOPs& ops,
     Overlay& overlay,
     HashRouter& hashRouter)

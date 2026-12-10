@@ -22,7 +22,7 @@ namespace xrpl {
 json::Value
 doUnsubscribe(rpc::JsonContext& context)
 {
-    InfoSub::pointer ispSub;
+    InfoSub::Pointer ispSub;
     json::Value jvResult(json::ValueType::Object);
     bool removeUrl{false};
 
@@ -203,14 +203,12 @@ doUnsubscribe(rpc::JsonContext& context)
             }
 
             // both_sides is deprecated.
-            if (jv.get(jss::both, false).asBool() || jv.get(jss::both_sides, false).asBool())
+            if ((jv.get(jss::both, false).asBool() || jv.get(jss::both_sides, false).asBool()) &&
+                !context.netOps.unsubBook(ispSub, reversed(book)))
             {
-                if (!context.netOps.unsubBook(ispSub, reversed(book)))
-                {
-                    JLOG(context.j.debug())
-                        << "doUnsubscribe: reversed book not subscribed (no-op for seq="
-                        << ispSub->getSeq() << ")";
-                }
+                JLOG(context.j.debug())
+                    << "doUnsubscribe: reversed book not subscribed (no-op for seq="
+                    << ispSub->getSeq() << ")";
             }
         }
     }

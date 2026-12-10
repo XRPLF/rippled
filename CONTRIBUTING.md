@@ -201,6 +201,9 @@ it. `.github/scripts/strategy-matrix/` lists the configurations per event.
 - "Merge CI": the same configurations as "Ready to merge", for a pull request
   that is not ready to merge yet. It works on a draft as well, and it wins
   over "Ready to merge" when both are set.
+- "Full CI": every configuration, as the nightly and manual runs build them.
+  It works on a draft as well, and it wins over "Merge CI" and
+  "Ready to merge".
 
 ### "Ready to merge"
 
