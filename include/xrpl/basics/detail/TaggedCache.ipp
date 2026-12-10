@@ -1,8 +1,8 @@
 #pragma once
 
-#include <xrpl/basics/IntrusivePointer.ipp>
 #include <xrpl/basics/Log.h>  // IWYU pragma: keep
 #include <xrpl/basics/TaggedCache.h>
+#include <xrpl/basics/detail/IntrusivePointer.ipp>
 #include <xrpl/basics/scope.h>
 #include <xrpl/beast/utility/instrumentation.h>
 
@@ -644,13 +644,13 @@ TaggedCache<Key, T, IsKeyCache, SharedWeakUnionPointer, SharedPointerType, Hash,
         if (v.capacity() < cache_.size())
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::TaggedCache::getKeys(): failed to allocate sufficient capacity");
+            UNREACHABLE("xrpl::TaggedCache::getKeys : failed to allocate sufficient capacity");
             v.reserve(cache_.size());
             // LCOV_EXCL_STOP
         }
-        XRPL_ASSERT(lock.owns_lock(), "xrpl::TaggedCache::getKeys(): owns lock");
+        XRPL_ASSERT(lock.owns_lock(), "xrpl::TaggedCache::getKeys : owns lock");
         XRPL_ASSERT(
-            v.capacity() >= cache_.size(), "xrpl::TaggedCache::getKeys(): sufficient capacity");
+            v.capacity() >= cache_.size(), "xrpl::TaggedCache::getKeys : sufficient capacity");
         for (auto const& _ : cache_)
             v.push_back(_.first);
     }
