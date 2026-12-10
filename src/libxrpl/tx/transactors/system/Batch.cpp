@@ -294,14 +294,11 @@ Batch::preflight(PreflightContext const& ctx)
         return temINVALID_FLAG;
     }
 
-    if (ctx.tx.isFieldPresent(sfSponsorFlags))
+    if (ctx.tx.isFieldPresent(sfSponsorFlags) && isReserveSponsored(ctx.tx))
     {
-        if (isReserveSponsored(ctx.tx))
-        {
-            JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]:"
-                                << "spfSponsorReserve is not allowed on outer Batch.";
-            return temINVALID_FLAG;
-        }
+        JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]:"
+                            << "spfSponsorReserve is not allowed on outer Batch.";
+        return temINVALID_FLAG;
     }
 
     auto const& rawTxns = ctx.tx.getFieldArray(sfRawTransactions);

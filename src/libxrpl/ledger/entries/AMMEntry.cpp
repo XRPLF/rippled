@@ -1,6 +1,7 @@
 #include <xrpl/ledger/entries/AMMEntry.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Number.h>
 #include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
@@ -11,10 +12,12 @@
 #include <xrpl/protocol/AMMCore.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/TER.h>
 
@@ -171,6 +174,90 @@ AMMEntry<ViewT>::tradingFee(AccountID const& account) const
         }
     }
     return this->sleRef().at(sfTradingFee);
+}
+
+template <typename ViewT>
+void
+AMMEntry<ViewT>::initializeFeeAuctionVote(
+    AccountID const& account,
+    Asset const& lptAsset,
+    std::uint16_t tfee)
+    requires Base::kIsWritable
+{
+    auto const& rules = this->applyView().rules();
+    // AMM creator gets the voting slot.
+    STArray voteSlots;
+    STObject voteEntry = STObject::makeInnerObject(sfVoteEntry);
+    if (tfee != 0)
+        voteEntry.setFieldU16(sfTradingFee, tfee);
+    voteEntry.setFieldU32(sfVoteWeight, kVoteWeightScaleFactor);
+    voteEntry.setAccountID(sfAccount, account);
+    voteSlots.pushBack(voteEntry);
+    this->sleRef().setFieldArray(sfVoteSlots, voteSlots);
+    // AMM creator gets the auction slot for free.
+    // AuctionSlot is created on AMMCreate and updated on AMMDeposit
+    // when AMM is in an empty state
+    if (!this->sleRef().isFieldPresent(sfAuctionSlot))
+    {
+        STObject auctionSlot = STObject::makeInnerObject(sfAuctionSlot);
+        this->sleRef().set(std::move(auctionSlot));
+    }
+    STObject& auctionSlot = this->sleRef().peekFieldObject(sfAuctionSlot);
+    auctionSlot.setAccountID(sfAccount, account);
+    // current + sec in 24h
+    auto const expiration = std::chrono::duration_cast<std::chrono::seconds>(
+                                this->applyView().header().parentCloseTime.time_since_epoch())
+                                .count() +
+        kTotalTimeSlotSecs;
+    auctionSlot.setFieldU32(sfExpiration, expiration);
+    auctionSlot.setFieldAmount(sfPrice, STAmount{lptAsset, 0});
+    // Set the fee
+    if (tfee != 0)
+    {
+        this->sleRef().setFieldU16(sfTradingFee, tfee);
+    }
+    else if (this->sleRef().isFieldPresent(sfTradingFee))
+    {
+        this->sleRef().makeFieldAbsent(sfTradingFee);  // LCOV_EXCL_LINE
+    }
+    if (auto const dfee = tfee / kAuctionSlotDiscountedFeeFraction)
+    {
+        auctionSlot.setFieldU16(sfDiscountedFee, dfee);
+    }
+    else if (auctionSlot.isFieldPresent(sfDiscountedFee))
+    {
+        auctionSlot.makeFieldAbsent(sfDiscountedFee);  // LCOV_EXCL_LINE
+    }
+    // Clear stale auth accounts from any previous auction slot holder.
+    if (rules.enabled(fixCleanup3_2_0) && auctionSlot.isFieldPresent(sfAuthAccounts))
+        auctionSlot.makeFieldAbsent(sfAuthAccounts);
+}
+
+template <typename ViewT>
+std::expected<bool, TER>
+AMMEntry<ViewT>::verifyAndAdjustLPTokenBalance(STAmount const& lpTokens, AccountID const& account)
+    requires Base::kIsWritable
+{
+    auto const res = isOnlyLiquidityProvider(this->applyView(), lpTokens.get<Issue>(), account);
+    if (!res.has_value())
+    {
+        return std::unexpected<TER>(res.error());
+    }
+
+    if (res.value())
+    {
+        if (withinRelativeDistance(
+                lpTokens, this->sleRef().getFieldAmount(sfLPTokenBalance), Number{1, -3}))
+        {
+            this->sleRef().setFieldAmount(sfLPTokenBalance, lpTokens);
+            this->updateInView();
+        }
+        else
+        {
+            return std::unexpected<TER>(tecAMM_INVALID_TOKENS);  // LCOV_EXCL_LINE
+        }
+    }
+    return true;
 }
 
 template class AMMEntry<ReadView>;

@@ -596,10 +596,9 @@ transactionPreProcessImpl(
         // If multisigning then we need to return the public key.
         signingArgs.setPublicKey(pk);
     }
-    else if (signingArgs.isSingleSigning())
+    else if (signingArgs.isSingleSigning() && sigJson.isMember(jss::Signers))
     {
-        if (sigJson.isMember(jss::Signers))
-            return rpcError(RpcAlreadyMultisig);
+        return rpcError(RpcAlreadyMultisig);
     }
 
     if (verify)

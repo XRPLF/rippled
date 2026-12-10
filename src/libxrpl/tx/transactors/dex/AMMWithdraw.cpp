@@ -349,7 +349,7 @@ AMMWithdraw::applyGuts(Sandbox& sb)
 
     // Due to rounding, the LPTokenBalance of the last LP
     // might not match the LP's trustline balance
-    if (auto const res = verifyAndAdjustLPTokenBalance(ammSle, lpTokens, accountID_); !res)
+    if (auto const res = ammSle.verifyAndAdjustLPTokenBalance(lpTokens, accountID_); !res)
         return {res.error(), false};  // LCOV_EXCL_LINE
 
     auto const tfee = ammSle.tradingFee(accountID_);
@@ -503,6 +503,7 @@ AMMWithdraw::withdraw(
 {
     TER ter;
     STAmount newLPTokenBalance;
+    // NOLINTNEXTLINE(modernize-use-structured-binding) unused elements; use _ in C++26
     std::tie(ter, newLPTokenBalance, std::ignore, std::ignore) = withdraw(
         view,
         ammSle,
@@ -836,6 +837,7 @@ AMMWithdraw::equalWithdrawTokens(
 {
     TER ter;
     STAmount newLPTokenBalance;
+    // NOLINTNEXTLINE(modernize-use-structured-binding) unused elements; use _ in C++26
     std::tie(ter, newLPTokenBalance, std::ignore, std::ignore) = equalWithdrawTokens(
         view,
         ammSle,

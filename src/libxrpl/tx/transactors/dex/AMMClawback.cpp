@@ -117,14 +117,12 @@ AMMClawback::preclaim(PreclaimContext const& ctx)
         return terNO_AMM;
     }
 
-    if (!ctx.view.rules().enabled(featureMPTokensV2))
+    // If AllowTrustLineClawback is not set or NoFreeze is set, return no
+    // permission
+    if (!ctx.view.rules().enabled(featureMPTokensV2) &&
+        (!sleIssuer->isFlag(lsfAllowTrustLineClawback) || sleIssuer->isFlag(lsfNoFreeze)))
     {
-        // If AllowTrustLineClawback is not set or NoFreeze is set, return no
-        // permission
-        if (!sleIssuer->isFlag(lsfAllowTrustLineClawback) || sleIssuer->isFlag(lsfNoFreeze))
-        {
-            return tecNO_PERMISSION;
-        }
+        return tecNO_PERMISSION;
     }
 
     auto const checkClawAsset = [&](Asset const asset) -> bool {
@@ -190,7 +188,7 @@ AMMClawback::applyGuts(Sandbox& sb)
         if (lpTokenBalance == beast::kZero)
             return tecAMM_BALANCE;
 
-        if (auto const res = verifyAndAdjustLPTokenBalance(ammSle, lpTokenBalance, holder); !res)
+        if (auto const res = ammSle.verifyAndAdjustLPTokenBalance(lpTokenBalance, holder); !res)
             return res.error();  // LCOV_EXCL_LINE
     }
 
