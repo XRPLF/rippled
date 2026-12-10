@@ -7,6 +7,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
@@ -613,7 +614,7 @@ removeTokenOffersWithLimit(ApplyView& view, Keylet const& directory, std::size_t
 }
 
 bool
-deleteTokenOffer(ApplyView& view, SLE::Ref offer)
+deleteTokenOffer(ApplyView& view, SLE::Ref offer, DeleteTokenOfferOptions options)
 {
     if (offer->getType() != ltNFTOKEN_OFFER)
         return false;
@@ -635,7 +636,14 @@ deleteTokenOffer(ApplyView& view, SLE::Ref offer)
 
     decreaseOwnerCount(view, owner, {}, 1, beast::Journal{beast::Journal::getNullSink()});
 
-    view.erase(offer);
+    if (options.eraseMode == EraseMode::Persistent)
+    {
+        view.erasePersistent(offer);
+    }
+    else
+    {
+        view.erase(offer);
+    }
     return true;
 }
 
@@ -680,10 +688,15 @@ repairNFTokenDirectoryLinks(ApplyView& view, AccountID const& owner)
         view.update(page);
     }
 
+    bool const fixCleanup = view.rules().enabled(fixCleanup3_5_0);
+    auto const succFrom = [fixCleanup](uint256 const& key) {
+        return fixCleanup ? key : key.next();
+    };
+
     SLE::pointer nextPage;
-    while (
-        (nextPage = view.peek(Keylet(
-             ltNFTOKEN_PAGE, view.succ(page->key().next(), last.key.next()).value_or(last.key)))))
+    while ((
+        nextPage = view.peek(Keylet(
+            ltNFTOKEN_PAGE, view.succ(succFrom(page->key()), last.key.next()).value_or(last.key)))))
     {
         if (!page->isFieldPresent(sfNextPageMin) ||
             page->getFieldH256(sfNextPageMin) != nextPage->key())
@@ -777,11 +790,10 @@ tokenOfferCreatePreflight(
         return temBAD_AMOUNT;
     }
 
-    if (rules.enabled(fixCleanup3_4_0))
+    if (rules.enabled(fixCleanup3_4_0) && badAsset() == amount.asset())
     {
         // We don't allow a non-native currency to use the currency code XRP.
-        if (badAsset() == amount.asset())
-            return temBAD_CURRENCY;
+        return temBAD_CURRENCY;
     }
 
     if (!isXRP(amount))
@@ -874,12 +886,12 @@ tokenOfferCreatePreclaim(
     // If this is an offer to buy the token, the account must have the
     // needed funds at hand; but note that funds aren't reserved and the
     // offer may later become unfunded.
-    if ((txFlags & tfSellNFToken) == 0)
+    if ((txFlags & tfSellNFToken) == 0 &&
+        accountFunds(view, acctID, amount, FreezeHandling::ZeroIfFrozen, j).signum() <= 0)
     {
         // We allow an IOU issuer to make a buy offer
         // using their own currency.
-        if (accountFunds(view, acctID, amount, FreezeHandling::ZeroIfFrozen, j).signum() <= 0)
-            return tecUNFUNDED_OFFER;
+        return tecUNFUNDED_OFFER;
     }
 
     if (dest)
@@ -1042,6 +1054,17 @@ checkTrustlineAuthorized(
             {
                 return tecNO_AUTH;
             }
+        }
+    }
+
+    if (view.rules().enabled(fixCleanup3_5_0))
+    {
+        if (auto const ter = checkLPTokenAuthorization(view, id, issue); !isTesSuccess(ter))
+        {
+            JLOG(j.debug()) << "xrpl::nft::checkTrustlineAuthorized: not "
+                               "authorized for the AMM's assets: "
+                            << to_string(id);
+            return ter;
         }
     }
 

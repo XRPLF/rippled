@@ -175,11 +175,6 @@ Value::CZString::isStaticString() const
 // //////////////////////////////////////////////////////////////////
 // //////////////////////////////////////////////////////////////////
 
-/**
- * @internal Default constructor initialization must be equivalent to:
- * memset( this, 0, sizeof(Value) )
- * This optimization is used in ValueInternalMap fast allocator.
- */
 Value::Value(ValueType type) : type_(type)
 {
     switch (type)
@@ -628,7 +623,7 @@ Value::asAbsUInt() const
 
             // LCOV_EXCL_START
         default:
-            UNREACHABLE("json::Value::asAbsInt : invalid type");
+            UNREACHABLE("json::Value::asAbsUInt : invalid type");
             // LCOV_EXCL_STOP
     }
 
@@ -797,7 +792,7 @@ Value::isConvertibleTo(ValueType other) const
 
         // LCOV_EXCL_START
         default:
-            UNREACHABLE("json::Value::isConvertible : invalid type");
+            UNREACHABLE("json::Value::isConvertibleTo : invalid type");
             // LCOV_EXCL_STOP
     }
 

@@ -628,7 +628,6 @@ CheckCash::doApply()
     // If we succeeded, update the check owner's reserve.
     decreaseOwnerCountForObject(psb, srcId, sleCheck.mutableRawSle(), 1, viewJ);
 
-    // Remove check from ledger.
     sleCheck.eraseFromView();
 
     psb.apply(ctx_.rawView());

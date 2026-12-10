@@ -91,10 +91,4 @@ RPCTrustLine::makeItem(AccountID const& accountID, SLE::ConstRef sle)
     return std::optional{RPCTrustLine{sle, accountID}};
 }
 
-std::vector<RPCTrustLine>
-RPCTrustLine::getItems(AccountID const& accountID, ReadView const& view)
-{
-    return detail::getTrustLineItems<RPCTrustLine>(accountID, view);
-}
-
 }  // namespace xrpl
