@@ -99,7 +99,7 @@ repos:
     rev: 331f33fa4dfbcbca7c3da3620c137fde0faab273 # frozen: v3.9.10
     hooks:
       - id: prettier
-        args: [--end-of-line=auto, --log-level=warn]
+        args: [--end-of-line=auto]
 
   # Every Python file is checked except those listed, which have pre-existing
   # findings or, for mypy, share a module name with another file. Fixing them
