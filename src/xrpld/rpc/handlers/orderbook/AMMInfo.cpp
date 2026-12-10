@@ -24,14 +24,12 @@
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/jss.h>
 
-#include <date/date.h>
-
 #include <chrono>
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
 #include <stdexcept>
-#include <string>
 #include <utility>
 
 namespace xrpl {
@@ -48,17 +46,6 @@ getAsset(json::Value const& v, beast::Journal j)
         JLOG(j.debug()) << "getAsset " << ex.what();
     }
     return std::unexpected(RpcIssueMalformed);
-}
-
-std::string
-toIso8601(NetClock::time_point tp)
-{
-    // 2000-01-01 00:00:00 UTC is 946684800s from 1970-01-01 00:00:00 UTC
-    using namespace std::chrono;
-    return date::format(
-        "%Y-%Om-%dT%H:%M:%OS%z",
-        date::sys_time<system_clock::duration>(
-            system_clock::time_point{tp.time_since_epoch() + kEpochOffset}));
 }
 
 json::Value
@@ -232,8 +219,14 @@ doAMMInfo(rpc::JsonContext& context)
             auctionSlot[sfPrice].setJson(auction[jss::price]);
             auction[jss::discounted_fee] = auctionSlot[sfDiscountedFee];
             auction[jss::account] = to_string(auctionSlot.getAccountID(sfAccount));
-            auction[jss::expiration] =
-                toIso8601(NetClock::time_point{NetClock::duration{auctionSlot[sfExpiration]}});
+            // API versions 1 and 2 write the UTC designator as "+0000". From
+            // version 3 it is "Z", as in every other ISO 8601 timestamp that
+            // the API returns.
+            auto const expiration =
+                NetClock::time_point{NetClock::duration{auctionSlot[sfExpiration]}};
+            auction[jss::expiration] = context.apiVersion >= 3
+                ? toStringIso(expiration)
+                : std::format("{:%FT%T}+0000", expiration);
             if (auctionSlot.isFieldPresent(sfAuthAccounts))
             {
                 json::Value auth;

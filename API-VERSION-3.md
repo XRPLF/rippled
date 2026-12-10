@@ -13,6 +13,11 @@ The order of error checks has been changed to provide more specific error messag
 - **Before (API v2)**: When sending an invalid account or asset to `amm_info` while other parameters are not set as expected, the method returns a generic `rpcINVALID_PARAMS` error.
 - **After (API v3)**: The same scenario returns a more specific error: `rpcISSUE_MALFORMED` for malformed assets or `rpcACT_MALFORMED` for malformed accounts.
 
+The `auction_slot.expiration` timestamp ends in `Z`, like every other ISO 8601 timestamp in the API (`close_time_iso` and others), instead of `+0000`. ([#8668](https://github.com/XRPLF/rippled/pull/8668))
+
+- **Before (API v2)**: `"expiration": "2026-03-07T09:04:05+0000"`
+- **After (API v3)**: `"expiration": "2026-03-07T09:04:05Z"`
+
 ### Modifications to `ledger_entry`
 
 Added support for string shortcuts to look up fixed-location ledger entries using the `"index"` parameter. ([#5644](https://github.com/XRPLF/rippled/pull/5644))
