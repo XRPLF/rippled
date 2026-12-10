@@ -1,3 +1,4 @@
+# cspell:words libresolv stdenvs
 { pkgs, customGlibc, ... }:
 let
   inherit (import ./packages.nix { inherit pkgs; })
@@ -101,6 +102,7 @@ let
       version ? null,
       versionedTools ? [ ],
       extraPackages ? [ ],
+      extraAttrs ? { },
       # The stock nixpkgs toolchain: warn that it doesn't match CI, keep the
       # clang tools off the custom toolchain, and opt out of PatchNixBinary.cmake
       # retargeting binaries to the system loader (the plain toolchain links a
@@ -142,6 +144,7 @@ let
         '';
       }
       // pkgs.lib.optionalAttrs plain { XRPLD_NO_PATCH_NIX_BINARY = "1"; }
+      // extraAttrs
     );
 in
 rec {
@@ -191,6 +194,7 @@ rec {
 # The *-plain shells (stock nixpkgs toolchain) exist only on Linux: on darwin
 # gcc/clang are already plain, so these would be redundant and are omitted, which
 # makes `nix develop .#gcc-plain` fail there rather than silently aliasing gcc.
+# MemorySanitizer is Linux only, and so is the clang-msan shell.
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
   gcc-plain = makeShell {
     shellName = "gcc-plain";
@@ -209,5 +213,24 @@ rec {
     version = llvmVersion;
     versionedTools = clangVersionedTools;
     plain = true;
+  };
+
+  # The clang shell plus msan-clang and msan-clang++, for a SANITIZERS=memory
+  # build. clang and clang++ stay the default compilers, because the tools that
+  # run during a build are not instrumented and cannot link the MSan libc++. A
+  # shell of its own, so that only this one builds the libc++.
+  clang-msan = makeShell {
+    shellName = "clang-msan";
+    stdenv = customClangStdenv;
+    compilerName = "clang";
+    version = llvmVersion;
+    versionedTools = clangVersionedTools;
+    extraPackages = [ linux.msanClangLinks ];
+    extraAttrs = {
+      # MSan does not intercept the __*_chk functions of _FORTIFY_SOURCE, so the
+      # memory they write would read as uninitialized. Disabling fortify also
+      # disables fortify3.
+      hardeningDisable = [ "fortify" ];
+    };
   };
 }

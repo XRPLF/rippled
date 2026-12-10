@@ -1095,7 +1095,6 @@ public:
                 return;
         }
 
-        // Charlie places an offer that crosses Alice and Charlie's offers
         env(offer(charlie, usd(1000), XRP(1000)));
         env.close();
         env.require(Offers(alice, 0), Offers(bob, 0), Offers(charlie, 0));

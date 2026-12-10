@@ -526,7 +526,6 @@ class LedgerEntry_test : public beast::unit_test::Suite
             checkErrorValue(jrr, "lgrNotFound", RpcLgrNotFound, "ledgerNotFound");
         }
         {
-            // Missing ledger_entry ledger_hash
             json::Value jvParams;
             jvParams[jss::account_root] = alice.human();
             auto const typeId = FieldType::HashField;

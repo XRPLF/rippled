@@ -10,6 +10,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AMMCore.h>
@@ -127,14 +128,14 @@ AMMInfoHandler::process(Input const& input) const
         XRPL_ASSERT(ammID, "xrpl::rpc::AMMInfoHandler::process : ammID is set");
         return keylet::amm(*ammID);
     }();
-    auto const amm = ledger->read(ammKeylet);
+    AMMEntryR const amm(ammKeylet, *ledger, context.j);
     if (!amm)
         return fail(RpcActNotFound);
 
-    Asset const asset1 = input.asset1 ? *input.asset1 : Asset{(*amm)[sfAsset]};
-    Asset const asset2 = input.asset2 ? *input.asset2 : Asset{(*amm)[sfAsset2]};
+    Asset const asset1 = input.asset1 ? *input.asset1 : Asset{amm->at(sfAsset)};
+    Asset const asset2 = input.asset2 ? *input.asset2 : Asset{amm->at(sfAsset2)};
 
-    auto const ammAccountID = amm->getAccountID(sfAccount);
+    auto const ammAccountID = amm->at(sfAccount);
 
     // provide funds if frozen, specify asset_frozen flag
     auto const [asset1Balance, asset2Balance] = ammPoolHolds(
@@ -145,14 +146,13 @@ AMMInfoHandler::process(Input const& input) const
         FreezeHandling::IgnoreFreeze,
         AuthHandling::IgnoreAuth,
         context.j);
-    auto const lptAMMBalance =
-        accountID ? ammLPHolds(*ledger, *amm, *accountID, context.j) : (*amm)[sfLPTokenBalance];
+    auto const lptAMMBalance = accountID ? amm.lpHolds(*accountID) : amm->at(sfLPTokenBalance);
 
     json::Value ammResult;
     asset1Balance.setJson(ammResult[jss::amount]);
     asset2Balance.setJson(ammResult[jss::amount2]);
     lptAMMBalance.setJson(ammResult[jss::lp_token]);
-    ammResult[jss::trading_fee] = (*amm)[sfTradingFee];
+    ammResult[jss::trading_fee] = amm->at(sfTradingFee);
     ammResult[jss::account] = to_string(ammAccountID);
     json::Value voteSlots(json::ValueType::Array);
     if (amm->isFieldPresent(sfVoteSlots))

@@ -440,7 +440,7 @@ public:
      *
      * Provides direct access to the wrapped transaction object for cases
      * where the type-safe accessors are insufficient.
-     * @return A constant reference to the underlying STTx object
+     * @return A shared pointer to the underlying STTx object
      */
     [[nodiscard]]
     std::shared_ptr<STTx const>

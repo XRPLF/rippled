@@ -5,9 +5,18 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/SLEBase.h>
+#include <xrpl/ledger/helpers/TokenHelpers.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/TER.h>
+
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <tuple>
 
 namespace xrpl {
 
@@ -37,6 +46,46 @@ public:
         : Base(keylet::amm(ammID), view, j)
     {
     }
+
+    /**
+     * Get the AMM pool and LP token balances. If both optAsset1 and optAsset2
+     * are set, they are used as the AMM token pair assets. Otherwise the
+     * missing assets are read from this AMM.
+     *
+     * @param optAsset1 The first asset, or nullopt to use this AMM's assets.
+     * @param optAsset2 The second asset, or nullopt to use this AMM's assets.
+     * @param freezeHandling Whether a frozen balance is reported as zero.
+     * @param authHandling Whether an unauthorized MPT balance is reported as
+     *        zero.
+     * @return The balances of both pool assets and the LP token balance, or
+     *         tecAMM_INVALID_TOKENS if the given assets do not match this AMM.
+     */
+    [[nodiscard]] std::expected<std::tuple<STAmount, STAmount, STAmount>, TER>
+    holds(
+        std::optional<Asset> const& optAsset1,
+        std::optional<Asset> const& optAsset2,
+        FreezeHandling freezeHandling,
+        AuthHandling authHandling) const;
+
+    /**
+     * Get the LP token balance that lpAccount holds in this AMM.
+     *
+     * @param lpAccount The liquidity provider account.
+     * @return The LP token balance of lpAccount. Zero if there is no trust
+     *         line or the trust line is frozen.
+     */
+    [[nodiscard]] STAmount
+    lpHolds(AccountID const& lpAccount) const;
+
+    /**
+     * Get the trading fee for account. The fee is discounted if account is
+     * the auction slot owner or one of the slot's authorized accounts.
+     *
+     * @param account The account that trades against the AMM.
+     * @return The trading fee in tenths of a basis point (1000 = 1%).
+     */
+    [[nodiscard]] std::uint16_t
+    tradingFee(AccountID const& account) const;
 };
 
 using AMMEntryR = AMMEntry<ReadView>;

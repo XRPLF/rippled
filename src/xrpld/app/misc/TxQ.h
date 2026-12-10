@@ -167,7 +167,7 @@ public:
         /**
          * Minimum difference between the current ledger sequence and a
          * transaction's `LastLedgerSequence` for the transaction to be
-         * queueable. Decreases the chance a transaction will get queued
+         * queuable. Decreases the chance a transaction will get queued
          * and broadcast only to expire before it gets a chance to be
          * processed.
          */
@@ -468,9 +468,6 @@ private:
          * when fee escalation kicks in.
          */
         FeeLevel64 escalationMultiplier_;
-        /**
-         * Journal
-         */
         beast::Journal const j_;
 
     public:
@@ -887,9 +884,6 @@ private:
      * Setup parameters used to control the behavior of the queue
      */
     Setup const setup_;
-    /**
-     * Journal
-     */
     beast::Journal const j_;
 
     /**
