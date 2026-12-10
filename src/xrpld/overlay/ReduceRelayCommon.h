@@ -19,6 +19,11 @@ static constexpr auto kMinUnsquelchExpire = std::chrono::seconds{300};
 static constexpr auto kMaxUnsquelchExpireDefault = std::chrono::seconds{600};
 static constexpr auto kSquelchPerPeer = std::chrono::seconds(10);
 static constexpr auto kMaxUnsquelchExpirePeers = std::chrono::seconds{3600};
+// Maximum number of validators a node keeps squelched for one peer. Squelches beyond this are
+// rejected, which bounds the state kept per peer. Peers are not expected to reach it: a rejected
+// squelch just means the peer keeps relaying that validator to us. It only needs to exceed the
+// number of validators active on the network. Raise it if the validator count grows.
+static constexpr std::size_t kMaxSquelchedValidators = 1000;
 // No message received threshold before identifying a peer as idled
 static constexpr auto kIdled = std::chrono::seconds{8};
 // Message count threshold to start selecting peers as the source

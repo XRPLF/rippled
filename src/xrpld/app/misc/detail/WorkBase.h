@@ -48,6 +48,9 @@ protected:
     boost::beast::multi_buffer readBuf_;
     EndpointType lastEndpoint_;
     bool lastStatus_;
+    // True once run() was called. Only a started Work reports through its
+    // destructor; see ~WorkBase().
+    bool started_{false};
 
 private:
     WorkBase(
@@ -60,6 +63,13 @@ private:
         CallbackType cb);
 
 public:
+    /**
+     * Report a started Work that is dropped before it completed.
+     *
+     * A Work whose constructor threw was never started. Its creator handles
+     * the exception, and may hold a lock the callback would take, so the
+     * destructor does not call back for it.
+     */
     ~WorkBase() override;
 
     Impl&
@@ -68,6 +78,9 @@ public:
         return *static_cast<Impl*>(this);
     }
 
+    /**
+     * Start the request on the strand: resolve the host, then connect.
+     */
     void
     run() override;
 
@@ -126,7 +139,7 @@ WorkBase<Impl>::WorkBase(
 template <class Impl>
 WorkBase<Impl>::~WorkBase()
 {
-    if (cb_)
+    if (cb_ && started_)
         cb_(make_error_code(boost::system::errc::not_a_socket), lastEndpoint_, std::move(res_));
     close();
 }
@@ -135,6 +148,7 @@ template <class Impl>
 void
 WorkBase<Impl>::run()
 {
+    started_ = true;
     if (!strand_.running_in_this_thread())
     {
         return boost::asio::post(

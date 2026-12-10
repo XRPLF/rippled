@@ -1,3 +1,5 @@
+<!-- cspell:words mainfile -->
+
 # Sanitizer Configuration for Xrpld
 
 This document explains how to properly configure and run sanitizers (`AddressSanitizer`, `UndefinedBehaviorSanitizer`, `ThreadSanitizer`) with the xrpld project.
@@ -42,7 +44,26 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > [!NOTE]
    > Building with sanitizer-instrumented dependencies is slower but produces fewer false positives.
 
-4. Set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
+   > [!NOTE]
+   > The profile adds `-O1` ahead of the build type's own flags, so a build type
+   > that sets its own optimization level keeps it.
+
+   > [!NOTE]
+   > With GCC, a single sanitizer links its runtime statically (`-static-libasan` and friends),
+   > so a system GCC needs the static runtime libraries installed.
+   > Combining UBSan with ASan or TSan keeps the shared runtimes.
+
+4. Optionally, set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
+
+   > [!NOTE]
+   > Every executable has the `runtime-*-options.txt` options and the `*.supp` suppressions of its sanitizers compiled in,
+   > through the runtime's `__*_default_options()` and `__*_default_suppressions()` hooks,
+   > so it runs with them without these variables. A variable overrides a compiled-in option.
+
+   > [!WARNING]
+   > Stock GCC before 17 does not call `__ubsan_default_suppressions()`, so its UBSan builds lose the compiled-in suppressions
+   > while still halting on a report. The Nix `.#gcc` toolchain is patched to call it (see [nix.md](./nix.md#choosing-a-different-compiler));
+   > with any other GCC, set `UBSAN_OPTIONS=suppressions=sanitizers/suppressions/ubsan.supp`.
 
 ---
 
@@ -69,15 +90,9 @@ Proceed with the rest of the build instructions as mentioned in [BUILD.md](../..
 
 ### AddressSanitizer (ASAN)
 
-**IMPORTANT**: ASAN with Boost produces many false positives. Use these options:
-
-```bash
-export ASAN_OPTIONS="include=sanitizers/suppressions/runtime-asan-options.txt:suppressions=sanitizers/suppressions/asan.supp"
-export LSAN_OPTIONS="include=sanitizers/suppressions/runtime-lsan-options.txt:suppressions=sanitizers/suppressions/lsan.supp"
-
-# Run tests
-./xrpld --unittest --unittest-jobs=5
-```
+**IMPORTANT**: ASAN with Boost produces many false positives,
+so `runtime-asan-options.txt` turns some checks off.
+The binary has those options compiled in.
 
 **Why `detect_container_overflow=0`?**
 
@@ -90,26 +105,19 @@ export LSAN_OPTIONS="include=sanitizers/suppressions/runtime-lsan-options.txt:su
 
 ### ThreadSanitizer (TSan)
 
-```bash
-export TSAN_OPTIONS="include=sanitizers/suppressions/runtime-tsan-options.txt:suppressions=sanitizers/suppressions/tsan.supp"
-
-# Run tests
-./xrpld --unittest --unittest-jobs=5
-```
-
 More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCppManual).
 
 > [!IMPORTANT]
-> The `ubuntu-clang-debug-amd64-tsan` CI config lists only the `schedule` and
-> `workflow_dispatch` events, so TSan runs on the Trigger workflow's weekday
+> The `debian-clang-release-amd64-tsan` CI config lists only the `schedule`
+> and `workflow_dispatch` events, so TSan runs on the Trigger workflow's weekday
 > schedule and on a manual run of it, not on a pull request, in the merge queue
-> or in a tag build. A finding cannot fail the job yet: `halt_on_error=false`
-> continues past it, and the workflow adds `exitcode=0` to `TSAN_OPTIONS`. The
-> job counts the findings into a warning annotation and uploads the test logs
-> as the `tsan-logs-<config>` artifact. A crash under TSan does fail the job,
-> since the workflow also sets `abort_on_error=1`. Once the findings are known
-> and stable, drop `exitcode=0` so a new one fails the job, and suppress the
-> rest.
+> or in a tag build. A finding cannot fail the job yet:
+> `halt_on_error=false` continues past it, and the workflow adds `exitcode=0`
+> to `TSAN_OPTIONS`. The job counts the findings into a warning annotation and
+> uploads the test logs as the `tsan-logs-<config>` artifact. A crash under TSan
+> does fail the job, since the workflow also sets `abort_on_error=1`. Once the
+> findings are known and stable, drop `exitcode=0` so a new one fails the job,
+> and suppress the rest.
 
 > [!IMPORTANT]
 > Check lock order on Linux, where TSan reports
@@ -134,13 +142,6 @@ export ASAN_OPTIONS="detect_leaks=0"
 More details [here](https://github.com/google/sanitizers/wiki/AddressSanitizerLeakSanitizer).
 
 ### UndefinedBehaviorSanitizer (UBSan)
-
-```bash
-export UBSAN_OPTIONS="include=sanitizers/suppressions/runtime-ubsan-options.txt:suppressions=sanitizers/suppressions/ubsan.supp"
-
-# Run tests
-./xrpld --unittest --unittest-jobs=5
-```
 
 More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html).
 

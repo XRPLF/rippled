@@ -307,7 +307,6 @@ private:
         // AMM already exists XRP/MPT
         testAMM(
             [&](AMM& ammAlice, Env& env) {
-                // Account bob1("bob1");
                 env.fund(XRP(30'000), bob_);
                 env.close();
                 AMM const ammBob(env, bob_, XRP(1'000), MPT(ammAlice[1])(1'000), Ter(tecDUPLICATE));
@@ -3673,8 +3672,9 @@ private:
         }
 
         // burn all the LPTokens through a AMMBid transaction
+        // fixCleanup3_5_0 keeps the LPToken balance above a floor
         {
-            Env env(*this);
+            Env env(*this, testableAmendments() - fixCleanup3_5_0);
             env.fund(XRP(2'000), gw_, alice_);
             MPTTester const btc({
                 .env = env,

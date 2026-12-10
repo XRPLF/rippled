@@ -708,7 +708,6 @@ private:
             auto const createJson = env.json(
                 baseJson, kPaymentInterval(interval), kPaymentTotal(total), kGracePeriod(grace));
 
-            // The grace period can't be larger than the interval.
             env(createJson, Sig(sfCounterpartySignature, lender), Ter(tecKILLED));
             env.close();
         }

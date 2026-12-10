@@ -6,6 +6,7 @@
 #include <xrpld/overlay/Peer.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 
 #include <google/protobuf/message.h>
@@ -31,6 +32,7 @@ public:
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+        Candidates candidates,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) override;
 
     /**
@@ -65,6 +67,7 @@ void
 PeerSetImpl::addPeers(
     std::size_t limit,
     std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+    Candidates candidates,
     std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded)
 {
     using ScoredPeer = std::pair<int, std::shared_ptr<Peer>>;
@@ -75,7 +78,10 @@ PeerSetImpl::addPeers(
     pairs.reserve(overlay.size());
 
     overlay.foreach([&](auto const& peer) {
-        auto const score = peer->getScore(hasItem(peer));
+        bool const has = hasItem(peer);
+        if (candidates == Candidates::WithItem && !has)
+            return;
+        auto const score = peer->getScore(has);
         pairs.emplace_back(score, std::move(peer));
     });
 
@@ -154,6 +160,7 @@ public:
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+        Candidates candidates,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) override
     {
         JLOG(j_.error()) << "DummyPeerSet addPeers should not be called";
@@ -184,6 +191,41 @@ std::unique_ptr<PeerSet>
 makeDummyPeerSet(Application& app)
 {
     return std::make_unique<DummyPeerSet>(app);
+}
+
+void
+sendLedgerDataRequest(
+    Application& app,
+    PeerSet& peerSet,
+    UInt256 const& hash,
+    protocol::TMGetLedger const& request,
+    std::shared_ptr<Peer> const& peer)
+{
+    bool const isTxSet{request.itype() == protocol::liTS_CANDIDATE};
+    auto const record = [&hash, isTxSet](Peer& asked) {
+        if (isTxSet)
+        {
+            asked.addTxSetRequest(hash);
+        }
+        else
+        {
+            asked.addLedgerDataRequest(hash);
+        }
+    };
+
+    if (peer)
+    {
+        record(*peer);
+    }
+    else
+    {
+        for (auto const id : peerSet.getPeerIds())
+        {
+            if (auto const p = app.getOverlay().findPeerByShortID(id))
+                record(*p);
+        }
+    }
+    peerSet.sendRequest(request, peer);
 }
 
 }  // namespace xrpl

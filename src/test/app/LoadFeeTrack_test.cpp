@@ -12,7 +12,7 @@ public:
     void
     run() override
     {
-        Config d;  // get a default configuration object
+        Config d;
         LoadFeeTrack const l;
         {
             Fees const fees = [&] {

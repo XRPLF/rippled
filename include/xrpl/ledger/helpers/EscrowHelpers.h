@@ -1,3 +1,4 @@
+// cspell:words finishable
 #pragma once
 
 #include <xrpl/basics/Log.h>
@@ -511,7 +512,6 @@ escrowUnlockApplyHelper<MPTIssue>(
             return ter;  // LCOV_EXCL_LINE
         }
 
-        // update owner count.
         increaseOwnerCount(ctx.view, sleDest, *sponsorSle, 1, journal);
     }
 

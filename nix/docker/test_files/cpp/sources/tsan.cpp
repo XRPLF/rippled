@@ -1,4 +1,4 @@
-#include <iostream>
+#include <print>
 #include <thread>
 
 static int kCounter = 0;
@@ -21,6 +21,6 @@ main()
     t1.join();
     t2.join();
 
-    std::cout << "Final counter value: " << kCounter << std::endl;
+    std::println("Final counter value: {}", kCounter);
     return 0;
 }
