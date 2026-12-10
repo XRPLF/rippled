@@ -29,7 +29,7 @@ signatureField(SignatureRole role)
         case SignatureRole::Sponsor:
             return &sfSponsorSignature;
     }
-    UNREACHABLE("xrpl::signatureField : unknown SignatureRole");
+    UNREACHABLE("xrpl::signatureField : unknown SignatureRole");  // LCOV_EXCL_LINE
     return nullptr;
 }
 
@@ -68,7 +68,7 @@ signingPrefix(SignatureRole role, bool multiSigning, Rules const& rules)
         case SignatureRole::Sponsor:
             return multiSigning ? HashPrefix::SponsorTxMultiSign : HashPrefix::SponsorTxSign;
     }
-    UNREACHABLE("xrpl::signingPrefix : unknown SignatureRole");
+    UNREACHABLE("xrpl::signingPrefix : unknown SignatureRole");  // LCOV_EXCL_LINE
     return multiSigning ? HashPrefix::TxMultiSign : HashPrefix::TxSign;
 }
 

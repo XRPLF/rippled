@@ -1718,7 +1718,7 @@ ValidatorList::forEachAvailable(
             continue;
         XRPL_ASSERT(
             plCollection.maxSequence.value_or(0) != 0,
-            "xrpl::ValidatorList::for_each_available : nonzero maxSequence");
+            "xrpl::ValidatorList::forEachAvailable : nonzero maxSequence");
         func(
             plCollection.rawManifest,
             plCollection.rawVersion,
@@ -1851,7 +1851,7 @@ ValidatorList::calculateQuorum(
 TrustChanges
 ValidatorList::updateTrusted(
     HashSet<NodeID> const& seenValidators,
-    NetClock::time_point closeTime,
+    NetClock::TimePoint closeTime,
     NetworkOPs& ops,
     Overlay& overlay,
     HashRouter& hashRouter)
