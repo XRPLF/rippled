@@ -79,7 +79,7 @@ jobs:
           path: ${{ env.BUILD_DIR }}/docs/html
 
   deploy:
-    if: ${{ github.repository == 'XRPLF/rippled' && github.event_name == 'push' }}
+    if: ${{ github.repository == 'XRPLF/xrpld' && github.event_name == 'push' }}
     needs: build
     runs-on: ubuntu-latest
     permissions:

@@ -24,7 +24,7 @@ defaults:
 
 jobs:
   upload-recipe:
-    if: ${{ github.repository == 'XRPLF/rippled' }}
+    if: ${{ github.repository == 'XRPLF/xrpld' }}
     needs: build-test
     uses: ./.github/workflows/reusable-upload-recipe.yml
     secrets:

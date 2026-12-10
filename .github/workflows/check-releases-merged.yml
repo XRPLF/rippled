@@ -43,7 +43,7 @@ jobs:
           .github/scripts/releasing/check-releases-merged.sh origin/develop | tee "${OUTPUT_FILE}"
 
       - name: Prepare issue body
-        if: ${{ failure() && github.event_name == 'schedule' && github.repository == 'XRPLF/rippled' }}
+        if: ${{ failure() && github.event_name == 'schedule' && github.repository == 'XRPLF/xrpld' }}
         run: |
           {
               echo '```'
@@ -52,7 +52,7 @@ jobs:
           } >"${ISSUE_FILE}"
 
       - name: Create issue
-        if: ${{ failure() && github.event_name == 'schedule' && github.repository == 'XRPLF/rippled' }}
+        if: ${{ failure() && github.event_name == 'schedule' && github.repository == 'XRPLF/xrpld' }}
         uses: XRPLF/actions/create-issue@b489c21d53928f7dab4874912fec40e4f6c9e85e
         with:
           title: "Releases not merged back into develop"
