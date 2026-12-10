@@ -587,8 +587,8 @@ deleteAMMMPTokens(Sandbox& sb, AccountID const& ammAccountID, beast::Journal j)
 TER
 deleteAMMAccount(Sandbox& sb, Asset const& asset, Asset const& asset2, beast::Journal j)
 {
-    AMMEntryW ammSle(asset, asset2, sb, j);
-    if (!ammSle)
+    AMMEntryW ammEntry(asset, asset2, sb, j);
+    if (!ammEntry)
     {
         // LCOV_EXCL_START
         JLOG(j.error()) << "deleteAMMAccount: AMM object does not exist " << asset << " " << asset2;
@@ -596,7 +596,7 @@ deleteAMMAccount(Sandbox& sb, Asset const& asset, Asset const& asset2, beast::Jo
         // LCOV_EXCL_STOP
     }
 
-    auto const ammAccountID = ammSle->at(sfAccount);
+    auto const ammAccountID = ammEntry->at(sfAccount);
     auto const sleAMMRoot = sb.peek(keylet::account(ammAccountID));
     if (!sleAMMRoot)
     {
@@ -618,7 +618,7 @@ deleteAMMAccount(Sandbox& sb, Asset const& asset, Asset const& asset2, beast::Jo
         return ter;
 
     auto const ownerDirKeylet = keylet::ownerDir(ammAccountID);
-    if (!sb.dirRemove(ownerDirKeylet, ammSle->at(sfOwnerNode), ammSle->key(), false))
+    if (!sb.dirRemove(ownerDirKeylet, ammEntry->at(sfOwnerNode), ammEntry->key(), false))
     {
         // LCOV_EXCL_START
         JLOG(j.error()) << "deleteAMMAccount: failed to remove dir link";
@@ -634,7 +634,7 @@ deleteAMMAccount(Sandbox& sb, Asset const& asset, Asset const& asset2, beast::Jo
         // LCOV_EXCL_STOP
     }
 
-    ammSle.eraseFromView();
+    ammEntry.eraseFromView();
     sb.erase(sleAMMRoot);
 
     return tesSUCCESS;

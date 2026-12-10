@@ -103,7 +103,7 @@ public:
      * shares represented by the number of LPTokens .
      * The trading fee is not charged.
      * @param view
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param account LP account
      * @param clawbackIssuer when set (AMMClawback path), the issuer performing
      *        the clawback
@@ -128,7 +128,7 @@ public:
     static std::tuple<TER, STAmount, STAmount, std::optional<STAmount>>
     equalWithdrawTokens(
         Sandbox& view,
-        AMMEntryR const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const account,
         std::optional<AccountID> const& clawbackIssuer,
         AccountID const& ammAccount,
@@ -150,7 +150,7 @@ public:
      * Return new total LPToken balance and the withdrawn amounts for both
      * assets.
      * @param view
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param ammAccount AMM account
      * @param clawbackIssuer when set (AMMClawback path), the issuer performing
      *        the clawback. A recreated MPToken is only auto-authorized when the
@@ -177,7 +177,7 @@ public:
     static std::tuple<TER, STAmount, STAmount, std::optional<STAmount>>
     withdraw(
         Sandbox& view,
-        AMMEntryR const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         std::optional<AccountID> const& clawbackIssuer,
         AccountID const& account,
@@ -199,7 +199,7 @@ public:
      * not all trust lines could be deleted, set LPTokenBalance of the AMM
      * to lpTokenBalance.
      * @param sb sandbox to delete the AMM from
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param lpTokenBalance new AMM LPT balance
      * @param asset1 first asset of the AMM pool
      * @param asset2 second asset of the AMM pool
@@ -211,7 +211,7 @@ public:
     static std::pair<TER, bool>
     deleteAMMAccountIfEmpty(
         Sandbox& sb,
-        AMMEntryW& ammSle,
+        AMMEntryW& ammEntry,
         STAmount const& lpTokenBalance,
         Asset const& asset1,
         Asset const& asset2,
@@ -232,7 +232,7 @@ private:
      * Withdraw requested assets and token from AMM into LP account.
      * Return new total LPToken balance.
      * @param view
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param ammAccount AMM account
      * @param amountBalance current LP asset1 balance
      * @param amountWithdraw asset1 withdraw amount
@@ -245,7 +245,7 @@ private:
     std::pair<TER, STAmount>
     withdraw(
         Sandbox& view,
-        AMMEntryR const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& amountWithdraw,
@@ -259,7 +259,7 @@ private:
      * shares represented by the number of LPTokens .
      * The trading fee is not charged.
      * @param view
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param ammAccount
      * @param amountBalance current LP asset1 balance
      * @param amount2Balance current LP asset2 balance
@@ -272,7 +272,7 @@ private:
     std::pair<TER, STAmount>
     equalWithdrawTokens(
         Sandbox& view,
-        AMMEntryR const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& amount2Balance,
@@ -286,7 +286,7 @@ private:
      * on the maximum amount of each asset that the trader is willing
      * to withdraw. The trading fee is not charged.
      * @param view
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param ammAccount
      * @param amountBalance current AMM asset1 balance
      * @param amount2Balance current AMM asset2 balance
@@ -299,7 +299,7 @@ private:
     std::pair<TER, STAmount>
     equalWithdrawLimit(
         Sandbox& view,
-        AMMEntryR const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& amount2Balance,
@@ -312,7 +312,7 @@ private:
      * Single asset withdrawal (Asset1Out) equivalent to the amount specified
      * in Asset1Out. The trading fee is charged.
      * @param view
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param ammAccount
      * @param amountBalance current AMM asset1 balance
      * @param lptAMMBalance current AMM LPT balance
@@ -323,7 +323,7 @@ private:
     std::pair<TER, STAmount>
     singleWithdraw(
         Sandbox& view,
-        AMMEntryR const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& lptAMMBalance,
@@ -334,7 +334,7 @@ private:
      * Single asset withdrawal (Asset1Out, LPTokens) proportional
      * to the share specified by tokens. The trading fee is charged.
      * @param view
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param ammAccount
      * @param amountBalance current AMM asset1 balance
      * @param lptAMMBalance current AMM LPT balance
@@ -346,7 +346,7 @@ private:
     std::pair<TER, STAmount>
     singleWithdrawTokens(
         Sandbox& view,
-        AMMEntryR const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& lptAMMBalance,
@@ -358,7 +358,7 @@ private:
      * Withdraw single asset (Asset1Out, EPrice) with two constraints.
      * The trading fee is charged.
      * @param view
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param ammAccount
      * @param amountBalance current AMM asset1 balance
      * @param lptAMMBalance current AMM LPT balance
@@ -370,7 +370,7 @@ private:
     std::pair<TER, STAmount>
     singleWithdrawEPrice(
         Sandbox& view,
-        AMMEntryR const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
         STAmount const& lptAMMBalance,
