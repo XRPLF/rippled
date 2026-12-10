@@ -68,7 +68,8 @@ public:
 
         auto ret = encodeBase58Token(TokenType::AccountID, id.data(), id.size());
 
-        XRPL_ASSERT(ret.size() <= 38, "xrpl::detail::AccountIdCache : maximum result size");
+        XRPL_ASSERT(
+            ret.size() <= 38, "xrpl::detail::AccountIdCache::toBase58 : maximum result size");
 
         {
             std::scoped_lock const lock(sl);

@@ -617,7 +617,7 @@ ApplyStateTable::threadItem(TxMeta& meta, SLE::Ref sle)
         {
             XRPL_ASSERT(
                 node.getFieldIndex(sfPreviousTxnLgrSeq) == -1,
-                "xrpl::ApplyStateTable::threadItem : previous ledger is not "
+                "xrpl::detail::ApplyStateTable::threadItem : previous ledger is not "
                 "set");
             node.setFieldH256(sfPreviousTxnID, prevTxID);
             node.setFieldU32(sfPreviousTxnLgrSeq, prevLgrID);
@@ -625,11 +625,11 @@ ApplyStateTable::threadItem(TxMeta& meta, SLE::Ref sle)
 
         XRPL_ASSERT(
             node.getFieldH256(sfPreviousTxnID) == prevTxID,
-            "xrpl::ApplyStateTable::threadItem : previous transaction is a "
+            "xrpl::detail::ApplyStateTable::threadItem : previous transaction is a "
             "match");
         XRPL_ASSERT(
             node.getFieldU32(sfPreviousTxnLgrSeq) == prevLgrID,
-            "xrpl::ApplyStateTable::threadItem : previous ledger is a match");
+            "xrpl::detail::ApplyStateTable::threadItem : previous ledger is a match");
     }
 }
 
@@ -640,7 +640,8 @@ ApplyStateTable::getForMod(ReadView const& base, Key const& key, Mods& mods, bea
         auto const miter = mods.find(key);
         if (miter != mods.end())
         {
-            XRPL_ASSERT(miter->second, "xrpl::ApplyStateTable::getForMod : non-null result");
+            XRPL_ASSERT(
+                miter->second, "xrpl::detail::ApplyStateTable::getForMod : non-null result");
             return miter->second;
         }
     }
@@ -697,7 +698,8 @@ ApplyStateTable::threadTx(
     }
     // threadItem only applied to AccountRoot
     XRPL_ASSERT(
-        sle->isThreadedType(base.rules()), "xrpl::ApplyStateTable::threadTx : SLE is threaded");
+        sle->isThreadedType(base.rules()),
+        "xrpl::detail::ApplyStateTable::threadTx : SLE is threaded");
     threadItem(meta, sle);
 }
 

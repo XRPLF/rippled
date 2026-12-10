@@ -1749,7 +1749,7 @@ NetworkOPsImp::processTransactionSet(CanonicalTXSet const& set)
     }
 
     doTransactionSyncBatch(lock, [&](std::unique_lock<std::mutex> const&) {
-        XRPL_ASSERT(lock.owns_lock(), "xrpl::NetworkOPsImp::processTransactionSet has lock");
+        XRPL_ASSERT(lock.owns_lock(), "xrpl::NetworkOPsImp::processTransactionSet : has lock");
         return std::ranges::any_of(
             transactions_, [](auto const& t) { return t.transaction->getApplying(); });
     });
@@ -4715,7 +4715,7 @@ NetworkOPsImp::addAccountHistoryJob(SubAccountHistoryInfoWeak subInfo)
                     {
                         // LCOV_EXCL_START
                         UNREACHABLE(
-                            "NetworkOPsImp::addAccountHistoryJob : "
+                            "xrpl::NetworkOPsImp::addAccountHistoryJob : "
                             "getSTransaction failed");
                         JLOG(journal_.debug()) << "AccountHistory job for account "
                                                << toBase58(accountId) << " getSTransaction failed.";

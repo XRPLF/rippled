@@ -1802,7 +1802,7 @@ PeerImp::handleTransaction(
     bool eraseTxQueue,
     bool batch)
 {
-    XRPL_ASSERT(eraseTxQueue != batch, ("xrpl::PeerImp::handleTransaction : valid inputs"));
+    XRPL_ASSERT(eraseTxQueue != batch, "xrpl::PeerImp::handleTransaction : valid inputs");
     if (tracking_.load() == Tracking::Diverged)
         return;
 
@@ -4092,7 +4092,7 @@ PeerImp::checkTransaction(
             auto tx = std::make_shared<Transaction>(stx, reason, app_);
             XRPL_ASSERT(
                 tx->getStatus() == TransStatus::NEW,
-                "xrpl::PeerImp::checkTransaction Transaction created "
+                "xrpl::PeerImp::checkTransaction : transaction created "
                 "correctly");
             if (tx->getStatus() == TransStatus::NEW)
             {

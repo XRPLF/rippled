@@ -59,7 +59,7 @@ public:
         {
             XRPL_ASSERT(
                 end1_ == p->end1_ && end0_ == p->end0_,
-                "xrpl::detail::RawStateTable::equal : matching end "
+                "xrpl::detail::RawStateTable::SlesIterImpl::equal : matching end "
                 "iterators");
             return iter1_ == p->iter1_ && iter0_ == p->iter0_;
         }
@@ -72,7 +72,7 @@ public:
     {
         XRPL_ASSERT(
             sle1_ || sle0_,
-            "xrpl::detail::RawStateTable::increment : either SLE is "
+            "xrpl::detail::RawStateTable::SlesIterImpl::increment : either SLE is "
             "non-null");
 
         if (sle1_ && !sle0_)

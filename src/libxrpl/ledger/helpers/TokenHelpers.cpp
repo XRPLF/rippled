@@ -506,7 +506,7 @@ accountFunds(
     FreezeHandling freezeHandling,
     beast::Journal j)
 {
-    XRPL_ASSERT(saDefault.holds<Issue>(), "xrpl::accountFunds: saDefault holds Issue");
+    XRPL_ASSERT(saDefault.holds<Issue>(), "xrpl::accountFunds : saDefault holds Issue");
 
     if (!saDefault.native() && saDefault.getIssuer() == id)
         return saDefault;

@@ -35,7 +35,9 @@ namespace xrpl {
 using BigInt = boost::multiprecision::cpp_int;
 using Dec = boost::multiprecision::cpp_dec_float_50;
 
-static std::string
+namespace {
+
+std::string
 fmt(BigInt const& value)
 {
     auto s = to_string(value);
@@ -68,7 +70,7 @@ toBigInt(Number const& n)
 }
 
 template <class T = Dec>
-static T
+T
 pow10(int n)
 {
     if (n == 0)
@@ -90,13 +92,15 @@ pow10(int n)
     return p;
 }
 
-static std::string
+std::string
 fmt(Dec const& value)
 {
     std::ostringstream os;
     os << std::setprecision(40) << value;
     return os.str();
 }
+
+}  // namespace
 
 TEST(NumberTest, zero)
 {

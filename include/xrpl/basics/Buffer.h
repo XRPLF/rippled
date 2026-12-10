@@ -30,7 +30,8 @@ public:
      * Create an uninitialized buffer with the given size.
      */
     explicit Buffer(std::size_t size)
-        : p_((size != 0u) ? new std::uint8_t[size] : nullptr), size_(size)
+        : p_((size != 0u) ? std::make_unique_for_overwrite<std::uint8_t[]>(size) : nullptr)
+        , size_(size)
     {
     }
 
@@ -190,7 +191,7 @@ public:
     {
         if (n != size_)
         {
-            p_.reset((n != 0u) ? new std::uint8_t[n] : nullptr);
+            p_ = (n != 0u) ? std::make_unique_for_overwrite<std::uint8_t[]>(n) : nullptr;
             size_ = n;
         }
         return p_.get();

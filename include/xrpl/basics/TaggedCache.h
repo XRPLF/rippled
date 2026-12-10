@@ -1,8 +1,8 @@
 #pragma once
 
 #include <xrpl/basics/SharedWeakCachePointer.h>
-#include <xrpl/basics/SharedWeakCachePointer.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/UnorderedContainers.h>
+#include <xrpl/basics/detail/SharedWeakCachePointer.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/hardened_hash.h>
 #include <xrpl/beast/clock/abstract_clock.h>
 #include <xrpl/beast/insight/Collector.h>
@@ -28,7 +28,7 @@ namespace xrpl {
 namespace detail {
 
 // Replace-policy tags selecting how TaggedCache::canonicalizeImpl resolves a
-// collision when the key already exists (defined in TaggedCache.ipp):
+// collision when the key already exists (defined in detail/TaggedCache.ipp):
 //   - ReplaceCached: always replace the cached value with `data`. `data` is
 //     never written back and may be const.
 //   - ReplaceClient: keep the cached value and write it back into `data` (the
