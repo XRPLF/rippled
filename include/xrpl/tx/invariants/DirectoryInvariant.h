@@ -16,6 +16,7 @@ namespace xrpl {
 class ValidBookDirectory
 {
     bool badBookDirectory_ = false;
+    bool badBookBase_ = false;
     HashSet<UInt256> rootIndexes_;
 
 public:

@@ -18,6 +18,7 @@
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
@@ -881,6 +882,182 @@ class InvariantsPermissioned_test : public InvariantsBase
         }
     }
 
+    // Build a root book-directory page at `dir` whose metadata describes
+    // `meta`, the way OfferCreate fills it in.
+    static SLE::pointer
+    makeBookRootPage(Keylet const& dir, Book const& meta, std::uint64_t exchangeRate)
+    {
+        auto sleDir = std::make_shared<SLE>(dir);
+        sleDir->setFieldH256(sfRootIndex, dir.key);
+        STVector256 indexes;
+        indexes.pushBack(UInt256{1});
+        sleDir->setFieldV256(sfIndexes, indexes);
+        sleDir->setFieldU64(sfExchangeRate, exchangeRate);
+        meta.in.visit(
+            [&](Issue const& issue) {
+                sleDir->setFieldH160(sfTakerPaysCurrency, issue.currency);
+                sleDir->setFieldH160(sfTakerPaysIssuer, issue.account);
+            },
+            [&](MPTIssue const& issue) { sleDir->setFieldH192(sfTakerPaysMPT, issue.getMptID()); });
+        meta.out.visit(
+            [&](Issue const& issue) {
+                sleDir->setFieldH160(sfTakerGetsCurrency, issue.currency);
+                sleDir->setFieldH160(sfTakerGetsIssuer, issue.account);
+            },
+            [&](MPTIssue const& issue) { sleDir->setFieldH192(sfTakerGetsMPT, issue.getMptID()); });
+        if (meta.domain)
+            sleDir->setFieldH256(sfDomainID, *meta.domain);
+        return sleDir;
+    }
+
+    void
+    testBookDirectoryBase(FeatureBitset features)
+    {
+        using namespace test::jtx;
+        testcase << "book directory base"
+                 << (features[fixCleanup3_6_0] ? "" : " (pre-fixCleanup3_6_0)")
+                 << (features[fixCleanup3_2_0] ? "" : " (pre-fixCleanup3_2_0)");
+
+        Env env{*this, features};
+        Account const a1{"A1"};
+        Account const a2{"A2"};
+        env.fund(XRP(1000), a1, a2);
+        env.close();
+
+        OpenView view{*env.current()};
+        STTx const tx{ttOFFER_CREATE, [&a1](STObject& tx) {
+                          tx.setFieldAmount(sfTakerPays, XRP(1));
+                          tx.setFieldAmount(sfTakerGets, a1["USD"](1));
+                      }};
+        auto const quality = STAmount::kURateOne;
+        bool const fixEnabled = features[fixCleanup3_6_0];
+
+        auto const finalize = [&](std::shared_ptr<SLE const> const& before,
+                                  std::shared_ptr<SLE const> const& after) {
+            ValidBookDirectory invariant;
+            invariant.visitEntry(false, before, after);
+            test::StreamSink sink{beast::Severity::Warning};
+            beast::Journal const jlog{sink};
+            bool const passed = invariant.finalize(tx, tesSUCCESS, XRPAmount{}, view, jlog);
+            if (!passed)
+            {
+                BEAST_EXPECT(sink.messages().str().contains(
+                    "book directory metadata does not match directory key"));
+            }
+            return passed;
+        };
+
+        // A new root whose metadata rebuilds its own key always passes.
+        auto const expectMatch = [&](Book const& book) {
+            auto const dir = keylet::quality(keylet::book(book), quality);
+            BEAST_EXPECT(finalize(nullptr, makeBookRootPage(dir, book, quality)));
+        };
+
+        // A new root whose metadata describes another book fails once the
+        // amendment is enabled.
+        auto const expectMismatch = [&](Book const& keyBook, std::shared_ptr<SLE> const& root) {
+            BEAST_EXPECT(root->key() == keylet::quality(keylet::book(keyBook), quality).key);
+            BEAST_EXPECT(finalize(nullptr, root) != fixEnabled);
+        };
+        auto const rootFor = [&](Book const& keyed, Book const& described) {
+            auto const dir = keylet::quality(keylet::book(keyed), quality);
+            return makeBookRootPage(dir, described, quality);
+        };
+
+        UInt256 const domain1{1};
+        UInt256 const domain2{2};
+        Asset const usd1 = a1["USD"].asset();
+        Asset const usd2 = a2["USD"].asset();
+        Asset const eur1 = a1["EUR"].asset();
+        Asset const mpt1 = MPTIssue{makeMptID(1, a1)};
+        Asset const mpt2 = MPTIssue{makeMptID(2, a1)};
+
+        // Every kind of book the key derivation distinguishes.
+        expectMatch(Book{xrpIssue(), usd1, std::nullopt});
+        expectMatch(Book{usd1, xrpIssue(), std::nullopt});
+        expectMatch(Book{usd1, eur1, domain1});
+        expectMatch(Book{usd1, mpt1, std::nullopt});
+        expectMatch(Book{mpt1, usd1, std::nullopt});
+        expectMatch(Book{mpt1, mpt2, domain1});
+
+        Book const iouBook{xrpIssue(), usd1, std::nullopt};
+        Book const domainBook{xrpIssue(), usd1, domain1};
+        Book const mptBook{mpt1, usd1, std::nullopt};
+
+        // Wrong issuer, wrong currency, swapped sides.
+        expectMismatch(iouBook, rootFor(iouBook, Book{xrpIssue(), usd2, std::nullopt}));
+        expectMismatch(iouBook, rootFor(iouBook, Book{xrpIssue(), eur1, std::nullopt}));
+        expectMismatch(iouBook, rootFor(iouBook, Book{usd1, xrpIssue(), std::nullopt}));
+
+        // Domain missing, added or different.
+        expectMismatch(domainBook, rootFor(domainBook, iouBook));
+        expectMismatch(iouBook, rootFor(iouBook, domainBook));
+        expectMismatch(domainBook, rootFor(domainBook, Book{xrpIssue(), usd1, domain2}));
+
+        // Different MPT, and an IOU in place of an MPT.
+        expectMismatch(mptBook, rootFor(mptBook, Book{mpt2, usd1, std::nullopt}));
+        expectMismatch(mptBook, rootFor(mptBook, Book{usd2, usd1, std::nullopt}));
+
+        // Malformed metadata: a side without fields, a currency without an
+        // issuer, a side with both an issue and an MPT.
+        {
+            auto const root = rootFor(iouBook, iouBook);
+            root->makeFieldAbsent(sfTakerPaysCurrency);
+            root->makeFieldAbsent(sfTakerPaysIssuer);
+            expectMismatch(iouBook, root);
+        }
+        {
+            auto const root = rootFor(iouBook, iouBook);
+            root->makeFieldAbsent(sfTakerGetsIssuer);
+            expectMismatch(iouBook, root);
+        }
+        {
+            auto const root = rootFor(mptBook, mptBook);
+            root->setFieldH160(sfTakerPaysCurrency, usd1.get<Issue>().currency);
+            root->setFieldH160(sfTakerPaysIssuer, usd1.get<Issue>().account);
+            expectMismatch(mptBook, root);
+        }
+
+        // Inconsistent metadata: XRP with an issuer, the same asset on both
+        // sides.
+        {
+            auto const root = rootFor(iouBook, iouBook);
+            root->setFieldH160(sfTakerPaysIssuer, a1.id());
+            expectMismatch(iouBook, root);
+        }
+        expectMismatch(iouBook, rootFor(iouBook, Book{usd1, usd1, std::nullopt}));
+
+        // A root whose sfExchangeRate differs from its key quality, as a
+        // hybrid OfferCreate wrote it before fixCleanup3_2_0, still names the
+        // right book. Only the quality check, under fixCleanup3_2_0, rejects
+        // it.
+        {
+            auto const dir = keylet::quality(keylet::book(iouBook), quality);
+            auto const root = makeBookRootPage(dir, iouBook, quality + 1);
+
+            ValidBookDirectory invariant;
+            invariant.visitEntry(false, nullptr, root);
+            test::StreamSink sink{beast::Severity::Warning};
+            beast::Journal const jlog{sink};
+            bool const passed = invariant.finalize(tx, tesSUCCESS, XRPAmount{}, view, jlog);
+
+            bool const fix320Enabled = features[fixCleanup3_2_0];
+            BEAST_EXPECT(passed == !fix320Enabled);
+            if (fix320Enabled)
+            {
+                BEAST_EXPECT(sink.messages().str().contains(
+                    "book directory exchange rate does not match directory quality"));
+            }
+        }
+
+        // A root modified without changing sfRootIndex is not rechecked, so
+        // existing roots are never rejected retroactively.
+        {
+            auto const root = rootFor(iouBook, Book{xrpIssue(), usd2, std::nullopt});
+            BEAST_EXPECT(finalize(root, root));
+        }
+    }
+
     static SLE::pointer
     createPermissionedDomain(
         ApplyContext& ac,
@@ -948,6 +1125,9 @@ class InvariantsPermissioned_test : public InvariantsBase
         testPermissionedDEX(all_ - fixCleanup3_1_3);
         testPermissionedDEXDeletedOfferFallback();
         testBookDirectoryExchangeRate();
+        for (auto const& features :
+             test::jtx::amendmentCombinations({fixCleanup3_2_0, fixCleanup3_6_0}, all_))
+            testBookDirectoryBase(features);
     }
 };
 
