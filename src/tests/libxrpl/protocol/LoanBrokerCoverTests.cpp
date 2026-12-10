@@ -73,6 +73,53 @@ TEST(LoanBrokerCover, broker_cover_scale_and_rounding)
         refine);
 }
 
+// LoanSet refuses a DebtTotal the asset is not able to hold, and relies on the
+// minimum cover of a DebtTotal that fits fitting too. Checked at the largest
+// XRP and MPT amounts, where the cover is rounded up.
+TEST(LoanBrokerCover, minimum_cover_fits_when_debt_total_fits)
+{
+    test::Account const issuer{"issuer"};
+    struct Row
+    {
+        char const* name = nullptr;
+        Asset asset;
+        Number largest;
+    };
+    Row const rows[] = {
+        {
+            .name = "XRP",
+            .asset = xrpIssue(),
+            .largest = Number{static_cast<std::int64_t>(STAmount::kMaxNativeN)},
+        },
+        {
+            .name = "MPT",
+            .asset = MPTIssue{makeMptID(1, issuer.id())},
+            .largest = Number{static_cast<std::int64_t>(kMaxMpTokenAmount)},
+        },
+    };
+
+    for (auto const& row : rows)
+    {
+        for (VaultVersion const version : {VaultVersion::Legacy, VaultVersion::FixedPrecision})
+        {
+            auto const vault = makeVault(row.asset, row.largest, version, 0, row.largest);
+            for (Number const& debtTotal : {row.largest, row.largest - 1, row.largest - 9})
+            {
+                for (std::uint32_t const rate : {100'000u, 99'999u, 50'001u, 1u})
+                {
+                    SCOPED_TRACE(row.name);
+                    SCOPED_TRACE(rate);
+
+                    Number const cover = minimumBrokerCover(debtTotal, TenthBips32{rate}, vault);
+
+                    EXPECT_LE(cover, debtTotal);
+                    EXPECT_TRUE(isRepresentable(row.asset, cover));
+                }
+            }
+        }
+    }
+}
+
 TEST(LoanBrokerCover, broker_cover_optional_inflow_boundaries)
 {
     test::Account const issuer{"issuer"};

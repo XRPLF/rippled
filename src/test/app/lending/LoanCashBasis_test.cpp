@@ -1256,6 +1256,162 @@ private:
         checkVaultBroker(99'025, 0, 0, 975, "after LoanManage(default)");
     }
 
+    // Submits a LoanSet for principal at 100% with one payment after 943,000,000 seconds, which
+    // makes the interest about 30 times the principal.
+    static void
+    setLongLoan(
+        jtx::Env& env,
+        BrokerInfo const& broker,
+        jtx::Account const& lender,
+        jtx::Account const& borrower,
+        Number const& principal,
+        TER expected = tesSUCCESS)
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        env(set(borrower, broker.brokerID, principal),
+            kInterestRate(percentageToTenthBips(100)),
+            kGracePeriod(60),
+            kPaymentInterval(943'000'000),
+            kPaymentTotal(1),
+            Sig(sfCounterpartySignature, lender),
+            Fee(env.current()->fees().base * 2),
+            Ter(expected));
+        env.close();
+    }
+
+    // Creates a Legacy XRP vault with 6 * 10^15 drops and lends 1.6 * 10^15 drops of it with
+    // setLongLoan. A Legacy Vault counts a loan's interest, here about 4.78 * 10^16 drops, when
+    // the loan is made, so AssetsTotal is about 5.38 * 10^16 drops afterwards and DebtTotal about
+    // 4.94 * 10^16 drops. With a coverRateMin above zero the broker holds 5 * 10^16 drops of cover.
+    BrokerInfo
+    createLegacyVaultWithInterestCounted(
+        jtx::Env& env,
+        jtx::Account const& lender,
+        jtx::Account const& borrower,
+        TenthBips32 coverRateMin = TenthBips32{0})
+    {
+        using namespace jtx;
+
+        PrettyAsset const asset{xrpIssue()};
+        BrokerParameters const params{
+            .vaultDeposit = Number{6'000'000'000'000'000LL},
+            .debtMax = 0,
+            .coverRateMin = coverRateMin,
+            .coverDeposit = 0,
+            .managementFeeRate = TenthBips16{0},
+            .coverRateLiquidation = coverRateMin,
+        };
+        BrokerInfo const broker{createVaultAndBroker(env, asset, lender, params)};
+        if (coverRateMin != TenthBips32{0})
+        {
+            env(loan_broker::coverDeposit(
+                lender, broker.brokerID, asset(Number{50'000'000'000'000'000LL}).value()));
+            env.close();
+        }
+        setLongLoan(env, broker, lender, borrower, Number{1'600'000'000'000'000LL});
+        return broker;
+    }
+
+    // With the interest of one loan counted, a second loan takes a Legacy Vault's AssetsTotal, or
+    // its broker's DebtTotal too, above the largest XRP amount, 10^17 drops, while the loan's own
+    // total value still fits. A CashBasis Vault counts no interest when a loan is made, so it has
+    // no such case.
+    void
+    testLegacyLoanSetAboveXrpRange()
+    {
+        using namespace jtx;
+
+        struct Row
+        {
+            std::string name;
+            Number principal;
+            TenthBips32 coverRateMin;
+        };
+        TenthBips32 const fullCover{percentageToTenthBips(100)};
+        Row const rows[] = {
+            // AssetsTotal would be about 1.017 * 10^17 drops, DebtTotal 9.89 * 10^16.
+            {
+                .name = "AssetsTotal",
+                .principal = Number{1'600'000'000'000'000LL},
+                .coverRateMin = TenthBips32{0},
+            },
+            // DebtTotal would be about 1.02 * 10^17 drops. With a CoverRateMinimum of 100% the
+            // minimum cover is the same amount.
+            {
+                .name = "DebtTotal",
+                .principal = Number{1'700'000'000'000'000LL},
+                .coverRateMin = TenthBips32{0},
+            },
+            {
+                .name = "DebtTotal and the minimum cover",
+                .principal = Number{1'700'000'000'000'000LL},
+                .coverRateMin = fullCover,
+            },
+        };
+
+        for (auto const& row : rows)
+        {
+            runWithAndWithoutFix(
+                *this,
+                "Legacy vault: LoanSet takes " + row.name + " above the largest XRP amount",
+                all_,
+                tecLIMIT_EXCEEDED,
+                [&](FeatureBitset const& features, TER expected) {
+                    // Arrange
+                    Env env(*this, features);
+                    Account const lender{"lender"};
+                    Account const borrower{"borrower"};
+                    env.fund(XRP(56'100'000'000LL), lender);
+                    env.fund(XRP(1'000'000), borrower);
+                    env.close();
+                    BrokerInfo const broker = createLegacyVaultWithInterestCounted(
+                        env, lender, borrower, row.coverRateMin);
+
+                    // Act and Assert
+                    setLongLoan(env, broker, lender, borrower, row.principal, expected);
+                });
+        }
+    }
+
+    // A deposit adds its amount to the stored AssetsTotal of a Legacy Vault. With the interest of
+    // a loan counted, a deposit of 4.7 * 10^16 drops takes AssetsTotal to about 1.008 * 10^17
+    // drops, above the largest XRP amount, while the vault would hold far less than that.
+    void
+    testLegacyDepositTakesAssetsTotalAboveXrpRange()
+    {
+        using namespace jtx;
+
+        runWithAndWithoutFix(
+            *this,
+            "Legacy vault: VaultDeposit takes AssetsTotal above the largest XRP amount",
+            all_,
+            tecLIMIT_EXCEEDED,
+            [this](FeatureBitset const& features, TER expected) {
+                // Arrange
+                Env env(*this, features);
+                Account const lender{"lender"};
+                Account const borrower{"borrower"};
+                Account const depositor{"depositor"};
+                env.fund(XRP(6'100'000'000LL), lender);
+                env.fund(XRP(1'000'000), borrower);
+                env.fund(XRP(48'000'000'000LL), depositor);
+                env.close();
+                BrokerInfo const broker =
+                    createLegacyVaultWithInterestCounted(env, lender, borrower);
+                Vault const vault{env};
+
+                // Act and Assert
+                env(vault.deposit({
+                        .depositor = depositor,
+                        .id = broker.vaultID,
+                        .amount = broker.asset(Number{47'000'000'000'000'000LL}),
+                    }),
+                    Ter(expected));
+            });
+    }
+
 public:
     void
     run() override
@@ -1267,6 +1423,8 @@ public:
         testCashBasisLoanManage();
         testLegacyVaultKeepsInstantRecognitionAfterAmendmentEnabled();
         testCashBasisEndToEndTrajectory();
+        testLegacyLoanSetAboveXrpRange();
+        testLegacyDepositTakesAssetsTotalAboveXrpRange();
     }
 };
 

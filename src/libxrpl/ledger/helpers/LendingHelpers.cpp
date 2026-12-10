@@ -1587,8 +1587,23 @@ computeLatePayment(
 
     // Round the late interest and split it between the vault (net interest)
     // and the broker (management fee portion).
-    auto const [roundedLateInterest, roundedLateManagementFee] = roundAndSplitInterest(
-        view.rules(), asset, latePaymentInterest, managementFeeRate, loanScale);
+    //
+    // Late interest grows with the time overdue and has no upper limit, so
+    // rounding it to the asset throws once it is past the largest amount the
+    // asset is able to hold. Pre-fixLendingProtocolV1_2 that is tefEXCEPTION.
+    auto const lateInterestParts = computeIfRepresentable(view.rules(), [&] {
+        return roundAndSplitInterest(
+            view.rules(), asset, latePaymentInterest, managementFeeRate, loanScale);
+    });
+    if (!lateInterestParts)
+    {
+        // The payment is a valid amount of the asset, so it is below the late
+        // interest and cannot cover the amount due.
+        JLOG(j.warn()) << "Late loan payment amount is insufficient. Late interest "
+                       << latePaymentInterest << " does not fit the asset, paid: " << amount;
+        return std::unexpected(tecINSUFFICIENT_PAYMENT);
+    }
+    auto const [roundedLateInterest, roundedLateManagementFee] = *lateInterestParts;
 
     XRPL_ASSERT(roundedLateInterest >= 0, "xrpl::detail::computeLatePayment : valid late interest");
     XRPL_ASSERT_PARTS(
