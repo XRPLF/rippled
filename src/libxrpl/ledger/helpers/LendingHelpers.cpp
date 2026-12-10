@@ -1157,7 +1157,8 @@ doPayment(ExtendedPaymentComponents const& payment, SLE::Ref loan)
  * the old value held over the old payments, and ManagementFeeOutstanding falls
  * by the management share of the drop in gross interest, both in the vault's
  * favour. The value is the principal for a zero-interest loan, and never above
- * the old value nor below the principal.
+ * the old value nor below the principal. An overpayment that would leave no
+ * principal is ignored.
  */
 std::expected<std::pair<LoanPaymentParts, LoanProperties>, TER>
 tryOverpayment(
@@ -1248,6 +1249,13 @@ tryOverpayment(
             Number::RoundingMode::Upward),
         kNumZero,
         roundedOldState.principalOutstanding);
+    // A payment is still due, so the loan keeps principal for it.
+    if (rules.enabled(fixLendingProtocolV1_2) && principalOutstanding <= beast::kZero)
+    {
+        JLOG(j.debug()) << "Principal overpayment would leave no principal with a payment "
+                           "due. Ignore the overpayment";
+        return std::unexpected(tesSUCCESS);
+    }
     auto const [totalValueOutstanding, managementFeeOutstanding] = [&] {
         if (!rules.enabled(fixLendingProtocolV1_2))
         {
