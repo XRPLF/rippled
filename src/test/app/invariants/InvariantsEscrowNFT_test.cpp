@@ -150,7 +150,6 @@ class InvariantsEscrowNFT_test : public InvariantsBase
         doInvariantCheck(
             {{"escrow specifies invalid amount"}},
             [](Account const& a1, Account const&, ApplyContext& ac) {
-                // mptissuance locked is less than locked
                 auto const sle = ac.view().peek(keylet::account(a1.id()));
                 if (!sle)
                     return false;

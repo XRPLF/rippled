@@ -1,3 +1,4 @@
+// cspell:words defaultctor
 #include <xrpl/beast/clock/manual_clock.h>
 #include <xrpl/beast/container/aged_map.h>                 // IWYU pragma: keep
 #include <xrpl/beast/container/aged_multimap.h>            // IWYU pragma: keep
@@ -18,6 +19,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>  // IWYU pragma: keep
 #include <utility>
 #include <vector>  // IWYU pragma: keep
@@ -111,8 +113,6 @@ public:
     {
         using value_type = T;
 
-        // using std::true_type::type = propagate_on_container_swap :;
-
         template <class U>
         struct Rebind
         {
@@ -176,7 +176,7 @@ public:
         using MyComp = CompT<typename Base::Key>;
 
     protected:
-        static std::string
+        static std::string_view
         nameOrderedPart()
         {
             return "";
@@ -194,7 +194,7 @@ public:
         using MyEqual = EqualT<typename Base::Key>;
 
     protected:
-        static std::string
+        static std::string_view
         nameOrderedPart()
         {
             return "unordered_";
@@ -207,7 +207,7 @@ public:
     {
     public:
     protected:
-        static std::string
+        static std::string_view
         nameMultiPart()
         {
             return "";
@@ -220,7 +220,7 @@ public:
     {
     public:
     protected:
-        static std::string
+        static std::string_view
         nameMultiPart()
         {
             return "multi";
@@ -256,7 +256,7 @@ public:
         }
 
     protected:
-        static std::string
+        static std::string_view
         nameMapPart()
         {
             return "set";
@@ -292,7 +292,7 @@ public:
         }
 
     protected:
-        static std::string
+        static std::string_view
         nameMapPart()
         {
             return "map";
@@ -747,7 +747,6 @@ AgedAssociativeContainerTestBase::testConstructEmpty()
     using MyAlloc = Traits::MyAlloc;
     typename Traits::ManualClock clock;
 
-    // testcase (Traits::name() + " empty");
     testcase("empty");
 
     {
@@ -786,7 +785,6 @@ AgedAssociativeContainerTestBase::testConstructEmpty()
     using MyAlloc = Traits::MyAlloc;
     typename Traits::ManualClock clock;
 
-    // testcase (Traits::name() + " empty");
     testcase("empty");
     {
         typename Traits::template Cont<Hash, Equal, Alloc> c(clock);
@@ -844,7 +842,6 @@ AgedAssociativeContainerTestBase::testConstructRange()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " range");
     testcase("range");
 
     {
@@ -894,7 +891,6 @@ AgedAssociativeContainerTestBase::testConstructRange()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " range");
     testcase("range");
 
     {
@@ -954,7 +950,6 @@ AgedAssociativeContainerTestBase::testConstructInitList()
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
     typename Traits::ManualClock const clock;
 
-    // testcase (Traits::name() + " init-list");
     testcase("init-list");
 
     // VFALCO TODO
@@ -971,7 +966,6 @@ AgedAssociativeContainerTestBase::testConstructInitList()
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
     typename Traits::ManualClock const clock;
 
-    // testcase (Traits::name() + " init-list");
     testcase("init-list");
 
     // VFALCO TODO
@@ -993,7 +987,6 @@ AgedAssociativeContainerTestBase::testCopyMove()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " copy/move");
     testcase("copy/move");
 
     // copy
@@ -1062,7 +1055,6 @@ AgedAssociativeContainerTestBase::testIterator()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " iterators");
     testcase("iterator");
 
     typename Traits::template Cont<> c{clock};
@@ -1119,7 +1111,6 @@ AgedAssociativeContainerTestBase::testReverseIterator()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " reverse_iterators");
     testcase("reverse_iterator");
 
     typename Traits::template Cont<> c{clock};
@@ -1261,7 +1252,6 @@ AgedAssociativeContainerTestBase::testModifiers()
     auto const v(Traits::values());
     auto const l(makeList(v));
 
-    // testcase (Traits::name() + " modify");
     testcase("modify");
 
     {
@@ -1319,7 +1309,6 @@ AgedAssociativeContainerTestBase::testChronological()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " chronological");
     testcase("chronological");
 
     typename Traits::template Cont<> c(v.begin(), v.end(), clock);
@@ -1384,7 +1373,6 @@ AgedAssociativeContainerTestBase::testArrayCreate()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " array create");
     testcase("array create");
 
     {
@@ -1446,7 +1434,6 @@ AgedAssociativeContainerTestBase::nextToEndIter(Iter beginIter, Iter const endIt
         return beginIter;
     }
 
-    //
     Iter nextToEnd = beginIter;
     do
     {
@@ -1520,7 +1507,6 @@ AgedAssociativeContainerTestBase::testElementErase()
 {
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
 
-    // testcase (Traits::name() + " element erase"
     testcase("element erase");
 
     // Make and fill the container
@@ -1633,7 +1619,6 @@ AgedAssociativeContainerTestBase::testRangeErase()
 {
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
 
-    // testcase (Traits::name() + " element erase"
     testcase("range erase");
 
     // Make and fill the container
@@ -1668,7 +1653,6 @@ AgedAssociativeContainerTestBase::testCompare()
     typename Traits::ManualClock clock;
     auto const v(Traits::values());
 
-    // testcase (Traits::name() + " array create");
     testcase("array create");
 
     typename Traits::template Cont<> const c1(v.begin(), v.end(), clock);
@@ -1699,7 +1683,6 @@ AgedAssociativeContainerTestBase::testObservers()
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
     typename Traits::ManualClock clock;
 
-    // testcase (Traits::name() + " observers");
     testcase("observers");
 
     typename Traits::template Cont<> const c(clock);
@@ -1718,7 +1701,6 @@ AgedAssociativeContainerTestBase::testObservers()
     using Traits = TestTraits<IsUnordered, IsMulti, IsMap>;
     typename Traits::ManualClock clock;
 
-    // testcase (Traits::name() + " observers");
     testcase("observers");
 
     typename Traits::template Cont<> const c(clock);

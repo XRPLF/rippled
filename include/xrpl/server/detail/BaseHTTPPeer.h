@@ -53,7 +53,8 @@ protected:
 
     struct Buffer
     {
-        Buffer(void const* ptr, std::size_t len) : data(new char[len]), bytes(len)
+        Buffer(void const* ptr, std::size_t len)
+            : data(std::make_unique_for_overwrite<char[]>(len)), bytes(len)
         {
             memcpy(data.get(), ptr, len);
         }

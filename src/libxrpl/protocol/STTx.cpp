@@ -24,6 +24,7 @@
 #include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STBase.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STPathSet.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/Serializer.h>
@@ -78,11 +79,16 @@ STTx::STTx(SerialIter& sit) : STObject(sfTransaction)
 {
     int const length = sit.getBytesLeft();
 
+    // A transaction the parser admits must be one Ledger::rawTxInsert can
+    // VL-encode.
+    static_assert(
+        kTxMaxSizeBytes <= Serializer::kMaxValueOfLengthFor3ByteHeader,
+        "kTxMaxSizeBytes exceeds the ledger VL encoder limit");
+
     if ((length < kTxMinSizeBytes) || (length > kTxMaxSizeBytes))
         Throw<std::runtime_error>("Transaction length invalid");
 
-    if (set(sit))
-        Throw<std::runtime_error>("Transaction contains an object terminator");
+    set(sit);
 
     txType_ = safeCast<TxType>(getFieldU16(sfTransactionType));
 
@@ -304,7 +310,7 @@ STTx::checkBatchSign() const
         if (getTxnType() != ttBATCH)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("STTx::checkBatchSign : not a batch transaction");
+            UNREACHABLE("xrpl::STTx::checkBatchSign : not a batch transaction");
             return std::unexpected("Not a batch transaction.");
             // LCOV_EXCL_STOP
         }
@@ -323,7 +329,7 @@ STTx::checkBatchSign() const
         if (!batchTxns_)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("STTx::checkBatchSign : batch transactions not built");
+            UNREACHABLE("xrpl::STTx::checkBatchSign : batch transactions not built");
             return std::unexpected("Missing inner transactions.");
             // LCOV_EXCL_STOP
         }
@@ -469,7 +475,7 @@ STTx::checkSingleSign(STObject const& sigObject, HashPrefix prefix) const
 std::expected<void, std::string>
 STTx::checkBatchSingleSign(STObject const& batchSigner, std::vector<UInt256> const& txIds) const
 {
-    XRPL_ASSERT(getTxnType() == ttBATCH, "STTx::checkBatchSingleSign : batch transaction");
+    XRPL_ASSERT(getTxnType() == ttBATCH, "xrpl::STTx::checkBatchSingleSign : batch transaction");
     Serializer msg;
     serializeBatch(msg, getAccountID(sfAccount), getSeqProxy().value(), getFlags(), txIds);
     finishMultiSigningData(batchSigner.getAccountID(sfAccount), msg);
@@ -555,7 +561,7 @@ multiSignHelper(
 std::expected<void, std::string>
 STTx::checkBatchMultiSign(STObject const& batchSigner, std::vector<UInt256> const& txIds) const
 {
-    XRPL_ASSERT(getTxnType() == ttBATCH, "STTx::checkBatchMultiSign : batch transaction");
+    XRPL_ASSERT(getTxnType() == ttBATCH, "xrpl::STTx::checkBatchMultiSign : batch transaction");
     // We can ease the computational load inside the loop a bit by
     // pre-constructing part of the data that we hash.  Fill a Serializer
     // with the stuff that stays constant from signature to signature.
@@ -600,7 +606,7 @@ STTx::buildBatchTxns()
     // (including sfRawTransactions) are canonical before the inner txns are
     // hashed. The constructors call this immediately after applying the
     // template; isFree() being false confirms a template is set.
-    XRPL_ASSERT(!isFree(), "STTx::buildBatchTxns : template applied");
+    XRPL_ASSERT(!isFree(), "xrpl::STTx::buildBatchTxns : template applied");
     if (getTxnType() != ttBATCH)
         return;
     // A Batch always seats its inner transactions here, so every downstream
@@ -610,7 +616,7 @@ STTx::buildBatchTxns()
     if (!isFieldPresent(sfRawTransactions))
     {
         // LCOV_EXCL_START
-        UNREACHABLE("STTx::buildBatchTxns : missing RawTransactions");
+        UNREACHABLE("xrpl::STTx::buildBatchTxns : missing RawTransactions");
         Throw<std::runtime_error>("Batch has no RawTransactions.");
         // LCOV_EXCL_STOP
     }
@@ -647,11 +653,12 @@ STTx::getBatchTransactionIDs() const
 std::vector<std::shared_ptr<STTx const>> const&
 STTx::getBatchTransactions() const
 {
-    XRPL_ASSERT(getTxnType() == ttBATCH, "STTx::getBatchTransactions : batch transaction");
-    XRPL_ASSERT(batchTxns_.has_value(), "STTx::getBatchTransactions : batch transactions built");
+    XRPL_ASSERT(getTxnType() == ttBATCH, "xrpl::STTx::getBatchTransactions : batch transaction");
+    XRPL_ASSERT(
+        batchTxns_.has_value(), "xrpl::STTx::getBatchTransactions : batch transactions built");
     XRPL_ASSERT(
         batchTxns_->size() == getFieldArray(sfRawTransactions).size(),
-        "STTx::getBatchTransactions : batch transactions size mismatch");
+        "xrpl::STTx::getBatchTransactions : batch transactions size matches");
     return *batchTxns_;
 }
 
@@ -797,14 +804,12 @@ invalidMPTAmountInTx(STObject const& tx)
             if (tx.isFieldPresent(e.sField()) && e.supportMPT() != SoeMptNone)
             {
                 if (auto const& field = tx.peekAtField(e.sField());
-                    (field.getSType() == STI_AMOUNT &&
-                     safeDowncast<STAmount const&>(field).holds<MPTIssue>()) ||
-                    (field.getSType() == STI_ISSUE &&
-                     safeDowncast<STIssue const&>(field).holds<MPTIssue>()))
-                {
-                    if (e.supportMPT() != SoeMptSupported)
-                        return true;
-                }
+                    ((field.getSType() == STI_AMOUNT &&
+                      safeDowncast<STAmount const&>(field).holds<MPTIssue>()) ||
+                     (field.getSType() == STI_ISSUE &&
+                      safeDowncast<STIssue const&>(field).holds<MPTIssue>())) &&
+                    e.supportMPT() != SoeMptSupported)
+                    return true;
             }
         }
     }
@@ -846,10 +851,56 @@ isBatchRawTransactionOkay(STTx const& tx, std::string& reason)
     return true;
 }
 
+static bool
+isPathSetOkay(STTx const& tx, std::string& reason)
+{
+    if (tx.isFieldPresent(sfPaths) && !isCanonical(tx.getFieldPathSet(sfPaths)))
+    {
+        reason = "A path element is not canonical.";
+        return false;
+    }
+
+    return true;
+}
+
+bool
+isArrayElementOkay(STObject const& st, std::string& reason)
+{
+    for (auto const& field : st)
+    {
+        if (field.getSType() == STI_OBJECT)
+        {
+            if (!isArrayElementOkay(field.downcast<STObject>(), reason))
+                return false;
+            continue;
+        }
+        if (field.getSType() != STI_ARRAY)
+            continue;
+
+        auto const& array = field.downcast<STArray>();
+        auto const* element = array.getFName().getElementField();
+        for (auto const& entry : array)
+        {
+            if (element != nullptr && entry.getFName() != *element)
+            {
+                reason =
+                    array.getFName().getName() + " element is " + entry.getFName().getName() + ".";
+                return false;
+            }
+            if (!isArrayElementOkay(entry, reason))
+                return false;
+        }
+    }
+    return true;
+}
+
 bool
 passesLocalChecks(STTx const& tx, std::string& reason)
 {
     if (!isMemoOkay(tx, reason))
+        return false;
+
+    if (!isArrayElementOkay(tx, reason))
         return false;
 
     if (!isAccountFieldOkay(tx))
@@ -871,6 +922,9 @@ passesLocalChecks(STTx const& tx, std::string& reason)
     }
 
     if (!isBatchRawTransactionOkay(tx, reason))
+        return false;
+
+    if (!isPathSetOkay(tx, reason))
         return false;
 
     return true;
