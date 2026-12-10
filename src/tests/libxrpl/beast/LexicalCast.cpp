@@ -167,6 +167,8 @@ using IntegerTypes = ::testing::Types<  //
     int64_t,
     uint64_t>;
 
+namespace {
+
 struct IntegerTypeNames
 {
     template <class T>
@@ -178,8 +180,10 @@ struct IntegerTypeNames
     }
 };
 
+}  // namespace
+
 template <class T>
-class LexicalCastIntegers : public ::testing::Test
+struct LexicalCastIntegers : public ::testing::Test
 {
 };
 

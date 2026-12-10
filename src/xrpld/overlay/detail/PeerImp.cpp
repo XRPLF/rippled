@@ -1688,7 +1688,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMCluster> const& m)
         // they send us a public key we can't parse
         if (publicKey)
         {
-            auto const reportTime = NetClock::time_point{NetClock::duration{node.reporttime()}};
+            auto const reportTime = NetClock::TimePoint{NetClock::Duration{node.reporttime()}};
 
             app_.getCluster().update(*publicKey, name, node.nodeload(), reportTime);
         }
@@ -1802,7 +1802,7 @@ PeerImp::handleTransaction(
     bool eraseTxQueue,
     bool batch)
 {
-    XRPL_ASSERT(eraseTxQueue != batch, ("xrpl::PeerImp::handleTransaction : valid inputs"));
+    XRPL_ASSERT(eraseTxQueue != batch, "xrpl::PeerImp::handleTransaction : valid inputs");
     if (tracking_.load() == Tracking::Diverged)
         return;
 
@@ -2039,13 +2039,11 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetLedger> const& m)
     }
 
     // Verify query depth
-    if (m->has_querydepth())
+    if (m->has_querydepth() &&
+        (m->querydepth() > tuning::kMaxQueryDepth || itype == protocol::liBASE))
     {
-        if (m->querydepth() > tuning::kMaxQueryDepth || itype == protocol::liBASE)
-        {
-            badData("Invalid query depth");
-            return;
-        }
+        badData("Invalid query depth");
+        return;
     }
 
     // A relayed request skips the per-request charge, which its relay charged its origin. Any peer
@@ -2614,7 +2612,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
     UInt256 const proposeHash = *parsedProposeHash;
     UInt256 const prevLedger = *parsedPrevLedger;
 
-    NetClock::time_point const closeTime{NetClock::duration{set.closetime()}};
+    NetClock::TimePoint const closeTime{NetClock::Duration{set.closetime()}};
 
     UInt256 const suppression = proposalUniqueId(
         proposeHash, prevLedger, set.proposeseq(), closeTime, publicKey.slice(), sig);
@@ -3217,7 +3215,7 @@ void
 PeerImp::onDuplicateValidation(
     protocol::TMValidation const& packet,
     UInt256 const& key,
-    std::optional<Stopwatch::time_point> const& relayed)
+    std::optional<Stopwatch::TimePoint> const& relayed)
 {
     if (any(app_.getHashRouter().getFlags(key) & HashRouterFlags::BAD))
     {
@@ -3357,14 +3355,11 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMGetObjectByHash> const& m)
             return;
         }
 
-        if (packet.has_ledgerhash())
+        if (packet.has_ledgerhash() && !parseHash(packet.ledgerhash()))
         {
-            if (!parseHash(packet.ledgerhash()))
-            {
-                JLOG(pJournal_.debug()) << "GetObj: malformed ledgerhash from peer " << id_;
-                fee_.update(resource::kFeeMalformedRequest, "get object ledger hash");
-                return;
-            }
+            JLOG(pJournal_.debug()) << "GetObj: malformed ledgerhash from peer " << id_;
+            fee_.update(resource::kFeeMalformedRequest, "get object ledger hash");
+            return;
         }
         // Dispatch heavy synchronous NodeStore lookups off the peer's
         // I/O strand and onto the bounded job queue, mirroring the pattern
@@ -4092,7 +4087,7 @@ PeerImp::checkTransaction(
             auto tx = std::make_shared<Transaction>(stx, reason, app_);
             XRPL_ASSERT(
                 tx->getStatus() == TransStatus::NEW,
-                "xrpl::PeerImp::checkTransaction Transaction created "
+                "xrpl::PeerImp::checkTransaction : transaction created "
                 "correctly");
             if (tx->getStatus() == TransStatus::NEW)
             {
@@ -4764,21 +4759,21 @@ PeerImp::computeReplyBytesFee(std::size_t const replyBytes)
     // The largest reply that can be sent is charged a cost that fits a resource::Charge.
     static_assert(
         kMaximumMessageSize / tuning::kReplyBytesPerUnit <=
-        static_cast<std::size_t>(std::numeric_limits<resource::Charge::value_type>::max()));
+        static_cast<std::size_t>(std::numeric_limits<resource::Charge::ValueType>::max()));
 
     if (replyBytes <= tuning::kFreeReplyBytes)
         return resource::Charge{0, "reply size"};
 
     auto const billableBytes{replyBytes - tuning::kFreeReplyBytes};
     auto const units{(billableBytes + tuning::kReplyBytesPerUnit - 1) / tuning::kReplyBytesPerUnit};
-    return resource::Charge{static_cast<resource::Charge::value_type>(units), "reply size"};
+    return resource::Charge{static_cast<resource::Charge::ValueType>(units), "reply size"};
 }
 
 resource::Charge
 PeerImp::computeRelayedRequestFee(std::size_t const nodeIds)
 {
     auto const units{tuning::kRelayedRequestBaseUnits + (nodeIds / tuning::kRelayedNodeIdsPerUnit)};
-    return resource::kFeeTrivialPeer * static_cast<resource::Charge::value_type>(units);
+    return resource::kFeeTrivialPeer * static_cast<resource::Charge::ValueType>(units);
 }
 
 resource::Charge
