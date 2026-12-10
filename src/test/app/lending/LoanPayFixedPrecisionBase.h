@@ -203,9 +203,14 @@ protected:
         using namespace loan_broker;
         using namespace lending;
 
-        // A 15-year investment window, so extra loans with long payment intervals
-        // still fit before RedemptionDate.
-        std::chrono::seconds const investmentWindow{15 * 365 * 24 * 60 * 60};
+        std::uint32_t const gracePeriod = 60;
+        std::uint32_t const overdue = (params.overdueDays * 24 * 60 * 60) + gracePeriod;
+        bool const late = params.coarsening == Coarsening::LatePayment;
+
+        // A 15-year investment window from the extra loans' start, so extra loans with long
+        // payment intervals still fit before RedemptionDate.
+        std::chrono::seconds const investmentWindow{
+            (15 * 365 * 24 * 60 * 60) + (late ? overdue : 0)};
         auto fixture = setupLendingVault(
             env,
             owner,
@@ -224,15 +229,16 @@ protected:
             env.close();
         }
 
-        std::uint32_t const gracePeriod = 60;
-
         std::vector<Keylet> loanKeylets;
-        bool const late = params.coarsening == Coarsening::LatePayment;
+        // With fixLendingProtocolV1_2 a late payment on a FixedPrecision vault charges the
+        // principal still outstanding after it for at most one interval past the due date. The
+        // coarsening loan's interval therefore spans the whole overdue time, so its one late
+        // payment charges late interest on its whole principal for all of it.
         std::vector<ExtraLoan> allLoans{
             ExtraLoan{
                 .principal = params.loanPrincipal,
                 .paymentTotal = params.paymentTotal,
-                .paymentInterval = params.paymentInterval,
+                .paymentInterval = late ? params.paymentInterval + overdue : params.paymentInterval,
                 .borrower = params.borrower,
             },
         };
@@ -272,6 +278,15 @@ protected:
             }
             env.close();
             loanKeylets.push_back(loanKeylet);
+            if (i == 0 && late)
+            {
+                // The extra loans start one paymentInterval before the coarsening loan's due
+                // date, so they are as far from the late payment as with a coarsening loan
+                // whose interval is paymentInterval.
+                std::uint32_t const dueDate = env.le(loanKeylet)->at(sfNextPaymentDueDate);
+                env.close(
+                    NetClock::time_point{NetClock::duration{dueDate - params.paymentInterval}});
+            }
         }
 
         auto const loanSle = env.le(loanKeylets[0]);
@@ -287,9 +302,13 @@ protected:
             // Leave the first payment overdue long enough that penalty interest pushes
             // AssetsAvailable itself, not just AA + AssetsDeployed, past its 16-digit budget
             // at the base scale; only then do cash credits floor.
-            env.close(
-                NetClock::time_point{NetClock::duration{dueDate + gracePeriod}} +
-                std::chrono::seconds{params.overdueDays * 24 * 60 * 60});
+            env.close(NetClock::time_point{NetClock::duration{dueDate + overdue}});
+            // The payment is less than one interval late, so it charges the whole principal for
+            // every overdue second with or without fixLendingProtocolV1_2.
+            BEAST_EXPECT(
+                !loanSle ||
+                env.current()->parentCloseTime().time_since_epoch().count() - dueDate <=
+                    loanSle->at(sfPaymentInterval));
             env(pay(borrower, loanKeylets[0].key, asset(payment).value(), tfLoanLatePayment));
         }
         else
@@ -303,6 +322,20 @@ protected:
         env.close();
 
         return {.fixture = fixture, .loanKeylets = loanKeylets};
+    }
+
+    // Closes the ledger just past the end of the grace period of loanKeylet's next payment, so
+    // the loan can be defaulted. The coarsening loan needs it: its interval spans the whole time
+    // its first payment was overdue (see coarsenVault).
+    static void
+    closePastGracePeriod(test::jtx::Env& env, Keylet const& loanKeylet)
+    {
+        auto const loanSle = env.le(loanKeylet);
+        if (!loanSle)
+            return;
+        std::uint32_t const graceEnd =
+            loanSle->at(sfNextPaymentDueDate) + loanSle->at(sfGracePeriod);
+        env.close(NetClock::time_point{NetClock::duration{graceEnd + 1}});
     }
 
     // Reads an integral-asset vault Number field (AssetsAvailable, AssetsDeployed,
