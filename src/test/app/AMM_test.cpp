@@ -3268,7 +3268,7 @@ private:
         testAMM([&](AMM& ammAlice, Env& env) {
             auto const pk = carol_.pk();
             auto const settleDelay = 100s;
-            NetClock::time_point const cancelAfter = env.current()->header().parentCloseTime + 200s;
+            NetClock::TimePoint const cancelAfter = env.current()->header().parentCloseTime + 200s;
             env(paychan::create(
                     carol_, ammAlice.ammAccount(), XRP(1'000), settleDelay, pk, cancelAfter),
                 Ter(tecNO_PERMISSION));
@@ -4800,12 +4800,11 @@ private:
     }
 
     void
-    testAutoDelete()
+    testAutoDelete(FeatureBitset all)
     {
         testcase("Auto Delete");
 
         using namespace jtx;
-        FeatureBitset const all{testableAmendments()};
 
         {
             Env env(
@@ -6845,7 +6844,8 @@ private:
         testTradingFee(all - fixAMMv1_3);
         testAdjustedTokens(all);
         testAdjustedTokens(all - fixAMMv1_3);
-        testAutoDelete();
+        testAutoDelete(all);
+        testAutoDelete(all - fixCleanup3_6_0);
         testClawback();
         testAMMID();
         testSelection(all);

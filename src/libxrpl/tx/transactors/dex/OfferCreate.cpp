@@ -578,13 +578,19 @@ OfferCreate::flowCross(
             domainID,
             j_);
 
-        // If stale offers were found remove them.
+        // If stale offers were found remove them. With fixCleanup3_6_0, a
+        // self-crossed offer is removed only because of this transaction, so
+        // its removal is not persistent.
+        bool const fix360Enabled = psb.rules().enabled(fixCleanup3_6_0);
         for (auto const& toRemove : result.removableOffers)
         {
+            auto const eraseMode = fix360Enabled && result.selfCrossedOffers.contains(toRemove)
+                ? EraseMode::Normal
+                : EraseMode::Persistent;
             if (auto const otr = psb.peek(keylet::offer(toRemove)))
-                offerDelete(psb, otr, j_);
+                offerDelete(psb, otr, j_, {.eraseMode = eraseMode});
             if (auto const otr = psbCancel.peek(keylet::offer(toRemove)))
-                offerDelete(psbCancel, otr, j_);
+                offerDelete(psbCancel, otr, j_, {.eraseMode = eraseMode});
         }
 
         // Determine the size of the final offer after crossing.
@@ -681,7 +687,7 @@ OfferCreate::formatAmount(STAmount const& amount)
 TER
 OfferCreate::applyHybrid(
     Sandbox& sb,
-    STLedgerEntry::pointer sleOffer,
+    STLedgerEntry::Pointer sleOffer,
     Keylet const& offerKey,
     STAmount const& saTakerPays,
     STAmount const& saTakerGets,

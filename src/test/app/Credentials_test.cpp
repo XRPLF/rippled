@@ -1195,6 +1195,7 @@ struct Credentials_test : public beast::unit_test::Suite
         testCreateFailed(all - fixCleanup3_3_0);
         testCreateFailed(all - fixCleanup3_3_0 - fixCleanup3_5_0);
         testAcceptFailed(all);
+        testAcceptFailed(all - fixCleanup3_6_0);
         testDeleteFailed(all);
         testFeatureFailed(all - featureCredentials);
         testFlags(all - fixInvalidTxFlags);

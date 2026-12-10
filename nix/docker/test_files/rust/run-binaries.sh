@@ -50,7 +50,7 @@ function run() {
     fi
 }
 
-declare -A expect=(
+declare -A expect_output=(
     [hello]="Hello from main thread"
     [panic]="explicit panic from test"
     [overflow]="attempt to add with overflow"
@@ -66,7 +66,7 @@ declare -A expect_rc=(
 
 for name in hello panic overflow proc_macro; do
     binary="${bins_dir}/${name}"
-    run "${binary}" "${expect[${name}]}" "${expect_rc[${name}]}"
+    run "${binary}" "${expect_output[${name}]}" "${expect_rc[${name}]}"
 done
 
 if [ "${#failed_binaries[@]}" -gt 0 ]; then
