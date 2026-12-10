@@ -785,8 +785,9 @@ ManifestCache::applyLedgerSigningKey(
     // assert a binding its key holder did not sign for.
     auto const apply = [this, &sle] {
         auto mo = manifestFromSLE(*sle, j_);
-        return mo ? applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Capped)
-                  : ManifestDisposition::Invalid;
+        if (!mo)
+            return ManifestDisposition::Invalid;
+        return applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Capped);
     };
 
     // At a full probation tier the cache refuses a new `Capped` key, before
