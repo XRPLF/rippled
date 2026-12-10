@@ -278,7 +278,13 @@ def shfmt_batch(snippets: list[str]) -> dict[str, tuple[bool, str]]:
             if path in errors:
                 results[snippet] = (False, errors[path])
             else:
-                results[snippet] = (True, _decode_gha_exprs(path.read_text(), exprs))
+                formatted = path.read_text()
+                # Skip decoding when nothing was encoded, so a snippet that
+                # contains placeholder-like text stays as written.
+                results[snippet] = (
+                    True,
+                    _decode_gha_exprs(formatted, exprs) if exprs else formatted,
+                )
         return results
 
 
