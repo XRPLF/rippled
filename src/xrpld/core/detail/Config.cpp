@@ -1142,14 +1142,12 @@ Config::loadFromString(std::string const& fileContents)
         {
             validatorsFile = configDir / kValidatorsFileName;
 
-            if (!validatorsFile.empty())
+            if (!validatorsFile.empty() &&
+                (!std::filesystem::exists(validatorsFile) ||
+                 (!std::filesystem::is_regular_file(validatorsFile) &&
+                  !std::filesystem::is_symlink(validatorsFile))))
             {
-                if (!std::filesystem::exists(validatorsFile) ||
-                    (!std::filesystem::is_regular_file(validatorsFile) &&
-                     !std::filesystem::is_symlink(validatorsFile)))
-                {
-                    validatorsFile.clear();
-                }
+                validatorsFile.clear();
             }
         }
 
@@ -1473,8 +1471,7 @@ setupDatabaseCon(Config const& c, std::optional<beast::Journal> j)
                                "nodes storing large amounts of history, because of the "
                                "difficulty inherent in rebuilding corrupted data.";
         }
-        XRPL_ASSERT(
-            result->size() == 3, "xrpl::setup_DatabaseCon::globalPragma : result size is 3");
+        XRPL_ASSERT(result->size() == 3, "xrpl::setupDatabaseCon : result size is 3");
         setup.globalPragma = std::move(result);
     }
     setup.useGlobalPragma = true;
