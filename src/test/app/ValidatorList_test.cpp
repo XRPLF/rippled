@@ -8,6 +8,7 @@
 #include <xrpld/overlay/detail/ProtocolMessage.h>
 
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/chrono.h>
@@ -81,11 +82,17 @@ private:
         SecretKey const& sk,
         PublicKey const& spk,
         SecretKey const& ssk,
-        int seq)
+        int seq,
+        std::string const& domain = "")
     {
         STObject st(sfGeneric);
         st[sfSequence] = seq;
         st[sfPublicKey] = pk;
+
+        // A caller can pass a domain to make the manifest larger. It is set
+        // before signing, so both signatures cover it.
+        if (!domain.empty())
+            st[sfDomain] = makeSlice(domain);
 
         if (seq != std::numeric_limits<std::uint32_t>::max())
         {
@@ -797,6 +804,49 @@ private:
             publisherPublic,
             ListDisposition::Invalid,
             ListDisposition::Invalid);
+
+        // An oversized manifest string is rejected as invalid. Its length is
+        // a multiple of four, so it is well-formed base64.
+        std::string const oversizedManifest(kMaxManifestBase64 + 4, 'A');
+        BEAST_EXPECT(oversizedManifest.size() % 4 == 0);
+        BEAST_EXPECT(oversizedManifest.size() > kMaxManifestBase64);
+        checkResult(
+            trustedKeys->applyLists(
+                oversizedManifest,
+                version,
+                {{.blob = blob7, .signature = sig7, .manifest = {}}},
+                siteUri),
+            publisherPublic,
+            ListDisposition::Invalid,
+            ListDisposition::Invalid);
+
+        // A manifest with the longest allowed domain passes the size guard.
+        // Its master key is not trusted, so the result is Untrusted.
+        //
+        // isProperlyFormedTomlDomain accepts at most 128 characters. Each
+        // segment holds at most 63.
+        static constexpr std::size_t kMaxTomlDomainLength = 128;
+        std::string const maxDomain = std::string(63, 'a') + "." + std::string(60, 'a') + ".com";
+        BEAST_EXPECT(maxDomain.size() == kMaxTomlDomainLength);
+        BEAST_EXPECT(isProperlyFormedTomlDomain(maxDomain));
+        BEAST_EXPECT(!isProperlyFormedTomlDomain(maxDomain + "m"));
+        auto const largeManifest = base64Encode(makeManifestString(
+            randomMasterKey(),
+            publisherSecret,
+            pubSigningKeys1.first,
+            pubSigningKeys1.second,
+            1,
+            maxDomain));
+        BEAST_EXPECT(largeManifest.size() <= kMaxManifestBase64);
+        checkResult(
+            trustedKeys->applyLists(
+                largeManifest,
+                version,
+                {{.blob = blob7, .signature = sig7, .manifest = {}}},
+                siteUri),
+            publisherPublic,
+            ListDisposition::Untrusted,
+            ListDisposition::Untrusted);
 
         // do not use list from untrusted publisher
         auto const untrustedManifest = base64Encode(makeManifestString(
