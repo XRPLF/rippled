@@ -71,6 +71,18 @@ ValidVault::Vault::make(SLE const& from)
     self.vaultKind = from[~sfVaultKind];
     self.subscriptionDate = from[~sfSubscriptionDate];
     self.redemptionDate = from[~sfRedemptionDate];
+    if (from.isFieldPresent(sfTranches))
+    {
+        for (auto const& tranche : from.getFieldArray(sfTranches))
+        {
+            self.tranches.push_back(
+                {.share = tranche[sfShareMPTID],
+                 .interestRate = tranche[sfInterestRate],
+                 .subordinationMinimum = tranche[sfSubordinationMinimum],
+                 .principal = tranche[sfPrincipalOutstanding],
+                 .accrued = tranche[sfInterestAccrued]});
+        }
+    }
     return self;
 }
 
@@ -299,13 +311,13 @@ ValidVault::deltaAssetsForParty(
 }
 
 std::optional<ValidVault::DeltaInfo>
-ValidVault::deltaShares(AccountID const& id) const
+ValidVault::deltaShares(AccountID const& id, uint192 const& share) const
 {
     auto const& afterVault = afterVault_[0];
     auto const it = [&] {
         if (id == afterVault.pseudoId)
-            return deltas_.find(keylet::mptokenIssuance(afterVault.shareMPTID).key);
-        return deltas_.find(keylet::mptoken(afterVault.shareMPTID, id).key);
+            return deltas_.find(keylet::mptokenIssuance(share).key);
+        return deltas_.find(keylet::mptoken(share, id).key);
     }();
 
     return it != deltas_.end() ? std::optional<DeltaInfo>(it->second) : std::nullopt;
@@ -386,6 +398,83 @@ lessOrEqualPlusOneUnit(Number const& lhs, Number const& rhs, Asset const& asset,
 }
 
 }  // namespace
+
+bool
+ValidVault::finalizeLoanTransfer(beast::Journal const& j) const
+{
+    if (beforeVault_.size() != 2 || afterVault_.size() != 2)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transfer must modify exactly two vaults";
+        return false;
+    }
+
+    bool result = true;
+    Asset const& asset = afterVault_[0].asset;
+    Number availableSum;
+    Number yieldSum;
+    for (auto const& after : afterVault_)
+    {
+        auto const before =
+            std::ranges::find_if(beforeVault_, [&](Vault const& v) { return v.key == after.key; });
+        if (before == beforeVault_.end() || after.asset != asset)
+        {
+            JLOG(j.fatal()) << "Invariant failed: loan transfer must modify exactly two vaults";
+            return false;
+        }
+        if (after.assetsTotal != before->assetsTotal ||
+            after.lossUnrealized != before->lossUnrealized)
+        {
+            JLOG(j.fatal()) << "Invariant failed: loan transfer must not change a vault's assets "
+                               "total or loss unrealized";
+            result = false;
+        }
+
+        auto const availableDelta =
+            DeltaInfo::makeDelta(before->assetsAvailable, after.assetsAvailable, asset);
+        availableSum += availableDelta.delta;
+        auto const balanceDelta = deltaAssets(after.pseudoId);
+        auto const scale = computeCoarsestScale(
+            {availableDelta, balanceDelta.value_or(DeltaInfo{.delta = kZero, .scale = 0})});
+        if (!balanceDelta ||
+            !agreesWithinOneUnit(availableDelta.delta, balanceDelta->delta, asset, scale))
+        {
+            JLOG(j.fatal()) << "Invariant failed: loan transfer must change each vault's assets "
+                               "available by its balance change";
+            result = false;
+        }
+
+        if (after.version == VaultVersion::FixedPrecision)
+        {
+            // The Loan's principal leaves sfAssetsDeployed as the price enters sfAssetsAvailable.
+            if (after.assetsDeployed < kZero ||
+                after.assetsDeployed - before->assetsDeployed != -availableDelta.delta)
+            {
+                JLOG(j.fatal()) << "Invariant failed: loan transfer must move a vault's assets "
+                                   "deployed against its assets available";
+                result = false;
+            }
+            if (after.yieldUnrealized < kZero)
+            {
+                JLOG(j.fatal()) << "Invariant failed: YieldUnrealized must not be negative";
+                result = false;
+            }
+            yieldSum += after.yieldUnrealized - before->yieldUnrealized;
+        }
+    }
+    if (yieldSum != kZero)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transfer must move yield unrealized from one "
+                           "vault to the other";
+        result = false;
+    }
+    if (availableSum != kZero)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transfer must move assets available from one "
+                           "vault to the other";
+        result = false;
+    }
+    return result;
+}
 
 std::int32_t
 ValidVault::computeVaultMinScale(DeltaInfo const& vaultDelta, Rules const& rules) const
@@ -517,6 +606,15 @@ ValidVault::finalize(
         return !enforce;  // Also not a vault operation
     }
 
+    // A loan transfer is the one operation that moves value between two vaults.
+    if (tx.getTxnType() == ttLOAN_TRANSFER)
+    {
+        if (finalizeLoanTransfer(j))
+            return true;
+        XRPL_ASSERT(enforce, "xrpl::ValidVault::finalize : loan transfer invariant");
+        return !enforce;
+    }
+
     if (beforeVault_.size() > 1 || afterVault_.size() > 1)
     {
         JLOG(j.fatal()) <<  //
@@ -586,6 +684,44 @@ ValidVault::finalize(
             result = false;
         }
 
+        for (auto const& tranche : beforeVault.tranches)
+        {
+            if (view.exists(keylet::mptokenIssuance(tranche.share)))
+            {
+                JLOG(j.fatal()) << "Invariant failed: deleted vault must also delete every "
+                                   "tranche issuance";
+                result = false;
+            }
+        }
+
+        std::size_t deletedIssuances = 0;
+        for (auto const& e : beforeMPTs_)
+        {
+            if (view.exists(keylet::mptokenIssuance(e.share.getMptID())))
+                continue;
+            ++deletedIssuances;
+            auto const isTranche = std::ranges::any_of(
+                beforeVault.tranches, [&](auto const& t) { return t.share == e.share.getMptID(); });
+            if (isTranche && e.sharesTotal != 0)
+            {
+                JLOG(j.fatal()) << "Invariant failed: deleted tranche issuance must have no "
+                                   "shares outstanding";
+                result = false;
+            }
+        }
+        if (deletedIssuances != 1 + beforeVault.tranches.size() ||
+            std::ranges::any_of(beforeMPTs_, [&](auto const& e) {
+                auto const id = e.share.getMptID();
+                return !view.exists(keylet::mptokenIssuance(id)) && id != beforeVault.shareMPTID &&
+                    std::ranges::none_of(
+                        beforeVault.tranches, [&](auto const& t) { return t.share == id; });
+            }))
+        {
+            JLOG(j.fatal()) << "Invariant failed: vault deletion must delete only the vault's "
+                               "own issuances";
+            result = false;
+        }
+
         return result;
     }
     if (txnType == ttVAULT_DELETE)
@@ -619,7 +755,89 @@ ValidVault::finalize(
         return sleShares ? std::optional<Shares>(Shares::make(*sleShares)) : std::nullopt;
     }();
 
+    // The share class a deposit, withdrawal or clawback names; the equity share otherwise.
+    uint192 const operatedShare = [&]() -> uint192 {
+        if (afterVault.tranches.empty() ||
+            (txnType != ttVAULT_DEPOSIT && txnType != ttVAULT_WITHDRAW &&
+             txnType != ttVAULT_CLAWBACK))
+            return afterVault.shareMPTID;
+        auto const sleVault = view.read(keylet::vault(afterVault.key));
+        auto const vaultClass = sleVault ? vaultClassForTx(sleVault, tx) : std::nullopt;
+        return vaultClass ? vaultClass->share : afterVault.shareMPTID;
+    }();
+
+    // Outstanding shares of every class of the vault after the transaction.
+    auto const sharesOutstanding = [&](uint192 const& share) -> std::uint64_t {
+        for (auto const& e : afterMPTs_)
+        {
+            if (e.share.getMptID() == share)
+                return e.sharesTotal;
+        }
+        auto const sle = view.read(keylet::mptokenIssuance(share));
+        return sle ? sle->at(sfOutstandingAmount) : 0;
+    };
+    std::uint64_t allSharesTotal = updatedShares ? updatedShares->sharesTotal : 0;
+    for (auto const& tranche : afterVault.tranches)
+        allSharesTotal += sharesOutstanding(tranche.share);
+
     bool result = true;
+
+    // Tranche checks: the terms are fixed by VaultCreate, the balances never go negative and
+    // move only with the class's own shares, and no other class's shares move.
+    bool const movesShares =
+        txnType == ttVAULT_DEPOSIT || txnType == ttVAULT_WITHDRAW || txnType == ttVAULT_CLAWBACK;
+    if (!beforeVault_.empty())
+    {
+        auto const& before = beforeVault_[0].tranches;
+        auto const& after = afterVault.tranches;
+        bool termsChanged = before.size() != after.size();
+        bool balancesChanged = false;
+        for (std::size_t i = 0; !termsChanged && i < after.size(); ++i)
+        {
+            termsChanged = before[i].share != after[i].share ||
+                before[i].interestRate != after[i].interestRate ||
+                before[i].subordinationMinimum != after[i].subordinationMinimum;
+            balancesChanged = balancesChanged || before[i].principal != after[i].principal ||
+                before[i].accrued != after[i].accrued;
+        }
+        if (termsChanged)
+        {
+            JLOG(j.fatal()) << "Invariant failed: tranche terms must not change";
+            result = false;
+        }
+        if (balancesChanged && !movesShares)
+        {
+            JLOG(j.fatal()) << "Invariant failed: tranche balances change only in a deposit, "
+                               "withdrawal or clawback";
+            result = false;
+        }
+    }
+    for (auto const& tranche : afterVault.tranches)
+    {
+        if (tranche.principal < kZero || tranche.accrued < kZero)
+        {
+            JLOG(j.fatal()) << "Invariant failed: tranche balances must not be negative";
+            result = false;
+        }
+    }
+    if (txnType != ttVAULT_CREATE)
+    {
+        std::vector<uint192> classes{afterVault.shareMPTID};
+        for (auto const& tranche : afterVault.tranches)
+            classes.push_back(tranche.share);
+        for (auto const& share : classes)
+        {
+            if (share == operatedShare && movesShares)
+                continue;
+            auto const delta = deltas_.find(keylet::mptokenIssuance(share).key);
+            if (delta != deltas_.end() && delta->second.delta != kZero)
+            {
+                JLOG(j.fatal())
+                    << "Invariant failed: vault operation must not change another class's shares";
+                result = false;
+            }
+        }
+    }
 
     // Universal transaction checks
     // From LendingProtocolV1_1 onwards, vault immutability check is moved to InvariantCheck.cpp
@@ -641,7 +859,7 @@ ValidVault::finalize(
         return !enforce;  // That's all we can do here
     }
 
-    if (updatedShares->sharesTotal == 0)
+    if (allSharesTotal == 0)
     {
         if (afterVault.assetsTotal != kZero)
         {
@@ -818,11 +1036,10 @@ ValidVault::finalize(
     auto const beforeShares = [&] -> std::optional<Shares> {
         if (beforeVault_.empty())
             return std::nullopt;
-        auto const& beforeVault = beforeVault_[0];
 
         for (auto const& e : beforeMPTs_)
         {
-            if (e.share.getMptID() == beforeVault.shareMPTID)
+            if (e.share.getMptID() == operatedShare)
                 return e;
         }
         return std::nullopt;
@@ -875,6 +1092,19 @@ ValidVault::finalize(
                         << "Invariant failed: shares issuer and vault "
                            "pseudo-account must be the same";
                     result = false;
+                }
+
+                for (auto const& tranche : afterVault.tranches)
+                {
+                    auto const sleTranche = view.read(keylet::mptokenIssuance(tranche.share));
+                    if (!sleTranche || sleTranche->at(sfIssuer) != afterVault.pseudoId ||
+                        sleTranche->at(sfOutstandingAmount) != 0)
+                    {
+                        JLOG(j.fatal())  //
+                            << "Invariant failed: tranche issuance must be issued by the vault "
+                               "with nothing outstanding";
+                        result = false;
+                    }
                 }
 
                 auto const sleSharesIssuer =
@@ -1102,7 +1332,7 @@ ValidVault::finalize(
                     result = false;
                 }
 
-                auto const maybeAccDeltaShares = deltaShares(tx[sfAccount]);
+                auto const maybeAccDeltaShares = deltaShares(tx[sfAccount], operatedShare);
                 if (!maybeAccDeltaShares)
                 {
                     JLOG(j.fatal()) << "Invariant failed: deposit must change depositor shares";
@@ -1116,7 +1346,7 @@ ValidVault::finalize(
                     result = false;
                 }
 
-                auto const maybeVaultDeltaShares = deltaShares(afterVault.pseudoId);
+                auto const maybeVaultDeltaShares = deltaShares(afterVault.pseudoId, operatedShare);
                 if (!maybeVaultDeltaShares || maybeVaultDeltaShares->delta == kZero)
                 {
                     JLOG(j.fatal()) << "Invariant failed: deposit must change vault shares";
@@ -1343,7 +1573,7 @@ ValidVault::finalize(
                 }
 
                 // We don't round shares, they are integral MPT
-                auto const accountDeltaShares = deltaShares(tx[sfAccount]);
+                auto const accountDeltaShares = deltaShares(tx[sfAccount], operatedShare);
                 if (!accountDeltaShares)
                 {
                     JLOG(j.fatal()) << "Invariant failed: withdrawal must change depositor shares";
@@ -1358,7 +1588,7 @@ ValidVault::finalize(
                 }
 
                 // We don't round shares, they are integral MPT
-                auto const vaultDeltaShares = deltaShares(afterVault.pseudoId);
+                auto const vaultDeltaShares = deltaShares(afterVault.pseudoId, operatedShare);
                 if (!vaultDeltaShares || vaultDeltaShares->delta == kZero)
                 {
                     JLOG(j.fatal()) << "Invariant failed: withdrawal must change vault shares";
@@ -1450,7 +1680,7 @@ ValidVault::finalize(
                 }
 
                 // We don't need to round shares, they are integral MPT
-                auto const maybeAccountDeltaShares = deltaShares(tx[sfHolder]);
+                auto const maybeAccountDeltaShares = deltaShares(tx[sfHolder], operatedShare);
                 if (!maybeAccountDeltaShares)
                 {
                     JLOG(j.fatal()) <<  //
@@ -1465,7 +1695,7 @@ ValidVault::finalize(
                 }
 
                 // We don't need to round shares, they are integral MPT
-                auto const vaultDeltaShares = deltaShares(afterVault.pseudoId);
+                auto const vaultDeltaShares = deltaShares(afterVault.pseudoId, operatedShare);
                 if (!vaultDeltaShares || vaultDeltaShares->delta == kZero)
                 {
                     JLOG(j.fatal()) <<  //

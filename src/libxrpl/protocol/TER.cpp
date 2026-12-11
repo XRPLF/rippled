@@ -133,6 +133,8 @@ transResults()
         MAKE_ERROR(tecPERP_HEALTHY,                  "The margin account is not liquidatable."),
         MAKE_ERROR(tecPERP_NO_LIQUIDITY,             "The book liquidation filled nothing."),
         MAKE_ERROR(tecINVALID_PARAMETERS,            "Contract parameters do not match the expected ABI."),
+        MAKE_ERROR(tecTRANCHE_COVERAGE,              "The operation would breach the vault's tranche coverage."),
+        MAKE_ERROR(tecTRANCHE_IMPAIRED,              "The share class is impaired."),
 
         MAKE_ERROR(tefALREADY,                     "The exact transaction was already in this ledger."),
         MAKE_ERROR(tefBAD_ADD_AUTH,                "Not authorized to add account."),

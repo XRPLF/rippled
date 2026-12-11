@@ -681,3 +681,8 @@ TYPED_SFIELD(sfParameterValue,           DATA,       1, SField::kSmdDefault)
 TYPED_SFIELD(sfParameterType,            DATATYPE,   1)
 // json
 TYPED_SFIELD(sfContractJson,             JSON,       1)
+TYPED_SFIELD(sfSubordinationMinimum,     UINT32,    199)
+TYPED_SFIELD(sfTrancheAccrualTime,       UINT32,    200)
+TYPED_SFIELD(sfInterestAccrued,          NUMBER,    207, SField::kSmdNeedsAsset | SField::kSmdDefault)
+UNTYPED_SFIELD(sfTranche,                OBJECT,    244)
+UNTYPED_SFIELD(sfTranches,               ARRAY,     245)

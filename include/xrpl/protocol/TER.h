@@ -417,6 +417,8 @@ enum TECcodes : TERUnderlyingType {
     tecPERP_HEALTHY = 241,
     tecPERP_NO_LIQUIDITY = 242,
     tecINVALID_PARAMETERS = 203,
+    tecTRANCHE_COVERAGE = 229,
+    tecTRANCHE_IMPAIRED = 230,
 };
 
 //------------------------------------------------------------------------------

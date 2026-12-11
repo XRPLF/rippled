@@ -39,6 +39,7 @@ Version 3.6.0 is not yet released.
 
 - `validation_create`, `wallet_propose`, `sign`, `channel_authorize`: Accept `key_type` `falcon` (Falcon-512). A Falcon key is accepted by the ledger and the peer network once the `QuantumFalcon` amendment is enabled.
 - `validation_create`, `wallet_propose`, `sign`, `channel_authorize`: Accept `key_type` `shrincs` (SHRINCS, draft BIP SHRINCS/shrincs-bip `f6ec72b`). A SHRINCS key is accepted by the ledger and the peer network once the `QuantumShrincs` amendment is enabled. Its public key is 49 bytes with the first byte `F7`; the server signs only stateless signatures of 5777 bytes and accepts stateful signatures of 548 to 4619 bytes. `validation_create` makes a validator signing key, whose stateful tree has depth 0. A validator with `[validator_key_type] shrincs` keeps a secp256k1 node identity.
+- `vault_info`: With `featureStructuredCredit`, a vault with tranches carries `tranches`, an array of `{mpt_issuance_id, claim, value, shares}` per debt class (most senior first, computed at the ledger's parent close time), and `equity_value`, the value left to the vault's own share.
 
 ### Bugfixes in 3.6.0
 
