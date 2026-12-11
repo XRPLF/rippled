@@ -44,9 +44,9 @@ public:
 
     STArray&
     operator=(STArray const&) = default;
-    STArray(STArray&&);
+    STArray(STArray&&) noexcept;
     STArray&
-    operator=(STArray&&);
+    operator=(STArray&&) noexcept;
 
     STArray(SField const& f, std::size_t n);
     STArray(SerialIter& sit, SField const& f, std::size_t depth = 0);
