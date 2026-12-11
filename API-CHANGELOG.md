@@ -30,6 +30,7 @@ Version 3.6.0 is not yet released.
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
 - `simulate`: A request is now charged the heavy RPC resource cost instead of the medium one, because it runs the transaction engine. Clients that call `simulate` at a high rate may receive a load warning or be disconnected sooner. ([#6841](https://github.com/XRPLF/rippled/pull/6841))
+- `book_changes`: The `open` and `close` rates of an order book now follow the order in which the ledger's transactions were applied, instead of transaction hash order. This affects both the `book_changes` method and the `book_changes` stream. ([#8846](https://github.com/XRPLF/rippled/pull/8846))
 
 ## XRP Ledger server version 3.5.0
 
