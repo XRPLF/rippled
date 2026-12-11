@@ -86,7 +86,7 @@ private:
     accountKey(AccountID const& account) const;
 
 public:
-    using const_iterator = std::map<Key, std::shared_ptr<STTx const>>::const_iterator;
+    using ConstIterator = std::map<Key, std::shared_ptr<STTx const>>::const_iterator;
 
 public:
     explicit CanonicalTXSet(LedgerHash const& saltHash) : salt_(saltHash)
@@ -127,19 +127,19 @@ public:
         map_.clear();
     }
 
-    const_iterator
-    erase(const_iterator const& it)
+    ConstIterator
+    erase(ConstIterator const& it)
     {
         return map_.erase(it);
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     begin() const
     {
         return map_.begin();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     end() const
     {
         return map_.end();
@@ -164,11 +164,11 @@ public:
 
 private:
     // The first transaction from the account whose salted key is @p effectiveAccount, if any.
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     accountBegin(UInt256 const& effectiveAccount) const;
 
     // Past the last transaction from the account whose salted key is @p effectiveAccount.
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     accountEnd(UInt256 const& effectiveAccount) const;
 
     std::map<Key, std::shared_ptr<STTx const>> map_;
