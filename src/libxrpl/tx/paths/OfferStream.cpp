@@ -377,6 +377,7 @@ TOfferStreamBase<TIn, TOut>::step()
             {
                 JLOG(j_.trace()) << "Moving offer no longer in domain to the open book "
                                  << entry->key();
+                permMoveToOpenBook(entry->key());
                 offer_ = TOffer<TIn, TOut>{};
                 continue;
             }

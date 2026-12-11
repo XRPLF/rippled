@@ -521,6 +521,23 @@ addSelfCrossedOffers(
     }
 }
 
+/**
+ * Add the hybrid offers that any step of the strands took out of its domain
+ * book because their owner left the domain.
+ *
+ * @param strands strands of one flow call
+ * @param offers collection the offers are added to
+ */
+inline void
+addOffersToOpenBook(std::vector<Strand> const& strands, boost::container::flat_set<UInt256>& offers)
+{
+    for (auto const& strand : strands)
+    {
+        for (auto const& step : strand)
+            step->addOffersToOpenBook(offers);
+    }
+}
+
 /** @cond INTERNAL */
 /* Track the non-dry strands
 
@@ -891,11 +908,26 @@ flow(
             // because of this transaction, so its removal is not persistent.
             bool const fix360Enabled = sb.rules().enabled(fixCleanup3_6_0);
             boost::container::flat_set<UInt256> selfCrossed;
+            boost::container::flat_set<UInt256> toOpenBook;
             if (fix360Enabled)
+            {
                 addSelfCrossedOffers(strands, selfCrossed);
+                addOffersToOpenBook(strands, toOpenBook);
+            }
 
             for (auto const& o : ofrsToRm)
             {
+                // A hybrid offer whose owner left the domain leaves the domain
+                // book whatever the transaction does, and stays in the open
+                // book. An applied strand sandbox can already have moved it.
+                if (toOpenBook.contains(o))
+                {
+                    ofrsToRmOnFail.insert(o);
+                    if (isTesSuccess(offerMoveToOpenBook(sb, o)))
+                        sb.markPersistentMove(o);
+                    continue;
+                }
+
                 // If a pass changed the owner's funds, the offer may be
                 // unfunded only because of a pass that a failed payment
                 // rolls back, so it is removed only on success. A

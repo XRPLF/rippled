@@ -141,14 +141,23 @@ ApplyViewBase::markPersistent(uint256 const& key)
 }
 
 void
+ApplyViewBase::markPersistentMove(uint256 const& key)
+{
+    persistentMoves_.insert(key);
+}
+
+void
 ApplyViewBase::applyPersistent(RawView& to) const
 {
-    if (persistent_.empty())
+    if (persistent_.empty() && persistentMoves_.empty())
         return;
     // Only views that can themselves be reset or applied carry the keys. An
     // OpenView target ends the transaction, so the keys are no longer needed.
     if (auto* const parent = dynamic_cast<ApplyViewBase*>(&to))
+    {
         parent->persistent_.insert(persistent_.begin(), persistent_.end());
+        parent->persistentMoves_.insert(persistentMoves_.begin(), persistentMoves_.end());
+    }
 }
 
 void

@@ -56,6 +56,11 @@ public:
         // not empty.
         boost::container::flat_set<UInt256> selfCrossedOffers;
 
+        // The hybrid offers among removableOffers that a domain book walk took
+        // out of the domain book because their owner left the domain. They
+        // stay in the open book. Set only when removableOffers is not empty.
+        boost::container::flat_set<UInt256> offersToOpenBook;
+
     private:
         TER calculationResult_ = temUNKNOWN;
 
