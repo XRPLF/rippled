@@ -710,8 +710,10 @@ class LendingHelpers_test : public beast::unit_test::Suite
             l.paymentTotal,
             l.managementFeeRate,
             l.minimumScale);
+        bool const expectInterest = l.interestRate != TenthBips32{0};
         if (props.periodicPayment <= beast::kZero ||
-            checkLoanGuards(asset, l.principal, true, l.paymentTotal, props, j) != tesSUCCESS)
+            checkLoanGuards(asset, l.principal, expectInterest, l.paymentTotal, props, j) !=
+                tesSUCCESS)
             return false;
 
         std::ostringstream label;
@@ -874,6 +876,134 @@ class LendingHelpers_test : public beast::unit_test::Suite
             << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms"
             << std::endl;
         BEAST_EXPECT(accepted > loans.size() / 2);
+    }
+
+    // The periodic payment of a zero-interest loan is principal / PaymentTotal
+    // rounded to 19 digits, and the loan's value used to be that payment times
+    // PaymentTotal. For a principal that needs all 19 digits the product can
+    // land a unit above or below the principal.
+    //
+    // Pre-fixLendingProtocolV1_2: a value above the principal fails Guard 1a of
+    // checkLoanGuards with tecINTERNAL, and a value below it passes every
+    // guard with negative interest.
+    // Post-fixLendingProtocolV1_2: the value is the principal, and every loan the
+    // guards accept is repaid in exactly PaymentTotal payments.
+    void
+    testZeroRateLoanValueIsPrincipal()
+    {
+        testcase("computeLoanProperties: a zero-interest loan is worth its principal");
+        using namespace jtx;
+
+        Env const envOld{*this, testableAmendments() - fixLendingProtocolV1_2};
+        Env const envNew{*this};
+        Rules const& rulesOld = envOld.current()->rules();
+        Rules const& rulesNew = envNew.current()->rules();
+        Account const issuer{"issuer"};
+        Asset const mpt{MPTIssue{makeMptID(1, issuer.id())}};
+        Asset const xrp{xrpIssue()};
+        Asset const iou{issuer["USD"].issue()};
+        Number const noRate{0};
+        TenthBips16 const feeRate{1'000};
+
+        auto const guards = [&](Asset const& asset,
+                                Number const& principal,
+                                std::uint32_t total,
+                                LoanProperties const& props,
+                                beast::Journal j) {
+            return checkLoanGuards(asset, principal, false, total, props, j);
+        };
+
+        // The two reported loans, without the amendment.
+        {
+            Number const principal{907'570'483'007'799'151LL};
+            auto const props =
+                computeLoanProperties(rulesOld, mpt, principal, noRate, 97, feeRate, 0);
+            BEAST_EXPECT(props.loanState.valueOutstanding == principal + 1);
+            BEAST_EXPECT(guards(mpt, principal, 97, props, envOld.journal) == tecINTERNAL);
+        }
+        {
+            Number const principal{3'540'366'499'464'081'913LL};
+            auto const props =
+                computeLoanProperties(rulesOld, mpt, principal, noRate, 30, TenthBips16{0}, 0);
+            BEAST_EXPECT(props.loanState.valueOutstanding == principal - 1);
+            BEAST_EXPECT(props.loanState.interestDue == Number{-1});
+            BEAST_EXPECT(guards(mpt, principal, 30, props, envOld.journal) == tesSUCCESS);
+        }
+
+        // With the amendment: the smallest and largest amounts of each asset,
+        // mantissas on both sides of a power of ten, and random ones.
+        struct Row
+        {
+            Asset asset;
+            Number principal;
+            std::int32_t minimumScale = 0;
+        };
+        std::vector<Row> rows{
+            {.asset = mpt, .principal = Number{907'570'483'007'799'151LL}},
+            {.asset = mpt, .principal = Number{3'540'366'499'464'081'913LL}},
+            {.asset = mpt, .principal = Number{1}},
+            {.asset = mpt, .principal = Number{10}},
+            {.asset = mpt, .principal = Number{999'999'999'999'999'999LL}},
+            {.asset = mpt, .principal = Number{1'000'000'000'000'000'000LL}},
+            {.asset = mpt, .principal = Number{1'000'000'000'000'000'001LL}},
+            {.asset = mpt, .principal = Number{9'223'372'036'854'775'800LL}},
+            {.asset = mpt, .principal = Number{9'223'372'036'854'775'806LL}},
+            {.asset = mpt, .principal = Number{9'223'372'036'854'775'807LL}},
+            {.asset = xrp, .principal = Number{1}},
+            {.asset = xrp, .principal = Number{99'999'999'999'999'999LL}},
+            {.asset = xrp, .principal = Number{100'000'000'000'000'000LL}},
+            {.asset = iou, .principal = Number{1, -6}, .minimumScale = -6},
+            {.asset = iou, .principal = Number{9'999'999'999'999'999LL, -6}, .minimumScale = -6},
+            {.asset = iou, .principal = Number{1'000'000'000'000'001LL, -6}, .minimumScale = -6},
+            {.asset = iou, .principal = Number{9'999'999'999'999'999LL, 80}, .minimumScale = -6},
+        };
+        SweepRandom rnd;
+        constexpr std::size_t kRandomPrincipals = 400;
+        constexpr std::uint64_t kMaxMpt = 9'223'372'036'854'775'807ULL;
+        for (std::size_t i = 0; i < kRandomPrincipals; ++i)
+        {
+            rows.push_back({
+                .asset = mpt,
+                .principal = Number{static_cast<std::int64_t>(rnd.logUniform(1, kMaxMpt))},
+            });
+        }
+
+        std::size_t accepted = 0;
+        std::size_t refused = 0;
+        for (auto const& row : rows)
+        {
+            for (std::uint32_t const total : {1U, 2U, 3U, 7U, 30U, 97U, 1'000U, 1'500U})
+            {
+                std::ostringstream label;
+                label << "principal " << row.principal << " total " << total;
+
+                auto const props = computeLoanProperties(
+                    rulesNew, row.asset, row.principal, noRate, total, feeRate, row.minimumScale);
+                BEAST_EXPECTS(props.loanState.valueOutstanding == row.principal, label.str());
+                BEAST_EXPECTS(props.loanState.principalOutstanding == row.principal, label.str());
+                BEAST_EXPECTS(props.loanState.interestDue == beast::kZero, label.str());
+                BEAST_EXPECTS(props.loanState.managementFeeDue == beast::kZero, label.str());
+
+                // A principal too small to split over the payments is still
+                // refused, with a result that names the cause.
+                TER const result = guards(row.asset, row.principal, total, props, envNew.journal);
+                BEAST_EXPECTS(result == tesSUCCESS || result == tecPRECISION_LOSS, label.str());
+
+                SweepLoan const loan{
+                    .principal = row.principal,
+                    .interestRate = TenthBips32{0},
+                    .paymentInterval = 60,
+                    .paymentTotal = total,
+                    .managementFeeRate = feeRate,
+                    .minimumScale = row.minimumScale,
+                };
+                bool const ran = runSweepLoan(loan, rulesNew, rulesNew, row.asset, envNew.journal);
+                BEAST_EXPECTS(ran == (result == tesSUCCESS), label.str());
+                ++(ran ? accepted : refused);
+            }
+        }
+        log << accepted << " zero-interest loans accepted, " << refused << " refused" << std::endl;
+        BEAST_EXPECT(accepted > refused);
     }
 
     void
@@ -2854,6 +2984,7 @@ public:
         testComputePaymentComponentsPrincipalCap();
         testComputePaymentFactorWithoutCleanup320();
         testScheduleSweep();
+        testZeroRateLoanValueIsPrincipal();
         testComputeOverpaymentComponents();
         testComputeInterestAndFeeParts();
         testComputeManagementFee();
