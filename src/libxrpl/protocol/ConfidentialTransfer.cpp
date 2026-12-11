@@ -4,15 +4,19 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/LatticeConfidential.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STBlob.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/digest.h>
 
@@ -27,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -110,6 +115,37 @@ getConvertContextHash(AccountID const& account, UInt192 const& issuanceID, std::
     mpt_get_convert_context_hash(
         toAccountId(account), toIssuanceId(issuanceID), sequence, result.data());
     return result;
+}
+
+UInt256
+getRegisterContextHash(
+    TxType type,
+    AccountID const& account,
+    UInt192 const& issuanceID,
+    std::uint32_t sequence)
+{
+    Serializer s(50);
+    s.add16(safeCast<std::uint16_t>(type));
+    s.addBitString(account);
+    s.addBitString(issuanceID);
+    s.add32(sequence);
+    return sha512Half(s.slice());
+}
+
+UInt256
+getRefreshContextHash(
+    AccountID const& account,
+    UInt192 const& issuanceID,
+    std::uint32_t sequence,
+    std::uint32_t version)
+{
+    Serializer s(54);
+    s.add16(safeCast<std::uint16_t>(ttCONFIDENTIAL_MPT_MERGE_INBOX));
+    s.addBitString(account);
+    s.addBitString(issuanceID);
+    s.add32(sequence);
+    s.add32(version);
+    return sha512Half(s.slice());
 }
 
 UInt256
@@ -399,6 +435,68 @@ checkEncryptedAmountFormat(STObject const& object)
         return temBAD_CIPHERTEXT;
 
     return tesSUCCESS;
+}
+
+NotTEC
+requireFields(STObject const& object, std::initializer_list<SField const*> fields)
+{
+    for (auto const* field : fields)
+    {
+        if (!object.isFieldPresent(*field))
+            return temMALFORMED;
+    }
+    return tesSUCCESS;
+}
+
+NotTEC
+refuseFields(STObject const& object, std::initializer_list<SField const*> fields)
+{
+    for (auto const* field : fields)
+    {
+        if (object.isFieldPresent(*field))
+            return temMALFORMED;
+    }
+    return tesSUCCESS;
+}
+
+std::optional<lattice::PublicKey>
+readLatticeKey(STObject const& object, SF_VL const& field)
+{
+    if (!object.isFieldPresent(field))
+        return std::nullopt;
+    return lattice::decodePublicKey(object[field]);
+}
+
+std::optional<lattice::Ciphertext>
+readLatticeCiphertext(STObject const& object, SF_VL const& field)
+{
+    if (!object.isFieldPresent(field))
+        return std::nullopt;
+    return lattice::decodeCiphertext(object[field]);
+}
+
+std::optional<lattice::Encryption>
+readLatticeEncryption(STObject const& object, std::initializer_list<SF_VL const*> fields)
+{
+    std::vector<std::uint8_t> joined;
+    for (auto const* field : fields)
+    {
+        auto const data = object.getFieldVL(*field);
+        joined.insert(joined.end(), data.begin(), data.end());
+    }
+    return lattice::decodeEncryption(makeSlice(joined), fields.size());
+}
+
+void
+writeLatticeCiphertext(STObject& object, SF_VL const& field, lattice::Ciphertext const& ciphertext)
+{
+    object[field] = lattice::encode(ciphertext);
+}
+
+bool
+isLatticeProofLength(Slice const& proof)
+{
+    return !proof.empty() && proof.size() <= kLatticeMaxProofLength;
 }
 
 bool

@@ -419,6 +419,7 @@ LEDGER_ENTRY(ltMPTOKEN, 0x007f, MPToken, mptoken, ({
     {sfConfidentialBalanceInbox,    SoeOptional},
     {sfConfidentialBalanceSpending, SoeOptional},
     {sfConfidentialBalanceVersion,  SoeDefault},
+    {sfConfidentialAdds,            SoeOptional},
     {sfIssuerEncryptedBalance,      SoeOptional},
     {sfAuditorEncryptedBalance,     SoeOptional},
     {sfIssuerKeyMirrorEpoch,        SoeOptional},

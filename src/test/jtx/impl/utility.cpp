@@ -80,7 +80,8 @@ fillFee(json::Value& jv, ReadView const& view)
         txType == jss::ConfidentialMPTSend || txType == jss::ConfidentialMPTMergeInbox ||
         txType == jss::ConfidentialMPTClawback || txType == jss::ConfidentialMPTMirrorUpdate ||
         txType == jss::ConfidentialMPTHolderKeyUpdate || txType == jss::BallotCreate ||
-        txType == jss::BallotCastVote || txType == jss::BallotFinalize)
+        txType == jss::BallotCastVote || txType == jss::BallotFinalize ||
+        (txType == jss::MPTokenIssuanceSet && jv.isMember(sfZKProof.jsonName)))
     {
         jv[jss::Fee] = to_string(base * (kConfidentialFeeMultiplier + 1));
     }

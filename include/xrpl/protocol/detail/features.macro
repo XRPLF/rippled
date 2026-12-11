@@ -182,3 +182,4 @@ XRPL_FEATURE(LoanCollateral,              Supported::Yes, VoteBehavior::DefaultN
 XRPL_FIX    (TokenEscrowV1_1,             Supported::No,  VoteBehavior::DefaultNo)
 XRPL_FEATURE(ManagedVault,                Supported::No,  VoteBehavior::DefaultNo)
 XRPL_FEATURE(Options,                     Supported::Yes, VoteBehavior::DefaultNo)
+XRPL_FEATURE(ConfidentialTransferLattice, Supported::Yes, VoteBehavior::DefaultNo)

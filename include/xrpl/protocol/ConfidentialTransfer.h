@@ -4,17 +4,20 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/LatticeConfidential.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STInteger.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 
 #include <secp256k1.h>
 
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -147,6 +150,48 @@ getConvertContextHash(AccountID const& account, UInt192 const& issuanceID, std::
  */
 UInt256
 getConvertBackContextHash(
+    AccountID const& account,
+    UInt192 const& issuanceID,
+    std::uint32_t sequence,
+    std::uint32_t version);
+
+/**
+ * @brief Generates the context hash of a lattice key registration proof
+ * under ConfidentialTransferLattice.
+ *
+ * The SHA-512 half of the 50 bytes: the transaction type (2 bytes), the
+ * account, the issuance ID and the sequence (4 bytes), big-endian. A proof
+ * made for one account, issuance or type does not verify for another.
+ *
+ * @param type       ttCONFIDENTIAL_MPT_CONVERT or ttMPTOKEN_ISSUANCE_SET.
+ * @param account    The account that registers the key.
+ * @param issuanceID The MPToken Issuance ID.
+ * @param sequence   The transaction sequence number or ticket number.
+ * @return A 256-bit context hash unique to this transaction.
+ */
+UInt256
+getRegisterContextHash(
+    TxType type,
+    AccountID const& account,
+    UInt192 const& issuanceID,
+    std::uint32_t sequence);
+
+/**
+ * @brief Generates the context hash of a refresh proof in a
+ * ConfidentialMPTMergeInbox under ConfidentialTransferLattice.
+ *
+ * The SHA-512 half of the 54 bytes: ttCONFIDENTIAL_MPT_MERGE_INBOX (2 bytes),
+ * the account, the issuance ID, the sequence and the balance version (4 bytes
+ * each), big-endian.
+ *
+ * @param account    The holder's account ID.
+ * @param issuanceID The MPToken Issuance ID.
+ * @param sequence   The transaction sequence number or ticket number.
+ * @param version    The holder's confidential balance version.
+ * @return A 256-bit context hash unique to this transaction.
+ */
+UInt256
+getRefreshContextHash(
     AccountID const& account,
     UInt192 const& issuanceID,
     std::uint32_t sequence,
@@ -302,6 +347,81 @@ verifySchnorrProof(Slice const& pubKeySlice, Slice const& proofSlice, UInt256 co
  */
 NotTEC
 checkEncryptedAmountFormat(STObject const& object);
+
+/**
+ * @brief Checks that every field of a list is present.
+ *
+ * @param object The transaction object.
+ * @param fields The fields.
+ * @return tesSUCCESS, or temMALFORMED when one is absent.
+ */
+NotTEC
+requireFields(STObject const& object, std::initializer_list<SField const*> fields);
+
+/**
+ * @brief Checks that no field of a list is present.
+ *
+ * @param object The transaction object.
+ * @param fields The fields.
+ * @return tesSUCCESS, or temMALFORMED when one is present.
+ */
+NotTEC
+refuseFields(STObject const& object, std::initializer_list<SField const*> fields);
+
+/**
+ * @brief Reads a lattice public key from a field, under
+ * ConfidentialTransferLattice.
+ *
+ * @param object The ledger entry or transaction.
+ * @param field  The key field.
+ * @return The key, or nothing when the field is absent or does not decode.
+ */
+std::optional<lattice::PublicKey>
+readLatticeKey(STObject const& object, SF_VL const& field);
+
+/**
+ * @brief Reads a lattice ciphertext from a field, under
+ * ConfidentialTransferLattice.
+ *
+ * @param object The ledger entry.
+ * @param field  The encrypted balance field.
+ * @return The ciphertext, or nothing when the field is absent or does not
+ *         decode.
+ */
+std::optional<lattice::Ciphertext>
+readLatticeCiphertext(STObject const& object, SF_VL const& field);
+
+/**
+ * @brief Reads a lattice encryption from the fields that carry it, under
+ * ConfidentialTransferLattice.
+ *
+ * @param object The transaction.
+ * @param fields The fields in order: the first holds c and the first part,
+ *               each other field one part.
+ * @return The encryption with one part a field, or nothing when the joined
+ *         fields do not decode.
+ */
+std::optional<lattice::Encryption>
+readLatticeEncryption(STObject const& object, std::initializer_list<SF_VL const*> fields);
+
+/**
+ * @brief Writes a lattice ciphertext to a field.
+ *
+ * @param object     The ledger entry.
+ * @param field      The encrypted balance field.
+ * @param ciphertext The ciphertext.
+ */
+void
+writeLatticeCiphertext(STObject& object, SF_VL const& field, lattice::Ciphertext const& ciphertext);
+
+/**
+ * @brief Checks that a lattice proof is 1 to kLatticeMaxProofLength bytes.
+ *
+ * @param proof The proof.
+ * @return true when its length is in range.
+ */
+bool
+isLatticeProofLength(Slice const& proof);
 
 /**
  * @brief Checks whether a holder's issuer mirror is encrypted under the

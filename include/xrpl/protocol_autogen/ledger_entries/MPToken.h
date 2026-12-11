@@ -221,6 +221,30 @@ public:
     }
 
     /**
+     * @brief Get sfConfidentialAdds (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT8::type::value_type>
+    getConfidentialAdds() const
+    {
+        if (hasConfidentialAdds())
+            return this->sle_->at(sfConfidentialAdds);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfConfidentialAdds is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasConfidentialAdds() const
+    {
+        return this->sle_->isFieldPresent(sfConfidentialAdds);
+    }
+
+    /**
      * @brief Get sfIssuerEncryptedBalance (SoeOptional)
      * @return The field value, or std::nullopt if not present.
      */
@@ -687,6 +711,17 @@ public:
     setConfidentialBalanceVersion(std::decay_t<typename SF_UINT32::type::value_type> const& value)
     {
         object_[sfConfidentialBalanceVersion] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfConfidentialAdds (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    MPTokenBuilder&
+    setConfidentialAdds(std::decay_t<typename SF_UINT8::type::value_type> const& value)
+    {
+        object_[sfConfidentialAdds] = value;
         return *this;
     }
 
