@@ -12,9 +12,10 @@ loader="$(/usr/local/bin/default-loader-path.sh)"
 
 mkdir -p "${dst_dir}"
 
+# Usage: compile <name> [<flag>...]
 function compile() {
     local name="${1}"
-    local extra_flags="${2:-}"
+    local extra_flags=("${@:2}")
 
     local src="${src_dir}/${name}.rs"
     local binary="${dst_dir}/${name}"
@@ -23,22 +24,24 @@ function compile() {
     # -O optimizes (opt-level 2); Rust statically links its own std, so the
     # only dynamic dependency left is the system glibc (+ libgcc_s), exactly
     # like the C++ binaries.
-    local compile_cmd="rustc --edition 2021 -O -g ${extra_flags} \
-        ${src} -o ${binary}"
-    echo "Compile cmd: ${compile_cmd}"
-    eval "${compile_cmd}"
+    local compile_cmd=(
+        rustc --edition 2021 -O -g "${extra_flags[@]}"
+        "${src}" -o "${binary}"
+    )
+    echo "Compile cmd: ${compile_cmd[*]}"
+    "${compile_cmd[@]}"
 
     echo "=== Patching ${binary} to use ${loader} as PT_INTERP ==="
-    local patch_cmd="patchelf --set-interpreter ${loader} --remove-rpath ${binary}"
-    echo "Patch cmd: ${patch_cmd}"
-    eval "${patch_cmd}"
+    local patch_cmd=(patchelf --set-interpreter "${loader}" --remove-rpath "${binary}")
+    echo "Patch cmd: ${patch_cmd[*]}"
+    "${patch_cmd[@]}"
 }
 
 # `-O` disables overflow checks by default, so `overflow` re-enables them
 # explicitly to exercise the runtime overflow check.
 compile hello
 compile panic
-compile overflow "-C overflow-checks=on"
+compile overflow -C overflow-checks=on
 
 function compile_proc_macro() {
     local proj="${src_dir}/../proc_macro"

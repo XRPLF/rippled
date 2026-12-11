@@ -463,13 +463,13 @@ private:
     struct UntrustedKeyState
     {
         UntrustedTier tier;
-        Stopwatch::time_point lastAccepted;
+        Stopwatch::TimePoint lastAccepted;
         bool relayPending{};
-        std::atomic<Stopwatch::rep> lastUse;
+        std::atomic<Stopwatch::Rep> lastUse;
         std::list<PublicKey>::iterator lruPos;
-        Stopwatch::time_point lastPlaced;
+        Stopwatch::TimePoint lastPlaced;
 
-        UntrustedKeyState(UntrustedTier t, Stopwatch::time_point now)
+        UntrustedKeyState(UntrustedTier t, Stopwatch::TimePoint now)
             : tier{t}, lastAccepted{now}, lastUse{now.time_since_epoch().count()}, lastPlaced{now}
         {
         }
@@ -538,7 +538,7 @@ private:
     /**
      * When the live tier was last swept. Guarded by the unique lock.
      */
-    std::optional<Stopwatch::time_point> lastSweep_;
+    std::optional<Stopwatch::TimePoint> lastSweep_;
 
     /**
      * Lifetime tier transitions and relay decisions. Guarded by the unique
@@ -554,7 +554,7 @@ private:
 
     struct RecentValidator
     {
-        Stopwatch::time_point seen;
+        Stopwatch::TimePoint seen;
         std::list<PublicKey>::iterator lruPos;
     };
 
@@ -574,14 +574,14 @@ private:
      * Takes `recentMutex_`; must not be called with `mutex_` held.
      */
     bool
-    recentlyValidated(PublicKey const& signingKey, Stopwatch::time_point now) const;
+    recentlyValidated(PublicKey const& signingKey, Stopwatch::TimePoint now) const;
 
     /**
      * Record a valid validation from a signing key with no cached manifest.
      * Takes `recentMutex_`; must not be called with `mutex_` held.
      */
     void
-    noteUnknownSigner(PublicKey const& signingKey, Stopwatch::time_point now);
+    noteUnknownSigner(PublicKey const& signingKey, Stopwatch::TimePoint now);
 
     /**
      * Remove a manifest from `map_` and `signingToMasterKeys_`.
@@ -612,7 +612,7 @@ private:
      * @return true if `liveUntrustedCount_ < maxUntrustedCount_` on return.
      */
     bool
-    liveSlotAvailable(Stopwatch::time_point now, std::unique_lock<std::shared_mutex> const& lock);
+    liveSlotAvailable(Stopwatch::TimePoint now, std::unique_lock<std::shared_mutex> const& lock);
 
     /**
      * Demote stale live keys to probation at their `lastUse` position,
@@ -620,7 +620,7 @@ private:
      * changed.
      */
     void
-    sweepLive(Stopwatch::time_point now, std::unique_lock<std::shared_mutex> const& lock);
+    sweepLive(Stopwatch::TimePoint now, std::unique_lock<std::shared_mutex> const& lock);
 
     /**
      * Tier occupancy suffix for log lines.
