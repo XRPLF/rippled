@@ -55,7 +55,7 @@ function run() {
     fi
 }
 
-declare -A expect=(
+declare -A expect_output=(
     [regular]="Hello from main thread"
 
     [asan]="heap-use-after-free"
@@ -65,6 +65,16 @@ declare -A expect=(
     # The first line is kLibraryUsePassed of msan.cpp. A false report in the
     # libc++ part stops the binary before it prints that line.
     [msan]=$'libc++ use passed\nuse-of-uninitialized-value'
+)
+
+declare -A expect_rc=(
+    [regular]=0
+
+    [asan]=nonzero
+    [tsan]=nonzero
+    [ubsan]=nonzero
+    [ubsan_suppressions]=0
+    [msan]=nonzero
 )
 
 for compiler in g++ clang++ msan-clang++; do
@@ -85,12 +95,7 @@ for compiler in g++ clang++ msan-clang++; do
             continue
         fi
 
-        if [ "${name}" = "regular" ] || [ "${name}" = "ubsan_suppressions" ]; then
-            expected_rc=0
-        else
-            expected_rc=nonzero
-        fi
-        run "${binary}" "${expect[$name]}" "${expected_rc}"
+        run "${binary}" "${expect_output[${name}]}" "${expect_rc[${name}]}"
     done
 done
 
