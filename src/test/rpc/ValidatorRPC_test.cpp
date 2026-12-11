@@ -634,6 +634,11 @@ public:
             BEAST_EXPECT(result[jss::error] == "badKeyType");
         }
         {
+            // an ML-DSA-65 key is an account key only
+            auto const result = create(std::string("ml-dsa-65"));
+            BEAST_EXPECT(result[jss::error] == "badKeyType");
+        }
+        {
             auto const result = create(std::string("bogus"));
             BEAST_EXPECT(result[jss::error] == "badKeyType");
         }

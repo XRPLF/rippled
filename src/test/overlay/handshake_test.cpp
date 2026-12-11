@@ -374,6 +374,48 @@ public:
         }
     }
 
+    // An ML-DSA-65 key is an account key: it has no NodePublic token, so a Public-Key header
+    // cannot name one, with every amendment enabled.
+    void
+    testMLDSA65Refused()
+    {
+        testcase("ML-DSA-65 node key is refused");
+
+        using namespace jtx;
+        Env env(*this, testableAmendments());
+
+        UInt256 sharedValue;
+        for (std::size_t i = 0; i < sharedValue.size(); ++i)
+            sharedValue.data()[i] = static_cast<std::uint8_t>(randInt<unsigned>(0, 255));
+
+        boost::beast::http::fields headers;
+        auto const localIP = boost::asio::ip::make_address("127.0.0.1");
+        auto const remoteIP = boost::asio::ip::make_address("192.168.1.100");
+        buildHandshake(headers, sharedValue, std::nullopt, localIP, remoteIP, env.app());
+
+        auto const keys = randomKeyPair(KeyType::MLDSA65);
+        auto const sig = signDigest(keys.first, keys.second, sharedValue);
+        BEAST_EXPECT(toBase58(TokenType::NodePublic, keys.first).empty());
+        // The reference codec writes the text the token codec refuses.
+        headers.set(
+            "Public-Key",
+            b58_ref::encodeBase58Token(
+                TokenType::NodePublic, keys.first.data(), keys.first.size()));
+        headers.set("Session-Signature", base64Encode(sig.data(), sig.size()));
+
+        std::string error;
+        try
+        {
+            std::ignore =
+                verifyHandshake(headers, sharedValue, std::nullopt, localIP, remoteIP, env.app());
+        }
+        catch (std::runtime_error const& e)
+        {
+            error = e.what();
+        }
+        BEAST_EXPECTS(error == "Bad node public key", error);
+    }
+
     void
     testNodeKeyTypes()
     {
@@ -437,6 +479,7 @@ public:
         testFalconGate();
         testShrincsRefused();
         testSphincsRefused();
+        testMLDSA65Refused();
         testNodeKeyTypes();
     }
 };

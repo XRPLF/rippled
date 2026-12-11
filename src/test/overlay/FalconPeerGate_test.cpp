@@ -7,6 +7,7 @@
 #include <test/overlay/CapturePeer.h>
 
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
+#include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
@@ -61,7 +62,8 @@
 namespace xrpl::test {
 
 // Proposals, validations and manifests that carry a Falcon key are dropped while
-// featureQuantumFalcon is disabled in the validated ledger.
+// featureQuantumFalcon is disabled in the validated ledger. Those that carry an ML-DSA-65 key, an
+// account key, are dropped with every amendment enabled.
 class FalconPeerGate_test : public beast::unit_test::Suite
 {
     static std::shared_ptr<CapturePeer>
@@ -439,6 +441,202 @@ class FalconPeerGate_test : public beast::unit_test::Suite
         }
     }
 
+    // No proposal is by an ML-DSA-65 key: the shape check refuses the key with its own signature
+    // size, and the proposal is dropped before the suppression step. A secp256k1 proposal sent
+    // the same way reaches it.
+    void
+    testMLDSA65Proposal()
+    {
+        testcase("ML-DSA-65 proposal");
+        jtx::Env env{*this, jtx::testableAmendments()};
+        auto const peer = createPeer(env);
+        auto const rules = env.app().getLedgerMaster().getValidatedRules();
+
+        for (auto const type : {KeyType::MLDSA65, KeyType::Secp256k1})
+        {
+            bool const mldsa65 = type == KeyType::MLDSA65;
+            auto const key = randomKeyPair(type).first;
+            std::string const sig(mldsa65 ? PublicKey::kMLDSA65SignatureSize : 72, 'x');
+            BEAST_EXPECT(
+                xrpl::detail::proposalKeyAndSignatureValid(key.slice(), makeSlice(sig), rules) ==
+                !mldsa65);
+
+            UInt256 const proposeHash{1};
+            UInt256 const prevLedger{2};
+            NetClock::time_point const closeTime = env.app().getTimeKeeper().closeTime();
+            auto const m = std::make_shared<protocol::TMProposeSet>();
+            m->set_proposeseq(0);
+            m->set_currenttxhash(proposeHash.data(), proposeHash.size());
+            m->set_previousledger(prevLedger.data(), prevLedger.size());
+            m->set_nodepubkey(key.data(), key.size());
+            m->set_closetime(closeTime.time_since_epoch().count());
+            m->set_signature(sig);
+            peer->onMessage(m);
+
+            auto const id = proposalUniqueId(
+                proposeHash, prevLedger, 0, closeTime, key.slice(), makeSlice(sig));
+            BEAST_EXPECT(suppressed(env, id) == !mldsa65);
+        }
+    }
+
+    // No validation is by an ML-DSA-65 key: one that carries the key and its signature does not
+    // parse, so it is dropped before the suppression step. The secp256k1 validation it was made
+    // from reaches it.
+    void
+    testMLDSA65Validation()
+    {
+        testcase("ML-DSA-65 validation");
+        jtx::Env env{*this, jtx::testableAmendments()};
+        auto const peer = createPeer(env);
+
+        auto const secp = randomKeyPair(KeyType::Secp256k1);
+        auto const mldsa = randomKeyPair(KeyType::MLDSA65);
+        for (bool const mldsa65 : {true, false})
+        {
+            STValidation val{
+                env.app().getTimeKeeper().closeTime(),
+                secp.first,
+                secp.second,
+                calcNodeID(secp.first),
+                [](STValidation& v) {
+                    v.setFieldU32(sfLedgerSequence, 3);
+                    v.setFieldH256(sfLedgerHash, UInt256{3});
+                }};
+            if (mldsa65)
+            {
+                val.setFieldVL(sfSigningPubKey, mldsa.first.slice());
+                auto const sig = signDigest(mldsa.first, mldsa.second, val.getSigningHash());
+                val.setFieldVL(sfSignature, sig);
+            }
+            Serializer s;
+            val.add(s);
+
+            auto const m = std::make_shared<protocol::TMValidation>();
+            m->set_validation(s.data(), s.size());
+            peer->onMessage(m);
+
+            BEAST_EXPECT(suppressed(env, sha512Half(s.slice())) == !mldsa65);
+        }
+    }
+
+    // A manifest with an ML-DSA-65 signing key, or an ML-DSA-65 master key, is not applied.
+    void
+    testMLDSA65Manifests()
+    {
+        testcase("Manifests with ML-DSA-65 keys");
+        jtx::Env env{*this, jtx::testableAmendments()};
+        auto const peer = createPeer(env);
+        auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
+        auto const& manifests = env.app().getValidatorManifests();
+
+        auto const send = [&](std::string const& manifest) {
+            auto const m = std::make_shared<protocol::TMManifests>();
+            m->add_list()->set_stobject(manifest);
+            overlay.onManifests(m, peer);
+        };
+
+        // With no manifest applied, the signing key is the master key.
+        auto const secpMaster = randomKeyPair(KeyType::Secp256k1);
+        send(manifestString(secpMaster, randomKeyPair(KeyType::MLDSA65), 1));
+        BEAST_EXPECT(manifests.getSigningKey(secpMaster.first) == secpMaster.first);
+
+        auto const mldsaMaster = randomKeyPair(KeyType::MLDSA65);
+        send(manifestString(mldsaMaster, randomKeyPair(KeyType::Secp256k1), 1));
+        BEAST_EXPECT(manifests.getSigningKey(mldsaMaster.first) == mldsaMaster.first);
+
+        // The same with a Dilithium signing key is applied.
+        auto const otherMaster = randomKeyPair(KeyType::Secp256k1);
+        auto const dilithiumSigning = randomKeyPair(KeyType::Dilithium);
+        send(manifestString(otherMaster, dilithiumSigning, 1));
+        BEAST_EXPECT(manifests.getSigningKey(otherMaster.first) == dilithiumSigning.first);
+    }
+
+    // A manifest with an ML-DSA-65 signing key that is stored in the wallet database is not
+    // applied when it is loaded, with every key amendment in the rules.
+    void
+    testMLDSA65StoredManifest()
+    {
+        testcase("Stored ML-DSA-65 manifest");
+        jtx::Env const env{*this};
+        DatabaseCon::Setup setup;
+        setup.dataDir = std::filesystem::temp_directory_path() / "mldsa65_peer_gate_manifests";
+        std::filesystem::create_directories(setup.dataDir);
+        std::string const dbName = "StoredManifest.sqlite";
+        auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+
+        auto const mldsaMaster = randomKeyPair(KeyType::Secp256k1);
+        auto const dilithiumMaster = randomKeyPair(KeyType::Secp256k1);
+        auto const dilithiumSigning = randomKeyPair(KeyType::Dilithium);
+        ManifestCache stored;
+        for (auto const& text :
+             {manifestString(mldsaMaster, randomKeyPair(KeyType::MLDSA65), 1),
+              manifestString(dilithiumMaster, dilithiumSigning, 1)})
+        {
+            auto m = deserializeManifest(text);
+            if (!BEAST_EXPECT(m))
+                return;
+            // clang-tidy does not see that BEAST_EXPECT checks `m`
+            // NOLINTBEGIN(bugprone-unchecked-optional-access)
+            BEAST_EXPECT(
+                stored.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped) ==
+                ManifestDisposition::Accepted);
+            // NOLINTEND(bugprone-unchecked-optional-access)
+        }
+        stored.save(*dbCon, "ValidatorManifests", [](PublicKey const&) { return true; });
+
+        std::unordered_set<UInt256, beast::Uhash<>> const everything{
+            featureQuantum,
+            featureQuantumUOV,
+            featureQuantumFalcon,
+            featureQuantumShrincs,
+            featureQuantumSphincs,
+            featureQuantumMLDSA65,
+            featureOnChainManifests};
+        ManifestCache loaded;
+        loaded.load(*dbCon, "ValidatorManifests", Rules{everything});
+        BEAST_EXPECT(loaded.getSigningKey(mldsaMaster.first) == mldsaMaster.first);
+        BEAST_EXPECT(loaded.getSigningKey(dilithiumMaster.first) == dilithiumSigning.first);
+
+        dbCon.reset();
+        std::filesystem::remove_all(setup.dataDir);
+    }
+
+    // An ML-DSA-65 transaction a peer relays while featureQuantumMLDSA65 is disabled is not marked
+    // BAD, so the same transaction applies once the amendment is enabled.
+    void
+    testMLDSA65RelayedTransaction()
+    {
+        using namespace jtx;
+        testcase("ML-DSA-65 transaction from a peer");
+
+        Env env{*this, testableAmendments() - featureQuantumMLDSA65};
+        Account const alice{"alice", KeyType::MLDSA65};
+        Account const bob{"bob"};
+        env.fund(XRP(1000), noripple(alice), bob);
+        env.close();
+
+        auto const peer = createPeer(env);
+        auto const jt = env.jt(pay(alice, bob, XRP(10)));
+        if (!BEAST_EXPECT(jt.stx))
+            return;
+        Serializer s;
+        jt.stx->add(s);
+        auto const m = std::make_shared<protocol::TMTransaction>();
+        m->set_rawtransaction(std::string(static_cast<char const*>(s.data()), s.size()));
+        m->set_status(protocol::tsNEW);
+        peer->onMessage(m);
+        env.app().getJobQueue().rendezvous();
+        BEAST_EXPECT(!any(
+            env.app().getHashRouter().getFlags(jt.stx->getTransactionID()) & HashRouterFlags::BAD));
+
+        env.enableFeature(featureQuantumMLDSA65);
+        env.close();
+        auto const applied = env.rpc("submit", strHex(s.slice()))[jss::result];
+        BEAST_EXPECTS(applied[jss::engine_result] == "tesSUCCESS", applied.toStyledString());
+        env.close();
+        BEAST_EXPECT(env.balance(bob) == XRP(1010));
+    }
+
 public:
     void
     run() override
@@ -452,6 +650,11 @@ public:
         testRelayedTransaction(true);
         testStoredManifest();
         testClusterFalcon();
+        testMLDSA65Proposal();
+        testMLDSA65Validation();
+        testMLDSA65Manifests();
+        testMLDSA65StoredManifest();
+        testMLDSA65RelayedTransaction();
     }
 };
 

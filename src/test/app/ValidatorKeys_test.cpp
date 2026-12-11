@@ -248,7 +248,7 @@ private:
             }
         }
 
-        for (std::string const value : {"ed25519", "bogus", ""})
+        for (std::string const value : {"ed25519", "ml-dsa-65", "bogus", ""})
         {
             Config c;
             c.section(Sections::kValidationSeed).append(seed_);

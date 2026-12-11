@@ -51,7 +51,8 @@ namespace xrpl::test {
 // The gates where a Falcon key enters as a validator or publisher key: the manifest key checks,
 // SetManifest, the ledger manifest lookup and the validator list. Each refuses a Falcon key while
 // featureQuantumFalcon is disabled, though Quantum, QuantumUOV and OnChainManifests are enabled,
-// and QuantumFalcon does not stand in for Quantum.
+// and QuantumFalcon does not stand in for Quantum. Each refuses an ML-DSA-65 key, an account key,
+// with every amendment enabled.
 class FalconValidatorGates_test : public beast::unit_test::Suite
 {
     using Presets = std::unordered_set<uint256, beast::Uhash<>>;
@@ -485,6 +486,181 @@ class FalconValidatorGates_test : public beast::unit_test::Suite
         BEAST_EXPECT(manifests.getSigningKey(validator.first) == signing.first);
     }
 
+    // Every amendment a key gate reads, and featureQuantumMLDSA65.
+    static Presets
+    everyKeyAmendment()
+    {
+        return Presets{
+            featureQuantum,
+            featureQuantumUOV,
+            featureQuantumFalcon,
+            featureQuantumShrincs,
+            featureQuantumSphincs,
+            featureQuantumMLDSA65,
+            featureOnChainManifests};
+    }
+
+    // A manifest with an ML-DSA-65 master or signing key parses and its signatures verify, and
+    // validatorKeysEnabled and manifestKeysEnabled refuse it with every amendment.
+    void
+    testMLDSA65ManifestKeys()
+    {
+        testcase("Manifest keys, ML-DSA-65");
+        auto const secp = randomKeyPair(KeyType::Secp256k1);
+        auto const secpSigning = randomKeyPair(KeyType::Secp256k1);
+        auto const mldsa = randomKeyPair(KeyType::MLDSA65);
+        auto const mldsaSigning = randomKeyPair(KeyType::MLDSA65);
+        auto const presets = everyKeyAmendment();
+        Rules const rules{presets};
+
+        struct Case
+        {
+            char const* what;
+            std::string manifest;
+            bool enabled;
+        };
+        for (auto const& c : {
+                 Case{
+                     .what = "secp256k1 over ML-DSA-65",
+                     .manifest = makeManifestString(secp, mldsaSigning, 1),
+                     .enabled = false},
+                 Case{
+                     .what = "ML-DSA-65 over secp256k1",
+                     .manifest = makeManifestString(mldsa, secpSigning, 1),
+                     .enabled = false},
+                 Case{
+                     .what = "ML-DSA-65 over ML-DSA-65",
+                     .manifest = makeManifestString(mldsa, mldsaSigning, 1),
+                     .enabled = false},
+                 Case{
+                     .what = "secp256k1 over Dilithium",
+                     .manifest = makeManifestString(secp, randomKeyPair(KeyType::Dilithium), 1),
+                     .enabled = true},
+             })
+        {
+            auto const m = deserializeManifest(c.manifest);
+            if (!BEAST_EXPECTS(m && m->verify(), c.what))
+                continue;
+            BEAST_EXPECTS(validatorKeysEnabled(*m, rules) == c.enabled, c.what);
+            BEAST_EXPECTS(
+                manifestKeysEnabled(*m, true, true, true, true, true) == c.enabled, c.what);
+        }
+    }
+
+    // SetManifest refuses a manifest with an ML-DSA-65 signing key with every amendment.
+    void
+    testMLDSA65SetManifest()
+    {
+        using namespace jtx;
+        testcase("SetManifest, ML-DSA-65");
+        Env env{*this, envconfig(manifestConfig), testableAmendments()};
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        env.fund(XRP(1000), noripple(Account{"master", calcAccountID(master.first)}));
+        env.close();
+
+        auto const result = submitManifest(
+            env,
+            makeManifestString(master, randomKeyPair(KeyType::MLDSA65), 1))[jss::engine_result];
+        BEAST_EXPECTS(result == "temMALFORMED", result.asString());
+        env.close();
+        BEAST_EXPECT(env.le(keylet::manifest(master.first)) == nullptr);
+    }
+
+    // An ML-DSA-65 key is no publisher key, and a list whose publisher manifest has an ML-DSA-65
+    // signing key is refused with every amendment.
+    void
+    testMLDSA65Publisher()
+    {
+        testcase("ValidatorList, an ML-DSA-65 publisher");
+        jtx::Env env{*this};
+        auto const presets = everyKeyAmendment();
+        auto const publisher = randomKeyPair(KeyType::Secp256k1);
+        auto const validator = randomKeyPair(KeyType::Secp256k1);
+        auto const list = makeList(
+            env,
+            publisher,
+            randomKeyPair(KeyType::MLDSA65),
+            validator.first,
+            makeManifestString(validator, randomKeyPair(KeyType::Secp256k1), 1));
+
+        ManifestCache manifests;
+        ValidatorList validators{
+            manifests,
+            manifests,
+            env.timeKeeper(),
+            env.app().config().legacy("database_path"),
+            env.journal};
+        BEAST_EXPECT(!validators.load({}, {}, {strHex(randomKeyPair(KeyType::MLDSA65).first)}));
+        BEAST_EXPECT(validators.load({}, {}, {strHex(publisher.first)}));
+        auto const disposition = apply(validators, Rules{presets}, list);
+        BEAST_EXPECTS(disposition == ListDisposition::Invalid, to_string(disposition));
+        BEAST_EXPECT(!validators.listed(validator.first));
+    }
+
+    // A listed ML-DSA-65 validator key is left out, and the manifest of a listed secp256k1 key
+    // with an ML-DSA-65 signing key is not applied, also after an updateTrusted round with every
+    // amendment.
+    void
+    testMLDSA65ListedValidator()
+    {
+        jtx::Env env{*this};
+        auto const presets = everyKeyAmendment();
+        struct Case
+        {
+            char const* what;
+            KeyType master;
+            KeyType signing;
+            bool listed;
+        };
+        for (auto const& c : {
+                 Case{
+                     .what = "a listed ML-DSA-65 validator",
+                     .master = KeyType::MLDSA65,
+                     .signing = KeyType::Secp256k1,
+                     .listed = false},
+                 Case{
+                     .what = "a listed validator with an ML-DSA-65 signing key",
+                     .master = KeyType::Secp256k1,
+                     .signing = KeyType::MLDSA65,
+                     .listed = true},
+             })
+        {
+            testcase << "ValidatorList, " << c.what;
+            auto const publisher = randomKeyPair(KeyType::Secp256k1);
+            auto const validator = randomKeyPair(c.master);
+            auto const list = makeList(
+                env,
+                publisher,
+                randomKeyPair(KeyType::Secp256k1),
+                validator.first,
+                makeManifestString(validator, randomKeyPair(c.signing), 1));
+
+            ManifestCache manifests;
+            ValidatorList validators{
+                manifests,
+                manifests,
+                env.timeKeeper(),
+                env.app().config().legacy("database_path"),
+                env.journal};
+            BEAST_EXPECT(validators.load({}, {}, {strHex(publisher.first)}));
+            BEAST_EXPECT(apply(validators, Rules{presets}, list) == ListDisposition::Accepted);
+            std::ignore = validators.updateTrusted(
+                {},
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                true,
+                true,
+                true,
+                true,
+                true);
+            BEAST_EXPECT(validators.listed(validator.first) == c.listed);
+            // With no manifest applied, the signing key is the master key.
+            BEAST_EXPECT(manifests.getSigningKey(validator.first) == validator.first);
+        }
+    }
+
 public:
     void
     run() override
@@ -495,6 +671,10 @@ public:
         testFalconPublisher();
         testListedValidator();
         testFalconOnlyRules();
+        testMLDSA65ManifestKeys();
+        testMLDSA65SetManifest();
+        testMLDSA65Publisher();
+        testMLDSA65ListedValidator();
     }
 };
 
