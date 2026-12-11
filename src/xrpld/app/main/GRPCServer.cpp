@@ -206,7 +206,7 @@ GRPCServerImpl::CallData<Request, Response>::process(std::shared_ptr<JobQueue::C
                     usage,
                     role,
                     coro,
-                    InfoSub::pointer(),
+                    InfoSub::Pointer(),
                     kApiVersion,
                 },
                 request_,
@@ -514,7 +514,6 @@ GRPCServerImpl::handleRpcs()
                 // object to handle additional requests
                 auto const cloned = ptr->clone();
                 requests.push_back(cloned);
-                // process the request
                 ptr->process();
             }
             else

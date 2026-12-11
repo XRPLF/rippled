@@ -1,4 +1,5 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/ReorderFields.h>
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Buffer.h>
@@ -475,7 +476,9 @@ public:
 
         try
         {
-            std::array<std::uint8_t, 7> const payload{{0xe9, 0x12, 0xab, 0xcd, 0x12, 0xfe, 0xdc}};
+            std::array<std::uint8_t, 8> const payload{
+                {0xe9, 0x12, 0xab, 0xcd, 0x12, 0xfe, 0xdc, 0xe1},
+            };
             SerialIter sit{makeSlice(payload)};
             auto const obj = std::make_shared<STArray>(sit, sfMetadata);
             BEAST_EXPECT(!obj);
@@ -487,7 +490,7 @@ public:
 
         try
         {
-            std::array<std::uint8_t, 3> const payload{{0xe2, 0xe1, 0xe2}};
+            std::array<std::uint8_t, 4> const payload{{0xe2, 0xe1, 0xe2, 0xe1}};
             SerialIter sit{makeSlice(payload)};
             auto const obj = std::make_shared<STObject>(sit, sfMetadata);
             BEAST_EXPECT(!obj);
@@ -495,6 +498,106 @@ public:
         catch (std::exception const& e)
         {
             BEAST_EXPECT(strcmp(e.what(), "Duplicate field detected") == 0);
+        }
+    }
+
+    void
+    testCanonicalOrder()
+    {
+        testcase("canonical field order");
+
+        // A template with several fields whose canonical serialization order
+        // (ascending field code) is well defined.
+        auto const& sf1 = sfSequence;
+        auto const& sf2 = sfExpiration;
+        auto const& sf3 = sfQualityIn;
+        SOTemplate const sot{
+            {sf1, SoeRequired},
+            {sf2, SoeRequired},
+            {sf3, SoeRequired},
+        };
+
+        // A populated object; add() always emits fields in canonical order.
+        STObject obj(sot, sfGeneric);
+        obj.setFieldU32(sf1, 1);
+        obj.setFieldU32(sf2, 2);
+        obj.setFieldU32(sf3, 3);
+
+        Serializer cs;
+        obj.add(cs);
+        Blob const canonical = cs.peekData();
+
+        // The same fields emitted in reverse (i.e. non-canonical) order.
+        Blob const reordered = test::jtx::reverseFieldOrder(obj);
+
+        // Sanity: the two encodings are genuinely different bytes.
+        BEAST_EXPECT(canonical != reordered);
+
+        auto const parse = [&sot](Blob const& data, bool requireCanonicalOrder) {
+            SerialIter sit(makeSlice(data));
+            STObject parsed{sfGeneric};
+            parsed.set(sit, 0, requireCanonicalOrder);
+            parsed.applyTemplate(sot);
+            return parsed;
+        };
+
+        // A canonically ordered encoding is accepted whether or not the caller
+        // requires canonical order.
+        for (bool const requireCanonicalOrder : {false, true})
+        {
+            STObject const parsed = parse(canonical, requireCanonicalOrder);
+            BEAST_EXPECT(parsed.getFieldU32(sf1) == 1);
+            BEAST_EXPECT(parsed.getFieldU32(sf2) == 2);
+            BEAST_EXPECT(parsed.getFieldU32(sf3) == 3);
+        }
+
+        // A non-canonical encoding is accepted when canonical order is not
+        // required (the default, permissive behavior).
+        {
+            STObject const parsed = parse(reordered, false);
+            BEAST_EXPECT(parsed.getFieldU32(sf1) == 1);
+            BEAST_EXPECT(parsed.getFieldU32(sf2) == 2);
+            BEAST_EXPECT(parsed.getFieldU32(sf3) == 3);
+        }
+
+        // The same non-canonical encoding is rejected when canonical order is
+        // required.
+        {
+            bool threw = false;
+            try
+            {
+                parse(reordered, true);
+            }
+            catch (std::runtime_error const& e)
+            {
+                threw = true;
+                BEAST_EXPECT(strcmp(e.what(), "Fields in object are not in canonical order") == 0);
+            }
+            BEAST_EXPECT(threw);
+        }
+
+        // Nested objects and arrays keep their end markers when reordered, so
+        // a scalar written after them stays outside them. In reverse order
+        // sfSequence comes after the array and the object.
+        {
+            STObject memo{sfMemo};
+            memo.setFieldVL(sfMemoData, Blob{1, 2, 3});
+            STArray memos{sfMemos};
+            memos.push_back(memo);
+
+            STObject nested{sfGeneric};
+            nested.setFieldU32(sfSequence, 7);
+            nested.setFieldObject(sfMemo, memo);
+            nested.setFieldArray(sfMemos, memos);
+
+            Blob const nestedReordered = test::jtx::reverseFieldOrder(nested);
+            SerialIter sit(makeSlice(nestedReordered));
+            STObject const parsed{sit, sfGeneric};
+            BEAST_EXPECT(sit.empty());
+            BEAST_EXPECT(parsed.getCount() == 3);
+            BEAST_EXPECT(parsed.getFieldU32(sfSequence) == 7);
+            BEAST_EXPECT(parsed.getFieldObject(sfMemo).getFieldVL(sfMemoData) == Blob({1, 2, 3}));
+            BEAST_EXPECT(parsed.getFieldArray(sfMemos).size() == 1);
         }
     }
 
@@ -507,6 +610,7 @@ public:
         testFields();
         testSerialization();
         testMalformed();
+        testCanonicalOrder();
     }
 };
 

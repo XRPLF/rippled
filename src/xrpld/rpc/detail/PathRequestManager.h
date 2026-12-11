@@ -44,6 +44,15 @@ public:
     void
     updateAll(std::shared_ptr<ReadView const> const& ledger);
 
+    /**
+     * Mark every contained PathRequest for recomputation on the next
+     * updateAll pass, even if the ledger has not advanced. Called after a
+     * full order book rebuild, which can change the paths available at the
+     * current ledger.
+     */
+    void
+    forceUpdateAll();
+
     bool
     requestsPending() const;
 
@@ -63,7 +72,7 @@ public:
     // the path engine
     json::Value
     makeLegacyPathRequest(
-        PathRequest::pointer& req,
+        PathRequest::Pointer& req,
         std::function<void()> completion,
         resource::Consumer& consumer,
         std::shared_ptr<ReadView const> const& inLedger,
@@ -91,7 +100,7 @@ public:
 
 private:
     void
-    insertPathRequest(PathRequest::pointer const&);
+    insertPathRequest(PathRequest::Pointer const&);
 
     Application& app_;
     beast::Journal journal_;
@@ -102,7 +111,6 @@ private:
     // Track all requests
     std::vector<PathRequest::Wptr> requests_;
 
-    // Use a AssetCache
     std::weak_ptr<AssetCache> assetCache_;
 
     std::atomic<int> lastIdentifier_;

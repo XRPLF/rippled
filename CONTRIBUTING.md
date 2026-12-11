@@ -1,3 +1,5 @@
+<!-- cspell:words signingkey -->
+
 The XRP Ledger has many and diverse stakeholders, and everyone deserves
 a chance to contribute meaningful changes to the code that runs the
 XRPL.
@@ -199,6 +201,11 @@ it. `.github/scripts/strategy-matrix/` lists the configurations per event.
 - "Merge CI": the same configurations as "Ready to merge", for a pull request
   that is not ready to merge yet. It works on a draft as well, and it wins
   over "Ready to merge" when both are set.
+- "Full CI": every configuration, as the nightly and manual runs build them.
+  It works on a draft as well, and it wins over "Merge CI" and
+  "Ready to merge".
+
+A pull request that changes only documentation and repository metadata builds nothing, even with "Ready to merge". Only "Merge CI" and "Full CI" force a build for it. The merge queue always builds. A change starts a build only if it touches a path in `files` in `.github/workflows/on-pr.yml`, other than a Markdown file below the repository root. `.github/workflows/on-trigger.yml` must list the same paths. The root `README.md` and `LICENSE.md` still start a build, because packages include them. The rename check runs whenever CI runs, even when nothing else builds, since it also checks Markdown files.
 
 ### "Ready to merge"
 

@@ -41,7 +41,7 @@ struct LedgerFill
     int options;
     std::vector<TxQ::TxDetails> txQueue;
     rpc::Context const* context;
-    std::optional<NetClock::time_point> closeTime;
+    std::optional<NetClock::TimePoint> closeTime;
 };
 
 /**
@@ -56,11 +56,5 @@ addJson(json::Value&, LedgerFill const&);
  */
 json::Value
 getJson(LedgerFill const&);
-
-/**
- * Copy all the keys and values from one object into another.
- */
-void
-copyFrom(json::Value& to, json::Value const& from);
 
 }  // namespace xrpl

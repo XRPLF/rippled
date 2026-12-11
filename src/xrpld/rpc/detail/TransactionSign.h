@@ -5,22 +5,31 @@
 #include <xrpld/rpc/detail/Tuning.h>
 
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/NetworkOPs.h>
 
 #include <chrono>
+#include <expected>
 #include <functional>
 #include <memory>
 
 namespace xrpl {
 
-// Forward declarations
 class Application;
 class LoadFeeTrack;
 class Transaction;
 class TxQ;
 
 namespace rpc {
+
+/**
+ * The `deprecated` field of the `sign` and `sign_for` responses.
+ */
+inline constexpr char const* kSigningDeprecatedMessage =
+    "This command has been deprecated and will be "
+    "removed in a future version of the server. Please "
+    "migrate to a standalone signing tool.";
 
 json::Value
 getCurrentNetworkFee(
@@ -55,9 +64,14 @@ getCurrentNetworkFee(
  *                 are both used such that the maximum fee will be
  *                 `base * fee_mult_max / fee_div_max` as an integer.
  *
- * @param tx       The JSON corresponding to the transaction to fill in.
- * @param ledger   A ledger for retrieving the current fee schedule.
- * @param roll     Identifies if this is called by an administrative endpoint.
+ * @param request    The JSON request. Its "tx_json" field is the
+ *                   transaction to fill in.
+ * @param role       Identifies if this is called by an administrative endpoint.
+ * @param doAutoFill If false, a missing fee is an error.
+ * @param config     The server configuration.
+ * @param feeTrack   The load-based fee tracker.
+ * @param txQ        The transaction queue.
+ * @param app        The application.
  *
  * @return         A JSON object containing the error results, if any
  */
@@ -70,6 +84,21 @@ checkFee(
     LoadFeeTrack const& feeTrack,
     TxQ const& txQ,
     Application const& app);
+
+/**
+ * Estimate the base fee for a transaction in a ledger.
+ *
+ * The estimate is not scaled for server load or fee escalation. If the
+ * transaction is malformed or its fee cannot be calculated, the ledger's base
+ * fee is returned.
+ *
+ * @param view The ledger to calculate the fee against.
+ * @param tx The transaction JSON. It is taken by value, so the caller's object
+ *           is not changed.
+ * @return The estimated fee.
+ */
+[[nodiscard]] XRPAmount
+getTxFee(ReadView const& view, json::Value tx);
 
 // Return a std::function<> that calls NetworkOPs::processTransaction.
 using ProcessTransactionFn = std::function<void(
@@ -89,6 +118,15 @@ getProcessTxnFn(NetworkOPs& netOPs)
         netOPs.processTransaction(transaction, bUnlimited, bLocal, failType);
     };
 }
+
+/**
+ * Read the optional `fail_hard` request field.
+ *
+ * @return The requested FailHard mode, or an invalidParams error if
+ *         `fail_hard` is present but not a boolean.
+ */
+std::expected<NetworkOPs::FailHard, json::Value>
+getFailHard(json::Value const& params);
 
 /**
  * Returns a json::ValueType::Object.

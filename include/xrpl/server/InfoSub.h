@@ -1,3 +1,4 @@
+// cspell:words isplistener
 #pragma once
 
 #include <xrpl/basics/CountedObject.h>
@@ -21,17 +22,14 @@
 
 namespace xrpl {
 
-// Operations that clients may wish to perform against the network
-// Master operational handler, server sequencer, network tracker
-
 /**
  * Maximum number of subscriptions a single client connection may hold at once.
  *
- * Applies to the account, real-time account, account-history, and MPT issuance
- * subscriptions tracked on one InfoSub (the sets counted by
- * totalSubscriptionCount), bounding the disconnect-time cleanup of those sets.
- * Book subscriptions are tracked separately (OrderBookDB) and are not counted
- * here. Generous enough for legitimate power users such as block explorers.
+ * Applies to the account, real-time account, account-history, MPT issuance,
+ * and order book subscriptions tracked on one InfoSub (the sets counted by
+ * totalSubscriptionCount), bounding both the server-side state one connection
+ * can hold and the disconnect-time cleanup of those sets. Generous enough for
+ * legitimate power users such as block explorers.
  */
 constexpr std::size_t kMaxSubscriptionsPerConnection = 100'000;
 
@@ -60,7 +58,7 @@ exceedsSubscriptionCap(
 class InfoSubRequest : public CountedObject<InfoSubRequest>
 {
 public:
-    using pointer = std::shared_ptr<InfoSubRequest>;
+    using Pointer = std::shared_ptr<InfoSubRequest>;
 
     virtual ~InfoSubRequest() = default;
 
@@ -104,7 +102,7 @@ public:
 class InfoSub : public CountedObject<InfoSub>
 {
 public:
-    using pointer = std::shared_ptr<InfoSub>;
+    using Pointer = std::shared_ptr<InfoSub>;
 
     // VFALCO TODO Standardize on the names of weak / strong pointer type
     // aliases.
@@ -137,7 +135,10 @@ public:
          *        for validated transactions only.
          */
         virtual void
-        subAccount(Ref ispListener, HashSet<AccountID> const& vnaAccountIDs, bool realTime) = 0;
+        subAccount(
+            Ref ispListener,
+            HardenedHashSet<AccountID> const& vnaAccountIDs,
+            bool realTime) = 0;
 
         /**
          * Removes the subscription of @p isplistener to the transactions of
@@ -150,7 +151,10 @@ public:
          *        transactions, false for one to validated transactions only.
          */
         virtual void
-        unsubAccount(Ref isplistener, HashSet<AccountID> const& vnaAccountIDs, bool realTime) = 0;
+        unsubAccount(
+            Ref isplistener,
+            HardenedHashSet<AccountID> const& vnaAccountIDs,
+            bool realTime) = 0;
 
         /**
          * Removes the account subscriptions of a subscriber from the server
@@ -164,7 +168,7 @@ public:
         virtual void
         unsubAccountInternal(
             std::uint64_t uListener,
-            HashSet<AccountID> const& vnaAccountIDs,
+            HardenedHashSet<AccountID> const& vnaAccountIDs,
             bool realTime) = 0;
 
         /**
@@ -244,9 +248,9 @@ public:
         virtual void
         scheduleAccountCleanup(
             std::uint64_t seq,
-            HashSet<AccountID> rtAccounts,
-            HashSet<AccountID> normalAccounts,
-            HashSet<AccountID> historyAccounts) = 0;
+            HardenedHashSet<AccountID> rtAccounts,
+            HardenedHashSet<AccountID> normalAccounts,
+            HardenedHashSet<AccountID> historyAccounts) = 0;
 
         /**
          * Subscribes @p ispListener to the `ledger` stream.
@@ -507,7 +511,7 @@ public:
          * @param mptIDs The issuances to follow.
          */
         virtual void
-        subMPT(InfoSub::Ref ispListener, HashSet<MPTID> const& mptIDs) = 0;
+        subMPT(InfoSub::Ref ispListener, HardenedHashSet<MPTID> const& mptIDs) = 0;
 
         /**
          * Removes the subscription of @p ispListener to the transactions of
@@ -518,7 +522,7 @@ public:
          * @param mptIDs The issuances to stop.
          */
         virtual void
-        unsubMPT(InfoSub::Ref ispListener, HashSet<MPTID> const& mptIDs) = 0;
+        unsubMPT(InfoSub::Ref ispListener, HardenedHashSet<MPTID> const& mptIDs) = 0;
 
         // VFALCO TODO Remove
         //             This was added for one particular partner, it
@@ -530,7 +534,7 @@ public:
          * @param strUrl The URL of the subscriber.
          * @return The subscriber, or null when @p strUrl has none.
          */
-        virtual pointer
+        virtual Pointer
         findRpcSub(std::string const& strUrl) = 0;
 
         /**
@@ -541,7 +545,7 @@ public:
          * @param rspEntry The subscriber to register.
          * @return @p rspEntry.
          */
-        virtual pointer
+        virtual Pointer
         addRpcSub(std::string const& strUrl, Ref rspEntry) = 0;
 
         /**
@@ -649,6 +653,10 @@ public:
      * requests sharing an InfoSub (the admin subscribe-by-url path) from both
      * passing the check before either records its accounts. The server-side
      * maps are populated afterwards by subAccount, whose re-insert is a no-op.
+     * An admin sending two concurrent requests through subscribe-by-url can
+     * still end up with subscriptions above the limit. That is acceptable: a
+     * normal user cannot do it, and an admin exceeding their own limit causes
+     * no harm.
      *
      * @param proposedAccounts Real-time (accounts_proposed) ids to reserve.
      * @param normalAccounts   Normal (accounts) ids to reserve.
@@ -658,8 +666,8 @@ public:
      */
     [[nodiscard]] bool
     tryReserveAccountSubscriptions(
-        HashSet<AccountID> const& proposedAccounts,
-        HashSet<AccountID> const& normalAccounts,
+        HardenedHashSet<AccountID> const& proposedAccounts,
+        HardenedHashSet<AccountID> const& normalAccounts,
         std::size_t cap);
 
     /**
@@ -671,7 +679,8 @@ public:
      * nothing. Doing check and insert together stops two concurrent requests
      * sharing an InfoSub (the admin subscribe-by-url path) from both passing the
      * check before either records its issuances. The server-side map is
-     * populated afterwards by subMPT, whose re-insert is a no-op.
+     * populated afterwards by subMPT; its re-insert shares the accepted
+     * race documented on tryReserveAccountSubscriptions.
      *
      * @param mptIDs The MPT issuance ids to reserve.
      * @param cap    The effective per-connection cap.
@@ -679,7 +688,26 @@ public:
      * @note Thread-safe: takes `lock_`.
      */
     [[nodiscard]] bool
-    tryReserveMPTSubscriptions(HashSet<MPTID> const& mptIDs, std::size_t cap);
+    tryReserveMPTSubscriptions(HardenedHashSet<MPTID> const& mptIDs, std::size_t cap);
+
+    /**
+     * Enforce the cap and reserve a request's net-new order books, atomically.
+     *
+     * The book analogue of tryReserveAccountSubscriptions: under one hold of
+     * `lock_`, count the net-new books, check the total against @p cap, and
+     * insert them only if it fits. All-or-nothing, so a rejected request records
+     * nothing. The server-side map is populated afterwards by subBook; its
+     * call back into insertBookSubscription shares the accepted race
+     * documented on tryReserveAccountSubscriptions.
+     *
+     * @param books The order books to reserve. A `both` entry in the request
+     *              contributes the book and its reverse.
+     * @param cap   The effective per-connection cap.
+     * @return true if reserved; false if the request must be rejected.
+     * @note Thread-safe: takes `lock_`.
+     */
+    [[nodiscard]] bool
+    tryReserveBookSubscriptions(HardenedHashSet<Book> const& books, std::size_t cap);
 
     /**
      * Whether this connection already tracks an account-history for @p account.
@@ -733,6 +761,9 @@ public:
      * Called by NetworkOPsImp::subBook so that ~InfoSub() can issue a
      * matching unsubBook for every book this subscriber is tracking,
      * keeping per-subscriber state symmetric with the server-side map.
+     * The subscribe RPC handler reserves books against the per-connection cap
+     * through tryReserveBookSubscriptions first, so for that path this call
+     * is a no-op.
      *
      * @param book The order book this subscriber has just subscribed to.
      * @note Idempotent: re-inserting an already-tracked book is a no-op.
@@ -866,13 +897,13 @@ private:
 
     Consumer consumer_;
     Source& source_;
-    HashSet<AccountID> realTimeSubscriptions_;
-    HashSet<AccountID> normalSubscriptions_;
+    HardenedHashSet<AccountID> realTimeSubscriptions_;
+    HardenedHashSet<AccountID> normalSubscriptions_;
     std::shared_ptr<InfoSubRequest> request_;
     std::uint64_t seq_;
-    HashSet<AccountID> accountHistorySubscriptions_;
-    HashSet<Book> bookSubscriptions_;
-    HashSet<MPTID> mptSubscriptions_;
+    HardenedHashSet<AccountID> accountHistorySubscriptions_;
+    HardenedHashSet<Book> bookSubscriptions_;
+    HardenedHashSet<MPTID> mptSubscriptions_;
     unsigned int apiVersion_ = 0;
 
     /**

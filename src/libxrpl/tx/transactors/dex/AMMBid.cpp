@@ -5,6 +5,8 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/Sandbox.h>
+#include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -98,14 +100,14 @@ AMMBid::preflight(PreflightContext const& ctx)
 TER
 AMMBid::preclaim(PreclaimContext const& ctx)
 {
-    auto const ammSle = ctx.view.read(keylet::amm(ctx.tx[sfAsset], ctx.tx[sfAsset2]));
-    if (!ammSle)
+    AMMEntryR const ammEntry(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view, ctx.j);
+    if (!ammEntry)
     {
         JLOG(ctx.j.debug()) << "AMM Bid: Invalid asset pair.";
         return terNO_AMM;
     }
 
-    auto const lpTokensBalance = (*ammSle)[sfLPTokenBalance];
+    auto const lpTokensBalance = ammEntry->at(sfLPTokenBalance);
     if (lpTokensBalance == beast::kZero)
         return tecAMM_EMPTY;
 
@@ -121,12 +123,25 @@ AMMBid::preclaim(PreclaimContext const& ctx)
         }
     }
 
-    auto const lpTokens = ammLPHolds(ctx.view, *ammSle, ctx.tx[sfAccount], ctx.j);
+    auto const lpTokens = ammEntry.lpHolds(ctx.tx[sfAccount]);
     // Not LP
     if (lpTokens == beast::kZero)
     {
         JLOG(ctx.j.debug()) << "AMM Bid: account is not LP.";
         return tecAMM_INVALID_TOKENS;
+    }
+
+    // An account not authorized for both pool assets may not spend its
+    // LPTokens.
+    if (ctx.view.rules().enabled(fixCleanup3_5_0))
+    {
+        if (auto const ter = checkLPTokenAuthorization(
+                ctx.view, ctx.tx[sfAccount], lpTokensBalance.get<Issue>());
+            !isTesSuccess(ter))
+        {
+            JLOG(ctx.j.debug()) << "AMM Bid: account is not authorized for the AMM's assets.";
+            return ter;
+        }
     }
 
     auto const bidMin = ctx.tx[~sfBidMin];
@@ -173,21 +188,22 @@ static std::pair<TER, bool>
 applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journal j)
 {
     using namespace std::chrono;
-    auto const ammSle = sb.peek(keylet::amm(ctx.tx[sfAsset], ctx.tx[sfAsset2]));
-    if (!ammSle)
+    bool const fix350Enabled = ctx.view().rules().enabled(fixCleanup3_5_0);
+    AMMEntryW ammEntry(ctx.tx[sfAsset], ctx.tx[sfAsset2], sb, j);
+    if (!ammEntry)
         return {tecINTERNAL, false};
-    STAmount const lptAMMBalance = (*ammSle)[sfLPTokenBalance];
-    auto const lpTokens = ammLPHolds(sb, *ammSle, account, ctx.journal);
+    STAmount const lptAMMBalance = ammEntry->at(sfLPTokenBalance);
+    auto const lpTokens = ammEntry.lpHolds(account);
 
-    XRPL_ASSERT(ammSle->isFieldPresent(sfAuctionSlot), "xrpl::applyBid : has auction slot");
-    if (!ammSle->isFieldPresent(sfAuctionSlot))
+    XRPL_ASSERT(ammEntry->isFieldPresent(sfAuctionSlot), "xrpl::applyBid : has auction slot");
+    if (!ammEntry->isFieldPresent(sfAuctionSlot))
         return {tecINTERNAL, false};
 
-    auto& auctionSlot = ammSle->peekFieldObject(sfAuctionSlot);
+    auto& auctionSlot = ammEntry->peekFieldObject(sfAuctionSlot);
     auto const current =
         duration_cast<seconds>(ctx.view().header().parentCloseTime.time_since_epoch()).count();
     // Auction slot discounted fee
-    auto const ammTradingFee = (*ammSle)[sfTradingFee];
+    auto const ammTradingFee = ammEntry->at(sfTradingFee);
     auto const discountedFee = ammTradingFee / kAuctionSlotDiscountedFeeFraction;
     // Min price
     auto const minSlotPrice = ammAuctionMinSlotPrice(lptAMMBalance, ammTradingFee);
@@ -207,6 +223,19 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
 
     auto const updateSlot =
         [&](std::uint32_t fee, Number const& minPrice, Number const& burn) -> TER {
+        auto const price = toSTAmount(lpTokens.asset(), minPrice);
+        // Burn the remaining bid amount
+        auto const saBurn =
+            adjustLPTokens(lptAMMBalance, toSTAmount(lptAMMBalance.asset(), burn), IsDeposit::No);
+        // Neither the price nor the burn may round to zero LPTokens.
+        // Pre-fixCleanup3_5_0: the bidder gets the slot for free and nothing is burned.
+        // Post-fixCleanup3_5_0: refused.
+        if (fix350Enabled && (price == beast::kZero || saBurn == beast::kZero))
+        {
+            JLOG(ctx.journal.debug())
+                << "AMM Bid: price or burn rounds to zero " << minPrice << " " << burn;
+            return tecPRECISION_LOSS;
+        }
         auctionSlot.setAccountID(sfAccount, account);
         auctionSlot.setFieldU32(sfExpiration, current + kTotalTimeSlotSecs);
         if (fee != 0)
@@ -217,7 +246,7 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
         {
             auctionSlot.makeFieldAbsent(sfDiscountedFee);
         }
-        auctionSlot.setFieldAmount(sfPrice, toSTAmount(lpTokens.asset(), minPrice));
+        auctionSlot.setFieldAmount(sfPrice, price);
         if (ctx.tx.isFieldPresent(sfAuthAccounts))
         {
             auctionSlot.setFieldArray(sfAuthAccounts, ctx.tx.getFieldArray(sfAuthAccounts));
@@ -226,9 +255,6 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
         {
             auctionSlot.makeFieldAbsent(sfAuthAccounts);
         }
-        // Burn the remaining bid amount
-        auto const saBurn =
-            adjustLPTokens(lptAMMBalance, toSTAmount(lptAMMBalance.asset(), burn), IsDeposit::No);
         if (saBurn >= lptAMMBalance)
         {
             // This error case should never occur.
@@ -238,14 +264,31 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
+        // The burn can't take the LPToken balance below the floor relative to the pool
+        if (ctx.view().rules().enabled(fixCleanup3_5_0))
+        {
+            if (auto const ter = checkLPTokenFloor(
+                    sb,
+                    ammEntry->at(sfAccount),
+                    ammEntry->at(sfAsset),
+                    ammEntry->at(sfAsset2),
+                    lptAMMBalance - saBurn,
+                    ctx.journal);
+                !isTesSuccess(ter))
+            {
+                JLOG(ctx.journal.debug()) << "AMM Bid: LP Token burn exceeds the floor " << saBurn
+                                          << " " << lptAMMBalance;
+                return ter;
+            }
+        }
         auto res = redeemIOU(sb, account, saBurn, lpTokens.get<Issue>(), ctx.journal);
         if (!isTesSuccess(res))
         {
             JLOG(ctx.journal.debug()) << "AMM Bid: failed to redeem.";
             return res;
         }
-        ammSle->setFieldAmount(sfLPTokenBalance, lptAMMBalance - saBurn);
-        sb.update(ammSle);
+        ammEntry->setFieldAmount(sfLPTokenBalance, lptAMMBalance - saBurn);
+        ammEntry.updateInView();
         return tesSUCCESS;
     };
 
@@ -342,6 +385,10 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
                 << "AMM Bid: refund exceeds payPrice " << refund << " " << *payPrice;
             return {tecINTERNAL, false};
         }
+
+        // The previous owner is refunded even if it is no longer authorized for
+        // both pool assets: burning the refund would seize funds it paid, and
+        // failing the bid would let it lock the slot.
         res = accountSend(
             sb, account, auctionSlot[sfAccount], toSTAmount(lpTokens.asset(), refund), ctx.journal);
         if (!isTesSuccess(res))

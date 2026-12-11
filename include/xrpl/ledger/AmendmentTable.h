@@ -12,13 +12,13 @@
 #include <xrpl/nodestore/Database.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Protocol.h>
-#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapItem.h>
 #include <xrpl/shamap/SHAMapTreeNode.h>
@@ -85,7 +85,7 @@ public:
     [[nodiscard]] virtual bool
     hasUnsupportedEnabled() const = 0;
 
-    [[nodiscard]] virtual std::optional<NetClock::time_point>
+    [[nodiscard]] virtual std::optional<NetClock::TimePoint>
     firstUnsupportedExpected() const = 0;
 
     [[nodiscard]] virtual json::Value
@@ -127,14 +127,14 @@ public:
 
     // Called when the set of trusted validators changes.
     virtual void
-    trustChanged(HashSet<PublicKey> const& allTrusted) = 0;
+    trustChanged(HashSet<NodeID> const& allTrusted) = 0;
 
     // Called by the consensus code when we need to
     // inject pseudo-transactions
     virtual std::map<UInt256, std::uint32_t>
     doVoting(
         Rules const& rules,
-        NetClock::time_point closeTime,
+        NetClock::TimePoint closeTime,
         std::set<UInt256> const& enabledAmendments,
         MajorityAmendmentsT const& majorityAmendments,
         std::vector<std::shared_ptr<STValidation>> const& valSet) = 0;

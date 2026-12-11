@@ -1,3 +1,4 @@
+// cspell:words gatehub numbertodo
 #include <test/jtx/AMM.h>
 #include <test/jtx/AMMTest.h>
 #include <test/jtx/CaptureLogs.h>
@@ -2522,8 +2523,9 @@ private:
         }
 
         // burn all the LPTokens through a AMMBid transaction
+        // fixCleanup3_5_0 keeps the LPToken balance above a floor
         {
-            Env env(*this);
+            Env env(*this, testableAmendments() - fixCleanup3_5_0);
             fund(env, gw_, {alice_}, XRP(2'000), {USD(2'000)});
             AMM amm(env, gw_, XRP(1'000), USD(1'000), false, 1'000);
 
@@ -3266,7 +3268,7 @@ private:
         testAMM([&](AMM& ammAlice, Env& env) {
             auto const pk = carol_.pk();
             auto const settleDelay = 100s;
-            NetClock::time_point const cancelAfter = env.current()->header().parentCloseTime + 200s;
+            NetClock::TimePoint const cancelAfter = env.current()->header().parentCloseTime + 200s;
             env(paychan::create(
                     carol_, ammAlice.ammAccount(), XRP(1'000), settleDelay, pk, cancelAfter),
                 Ter(tecNO_PERMISSION));
@@ -4798,12 +4800,11 @@ private:
     }
 
     void
-    testAutoDelete()
+    testAutoDelete(FeatureBitset all)
     {
         testcase("Auto Delete");
 
         using namespace jtx;
-        FeatureBitset const all{testableAmendments()};
 
         {
             Env env(
@@ -6827,7 +6828,7 @@ private:
         testFeeVote();
         testInvalidBid();
         testBid(all);
-        testBid(all - fixCleanup3_4_0);
+        testBid(all - fixCleanup3_4_0 - fixCleanup3_5_0);
         testBid(all - fixAMMv1_3);
         testInvalidAMMPayment();
         testBasicPaymentEngine(all);
@@ -6843,7 +6844,8 @@ private:
         testTradingFee(all - fixAMMv1_3);
         testAdjustedTokens(all);
         testAdjustedTokens(all - fixAMMv1_3);
-        testAutoDelete();
+        testAutoDelete(all);
+        testAutoDelete(all - fixCleanup3_6_0);
         testClawback();
         testAMMID();
         testSelection(all);

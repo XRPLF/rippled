@@ -1,3 +1,4 @@
+// cspell:words preflighted
 #pragma once
 
 #include <xrpl/basics/base_uint.h>
@@ -14,6 +15,7 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/STVector256.h>
+#include <xrpl/protocol/TxMeta.h>
 
 #include <cstdint>
 #include <functional>
@@ -53,6 +55,14 @@ enum ApplyFlags : std::uint32_t {
     TapProposal = 0x2000,
 };
 
+/**
+ * Whether an erase must survive a `tec` reset of the transaction.
+ *
+ * A persistent erase removes an entry that is invalid regardless of the
+ * transaction's outcome, such as an unfunded offer or an expired credential.
+ */
+enum class EraseMode : bool { Normal, Persistent };
+
 constexpr ApplyFlags
 operator|(ApplyFlags const& lhs, ApplyFlags const& rhs)
 {
@@ -73,6 +83,25 @@ operator&(ApplyFlags const& lhs, ApplyFlags const& rhs)
 }
 
 static_assert((TapFailHard & TapRetry) == TapNone, "ApplyFlags operator &");
+
+/**
+ * What applying a transaction to the base view left behind.
+ */
+struct [[nodiscard]] ApplyOutcome
+{
+    /**
+     * The metadata recorded for the transaction. It is built only on a
+     * closed ledger or in a dry run, so it is empty on an open ledger.
+     */
+    std::optional<TxMeta> metadata;
+
+    /**
+     * True when nothing was written because the serialized metadata is
+     * larger than a transaction entry can hold. The caller decides what
+     * to record instead.
+     */
+    bool metaDataTooLarge = false;
+};
 static_assert((TapRetry & TapFailHard) == TapNone, "ApplyFlags operator &");
 
 constexpr ApplyFlags
@@ -180,7 +209,7 @@ public:
      *
      * @return `nullptr` if the key is not present
      */
-    virtual SLE::pointer
+    virtual SLE::Pointer
     peek(Keylet const& k) = 0;
 
     /**
@@ -197,6 +226,22 @@ public:
      */
     virtual void
     erase(SLE::Ref sle) = 0;
+
+    /**
+     * Remove a peeked SLE and record its key as a persistent delete.
+     *
+     * Requirements and effects are the same as for erase(). In addition, the
+     * key is kept when this view is applied to its parent, and is dropped when
+     * this view is discarded. With fixCleanup3_6_0, the transactor can erase
+     * the recorded entries again after a `tec` reset. That cleanup is
+     * best-effort: it handles only some entry types and erases at most
+     * kMaxPersistentDeletes entries. Do not depend on it. Erase an entry with
+     * this mode only if the erase does not depend on the transaction.
+     *
+     * @param sle The peeked entry to erase.
+     */
+    virtual void
+    erasePersistent(SLE::Ref sle) = 0;
 
     /**
      * Insert a new state SLE
@@ -251,7 +296,7 @@ public:
         STAmount const& amount,
         STAmount const& preCreditBalance)
     {
-        XRPL_ASSERT(amount.holds<Issue>(), "creditHookIOU: amount is for Issue");
+        XRPL_ASSERT(amount.holds<Issue>(), "xrpl::ApplyView::creditHookIOU : amount is for Issue");
     }
 
     virtual void
@@ -262,7 +307,8 @@ public:
         std::uint64_t preCreditBalanceHolder,
         std::int64_t preCreditBalanceIssuer)
     {
-        XRPL_ASSERT(amount.holds<MPTIssue>(), "creditHookMPT: amount is for MPTIssue");
+        XRPL_ASSERT(
+            amount.holds<MPTIssue>(), "xrpl::ApplyView::creditHookMPT : amount is for MPTIssue");
     }
 
     /**
@@ -485,7 +531,7 @@ std::optional<std::uint64_t>
 insertPage(
     ApplyView& view,
     std::uint64_t page,
-    SLE::pointer node,
+    SLE::Pointer node,
     std::uint64_t nextPage,
     SLE::Ref next,
     UInt256 const& key,

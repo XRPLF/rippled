@@ -35,7 +35,6 @@ namespace xrpl {
 class AssetCache;
 class PathRequestManager;
 
-// Return values from parseJson <0 = invalid, >0 = valid
 #define PFR_PJ_INVALID (-1)
 #define PFR_PJ_NOCHANGE 0
 
@@ -45,8 +44,8 @@ class PathRequest final : public InfoSubRequest,
 {
 public:
     using Wptr = std::weak_ptr<PathRequest>;
-    using pointer = std::shared_ptr<PathRequest>;
-    using Ref = pointer const&;
+    using Pointer = std::shared_ptr<PathRequest>;
+    using Ref = Pointer const&;
     using Wref = Wptr const&;
 
 public:
@@ -124,7 +123,12 @@ public:
      *       of 0.
      */
     bool
-    needsUpdate(bool newOnly, LedgerIndex index);
+    needsUpdate(bool newOnly, LedgerIndex index, bool isOpenView);
+
+    // Make the next needsUpdate call succeed even if the ledger has not
+    // advanced, so the request is recomputed with the rebuilt order books.
+    void
+    forceUpdate();
 
     /**
      * Ends the update that needsUpdate claimed. Calls the completion function,
@@ -195,7 +199,7 @@ public:
      * @return The subscriber, or null when the request has no subscriber or the
      *         subscriber is destroyed.
      */
-    InfoSub::pointer
+    InfoSub::Pointer
     getSubscriber() const;
 
     /**
@@ -306,7 +310,7 @@ private:
 
     std::weak_ptr<InfoSub> wpSubscriber_;  // Who this request came from
     std::function<void()> fCompletion_;
-    resource::Consumer& consumer_;  // Charge according to source currencies
+    resource::Consumer consumer_;  // Charge according to source currencies
 
     json::Value jvId_;
     json::Value jvStatus_;  // Last result
@@ -326,6 +330,8 @@ private:
 
     std::recursive_mutex indexLock_;
     LedgerIndex lastIndex_;
+    bool lastIndexWasOpen_ = false;
+    bool forceUpdate_ = false;
     bool inProgress_;
 
     int iLevel_;
