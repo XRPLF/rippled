@@ -107,7 +107,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Prepare runner
-        uses: XRPLF/actions/prepare-runner@6645b8721d3810be1c59f4180315249e59bf1312
+        uses: XRPLF/actions/prepare-runner@98df7bac3bcbea342c2da67a179bec8861f20658
         with:
           enable_ccache: false
 
@@ -232,7 +232,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Prepare runner
-        uses: XRPLF/actions/prepare-runner@6645b8721d3810be1c59f4180315249e59bf1312
+        uses: XRPLF/actions/prepare-runner@98df7bac3bcbea342c2da67a179bec8861f20658
         with:
           enable_ccache: false
 

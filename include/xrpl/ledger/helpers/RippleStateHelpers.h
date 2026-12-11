@@ -288,7 +288,7 @@ struct DeleteAMMTrustLineOptions
 [[nodiscard]] TER
 deleteAMMTrustLine(
     ApplyView& view,
-    SLE::pointer sleState,
+    SLE::Pointer sleState,
     std::optional<AccountID> const& ammAccountID,
     beast::Journal j,
     DeleteAMMTrustLineOptions options = {});
