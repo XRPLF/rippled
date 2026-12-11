@@ -261,7 +261,7 @@ LoanSet::preclaim(PreclaimContext const& ctx)
         //     startDate + (paymentInterval * paymentTotal) + gracePeriod.
         // If that value is larger than "maxTime", the value
         // overflows, and we kill the transaction.
-        using TimeType = decltype(sfNextPaymentDueDate)::type::value_type;
+        using TimeType = decltype(sfNextPaymentDueDate)::Type::ValueType;
         static_assert(std::is_same_v<TimeType, std::uint32_t>);
         constexpr TimeType kMaxTime = std::numeric_limits<TimeType>::max();
         static_assert(kMaxTime == 4'294'967'295);
@@ -376,15 +376,13 @@ LoanSet::preclaim(PreclaimContext const& ctx)
         return tecLIMIT_EXCEEDED;
     }
 
-    if (vaultVersion == VaultVersion::FixedPrecision)
+    // Reject origination if the Vault is already coarsened.
+    if (vaultVersion == VaultVersion::FixedPrecision &&
+        getVaultScale(vault) != getVaultBaseScale(vault))
     {
-        // Reject origination if the Vault is already coarsened.
-        if (getVaultScale(vault) != getVaultBaseScale(vault))
-        {
-            JLOG(ctx.j.warn()) << "FixedPrecision Vault is already coarsened; no further loans can "
-                                  "be originated until it returns to its base scale.";
-            return tecLIMIT_EXCEEDED;
-        }
+        JLOG(ctx.j.warn()) << "FixedPrecision Vault is already coarsened; no further loans can "
+                              "be originated until it returns to its base scale.";
+        return tecLIMIT_EXCEEDED;
     }
 
     Asset const asset = vault->at(sfAsset);
