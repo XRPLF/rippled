@@ -666,10 +666,11 @@ class SphincsAmendment_test : public beast::unit_test::Suite
         }
     }
 
-    // A SLH-DSA validator listed with its SLH-DSA manifest, about 15.8 KB: the list keeps the key
+    // A SLH-DSA validator listed with its SLH-DSA manifest of 15,794 bytes: the list keeps the key
     // and the manifest with QuantumSphincs and drops both without it, though Quantum and
-    // QuantumFalcon are enabled. A later updateTrusted round with QuantumSphincs keeps the key in
-    // the publisher's list when it parses the stored list again.
+    // QuantumFalcon are enabled. QuantumShrincs changes neither result: with both, the manifest is
+    // held to the SLH-DSA bound, the larger of the two. A later updateTrusted round with
+    // QuantumSphincs keeps the key in the publisher's list when it parses the stored list again.
     void
     testListedValidator()
     {
@@ -679,12 +680,9 @@ class SphincsAmendment_test : public beast::unit_test::Suite
         auto const validator = randomKeyPair(KeyType::Sphincs);
         auto const signing = randomKeyPair(KeyType::Sphincs);
         auto const validatorManifest = makeManifestString(validator, signing, 1);
-        BEAST_EXPECTS(
-            validatorManifest.size() > kMaxDilithiumManifestBytes,
-            std::to_string(validatorManifest.size()));
-        BEAST_EXPECTS(
-            validatorManifest.size() <= kMaxSphincsManifestBytes,
-            std::to_string(validatorManifest.size()));
+        // Two keys of 33 bytes and two signatures of 7,856 bytes with their field headers and
+        // lengths, and sfSequence: over the SHRINCS bound of 11,802 and under the SLH-DSA bound.
+        BEAST_EXPECTS(validatorManifest.size() == 15794, std::to_string(validatorManifest.size()));
 
         auto const now = env.timeKeeper().now();
         using namespace std::chrono_literals;
@@ -698,11 +696,18 @@ class SphincsAmendment_test : public beast::unit_test::Suite
         auto const signature =
             strHex(sign(publisherSigning.first, publisherSigning.second, makeSlice(data)));
 
-        for (bool const sphincs : {false, true})
+        for (auto const [shrincs, sphincs] :
+             {std::pair{false, false},
+              std::pair{false, true},
+              std::pair{true, false},
+              std::pair{true, true}})
         {
             testcase << "ValidatorList, a listed SLH-DSA validator "
-                     << (sphincs ? "with" : "without") << " QuantumSphincs";
+                     << (sphincs ? "with" : "without") << " QuantumSphincs, "
+                     << (shrincs ? "with" : "without") << " QuantumShrincs";
             Presets presets{featureQuantum, featureQuantumFalcon};
+            if (shrincs)
+                presets.insert(featureQuantumShrincs);
             if (sphincs)
                 presets.insert(featureQuantumSphincs);
 
@@ -740,7 +745,7 @@ class SphincsAmendment_test : public beast::unit_test::Suite
                 true,
                 true,
                 true,
-                false,
+                shrincs,
                 true);
             BEAST_EXPECT(validators.listed(validator.first));
             BEAST_EXPECT(validators.trusted(validator.first));

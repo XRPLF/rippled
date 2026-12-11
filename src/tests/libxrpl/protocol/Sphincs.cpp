@@ -9,6 +9,7 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
+#include <xrpl/server/Manifest.h>
 
 #include <gtest/gtest.h>
 #include <slh_dsa_c/slh_dsa.h>
@@ -653,6 +654,22 @@ TEST(SphincsTest, sizes_and_key_type)
     bytes[0] = 0xF5;
     bytes.push_back(0);
     EXPECT_FALSE(publicKeyType(makeSlice(bytes)).has_value());
+}
+
+// A list holds a manifest to the SLH-DSA bound with QuantumSphincs, whatever the other
+// amendments: it is larger than the SHRINCS bound, which holds without QuantumSphincs.
+TEST(SphincsTest, listed_manifest_bound)
+{
+    EXPECT_EQ(kMaxSphincsManifestBytes, 15928u);
+    for (bool const quantum : {false, true})
+    {
+        for (bool const falcon : {false, true})
+        {
+            EXPECT_EQ(maxListedValidatorManifestBytes(quantum, falcon, false, true), 15928u);
+            EXPECT_EQ(maxListedValidatorManifestBytes(quantum, falcon, true, true), 15928u);
+            EXPECT_EQ(maxListedValidatorManifestBytes(quantum, falcon, true, false), 11802u);
+        }
+    }
 }
 
 TEST(SphincsTest, sign_and_verify)

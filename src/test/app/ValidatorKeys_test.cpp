@@ -488,6 +488,12 @@ private:
         BEAST_EXPECT(
             pk == derivePublicKey(KeyType::Falcon, generateSecretKey(KeyType::Falcon, seed)));
         BEAST_EXPECT(pk == derivePublicKey(KeyType::Falcon, sk));
+
+        // And to a SLH-DSA validator.
+        nodeConfig.legacy(Sections::kValidatorKeyType, to_string(KeyType::Sphincs));
+        auto const [sphincsNodePk, sphincsNodeSk] = getNodeIdentity(env.app(), cmdline);
+        BEAST_EXPECT(sphincsNodePk == pk);
+        BEAST_EXPECT(sphincsNodePk == derivePublicKey(KeyType::Falcon, sphincsNodeSk));
     }
 
     void
