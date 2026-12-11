@@ -1,0 +1,567 @@
+#include <xrpl/tx/transactors/system/SetManifest.h>
+
+#include <xrpl/basics/Blob.h>
+#include <xrpl/basics/Log.h>
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/strHex.h>
+#include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/Zero.h>
+#include <xrpl/core/NetworkIDService.h>
+#include <xrpl/core/ServiceRegistry.h>
+#include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Keylet.h>
+#include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/PQPublicKey.h>
+#include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
+#include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STLedgerEntry.h>
+#include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/SystemParameters.h>
+#include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFormats.h>
+#include <xrpl/protocol/XRPAmount.h>
+#include <xrpl/protocol/serialize.h>
+#include <xrpl/server/Manifest.h>
+#include <xrpl/tx/Transactor.h>
+
+#include <cstdint>
+#include <exception>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace xrpl {
+
+bool
+hasManifestAuthorityMarkers(STTx const& tx) noexcept
+{
+    try
+    {
+        return tx.getTxnType() == ttMANIFEST_SET && tx.isFieldPresent(sfSigningPubKey) &&
+            tx.getSigningPubKey().empty() && tx.isFieldPresent(sfTxnSignature) &&
+            tx.getFieldVL(sfTxnSignature).empty();
+    }
+    catch (std::exception const&)
+    {
+        return false;
+    }
+}
+
+namespace {
+
+/**
+ * Build the only permitted outer transaction for `manifest`.
+ */
+STTx
+canonicalSetManifest(
+    STObject const& manifest,
+    AccountID const& account,
+    std::optional<std::uint32_t> networkID,
+    XRPAmount fee)
+{
+    return STTx(ttMANIFEST_SET, [&](STObject& obj) {
+        obj.setAccountID(sfAccount, account);
+        obj.setFieldU32(sfSequence, 0);
+        if (networkID)
+            obj.setFieldU32(sfNetworkID, *networkID);
+        obj.setFieldAmount(sfFee, fee);
+        obj.setFieldVL(sfSigningPubKey, Blob{});
+        obj.setFieldVL(sfTxnSignature, Blob{});
+
+        obj.peekFieldObject(sfManifest) = manifest;
+    });
+}
+
+/**
+ * The NetworkID a canonical envelope carries for this server's network.
+ *
+ * Networks above 1024 require the field and legacy networks forbid it
+ * (preflight0), so the canonical envelope follows the same rule.
+ */
+std::optional<std::uint32_t>
+canonicalNetworkID(std::uint32_t networkID)
+{
+    if (networkID > 1024)
+        return networkID;
+    return std::nullopt;
+}
+
+STObject const&
+manifestObject(STTx const& tx)
+{
+    return tx.peekAtField(sfManifest).downcast<STObject>();
+}
+
+/**
+ * The master key a manifest's sfPublicKey names.
+ *
+ * A uov key form is named by its 33 byte validator reference, as
+ * deserializeManifest names it, so the account of a uov master key is
+ * calcAccountID of that reference.
+ */
+std::optional<PublicKey>
+manifestMasterKey(Slice const& field)
+{
+    if (pq::isInlineKey(field))
+        return PublicKey(makeSlice(pq::makeValidatorReference(field)));
+    if (!publicKeyType(field))
+        return std::nullopt;
+    return PublicKey(field);
+}
+
+/**
+ * Whether the master key or the signing key of `manifest` is a uov key form.
+ */
+bool
+holdsUovKeyForm(STObject const& manifest)
+{
+    auto const isForm = [&manifest](SF_VL const& field) {
+        auto const key = manifest[~field];
+        return key && pq::isInlineKey(*key);
+    };
+    return isForm(sfPublicKey) || isForm(sfSigningPubKey);
+}
+
+}  // namespace
+
+bool
+isSetManifestBeforeActivation(STTx const& tx, Rules const& rules, std::uint32_t networkID) noexcept
+{
+    bool const onChainManifestsEnabled = rules.enabled(featureOnChainManifests);
+    bool const quantumUovEnabled = pq::isEnabled(rules);
+    if (onChainManifestsEnabled && quantumUovEnabled)
+        return false;
+
+    if (!hasManifestAuthorityMarkers(tx) || !hasCanonicalSetManifestShape(tx, networkID))
+        return false;
+
+    if (!onChainManifestsEnabled)
+        return true;
+
+    // A uov key form is a key of unknown type until QuantumUOV is enabled.
+    try
+    {
+        return holdsUovKeyForm(manifestObject(tx));
+    }
+    catch (std::exception const&)
+    {
+        return false;
+    }
+}
+
+bool
+hasCanonicalSetManifestShape(STTx const& tx, std::uint32_t networkID) noexcept
+{
+    try
+    {
+        auto const& manifest = manifestObject(tx);
+        auto const masterKey = manifestMasterKey(manifest[sfPublicKey]);
+        if (!masterKey)
+            return false;
+
+        auto const canonical = canonicalSetManifest(
+            manifest, calcAccountID(*masterKey), canonicalNetworkID(networkID), tx[sfFee].xrp());
+
+        auto const actualBytes = tx.getSerializer();
+        auto const canonicalBytes = canonical.getSerializer();
+        return actualBytes.slice() == canonicalBytes.slice();
+    }
+    catch (std::exception const&)
+    {
+        return false;
+    }
+}
+
+std::optional<XRPAmount>
+canonicalSetManifestFee(XRPAmount base, STObject const& manifest)
+{
+    // Every relayer must compute the same Fee, so it depends only on the voted
+    // reference fee (ledger state, never local load) and the manifest's size.
+    // Only the multipliers are fixed; a fee vote changes the canonical txid
+    // once.
+    constexpr std::int64_t kBaseUnits = 100;
+    constexpr std::int64_t kUnitsPerByte = 10;
+    constexpr auto kMaxDrops = std::numeric_limits<std::int64_t>::max();
+
+    // Largest size for which kBaseUnits + bytes * kUnitsPerByte cannot overflow.
+    constexpr std::uint64_t kMaxBytes = (kMaxDrops - kBaseUnits) / kUnitsPerByte;
+
+    auto const bytes = manifest.getSerializer().getDataLength();
+
+    // A non-positive base would make the transaction free.
+    if (base <= beast::kZero || bytes == 0 || bytes > kMaxBytes)
+        return std::nullopt;
+
+    auto const units = kBaseUnits + (static_cast<std::int64_t>(bytes) * kUnitsPerByte);
+
+    // base is positive, so this is an exact test for units * base overflowing.
+    if (units > kMaxDrops / base.drops())
+        return std::nullopt;
+
+    XRPAmount const fee{base.drops() * units};
+    if (!isLegalAmount(fee) || fee <= beast::kZero)
+        return std::nullopt;
+    return fee;
+}
+
+NotTEC
+SetManifest::preflight(PreflightContext const& ctx)
+{
+    auto const& tx = ctx.tx;
+    auto const& j = ctx.j;
+
+    // The envelope carries no account signature: authority comes solely from
+    // the manifest's own master and ephemeral signatures, which do not cover
+    // it. So the whole envelope is one exact transaction per manifest, with
+    // Account derived from the manifest's master key and NetworkID from this
+    // server, and only the Fee mirrored here (checkFee() pins it). Checked
+    // before any signature work, so a relayer cannot vary a field to mint
+    // fresh txids that each cost manifest signature checks.
+    if (!hasCanonicalSetManifestShape(tx, ctx.registry.get().getNetworkIDService().getNetworkID()))
+    {
+        JLOG(j.debug()) << "SetManifest: non-canonical envelope.";
+        return temMALFORMED;
+    }
+
+    auto const& manifestObj = manifestObject(tx);
+
+    // A uov key form is a key of unknown type without QuantumUOV.
+    if (!pq::isEnabled(ctx.rules) && holdsUovKeyForm(manifestObj))
+    {
+        JLOG(j.debug()) << "SetManifest: uov key before QuantumUOV.";
+        return temDISABLED;
+    }
+
+    // sfManifest must match the manifest template, within the bound of a
+    // manifest from a peer under these rules, and be validly signed.
+    auto const manifest = deserializeManifest(manifestObj, j, maxManifestBytes(ctx.rules));
+
+    if (!manifest.has_value())
+    {
+        JLOG(j.debug()) << "SetManifest: invalid manifest passed (parseManifest failed).";
+        return temMALFORMED;
+    }
+
+    // The key types a manifest from a peer may have under these rules: a uov
+    // master key needs a uov signing key.
+    if (!validatorKeysEnabled(*manifest, ctx.rules))
+    {
+        JLOG(j.debug()) << "SetManifest: manifest keys not accepted under these rules.";
+        return temMALFORMED;
+    }
+
+    if (!manifest->verify())
+    {
+        JLOG(j.debug()) << "SetManifest: invalid manifest passed (manifest.verify failed).";
+        return temMALFORMED;
+    }
+
+    // The master key must be the sfAccount. Whether the master key is already
+    // revoked depends on ledger state, so preclaim checks it.
+    if (tx.getAccountID(sfAccount) != calcAccountID(manifest->masterKey))
+    {
+        JLOG(j.debug()) << "SetManifest: master key must match sfAccount (r-address).";
+        return temMALFORMED;
+    }
+
+    return tesSUCCESS;
+}
+
+TER
+SetManifest::preclaim(PreclaimContext const& ctx)
+{
+    auto const id = ctx.tx[sfAccount];
+
+    // The account must exist: it pays the fee and anchors sfManifestID.
+    auto const sle = ctx.view.read(keylet::account(id));
+    if (!sle)
+        return terNO_ACCOUNT;
+
+    auto const newManifest = deserializeManifest(manifestObject(ctx.tx), ctx.j);
+    if (!newManifest)
+        return tefINTERNAL;  // LCOV_EXCL_LINE preflight already parsed this successfully
+
+    // Replay protection. A byte-identical resubmission is rejected as
+    // tefALREADY by checkPriorTxAndLastLedger, but the canonical Fee follows
+    // the voted base fee, so the same manifest can arrive under a different
+    // txid after a fee change. The strictly-increasing sequence test below
+    // covers that, both within this ledger and in every later one. Either
+    // result is tef, so a replay is never included and never claims a fee.
+    //
+    // The same goes for every other refusal here that turns on ledger state.
+    // The envelope is unsigned and consumes no account sequence, so once
+    // relayed anyone can resubmit it, in every ledger, for as long as the
+    // state it was refused on stays as it is. A tec would charge the master
+    // account its fee each time.
+    if (sle->isFieldPresent(sfManifestID))
+    {
+        // A dangling sfManifestID is a corrupt ledger; doApply reports it.
+        if (auto const sleOld = ctx.view.read(Keylet{ltMANIFEST, sle->getFieldH256(sfManifestID)}))
+        {
+            if (sleOld->getFieldU32(sfSequence) == std::numeric_limits<std::uint32_t>::max())
+            {
+                JLOG(ctx.j.warn())
+                    << "SetManifest: New manifest submitted for revoked master. " << id;
+                return tefREVOKED_MANIFEST;
+            }
+
+            if (newManifest->sequence <= sleOld->getFieldU32(sfSequence))
+            {
+                JLOG(ctx.j.warn()) << "SetManifest: Manifest sequence already passed. " << id;
+                return tefPAST_MANIFEST_SEQ;
+            }
+        }
+    }
+
+    // On-chain equivalent of the badMasterKey/badEphemeralKey sanity checks in
+    // ManifestCache::applyManifest. keylet::manifest(masterKey) is 1:1 with the
+    // account, but keylet::manifest(signingKey) is not: without this, a
+    // manifest naming another validator's key as its ephemeral key would
+    // collide with -- and clobber -- that validator's object.
+    //
+    // The two kinds of keylet share one namespace, so the master key's own
+    // keylet can be held as well: by another account's ephemeral copy, when
+    // this master key is that account's ephemeral key. Left to doApply, that
+    // would be reported as a corrupt ledger.
+    if (auto const sleMaster = ctx.view.read(keylet::manifest(newManifest->masterKey));
+        sleMaster && sleMaster->getAccountID(sfAccount) != id)
+    {
+        JLOG(ctx.j.warn()) << "SetManifest: Master key already claimed as an ephemeral key "
+                              "by another account. "
+                           << id;
+        return tefMANIFEST_KEY_IN_USE;
+    }
+
+    if (newManifest->signingKey)
+    {
+        auto const sleEph = ctx.view.read(keylet::manifest(*newManifest->signingKey));
+        if (sleEph && sleEph->getAccountID(sfAccount) != id)
+        {
+            JLOG(ctx.j.warn()) << "SetManifest: Ephemeral key already claimed by another "
+                                  "account. "
+                               << id;
+            return tefMANIFEST_KEY_IN_USE;
+        }
+
+        // Held by this account, the object can only be the ephemeral copy of
+        // its current manifest: the master copy is at another key, since a
+        // manifest's two keys must differ. Every manifest cache refuses a
+        // newer manifest that keeps the ephemeral key (badEphemeralKey), so
+        // accepting one here would leave the ledger permanently ahead of what
+        // any node believes. A rotation names a new key; a revocation none.
+        if (sleEph)
+        {
+            JLOG(ctx.j.warn()) << "SetManifest: Ephemeral key already used by this master "
+                                  "key's current manifest. "
+                               << id;
+            return tefMANIFEST_KEY_IN_USE;
+        }
+    }
+
+    return tesSUCCESS;
+}
+
+TER
+SetManifest::doApply()
+{
+    auto sle = view().peek(keylet::account(accountID_));
+    if (!sle)
+        return tefINTERNAL;  // LCOV_EXCL_LINE
+
+    STObject const& obj = manifestObject(ctx_.tx);
+
+    auto const manifest = deserializeManifest(obj, j_);
+
+    // Both of these were established in preflight.
+    if (!manifest || calcAccountID(manifest->masterKey) != accountID_)
+        return tefINTERNAL;  // LCOV_EXCL_LINE
+
+    // A manifest is stored twice so it can be found from either key:
+    //   keylet::manifest(masterKey)  -> obj1, sfManifestID -> obj2
+    //   keylet::manifest(signingKey) -> obj2, sfManifestID -> obj1
+    // A uov key is named by its 33 byte validator reference, so its keylet is
+    // that of the reference; both copies keep the key forms.
+    // A revoked manifest has no signing key, so it exists only as obj1 with no
+    // sfManifestID. Both copies are erased and rewritten on every update so
+    // they can never drift apart.
+    if (sle->isFieldPresent(sfManifestID))
+    {
+        UInt256 const firstID = sle->getFieldH256(sfManifestID);
+        auto const sleMan1 = view().peek(Keylet{ltMANIFEST, firstID});
+        if (!sleMan1 || sleMan1->getAccountID(sfAccount) != accountID_)
+        {
+            JLOG(j_.error()) << "SetManifest: Old manifest object missing or "
+                                "misowned (ID1) !! "
+                             << strHex(firstID);
+            return tefBAD_LEDGER;
+        }
+
+        // Absent when the previous manifest was a revocation.
+        if (sleMan1->isFieldPresent(sfManifestID))
+        {
+            UInt256 const secondID = sleMan1->getFieldH256(sfManifestID);
+            auto const sleMan2 = view().peek(Keylet{ltMANIFEST, secondID});
+            if (secondID == firstID || !sleMan2 || sleMan2->getAccountID(sfAccount) != accountID_)
+            {
+                JLOG(j_.error()) << "SetManifest: Old manifest object missing, misowned or "
+                                    "self-referential (ID2) !! "
+                                 << strHex(secondID);
+                return tefBAD_LEDGER;
+            }
+            view().erase(sleMan2);
+        }
+
+        view().erase(sleMan1);
+    }
+
+    Keylet const klMan1 = keylet::manifest(manifest->masterKey);
+    std::optional<Keylet> klMan2;
+    if (!manifest->revoked() && manifest->signingKey)
+        klMan2 = keylet::manifest(*manifest->signingKey);
+
+    // Neither key may still be occupied: preclaim rejects a key held by another
+    // account or by this account's current manifest, and the block above
+    // cleared this account's own copies.
+    if (view().exists(klMan1) || (klMan2 && view().exists(*klMan2)))
+    {
+        JLOG(j_.error()) << "SetManifest: Manifest keylet already occupied !! "
+                         << strHex(klMan1.key);
+        return tefBAD_LEDGER;
+    }
+
+    // Mirror the manifest losslessly, signatures included, so any node can
+    // reconstruct and independently verify it (ManifestCache::applyLedger).
+    // Field *presence* is copied faithfully: sfVersion is soeDEFAULT in the
+    // manifest format, so adding an absent one would alter the signed
+    // payload and break verification.
+    auto const write = [&](Keylet const& kl, std::optional<UInt256> const& other) {
+        auto sleMan = std::make_shared<SLE>(kl);
+        sleMan->setAccountID(sfAccount, accountID_);
+        sleMan->setFieldU32(sfSequence, obj.getFieldU32(sfSequence));
+        sleMan->setFieldVL(sfPublicKey, obj.getFieldVL(sfPublicKey));
+        sleMan->setFieldVL(sfMasterSignature, obj.getFieldVL(sfMasterSignature));
+        if (obj.isFieldPresent(sfVersion))
+            sleMan->setFieldU16(sfVersion, obj.getFieldU16(sfVersion));
+        if (obj.isFieldPresent(sfSigningPubKey))
+            sleMan->setFieldVL(sfSigningPubKey, obj.getFieldVL(sfSigningPubKey));
+        if (obj.isFieldPresent(sfSignature))
+            sleMan->setFieldVL(sfSignature, obj.getFieldVL(sfSignature));
+        if (obj.isFieldPresent(sfDomain))
+            sleMan->setFieldVL(sfDomain, obj.getFieldVL(sfDomain));
+        if (other)
+            sleMan->setFieldH256(sfManifestID, *other);
+        view().insert(sleMan);
+    };
+
+    write(klMan1, klMan2 ? std::optional<UInt256>{klMan2->key} : std::nullopt);
+    if (klMan2)
+        write(*klMan2, klMan1.key);
+
+    sle->setFieldH256(sfManifestID, klMan1.key);
+    view().update(sle);
+
+    return tesSUCCESS;
+}
+
+XRPAmount
+SetManifest::calculateBaseFee(ReadView const& view, STTx const& tx)
+{
+    XRPAmount manifestFee{0};
+    if (tx.isFieldPresent(sfManifest))
+    {
+        // one drop per byte
+        manifestFee = XRPAmount{
+            static_cast<std::int64_t>(manifestObject(tx).getSerializer().getDataLength())};
+    }
+
+    return Transactor::calculateBaseFee(view, tx) + manifestFee;
+}
+
+TER
+SetManifest::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
+{
+    // The envelope carries no account signature, so a relayer-chosen Fee would
+    // be both a malleable field and a way to charge the master account. The
+    // canonical Fee is priced from this view's voted base fee, which is the
+    // parent ledger's: one exact value per fee setting. A mismatch is local,
+    // not final: the same bytes are canonical on a server that has reached
+    // the fee setting they were built for. The check also runs on a closed
+    // ledger, so a proposer cannot charge the master account an arbitrary Fee
+    // by skipping it.
+    auto const canonical = canonicalSetManifestFee(ctx.view.fees().base, manifestObject(ctx.tx));
+    if (!canonical || ctx.tx[sfFee].xrp() != *canonical)
+    {
+        JLOG(ctx.j.trace()) << "SetManifest: non-canonical fee: " << to_string(ctx.tx[sfFee].xrp());
+        return telMANIFEST_FEE_MISMATCH;
+    }
+
+    // Floor and balance are the ordinary rules.
+    return Transactor::checkFee(ctx, baseFee);
+}
+
+void
+SetManifest::visitInvariantEntry(bool isDelete, SLE::ConstRef, SLE::ConstRef after)
+{
+    if (!isDelete && after && after->getType() == ltMANIFEST &&
+        after->getAccountID(sfAccount) != accountID_)
+        foreignManifestEntry_ = true;
+}
+
+bool
+SetManifest::finalizeInvariants(
+    STTx const&,
+    TER,
+    XRPAmount,
+    ReadView const&,
+    beast::Journal const& j)
+{
+    // Every Manifest entry SetManifest writes belongs to the master key's
+    // account, which is the transaction's Account.
+    if (foreignManifestEntry_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: SetManifest wrote a Manifest entry for another "
+                           "account";
+        return false;
+    }
+    return true;
+}
+
+std::optional<std::string>
+makeSetManifestTx(
+    Slice const& manifest,
+    std::uint32_t networkID,
+    ReadView const& openView,
+    beast::Journal j)
+{
+    try
+    {
+        auto const man = deserializeManifest(manifest, j);
+        if (!man || !man->verify())
+            return std::nullopt;
+
+        SerialIter manifestIter{manifest};
+        STObject const manifestObj{manifestIter, sfManifest};
+
+        auto const fee = canonicalSetManifestFee(openView.fees().base, manifestObj);
+        if (!fee)
+            return std::nullopt;
+
+        return serializeHex(canonicalSetManifest(
+            manifestObj, calcAccountID(man->masterKey), canonicalNetworkID(networkID), *fee));
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(j.warn()) << "makeSetManifestTx: " << e.what();
+        return std::nullopt;
+    }
+}
+
+}  // namespace xrpl

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 
 [lib]
-crate-type = ["staticlib"]
+crate-type = ["rlib"]
 
 [dependencies]
 cxx.workspace = true

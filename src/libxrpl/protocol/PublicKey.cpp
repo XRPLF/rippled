@@ -1,16 +1,18 @@
 #include <xrpl/protocol/PublicKey.h>
 
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
-#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/detail/secp256k1.h>
+#include <xrpl/protocol/detail/shrincs.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 
@@ -33,6 +35,34 @@
 #include <optional>
 #include <ostream>
 #include <string>
+#include <utility>
+
+extern "C" {
+#include <api.h>
+}
+
+// The PQClean header declares C functions without extern "C".
+extern "C" {
+#include <pqclean_falcon-padded-512_clean/api.h>
+}
+
+static_assert(
+    PQCLEAN_FALCONPADDED512_CLEAN_CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kFalconSize,
+    "Falcon public key size mismatch");
+static_assert(
+    PQCLEAN_FALCONPADDED512_CLEAN_CRYPTO_BYTES == xrpl::PublicKey::kFalconSignatureSize,
+    "Falcon signature size mismatch");
+
+// api.h declares every mode; this unit is bound to mode 2 (ML-DSA-44) by the
+// pqcrystals_dilithium2_* names. An archive built for another DILITHIUM_MODE
+// exports no pqcrystals_dilithium2_ref_verify, so the link fails.
+#ifndef CRYPTO_PUBLICKEYBYTES
+#define CRYPTO_PUBLICKEYBYTES pqcrystals_dilithium2_PUBLICKEYBYTES
+#endif
+
+static_assert(
+    CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kDilithiumSize,
+    "Dilithium public key size mismatch");
 
 namespace xrpl {
 
@@ -43,13 +73,33 @@ operator<<(std::ostream& os, PublicKey const& pk)
     return os;
 }
 
+std::string
+toNodePublicText(PublicKey const& pk)
+{
+    if (publicKeyType(pk) == KeyType::UOV)
+        return strHex(pk);
+    return toBase58(TokenType::NodePublic, pk);
+}
+
+std::optional<PublicKey>
+parseNodePublicText(std::string const& s)
+{
+    if (auto const blob = strUnHex(s); blob && pq::isValidatorReference(makeSlice(*blob)))
+        return PublicKey(makeSlice(*blob));
+    if (auto pk = parseBase58<PublicKey>(TokenType::NodePublic, s);
+        pk && publicKeyType(*pk) != KeyType::UOV)
+        return pk;
+    return std::nullopt;
+}
+
 template <>
 std::optional<PublicKey>
 parseBase58(TokenType type, std::string const& s)
 {
     auto const result = decodeBase58Token(s, type);
     auto const pks = makeSlice(result);
-    if (!publicKeyType(pks))
+    // A uov reference has no Base58 form.
+    if (auto const type = publicKeyType(pks); !type || *type == KeyType::UOV)
         return std::nullopt;
     return PublicKey(pks);
 }
@@ -186,34 +236,51 @@ ed25519Canonical(Slice const& sig)
 
 PublicKey::PublicKey(Slice const& slice)
 {
-    if (slice.size() > kMaxSize)
+    if (slice.size() < kSize && !pq::isKeyReference(slice))
     {
         logicError(
-            "PublicKey::PublicKey - Input slice cannot be an oversized "
+            "PublicKey::PublicKey - Input slice cannot be an undersized "
             "buffer");
     }
 
+    if (slice.size() > kDilithiumSize)
+        logicError("PublicKey::PublicKey - Input slice exceeds the largest key size");
+
     if (!publicKeyType(slice))
         logicError("PublicKey::PublicKey invalid type");
-    size_ = slice.size();
-    std::memcpy(buf_, slice.data(), size_);
-}
 
-PublicKey::PublicKey(PublicKey const& other) : size_(other.size_)
-{
-    std::memcpy(buf_, other.buf_, size_);
-}
-
-PublicKey&
-PublicKey::operator=(PublicKey const& other)
-{
-    if (this != &other)
+    // A Falcon key is held in the heap block of dilithium_, marked by falcon_.
+    if (slice.size() == kFalconSize)
     {
-        size_ = other.size_;
-        std::memcpy(buf_, other.buf_, size_);
+        auto bytes = std::make_shared<std::uint8_t[]>(kFalconSize);
+        std::memcpy(bytes.get(), slice.data(), kFalconSize);
+        dilithium_ = std::move(bytes);
+        falcon_ = true;
+        return;
     }
 
-    return *this;
+    // A SHRINCS key is held in the same heap block, marked by shrincs_.
+    if (slice.size() == kShrincsSize)
+    {
+        auto bytes = std::make_shared<std::uint8_t[]>(kShrincsSize);
+        std::memcpy(bytes.get(), slice.data(), kShrincsSize);
+        dilithium_ = std::move(bytes);
+        shrincs_ = true;
+        return;
+    }
+
+    // publicKeyType accepts only 33 or kDilithiumSize bytes, or 21 for a uov account reference.
+    if (slice.size() == kDilithiumSize)
+    {
+        auto bytes = std::make_shared<std::uint8_t[]>(kDilithiumSize);
+        std::memcpy(bytes.get(), slice.data(), kDilithiumSize);
+        dilithium_ = std::move(bytes);
+    }
+    else
+    {
+        std::memcpy(buf_, slice.data(), slice.size());
+        size_ = static_cast<std::uint8_t>(slice.size());
+    }
 }
 
 //------------------------------------------------------------------------------
@@ -228,7 +295,24 @@ publicKeyType(Slice const& slice)
 
         if (slice[0] == kEcCompressedPrefixEvenY || slice[0] == kEcCompressedPrefixOddY)
             return KeyType::Secp256k1;
+
+        if (pq::isValidatorReference(slice))
+            return KeyType::UOV;
     }
+    else if (pq::isKeyReference(slice))
+    {
+        return KeyType::UOV;
+    }
+    else if (slice.size() == CRYPTO_PUBLICKEYBYTES)
+    {
+        return KeyType::Dilithium;
+    }
+
+    if (slice.size() == PublicKey::kFalconSize && slice[0] == kFalconPublicKeyHeader)
+        return KeyType::Falcon;
+
+    if (slice.size() == PublicKey::kShrincsSize && slice[0] == kShrincsPublicKeyHeader)
+        return KeyType::Shrincs;
 
     if (slice.size() == 65 && slice[0] == 0xF6)
         return KeyType::P256;
@@ -240,10 +324,82 @@ std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice, Rules const& rules)
 {
     auto const type = publicKeyType(slice);
+    if (type == KeyType::UOV || (type == KeyType::Dilithium && !rules.enabled(featureQuantum)))
+        return std::nullopt;
+    if (type == KeyType::Falcon && !rules.enabled(featureQuantumFalcon))
+        return std::nullopt;
+    if (type == KeyType::Shrincs && !rules.enabled(featureQuantumShrincs))
+        return std::nullopt;
     if (type == KeyType::P256 && !rules.enabled(featurePasskey))
         return std::nullopt;
     return type;
 }
+
+std::optional<KeyType>
+enabledPublicKeyType(Slice const& slice)
+{
+    auto const type = publicKeyType(slice);
+    if (type == KeyType::UOV || type == KeyType::Dilithium)
+        return std::nullopt;
+    if (type == KeyType::Falcon)
+        return std::nullopt;
+    if (type == KeyType::Shrincs)
+        return std::nullopt;
+    // A P-256 key needs featurePasskey, which this overload cannot read.
+    if (type == KeyType::P256)
+        return std::nullopt;
+    return type;
+}
+
+bool
+validatorMasterKeyEnabled(Slice const& slice, bool quantumEnabled, bool uovEnabled)
+{
+    auto const type = publicKeyType(slice);
+    if (type == KeyType::Dilithium)
+        return quantumEnabled;
+    return enabledPublicKeyType(slice) || (uovEnabled && pq::isValidatorReference(slice));
+}
+
+bool
+validatorMasterKeyEnabled(
+    Slice const& slice,
+    bool quantumEnabled,
+    bool uovEnabled,
+    bool falconEnabled,
+    bool shrincsEnabled)
+{
+    if (publicKeyType(slice) == KeyType::Shrincs)
+        return shrincsEnabled;
+    if (publicKeyType(slice) == KeyType::Falcon)
+        return falconEnabled;
+    return validatorMasterKeyEnabled(slice, quantumEnabled, uovEnabled);
+}
+
+bool
+validatorMasterKeyEnabled(Slice const& slice, Rules const& rules)
+{
+    if (publicKeyType(slice) == KeyType::Shrincs)
+        return rules.enabled(featureQuantumShrincs);
+    if (publicKeyType(slice) == KeyType::Falcon)
+        return rules.enabled(featureQuantumFalcon);
+    return validatorMasterKeyEnabled(slice, rules.enabled(featureQuantum), pq::isEnabled(rules));
+}
+
+namespace {
+
+// Verifies a Falcon signature on `m`. Only the padded form, exactly kFalconSignatureSize bytes, is
+// accepted: liboqs also accepts the compressed form of the same signature, and a second encoding
+// would let anyone change a transaction's ID.
+bool
+verifyFalcon(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
+{
+    if (sig.size() != PublicKey::kFalconSignatureSize)
+        return false;
+    return PQCLEAN_FALCONPADDED512_CLEAN_crypto_sign_verify(
+               sig.data(), sig.size(), m.data(), m.size(), publicKey.data()) == 0;
+}
+
+}  // namespace
 
 bool
 verifyDigest(
@@ -252,8 +408,26 @@ verifyDigest(
     Slice const& sig,
     bool mustBeFullyCanonical) noexcept
 {
-    if (publicKeyType(publicKey) != KeyType::Secp256k1)
-        logicError("sign: secp256k1 required for digest signing");
+    auto const type = publicKeyType(publicKey);
+    if (type == KeyType::Dilithium)
+    {
+        // Verify the digest data directly, with an empty context string
+        return pqcrystals_dilithium2_ref_verify(
+                   sig.data(),
+                   sig.size(),
+                   reinterpret_cast<unsigned char const*>(digest.data()),
+                   digest.size(),
+                   nullptr,
+                   0,
+                   publicKey.data()) == 0;
+    }
+    if (type == KeyType::Falcon)
+        return verifyFalcon(publicKey, Slice{digest.data(), digest.size()}, sig);
+    if (type == KeyType::Shrincs)
+        return detail::shrincsVerify(publicKey, Slice{digest.data(), digest.size()}, sig);
+    if (type != KeyType::Secp256k1)
+        return false;
+
     auto const canonicality = ecdsaCanonicality(sig);
     if (!canonicality)
         return false;
@@ -398,17 +572,32 @@ verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
             // first strip that prefix.
             return ed25519_sign_open(m.data(), m.size(), publicKey.data() + 1, sig.data()) == 0;
         }
-        XRPL_ASSERT(*type == KeyType::P256, "xrpl::verify : P-256 is the remaining key type");
-        auto const parsedSig = parseDERSignature(sig);
-        if (!parsedSig)
-            return false;
+        if (*type == KeyType::P256)
+        {
+            auto const parsedSig = parseDERSignature(sig);
+            if (!parsedSig)
+                return false;
 
-        // Only the low-S form of (r, s) and (r, n - s) is accepted, so it cannot be swapped.
-        if (std::ranges::lexicographical_compare(kP256HalfOrder, parsedSig->s))
-            return false;
+            // Only the low-S form of (r, s) and (r, n - s) is accepted, so it cannot be
+            // swapped.
+            if (std::ranges::lexicographical_compare(kP256HalfOrder, parsedSig->s))
+                return false;
 
-        // The key is the 0xF6 prefix followed by the 32-byte x and y coordinates.
-        return verifyP256ECDSA(sha256(m), *parsedSig, publicKey.data() + 1, publicKey.data() + 33);
+            // The key is the 0xF6 prefix followed by the 32-byte x and y coordinates.
+            return verifyP256ECDSA(
+                sha256(m), *parsedSig, publicKey.data() + 1, publicKey.data() + 33);
+        }
+        if (*type == KeyType::Dilithium)
+        {
+            return pqcrystals_dilithium2_ref_verify(
+                       sig.data(), sig.size(), m.data(), m.size(), nullptr, 0, publicKey.data()) ==
+                0;
+        }
+        if (*type == KeyType::Falcon)
+            return verifyFalcon(publicKey, m, sig);
+        // A SHRINCS key signs a message as its SHA512-Half, as a secp256k1 key does.
+        if (*type == KeyType::Shrincs)
+            return verifyDigest(publicKey, sha512Half(m), sig);
     }
     return false;
 }

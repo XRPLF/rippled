@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -23,39 +24,122 @@ namespace xrpl {
 class SecretKey
 {
 public:
+    // ed25519 and secp256k1 secret keys are 32 bytes.
     static constexpr std::size_t kSize = 32;
+    // Dilithium secret keys are 2560 bytes (FIPS 204 ML-DSA-44; the earlier
+    // round-3 draft was 2528). SecretKey.cpp asserts this against the
+    // library's CRYPTO_SECRETKEYBYTES.
+    static constexpr std::size_t kDilithiumSize = 2560;
+    // Falcon-512 secret keys are 1281 bytes: the header byte 0x59, f, g and F.
+    static constexpr std::size_t kFalconSize = 1281;
+    // SHRINCS secret keys are 82 bytes: sk_seed, sk_prf, pk_seed, sl_root, the two structure bytes
+    // of the stateful tree and sf_root.
+    static constexpr std::size_t kShrincsSize = 82;
 
 private:
+    // Erases the kDilithiumSize bytes of a Dilithium key, then frees them.
+    struct SecureDelete
+    {
+        void
+        operator()(std::uint8_t* p) const noexcept;
+    };
+
+    using DilithiumBytes = std::unique_ptr<std::uint8_t[], SecureDelete>;
+
+    // Erases the kFalconSize bytes of a Falcon key, then frees them.
+    struct FalconSecureDelete
+    {
+        void
+        operator()(std::uint8_t* p) const noexcept;
+    };
+
+    using FalconBytes = std::unique_ptr<std::uint8_t[], FalconSecureDelete>;
+
+    // Erases the kShrincsSize bytes of a SHRINCS key, then frees them.
+    struct ShrincsSecureDelete
+    {
+        void
+        operator()(std::uint8_t* p) const noexcept;
+    };
+
+    using ShrincsBytes = std::unique_ptr<std::uint8_t[], ShrincsSecureDelete>;
+
+    // The bytes of a Dilithium key, owned by this key alone, or null for a 32-byte key. They are
+    // on the heap so that a SecretKey stays small on the stack.
+    DilithiumBytes dilithium_;
+    // The bytes of a Falcon key, owned by this key alone, or null for every other key.
+    FalconBytes falcon_;
+    // The bytes of a SHRINCS key, owned by this key alone, or null for every other key.
+    ShrincsBytes shrincs_;
+    // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key and after a move.
     std::uint8_t buf_[kSize]{};
 
 public:
     using const_iterator = std::uint8_t const*;
 
     SecretKey() = delete;
-    SecretKey(SecretKey const&) = default;
+
+    SecretKey(std::array<std::uint8_t, kSize> const& data);
+    SecretKey(std::array<std::uint8_t, kDilithiumSize> const& data);
+    SecretKey(Slice const& slice);
+
+    ~SecretKey();
+
+    SecretKey(SecretKey const& other);
     SecretKey&
-    operator=(SecretKey const&) = default;
+    operator=(SecretKey const& other);
+
+    /**
+     * Move a key, leaving the source as 32 zero bytes.
+     *
+     * A moved-from key may only be assigned to or destroyed.
+     *
+     * @param other the key to move from
+     */
+    SecretKey(SecretKey&& other) noexcept;
+
+    /**
+     * Move-assign a key, leaving the source as 32 zero bytes.
+     *
+     * The old bytes of this key are erased. Assigning a key to itself does nothing.
+     *
+     * @param other the key to move from
+     * @return this key
+     */
+    SecretKey&
+    operator=(SecretKey&& other) noexcept;
 
     bool
     operator==(SecretKey const&) = delete;
     bool
     operator!=(SecretKey const&) = delete;
 
-    ~SecretKey();
-
-    SecretKey(std::array<std::uint8_t, kSize> const& data);
-    SecretKey(Slice const& slice);
+    /**
+     * Exchange the bytes of two keys.
+     *
+     * @param other the key to exchange with
+     */
+    void
+    swap(SecretKey& other) noexcept;
 
     [[nodiscard]] std::uint8_t const*
     data() const
     {
-        return buf_;
+        if (shrincs_)
+            return shrincs_.get();
+        if (falcon_)
+            return falcon_.get();
+        return dilithium_ ? dilithium_.get() : buf_;
     }
 
     [[nodiscard]] std::size_t
     size() const
     {
-        return sizeof(buf_);
+        if (shrincs_)
+            return kShrincsSize;
+        if (falcon_)
+            return kFalconSize;
+        return dilithium_ ? kDilithiumSize : kSize;
     }
 
     /**
@@ -70,27 +154,45 @@ public:
     [[nodiscard]] const_iterator
     begin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     cbegin() const noexcept
     {
-        return buf_;
+        return data();
     }
 
     [[nodiscard]] const_iterator
     end() const noexcept
     {
-        return buf_ + sizeof(buf_);
+        return data() + size();
     }
 
     [[nodiscard]] const_iterator
     cend() const noexcept
     {
-        return buf_ + sizeof(buf_);
+        return data() + size();
     }
+
+private:
+    // Copies kDilithiumSize bytes into a new heap block.
+    static DilithiumBytes
+    makeDilithium(std::uint8_t const* bytes);
+
+    // Copies kFalconSize bytes into a new heap block.
+    static FalconBytes
+    makeFalcon(std::uint8_t const* bytes);
+
+    // Copies kShrincsSize bytes into a new heap block.
+    static ShrincsBytes
+    makeShrincs(std::uint8_t const* bytes);
 };
+
+// A SecretKey of any type is a pointer and 32 bytes.
+// The pointer of a Falcon key is a second pointer.
+// The pointer of a SHRINCS key is a third.
+static_assert(sizeof(SecretKey) <= 56, "SecretKey must stay small");
 
 bool
 operator==(SecretKey const& lhs, SecretKey const& rhs) = delete;
@@ -120,16 +222,83 @@ SecretKey
 randomSecretKey();
 
 /**
+ * Create a secret key using secure random numbers.
+ */
+SecretKey
+randomSecretKey(KeyType type);
+
+/**
  * Generate a new secret key deterministically.
+ *
+ * A Dilithium key takes its 32-byte ML-DSA seed from the SHA-512 half of the
+ * 16-byte Seed, so it has at most 128 bits of seed entropy: NIST category 1
+ * against Grover search, below the category 2 of ML-DSA-44. A key from
+ * randomSecretKey(KeyType::Dilithium) has the full 256 bits.
+ *
+ * A Falcon key is generated from a SHAKE256 stream that absorbs the ASCII
+ * domain "XRPL Falcon-512 key" and the 16 seed bytes, so it has at most 128
+ * bits of seed entropy.
+ *
+ * A SHRINCS key is an account key: its SHRINCS seed is the first 48 bytes of SHA-512 of the ASCII
+ * role tag "XRPL SHRINCS account" and the 16 seed bytes, and its stateful tree is unbalanced with
+ * depth 31 (structure bytes 0x00 0x1F). A key from randomSecretKey(KeyType::Shrincs) draws the
+ * SHRINCS seed at random and has the same tree.
+ *
+ * @param type the type of key to generate
+ * @param seed the seed the key is derived from
+ * @return the secret key
  */
 SecretKey
 generateSecretKey(KeyType type, Seed const& seed);
 
 /**
+ * Generate the secret key of a validator signing key deterministically.
+ *
+ * The key is generateSecretKey(type, seed), except for a SHRINCS key: its SHRINCS seed is the
+ * first 48 bytes of SHA-512 of the ASCII role tag "XRPL SHRINCS validator signing" and the 16
+ * seed bytes, and its tree is the one of shrincsValidatorSecretKey.
+ *
+ * @param type the type of key to generate
+ * @param seed the seed the key is derived from
+ * @return the secret key
+ */
+SecretKey
+generateValidatorSecretKey(KeyType type, Seed const& seed);
+
+/**
+ * Generate the SHRINCS secret key of a validator signing key from its SHRINCS seed.
+ *
+ * The stateful tree has depth 0 (structure bytes 0x00 0x00), which allows no stateful signature,
+ * so the key signs only on the stateless path.
+ *
+ * @param shrincsSeed the 48-byte SHRINCS seed, as a validator token holds it
+ * @return the secret key, or std::nullopt when `shrincsSeed` is not 48 bytes
+ */
+std::optional<SecretKey>
+shrincsValidatorSecretKey(Slice const& shrincsSeed);
+
+/**
  * Derive the public key from a secret key.
+ *
+ * @throws std::invalid_argument for a Dilithium secret key that is not 2560 bytes, or whose tr
+ *     is not H(pk, 64).
+ * @throws std::invalid_argument for a Falcon secret key that is not 1281 bytes or is not a
+ *     Falcon-512 secret key.
+ * @throws std::invalid_argument for a SHRINCS secret key that is not 82 bytes, or whose roots do
+ *     not match its first 48 bytes and structure bytes.
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
+
+/**
+ * Derive the public key from a secret key that was read from configuration or storage.
+ *
+ * @param type The key type.
+ * @param sk The secret key.
+ * @return The public key, or nullopt for a secret key derivePublicKey refuses.
+ */
+[[nodiscard]] std::optional<PublicKey>
+tryDerivePublicKey(KeyType type, SecretKey const& sk);
 
 /**
  * Generate a key pair deterministically.
@@ -139,6 +308,10 @@ derivePublicKey(KeyType type, SecretKey const& sk);
  * For secp256k1 key pairs, the seed is converted
  * to a Generator and used to compute the key pair
  * corresponding to ordinal 0 for the generator.
+ *
+ * For uov, the secret key is the 32 byte seed pq::seedFromFamilySeed gives,
+ * and the public key is the 21 byte account reference of the key made from
+ * it, the SigningPubKey an account signs with.
  */
 std::pair<PublicKey, SecretKey>
 generateKeyPair(KeyType type, Seed const& seed);
@@ -151,9 +324,20 @@ randomKeyPair(KeyType type);
 
 /**
  * Generate a signature for a message digest.
- * This can only be used with secp256k1 since Ed25519's
+ * This can only be used with secp256k1 and a uov validator
+ * reference (with the key's 32 byte seed as `sk`), since Ed25519's
  * security properties come, in part, from how the message
  * is hashed.
+ *
+ * @throws std::invalid_argument for a Dilithium key with a secret key that is not 2560 bytes.
+ *
+ * A Falcon key signs the 32 digest bytes as its message.
+ *
+ * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
+ *
+ * A SHRINCS key signs the 32 digest bytes as its message too, on the stateless path.
+ *
+ * @throws std::invalid_argument for a SHRINCS key with a secret key that is not 82 bytes.
  */
 /** @{ */
 Buffer
@@ -169,7 +353,19 @@ signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
 /**
  * Generate a signature for a message.
  * With secp256k1 signatures, the data is first hashed with
- * SHA512-Half, and the resulting digest is signed.
+ * SHA512-Half, and the resulting digest is signed. With a uov
+ * reference, `sk` is the key's 32 byte seed.
+ *
+ * @throws std::invalid_argument for a Dilithium key with a secret key that is not 2560 bytes.
+ *
+ * A Falcon signature is the padded form, PublicKey::kFalconSignatureSize bytes.
+ *
+ * @throws std::invalid_argument for a Falcon key with a secret key that is not 1281 bytes.
+ *
+ * A SHRINCS signature is the PublicKey::kShrincsStatelessSignatureSize-byte stateless signature
+ * of the SHA512-Half of the data.
+ *
+ * @throws std::invalid_argument for a SHRINCS key with a secret key that is not 82 bytes.
  */
 /** @{ */
 Buffer

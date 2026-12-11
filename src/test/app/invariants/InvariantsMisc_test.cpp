@@ -12,6 +12,7 @@
 #include <test/jtx/vault.h>
 #include <test/unit_test/SuiteJournal.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -1766,6 +1767,27 @@ class InvariantsMisc_test : public InvariantsBase
     }
 
     void
+    testValidManifestEntry()
+    {
+        testcase("ValidManifestEntry");
+        using namespace test::jtx;
+
+        // A transaction other than SetManifest that writes a Manifest entry
+        // breaks the invariant.
+        doInvariantCheck(
+            {{"a Manifest entry was changed by a transaction other than SetManifest"}},
+            [](Account const& a1, Account const&, ApplyContext& ac) {
+                auto const sle = std::make_shared<SLE>(keylet::manifest(a1.pk()));
+                sle->setAccountID(sfAccount, a1.id());
+                sle->setFieldVL(sfPublicKey, a1.pk().slice());
+                sle->setFieldU32(sfSequence, 1);
+                sle->setFieldVL(sfMasterSignature, Blob{0x01});
+                ac.view().insert(sle);
+                return true;
+            });
+    }
+
+    void
     run() override
     {
         testXRPNotCreated();
@@ -1784,6 +1806,7 @@ class InvariantsMisc_test : public InvariantsBase
         testSponsorship();
         testTxCheckException();
         testTxCheckFinalizeFalse();
+        testValidManifestEntry();
     }
 };
 

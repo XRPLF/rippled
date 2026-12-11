@@ -1,6 +1,7 @@
 #include <xrpld/app/main/NodeIdentity.h>
 
 #include <xrpld/app/main/Application.h>
+#include <xrpld/app/misc/ValidatorKeys.h>
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/contract.h>
@@ -43,10 +44,43 @@ getNodeIdentity(Application& app, boost::program_options::variables_map const& c
         }
     }
 
+    auto const nodeKeyType = [&app, &seed] {
+        // [node_key_type] sets the node identity's key type, whatever [validator_key_type] says.
+        if (app.config().exists(Sections::kNodeKeyType))
+        {
+            auto const& lines = app.config().section(Sections::kNodeKeyType).lines();
+            auto const type = lines.empty() ? std::nullopt : keyTypeFromString(lines.front());
+            if (!type || (*type != KeyType::Secp256k1 && *type != KeyType::Falcon))
+            {
+                Throw<std::runtime_error>(std::format(
+                    "Invalid key type specified in [{}]: it must be secp256k1 or falcon",
+                    Sections::kNodeKeyType));
+            }
+            // The wallet database returns the pair it stores, of any type, so a Falcon node
+            // identity needs a seed.
+            if (*type == KeyType::Falcon && !seed)
+            {
+                Throw<std::runtime_error>(std::format(
+                    "[{}] falcon needs [{}] or --nodeid",
+                    Sections::kNodeKeyType,
+                    Sections::kNodeSeed));
+            }
+            return *type;
+        }
+
+        auto const keyType = configuredValidatorKeyType(app.config());
+        if (!keyType)
+            Throw<std::runtime_error>(keyType.error());
+
+        // A node signs a handshake for each peer connection, and a stateless SHRINCS signature
+        // takes about 0.1 to 0.5 seconds, so a SHRINCS validator keeps a secp256k1 node identity.
+        return *keyType == KeyType::Shrincs ? KeyType::Secp256k1 : *keyType;
+    }();
+
     if (seed)
     {
-        auto const secretKey = generateSecretKey(KeyType::Secp256k1, *seed);
-        auto const publicKey = derivePublicKey(KeyType::Secp256k1, secretKey);
+        auto const secretKey = generateSecretKey(nodeKeyType, *seed);
+        auto const publicKey = derivePublicKey(nodeKeyType, secretKey);
 
         return {publicKey, secretKey};
     }
@@ -56,7 +90,7 @@ getNodeIdentity(Application& app, boost::program_options::variables_map const& c
     if (cmdline.contains("newnodeid"))
         clearNodeIdentity(*db);
 
-    return getNodeIdentity(*db);
+    return getNodeIdentity(*db, nodeKeyType);
 }
 
 }  // namespace xrpl

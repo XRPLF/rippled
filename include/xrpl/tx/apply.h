@@ -4,10 +4,13 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/tx/applySteps.h>
 
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -39,6 +42,26 @@ enum class Validity {
 /**
  * Checks transaction signature and local checks.
  *
+ * A SetManifest with empty SigningPubKey and TxnSignature carries no account
+ * signature. When OnChainManifests is enabled, its envelope must be the
+ * canonical one for `networkID`, and the manifest's own signatures are
+ * verified instead.
+ *
+ * @param router The hash router that caches the verdict
+ * @param tx The transaction to check
+ * @param rules The rules to check it under
+ * @param networkID This server's network ID
+ * @param pqKeyLedger The screening ledger, which resolves the UOV account
+ *     references the transaction signs with: the open ledger for submit and
+ *     for the server's own processing, the last validated ledger for a
+ *     transaction from a peer and for the path that hands a transaction to
+ *     the network without a reply. Without it (preflight2, which has no view)
+ *     the references are checked for form only. A good verdict is cached only
+ *     when every reference resolved, since a key id binds its key. A
+ *     reference that does not resolve is not cached and does not make the
+ *     signature bad: Transactor::checkSign returns terNO_PQ_KEY for it at
+ *     apply, against the view the transaction is applied to.
+ *
  * @return A `Validity` enum representing how valid the
  *     `STTx` is and, if not `Valid`, a reason string.
  *
@@ -51,7 +74,70 @@ enum class Validity {
  * @see Validity
  */
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules);
+checkValidity(
+    HashRouter& router,
+    STTx const& tx,
+    Rules const& rules,
+    std::uint32_t networkID,
+    std::shared_ptr<ReadView const> const& pqKeyLedger = nullptr);
+
+/**
+ * Whether a SigBad verdict on `tx` under `rules` holds under every later
+ * rules, so that a caller may mark the transaction BAD in the HashRouter.
+ *
+ * It does not for a transaction with a role signature before fixCleanup3_4_0,
+ * whose signing prefix changes with that amendment, nor for a transaction that
+ * signs with a UOV reference before QuantumUOV, which may verify once
+ * QuantumUOV is enabled, nor for one that signs with a Dilithium key before
+ * Quantum, which may verify once Quantum is enabled.
+ * Nor does it for one that signs with a Falcon key before QuantumFalcon.
+ * Nor for one that signs with a SHRINCS key before QuantumShrincs.
+ *
+ * @param tx The transaction checkValidity refused.
+ * @param rules The rules checkValidity was called with.
+ * @return true when the transaction may be marked BAD.
+ */
+[[nodiscard]] bool
+sigBadIsFinal(STTx const& tx, Rules const& rules);
+
+/**
+ * Whether the signature verdict for a transaction under a set of rules changes when featureQuantum
+ * is enabled: the amendment is not enabled in the rules and a signature object of the transaction
+ * has a Dilithium key. Such a verdict is not cached, so the transaction is judged again once the
+ * amendment is enabled.
+ *
+ * @param tx The transaction.
+ * @param rules The rules its signatures are checked under.
+ * @return true when no verdict for the transaction under these rules may be cached.
+ */
+[[nodiscard]] bool
+quantumGatesSignature(STTx const& tx, Rules const& rules);
+
+/**
+ * Whether the signature verdict for a transaction under a set of rules changes when
+ * featureQuantumFalcon is enabled: the amendment is not enabled in the rules and a signature object
+ * of the transaction has a Falcon key. Such a verdict is not cached, so the transaction is judged
+ * again once the amendment is enabled.
+ *
+ * @param tx The transaction.
+ * @param rules The rules its signatures are checked under.
+ * @return true when no verdict for the transaction under these rules may be cached.
+ */
+[[nodiscard]] bool
+falconGatesSignature(STTx const& tx, Rules const& rules);
+
+/**
+ * Whether the signature verdict for a transaction under a set of rules changes when
+ * featureQuantumShrincs is enabled: the amendment is not enabled in the rules and a signing key of
+ * the transaction, as pq::signsWithShrincs walks them, is a SHRINCS key. Such a verdict is not
+ * cached, so the transaction is judged again once the amendment is enabled.
+ *
+ * @param tx The transaction.
+ * @param rules The rules its signatures are checked under.
+ * @return true when no verdict for the transaction under these rules may be cached.
+ */
+[[nodiscard]] bool
+shrincsGatesSignature(STTx const& tx, Rules const& rules);
 
 /**
  * Sets the validity of a given transaction in the cache.

@@ -1578,3 +1578,28 @@ TRANSACTION(ttSUBSCRIPTION_CLAIM, 226, SubscriptionClaim,
     {sfAmount, SoeRequired, SoeMptSupported},
     {sfSubscriptionID, SoeRequired},
 }))
+/** This transaction publishes a UOV public key in the ledger, or deletes one
+    that the account published. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/account/PQKeySet.h>
+#endif
+TRANSACTION(ttPQ_KEY_SET, 242, PQKeySet,
+    ({.amendment = featureQuantumUOV}),
+    ({
+    {sfPQPublicKey, SoeOptional},
+    {sfPQKeyID, SoeOptional},
+    {sfPQKeySignature, SoeOptional},
+}))
+/** This transaction publishes a validator manifest in the ledger. It carries
+    no account signature: its authority is the manifest's own master and
+    ephemeral signatures. sfAccount is supplied by TxFormats::commonFields;
+    listing it here as well makes the SOTemplate reject the format at
+    construction. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/system/SetManifest.h>
+#endif
+TRANSACTION(ttMANIFEST_SET, 253, SetManifest,
+    ({.delegable = Delegation::NotDelegable, .amendment = featureOnChainManifests}),
+    ({
+    {sfManifest, SoeRequired},
+}))

@@ -60,12 +60,13 @@ struct FeeSetup
     /**
      * The account reserve requirement in drops.
      */
-    XRPAmount accountReserve{10 * kDropsPerXrp};
+    XRPAmount accountReserve{1 * kDropsPerXrp};
 
     /**
      * The per-owned item reserve requirement in drops.
+     * @remarks 200,000 drops is 0.2 XRP.
      */
-    XRPAmount ownerReserve{2 * kDropsPerXrp};
+    XRPAmount ownerReserve{200'000};
 
     /**
      * The gas limit for Feature Extensions.
@@ -95,6 +96,16 @@ struct FeeSetup
             referenceFee, accountReserve, ownerReserve, gasLimit, bytecodeSizeLimit, gasPrice};
     }
 };
+
+static_assert(
+    FeeSetup{}.referenceFee == XRPAmount{10},
+    "Default FeeSetup.referenceFee has been modified, please verify if change is correct.");
+static_assert(
+    FeeSetup{}.accountReserve == XRPAmount{1 * kDropsPerXrp},
+    "Default FeeSetup.accountReserve has been modified, please verify if change is correct.");
+static_assert(
+    FeeSetup{}.ownerReserve == XRPAmount{200'000},
+    "Default FeeSetup.ownerReserve has been modified, please verify if change is correct.");
 
 //  This entire derived class is deprecated.
 //  For new config information use the style implied
@@ -244,6 +255,10 @@ public:
     // Enable the experimental Ledger Replay functionality
     bool ledgerReplay = false;
 
+    // Apply the manifests peers send in TMManifests messages. With [manifest_gossip] 0 each
+    // received message is dropped, so validator manifests come only from the other sources.
+    bool manifestGossip = true;
+
     // Work queue limits
     int maxTransactions = 250;
     static constexpr int kMaxJobQueueTx = 1000;
@@ -325,10 +340,8 @@ public:
     std::optional<std::size_t> maxTrustedCount;
 
     // Bounds for both counts above. The lower bound leaves room for a small
-    // network or a deliberately tight limit; note that setting a count below
-    // what peers actually send means their manifest messages are dropped for
-    // being oversized. The upper bound keeps the implied message size well
-    // under the overall protocol message limit.
+    // network or a deliberately tight limit. A TMManifests message is bounded
+    // by its bytes, not by these counts.
     static constexpr std::size_t kMinManifestCount = 50;
     static constexpr std::size_t kMaxManifestCount = 1000;
 
@@ -350,8 +363,21 @@ public:
 public:
     Config();
 
-    /* Be very careful to make sure these bool params
-        are in the right order. */
+    /**
+     * Set up the configuration and determine the config and data directories.
+     *
+     * When no config file is named, searches the working directory, then the XDG
+     * config directory when HOME is set, then the system config directory, and
+     * takes the first holding a config file under either name. The system config
+     * directory is the default when none does.
+     *
+     * Be very careful to make sure these bool params are in the right order.
+     *
+     * @param strConf Path of the config file, or empty to search for it.
+     * @param bQuiet Whether to minimize logging verbosity.
+     * @param bSilent Whether to write no console output after startup.
+     * @param bStandalone Whether to operate in stand-alone mode.
+     */
     void
     setup(std::string const& strConf, bool bQuiet, bool bSilent, bool bStandalone);
 

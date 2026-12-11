@@ -8,6 +8,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>  // IWYU pragma: keep
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SOTemplate.h>
@@ -103,7 +104,11 @@ STValidation::isValid() const noexcept
     if (!valid_)
     {
         XRPL_ASSERT(
-            publicKeyType(getSignerPublic()) == KeyType::Secp256k1,
+            (publicKeyType(getSignerPublic()) == KeyType::Secp256k1 ||
+             publicKeyType(getSignerPublic()) == KeyType::Dilithium ||
+             publicKeyType(getSignerPublic()) == KeyType::Falcon ||
+             publicKeyType(getSignerPublic()) == KeyType::Shrincs ||
+             pq::isValidatorReference(getSignerPublic().slice())),
             "xrpl::STValidation::isValid : valid key type");
 
         // Log that the signature was never checked, so an operator does not
@@ -126,11 +131,23 @@ STValidation::isValid() const noexcept
         // throwing. valid_ stays unset, so a later call checks again.
         try
         {
-            valid_ = verifyDigest(
-                getSignerPublic(),
-                getSigningHash(),
-                makeSlice(getFieldVL(sfSignature)),
-                (getFlags() & kVfFullyCanonicalSig) != 0u);
+            if (signingKeyForm_)
+            {
+                // A uov key signs the 32 byte signing hash.
+                auto const hash = getSigningHash();
+                valid_ = pq::verify(
+                    makeSlice(*signingKeyForm_),
+                    Slice(hash.data(), hash.size()),
+                    makeSlice(getFieldVL(sfSignature)));
+            }
+            else
+            {
+                valid_ = verifyDigest(
+                    getSignerPublic(),
+                    getSigningHash(),
+                    makeSlice(getFieldVL(sfSignature)),
+                    (getFlags() & kVfFullyCanonicalSig) != 0u);
+            }
         }
         catch (std::exception const& e)
         {

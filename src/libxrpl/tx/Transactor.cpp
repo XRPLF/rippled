@@ -29,9 +29,9 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/Protocol.h>
-#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -50,6 +50,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/tx/ApplyContext.h>
+#include <xrpl/tx/PQKeyLedger.h>
 #include <xrpl/tx/SignerEntries.h>
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
@@ -63,6 +64,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -168,8 +170,11 @@ namespace detail {
 NotTEC
 preflightCheckSigningKey(STObject const& sigObject, Rules const& rules, beast::Journal j)
 {
-    if (auto const spk = sigObject.getFieldVL(sfSigningPubKey);
-        !spk.empty() && !publicKeyType(makeSlice(spk)))
+    // A P-256 key without featurePasskey is not malformed but disabled, which
+    // preflightCheckPasskey reports.
+    if (auto const spk = sigObject.getFieldVL(sfSigningPubKey); !spk.empty() &&
+        !Transactor::signingKeyAccountID(makeSlice(spk), rules) &&
+        publicKeyType(makeSlice(spk)) != KeyType::P256)
     {
         JLOG(j.debug()) << "preflightCheckSigningKey: invalid signing key";
         return temBAD_SIGNATURE;
@@ -184,7 +189,7 @@ preflightCheckPasskey(STObject const& sigObject, Rules const& rules, beast::Jour
 
     // A P-256 key, as the signer or any multi-signer, needs featurePasskey.
     auto const disabled = [&rules](Blob const& key) {
-        return !key.empty() && !enabledPublicKeyType(makeSlice(key), rules);
+        return publicKeyType(makeSlice(key)) == KeyType::P256 && !rules.enabled(featurePasskey);
     };
     if (disabled(spk))
     {
@@ -419,7 +424,11 @@ Transactor::preflight2(PreflightContext const& ctx)
     // Do not add any checks after this point that are relevant for
     // batch inner transactions. They will be skipped.
 
-    auto const sigValid = checkValidity(ctx.registry.get().getHashRouter(), ctx.tx, ctx.rules);
+    auto const sigValid = checkValidity(
+        ctx.registry.get().getHashRouter(),
+        ctx.tx,
+        ctx.rules,
+        ctx.registry.get().getNetworkIDService().getNetworkID());
     if (sigValid.first == Validity::SigBad)
     {
         JLOG(ctx.j.debug()) << "preflight2: bad signature. " << sigValid.second;
@@ -806,6 +815,12 @@ Transactor::checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j
         return terNO_ACCOUNT;
     }
 
+    // A manifest txn is derived deterministically from the manifest alone, so
+    // it cannot depend on account state: preflight pins sfSequence to 0 and the
+    // account sequence is neither checked here nor consumed below.
+    if (view.rules().enabled(featureOnChainManifests) && tx.getTxnType() == ttMANIFEST_SET)
+        return tesSUCCESS;
+
     SeqProxy const tSeqProx = tx.getSeqProxy();
     SeqProxy const aSeq = SeqProxy::rawSequence((*sle)[sfSequence]);
 
@@ -902,6 +917,16 @@ TER
 Transactor::consumeSeqProxy(SLE::pointer const& sleAccount)
 {
     XRPL_ASSERT(sleAccount, "xrpl::Transactor::consumeSeqProxy : non-null account");
+
+    // Manifest txns are pinned to sfSequence 0 and not signed by the account,
+    // so they neither consume nor reset its sequence. Doing so would be
+    // actively harmful -- the write below is seqProx.value() + 1, which for a
+    // seq-0 txn sets the account sequence to 1 and makes every previously used
+    // sequence replayable. Handling it here rather than in apply() also covers
+    // reset(), which re-consumes on the tec / failed-invariant path.
+    if (view().rules().enabled(featureOnChainManifests) && ctx_.tx.getTxnType() == ttMANIFEST_SET)
+        return tesSUCCESS;
+
     SeqProxy const seqProxy = ctx_.tx.getSeqProxy();
     if (seqProxy.isSeq())
     {
@@ -1110,6 +1135,60 @@ Transactor::apply()
     return doApply();
 }
 
+std::optional<AccountID>
+Transactor::signingKeyAccountID(Slice const& key, Rules const& rules)
+{
+    return pq::signingKeyAccountID(key, rules);
+}
+
+/**
+ * Resolve and verify the UOV account references of a transaction against
+ * the view it is applied to.
+ *
+ * checkValidity, in preflight, verifies the other signatures, or holds a
+ * good verdict for them; it cannot verify a reference without a ledger, and
+ * its ledger need not be this view. So only the references are verified
+ * here.
+ */
+static NotTEC
+checkPQKeyReferences(PreclaimContext const& ctx)
+{
+    auto const& rules = ctx.view.rules();
+    if (!pq::isEnabled(rules))
+        return tesSUCCESS;
+
+    auto const references = ctx.tx.pqKeyReferences();
+    if (references.empty())
+        return tesSUCCESS;
+
+    auto const ownKeyID = ctx.tx.publishedPQKeyID();
+    for (auto const& keyID : references)
+    {
+        if (keyID != ownKeyID && !pqkey::read(ctx.view, keyID))
+        {
+            JLOG(ctx.j.trace()) << "checkSign: no PQPublicKey entry for " << toBase58(keyID);
+            return terNO_PQ_KEY;
+        }
+    }
+
+    // A simulation carries no signatures.
+    if ((ctx.flags & TapDryRun) != 0u)
+        return tesSUCCESS;
+
+    if (auto const ret = ctx.tx.checkSign(
+            rules,
+            pqkey::makeLookup(ctx.view),
+            STTx::PQReferencePolicy::Reject,
+            STTx::SignatureScope::References);
+        !ret)
+    {
+        JLOG(ctx.j.trace()) << "checkSign: " << ret.error();
+        return tefBAD_SIGNATURE;
+    }
+
+    return tesSUCCESS;
+}
+
 NotTEC
 Transactor::checkSign(
     ReadView const& view,
@@ -1179,14 +1258,15 @@ Transactor::checkSign(
     // Check Single Sign
     XRPL_ASSERT(!pkSigner.empty(), "xrpl::Transactor::checkSign : non-empty signer");
 
-    if (!publicKeyType(makeSlice(pkSigner)))
+    auto const idSignerOpt = signingKeyAccountID(makeSlice(pkSigner), view.rules());
+    if (!idSignerOpt)
     {
         JLOG(j.trace()) << "checkSign: signing public key type is unknown";
         return tefBAD_AUTH;  // FIXME: should be better error!
     }
 
     // Look up the account.
-    auto const idSigner = calcAccountID(PublicKey(makeSlice(pkSigner)));
+    auto const idSigner = *idSignerOpt;
     auto const sleAccount = view.read(keylet::account(idAccount));
     if (!sleAccount)
     {
@@ -1206,6 +1286,18 @@ Transactor::checkSign(
 NotTEC
 Transactor::checkSign(PreclaimContext const& ctx)
 {
+    // pass ttMANIFEST_SETs, their signatures are checked in preflight against
+    // the manifest's internal key logic
+    if (ctx.view.rules().enabled(featureOnChainManifests) && ctx.tx.getTxnType() == ttMANIFEST_SET)
+        return tesSUCCESS;
+
+    // The signatures of a batch inner transaction are not checked.
+    if (!ctx.parentBatchId)
+    {
+        if (auto const ret = checkPQKeyReferences(ctx); !isTesSuccess(ret))
+            return ret;
+    }
+
     auto const idAccount = ctx.tx.isFieldPresent(sfDelegate) ? ctx.tx.getAccountID(sfDelegate)
                                                              : ctx.tx.getAccountID(sfAccount);
     return checkSign(ctx.view, ctx.flags, ctx.parentBatchId, idAccount, ctx.tx, ctx.j);
@@ -1688,18 +1780,18 @@ Transactor::checkMultiSign(
 
         // spk being non-empty in non-simulate is checked in
         // STTx::checkMultiSign
-        if (!spk.empty() && !publicKeyType(makeSlice(spk)))
-        {
-            JLOG(j.trace()) << "checkMultiSign: signing public key type is unknown";
-            return tefBAD_SIGNATURE;
-        }
-
         XRPL_ASSERT(
             (flags & TapDryRun) || !spk.empty(),
             "xrpl::Transactor::checkMultiSign : non-empty signer or "
             "simulation");
-        AccountID const signingAcctIDFromPubKey =
-            spk.empty() ? txSignerAcctID : calcAccountID(PublicKey(makeSlice(spk)));
+        auto const fromPubKey =
+            spk.empty() ? txSignerAcctID : signingKeyAccountID(makeSlice(spk), view.rules());
+        if (!fromPubKey)
+        {
+            JLOG(j.trace()) << "checkMultiSign: signing public key type is unknown";
+            return tefBAD_SIGNATURE;
+        }
+        AccountID const signingAcctIDFromPubKey = *fromPubKey;
 
         // Verify that the signingAcctID and the signingAcctIDFromPubKey
         // belong together.  Here are the rules:

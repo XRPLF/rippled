@@ -8,6 +8,9 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PayChan.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
@@ -22,7 +25,9 @@ namespace xrpl {
 
 // {
 //   secret_key: <signing_secret_key>
-//   key_type: optional; either ed25519 or secp256k1 (default to secp256k1)
+//   key_type: optional; ed25519, secp256k1, or dilithium (default to secp256k1)
+//             or falcon
+//             or shrincs
 //   channel_id: 256-bit channel id
 //   amount: drops as a string (XRP channel) or an Amount object (token channel)
 // }
@@ -61,6 +66,15 @@ doChannelAuthorize(rpc::JsonContext& context)
 
     PublicKey const& pk = keyPair->first;
     SecretKey const& sk = keyPair->second;
+
+    // A payment channel takes no uov key, so uov gets the result of a key
+    // type that is not known.
+    if (publicKeyType(pk) == KeyType::UOV)
+    {
+        if (context.apiVersion > 1u)
+            return rpc::makeError(RpcBadKeyType);
+        return rpc::invalidFieldError(jss::key_type);
+    }
 
     if (!params[jss::channel_id].isString())
         return rpcError(RpcInvalidParams);
