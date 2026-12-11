@@ -173,3 +173,4 @@ XRPL_FEATURE(QuantumFalcon,               Supported::Yes, VoteBehavior::DefaultN
 XRPL_FEATURE(QuantumUOV,                  Supported::Yes, VoteBehavior::DefaultNo)
 XRPL_FEATURE(OnChainManifests,            Supported::No,  VoteBehavior::DefaultNo)
 XRPL_FEATURE(Quantum,                     Supported::Yes, VoteBehavior::DefaultNo)
+XRPL_FEATURE(PerpetualFutures,            Supported::Yes, VoteBehavior::DefaultNo)
