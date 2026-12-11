@@ -466,6 +466,16 @@ public:
         json::Value const& jvMarker,
         json::Value& jvResult) override;
 
+    void
+    getOptionBookPage(
+        std::shared_ptr<ReadView const>& lpLedger,
+        Issue const& issue,
+        std::uint64_t strike,
+        std::uint32_t expiration,
+        unsigned int iLimit,
+        json::Value const& jvMarker,
+        json::Value& jvResult) override;
+
     // Ledger proposal/close functions.
     bool
     processTrustedProposal(RCLCxPeerPos proposal) override;
@@ -5687,6 +5697,79 @@ NetworkOPsImp::getBookPage(
 }
 
 #endif
+
+void
+NetworkOPsImp::getOptionBookPage(
+    std::shared_ptr<ReadView const>& lpLedger,
+    Issue const& issue,
+    std::uint64_t strike,
+    std::uint32_t expiration,
+    unsigned int iLimit,
+    json::Value const&,
+    json::Value& jvResult)
+{
+    json::Value& jvOffers = (jvResult[jss::offers] = json::Value(json::ValueType::Array));
+
+    UInt256 const uBookBase = getOptionBookBase(issue.account, issue.currency, strike, expiration);
+    UInt256 const uBookEnd = getQualityNext(uBookBase);
+    UInt256 uTipIndex = uBookBase;
+
+    ReadView const& view = *lpLedger;
+
+    bool bDone = false;
+    bool bDirectAdvance = true;
+
+    SLE::const_pointer sleOfferDir;
+    UInt256 offerIndex;
+    unsigned int uBookEntry = 0;
+
+    while (!bDone && iLimit-- > 0)
+    {
+        if (bDirectAdvance)
+        {
+            bDirectAdvance = false;
+
+            auto const ledgerIndex = view.succ(uTipIndex, uBookEnd);
+            if (ledgerIndex)
+            {
+                sleOfferDir = view.read(keylet::page(*ledgerIndex));
+            }
+            else
+            {
+                sleOfferDir.reset();
+            }
+
+            if (!sleOfferDir)
+            {
+                bDone = true;
+            }
+            else
+            {
+                uTipIndex = sleOfferDir->key();
+                cdirFirst(view, uTipIndex, sleOfferDir, uBookEntry, offerIndex);
+            }
+        }
+
+        if (!bDone)
+        {
+            if (auto const sleOffer = view.read(keylet::optionOffer(offerIndex)))
+            {
+                STAmount const premium = sleOffer->getFieldAmount(sfPremium);
+                STAmount const saDirRate = STAmount(premium.asset(), getQuality(uTipIndex));
+
+                json::Value& jvOf = jvOffers.append(sleOffer->getJson(JsonOptions::Values::None));
+                jvOf[jss::quality] = saDirRate.getText();
+            }
+            else
+            {
+                JLOG(journal_.warn()) << "Missing option offer";
+            }
+
+            if (!cdirNext(view, uTipIndex, sleOfferDir, uBookEntry, offerIndex))
+                bDirectAdvance = true;
+        }
+    }
+}
 
 inline void
 NetworkOPsImp::collectMetrics()

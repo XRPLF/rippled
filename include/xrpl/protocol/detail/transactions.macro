@@ -1985,3 +1985,36 @@ TRANSACTION(ttVAULT_MANAGER_DELETE, 249, VaultManagerDelete,
     ({
     {sfVaultID, SoeRequired},
 }))
+/** This transaction type creates an OptionPair and its pseudo-account. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/options/OptionPairCreate.h>
+#endif
+TRANSACTION(ttOPTION_PAIR_CREATE, 250, OptionPairCreate,
+    ({.delegable = Delegation::Delegable, .amendment = featureOptions, .privileges = Privilege::CreatePseudoAcct}),
+    ({
+    {sfAsset, SoeRequired},
+    {sfAsset2, SoeRequired},
+}))
+/** This transaction type creates an OptionOffer. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/options/OptionCreate.h>
+#endif
+TRANSACTION(ttOPTION_CREATE, 251, OptionCreate,
+    ({.delegable = Delegation::Delegable, .amendment = featureOptions}),
+    ({
+    {sfStrikePrice, SoeRequired},
+    {sfAsset, SoeRequired},
+    {sfExpiration, SoeRequired},
+    {sfPremium, SoeRequired},
+    {sfQuantity, SoeRequired},
+}))
+/** This transaction type closes, exercises or expires an OptionOffer. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/options/OptionSettle.h>
+#endif
+TRANSACTION(ttOPTION_SETTLE, 252, OptionSettle,
+    ({.delegable = Delegation::Delegable, .amendment = featureOptions}),
+    ({
+    {sfOptionID, SoeRequired},
+    {sfOptionOfferID, SoeRequired},
+}))

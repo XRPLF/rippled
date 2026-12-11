@@ -335,14 +335,14 @@ public:
         Keylet const& key,
         std::function<void(SLE::Ref)> const& describe)
     {
-        if (key.type != ltOFFER && key.type != ltPERP_ORDER)
+        if (key.type != ltOFFER && key.type != ltPERP_ORDER && key.type != ltOPTION_OFFER)
         {
             // LCOV_EXCL_START
             UNREACHABLE(
-                "xrpl::ApplyView::dirAppend : only Offers and PerpOrders are "
+                "xrpl::ApplyView::dirAppend : only Offers, PerpOrders and OptionOffers are "
                 "appended to book directories");
-            // Only Offers and PerpOrders are appended to book directories.
-            // Call dirInsert() instead
+            // Only Offers, PerpOrders and OptionOffers are appended to book directories. Call
+            // dirInsert() instead
             return std::nullopt;
             // LCOV_EXCL_STOP
         }

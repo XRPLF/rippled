@@ -66,6 +66,7 @@ Version 3.5.0 is not yet released.
 - `PaymentChannelCreate`, `PaymentChannelFund`, `PaymentChannelClaim`: `Amount` (and `Balance` on `PaymentChannelClaim`) now accept a trust line or MPT value in addition to XRP, gated by the `TokenPaychan` amendment. ([#7935](https://github.com/XRPLF/rippled/pull/7935))
 - `ledger_entry`, `account_objects`: The `PayChannel` ledger entry now includes optional `TransferRate` and `IssuerNode` fields, present on a channel funded with a trust line or MPT value. ([#7935](https://github.com/XRPLF/rippled/pull/7935))
 - `account_channels`: For a token payment channel, `amount` and `balance` are `Amount` JSON objects (`currency`, `issuer` and `value` for a trust line token; `mpt_issuance_id` and `value` for an MPT). An XRP channel still returns strings of drops. ([#7935](https://github.com/XRPLF/rippled/pull/7935))
+- `option_book_offers`: New method for the `Options` amendment (XLS-62). It returns the OptionOffers of one option series, selected by `asset`, `strike_price` and `expiration`. `ledger_entry` and `account_objects` accept the `option_pair`, `option` and `option_offer` ledger entry types.
 
 ### Bugfixes in 3.5.0
 

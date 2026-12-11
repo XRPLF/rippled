@@ -53,6 +53,7 @@ TEST(AccountRootTests, BuilderSettersRoundTrip)
     auto const loanIDValue = canonical_UINT256();
     auto const contractIDValue = canonical_UINT256();
     auto const vaultManagerIDValue = canonical_UINT256();
+    auto const optionPairIDValue = canonical_UINT256();
 
     AccountRootBuilder builder{
         accountValue,
@@ -90,6 +91,7 @@ TEST(AccountRootTests, BuilderSettersRoundTrip)
     builder.setLoanID(loanIDValue);
     builder.setContractID(contractIDValue);
     builder.setVaultManagerID(vaultManagerIDValue);
+    builder.setOptionPairID(optionPairIDValue);
 
     builder.setLedgerIndex(index);
     builder.setFlags(0x1u);
@@ -352,6 +354,14 @@ TEST(AccountRootTests, BuilderSettersRoundTrip)
         EXPECT_TRUE(entry.hasVaultManagerID());
     }
 
+    {
+        auto const& expected = optionPairIDValue;
+        auto const actualOpt = entry.getOptionPairID();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfOptionPairID");
+        EXPECT_TRUE(entry.hasOptionPairID());
+    }
+
     EXPECT_TRUE(entry.hasLedgerIndex());
     auto const ledgerIndex = entry.getLedgerIndex();
     ASSERT_TRUE(ledgerIndex.has_value());
@@ -398,6 +408,7 @@ TEST(AccountRootTests, BuilderFromSleRoundTrip)
     auto const loanIDValue = canonical_UINT256();
     auto const contractIDValue = canonical_UINT256();
     auto const vaultManagerIDValue = canonical_UINT256();
+    auto const optionPairIDValue = canonical_UINT256();
 
     auto sle = std::make_shared<SLE>(AccountRoot::entryType, index);
 
@@ -434,6 +445,7 @@ TEST(AccountRootTests, BuilderFromSleRoundTrip)
     sle->at(sfLoanID) = loanIDValue;
     sle->at(sfContractID) = contractIDValue;
     sle->at(sfVaultManagerID) = vaultManagerIDValue;
+    sle->at(sfOptionPairID) = optionPairIDValue;
 
     AccountRootBuilder builderFromSle{sle};
     EXPECT_TRUE(builderFromSle.validate());
@@ -855,6 +867,19 @@ TEST(AccountRootTests, BuilderFromSleRoundTrip)
         expectEqualField(expected, *fromBuilderOpt, "sfVaultManagerID");
     }
 
+    {
+        auto const& expected = optionPairIDValue;
+
+        auto const fromSleOpt = entryFromSle.getOptionPairID();
+        auto const fromBuilderOpt = entryFromBuilder.getOptionPairID();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfOptionPairID");
+        expectEqualField(expected, *fromBuilderOpt, "sfOptionPairID");
+    }
+
     EXPECT_EQ(entryFromSle.getKey(), index);
     EXPECT_EQ(entryFromBuilder.getKey(), index);
 }
@@ -973,5 +998,7 @@ TEST(AccountRootTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(entry.getContractID().has_value());
     EXPECT_FALSE(entry.hasVaultManagerID());
     EXPECT_FALSE(entry.getVaultManagerID().has_value());
+    EXPECT_FALSE(entry.hasOptionPairID());
+    EXPECT_FALSE(entry.getOptionPairID().has_value());
 }
 }

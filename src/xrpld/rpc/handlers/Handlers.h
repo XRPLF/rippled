@@ -67,6 +67,8 @@ doManifest(rpc::JsonContext&);
 json::Value
 doNoRippleCheck(rpc::JsonContext&);
 json::Value
+doOptionBookOffers(rpc::JsonContext&);
+json::Value
 doOwnerInfo(rpc::JsonContext&);
 json::Value
 doPathFind(rpc::JsonContext&);

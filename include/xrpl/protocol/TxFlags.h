@@ -334,6 +334,18 @@ inline constexpr FlagValue tfUniversalMask = ~tfUniversal;
         TF_FLAG(tfCoverDeposit, 0x00010000)                                                                                                                    \
         TF_FLAG(tfCoverWithdraw, 0x00020000)                                                                                                                   \
         TF_FLAG(tfCoverClawback, 0x00040000),                                                                                                                  \
+        MASK_ADJ(0))                                                                                                                                           \
+                                                                                                                                                               \
+    TRANSACTION(OptionCreate,                                                                                                                                  \
+        TF_FLAG(tfPut, 0x00010000)                                                                                                                             \
+        TF_FLAG(tfMarket, 0x00020000)                                                                                                                          \
+        TF_FLAG2(tfSell, 0x00080000),                                                                                                                          \
+        MASK_ADJ(0))                                                                                                                                           \
+                                                                                                                                                               \
+    TRANSACTION(OptionSettle,                                                                                                                                  \
+        TF_FLAG(tfExpire, 0x00010000)                                                                                                                          \
+        TF_FLAG2(tfClose, 0x00020000)                                                                                                                          \
+        TF_FLAG(tfExercise, 0x00040000),                                                                                                                       \
         MASK_ADJ(0))
 
 constexpr std::uint32_t tfSendAmount     = 0x00010000;

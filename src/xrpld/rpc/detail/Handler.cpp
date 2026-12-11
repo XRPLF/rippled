@@ -380,6 +380,13 @@ constexpr auto kHandlerArray = std::to_array<Handler>({
         .hasCommandLineForm = false,
     },
     {
+        .name = method::kOptionBookOffers,
+        .valueMethod = Method::of<&byRef<&doOptionBookOffers>>(),
+        .role = Role::USER,
+        .condition = Condition::NoCondition,
+        .hasCommandLineForm = false,
+    },
+    {
         .name = method::kOwnerInfo,
         .valueMethod = Method::of<&byRef<&doOwnerInfo>>(),
         .role = Role::USER,

@@ -41,6 +41,9 @@
 #include <xrpl/ledger/entries/NFTokenPageEntry.h>      // IWYU pragma: keep
 #include <xrpl/ledger/entries/NegativeUNLEntry.h>      // IWYU pragma: keep
 #include <xrpl/ledger/entries/OfferEntry.h>
+#include <xrpl/ledger/entries/OptionEntry.h>              // IWYU pragma: keep
+#include <xrpl/ledger/entries/OptionOfferEntry.h>         // IWYU pragma: keep
+#include <xrpl/ledger/entries/OptionPairEntry.h>          // IWYU pragma: keep
 #include <xrpl/ledger/entries/OracleEntry.h>              // IWYU pragma: keep
 #include <xrpl/ledger/entries/PQPublicKeyEntry.h>         // IWYU pragma: keep
 #include <xrpl/ledger/entries/PasskeyListEntry.h>         // IWYU pragma: keep
