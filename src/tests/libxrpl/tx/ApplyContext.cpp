@@ -104,6 +104,7 @@ TEST_F(ApplyContextTests, discard_drops_pending_state_and_keeps_the_context_usab
     ctx.destroyXRP(keptBurn);
     auto const outcome = ctx.apply(tesSUCCESS);
     ASSERT_TRUE(outcome.metadata.has_value());
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
     EXPECT_FALSE(outcome.metadata->getDeliveredAmount().has_value());
     EXPECT_FALSE(open.exists(keylet::unchecked(stale->key())));
     EXPECT_TRUE(open.exists(keylet::unchecked(fresh->key())));

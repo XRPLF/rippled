@@ -51,11 +51,15 @@ Message::Message(
 
     setHeader(buffer_.data(), messageBytes, type, Algorithm::None, 0);
 
-    if (messageBytes != 0)
+    if (messageBytes != 0 && !message.SerializeToArray(buffer_.data() + kHeaderBytes, messageBytes))
     {
-        [[maybe_unused]] bool const serialized =
-            message.SerializeToArray(buffer_.data() + kHeaderBytes, messageBytes);
-        XRPL_ASSERT(serialized, "xrpl::Message::Message : message serialized");
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::Message::Message : message not serialized");
+        // Serialization fails only when the payload does not fit, so the message is not sent.
+        buffer_.clear();
+        oversized_ = true;
+        return;
+        // LCOV_EXCL_STOP
     }
 
     XRPL_ASSERT(

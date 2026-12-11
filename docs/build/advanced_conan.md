@@ -40,26 +40,15 @@ conan remote add --index 0 --force xrplf https://conan.xrplf.org/repository/cona
 Alternatively, you can pull our recipes from the repository and export them locally:
 
 ```bash
-# Define which recipes to export.
-recipes=('abseil' 'boost' 'corrosion' 'ed25519' 'grpc' 'mpt-crypto' 'secp256k1' 'snappy' 'soci' 'wasm-xrplf' 'wasmi' 'xrpl-rpc-spec')
-
-# Selectively check out the recipes from our CCI fork.
 cd external
-mkdir -p conan-center-index
+git clone --depth 1 https://github.com/XRPLF/conan-center-index.git
 cd conan-center-index
-git init
-git remote add origin git@github.com:XRPLF/conan-center-index.git
-git sparse-checkout init
-for recipe in "${recipes[@]}"; do
-    echo "Checking out recipe '${recipe}'..."
-    git sparse-checkout add recipes/${recipe}
-done
-git fetch origin master
-git checkout master
-
 ./export_all.sh
 cd ../../
 ```
+
+The script exports every recipe that `recipes.yml` lists, and it needs
+[`yq`](https://github.com/mikefarah/yq).
 
 In the case we switch to a newer version of a dependency that still requires a
 patch or add a new dependency, it will be necessary for you to pull in the changes and re-export the
