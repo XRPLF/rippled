@@ -37,6 +37,8 @@ public:
     static constexpr std::size_t kShrincsSize = 82;
     // SLH-DSA-SHA2-128s secret keys are 64 bytes: SK.seed, SK.prf, PK.seed and PK.root.
     static constexpr std::size_t kSphincsSize = 64;
+    // ML-DSA-65 secret keys are 4032 bytes (FIPS 204): rho, K, tr, s1, s2 and t0.
+    static constexpr std::size_t kMLDSA65Size = 4032;
 
 private:
     // Erases the kDilithiumSize bytes of a Dilithium key, then frees them.
@@ -75,6 +77,15 @@ private:
 
     using SphincsBytes = std::unique_ptr<std::uint8_t[], SphincsSecureDelete>;
 
+    // Erases the kMLDSA65Size bytes of an ML-DSA-65 key, then frees them.
+    struct MLDSA65SecureDelete
+    {
+        void
+        operator()(std::uint8_t* p) const noexcept;
+    };
+
+    using MLDSA65Bytes = std::unique_ptr<std::uint8_t[], MLDSA65SecureDelete>;
+
     // The bytes of a Dilithium key, owned by this key alone, or null for a 32-byte key. They are
     // on the heap so that a SecretKey stays small on the stack.
     DilithiumBytes dilithium_;
@@ -84,6 +95,8 @@ private:
     ShrincsBytes shrincs_;
     // The bytes of a SLH-DSA key, owned by this key alone, or null for every other key.
     SphincsBytes sphincs_;
+    // The bytes of an ML-DSA-65 key, owned by this key alone, or null for every other key.
+    MLDSA65Bytes mldsa65_;
     // The bytes of a secp256k1 or Ed25519 key; all zero for a Dilithium key and after a move.
     std::uint8_t buf_[kSize]{};
 
@@ -142,6 +155,8 @@ public:
             return shrincs_.get();
         if (sphincs_)
             return sphincs_.get();
+        if (mldsa65_)
+            return mldsa65_.get();
         if (falcon_)
             return falcon_.get();
         return dilithium_ ? dilithium_.get() : buf_;
@@ -154,6 +169,8 @@ public:
             return kShrincsSize;
         if (sphincs_)
             return kSphincsSize;
+        if (mldsa65_)
+            return kMLDSA65Size;
         if (falcon_)
             return kFalconSize;
         return dilithium_ ? kDilithiumSize : kSize;
@@ -208,13 +225,18 @@ private:
     // Copies kSphincsSize bytes into a new heap block.
     static SphincsBytes
     makeSphincs(std::uint8_t const* bytes);
+
+    // Copies kMLDSA65Size bytes into a new heap block.
+    static MLDSA65Bytes
+    makeMLDSA65(std::uint8_t const* bytes);
 };
 
 // A SecretKey of any type is a pointer and 32 bytes.
 // The pointer of a Falcon key is a second pointer.
 // The pointer of a SHRINCS key is a third.
 // The pointer of a SLH-DSA key is a fourth.
-static_assert(sizeof(SecretKey) <= 64, "SecretKey must stay small");
+// The pointer of an ML-DSA-65 key is a fifth.
+static_assert(sizeof(SecretKey) <= 72, "SecretKey must stay small");
 
 bool
 operator==(SecretKey const& lhs, SecretKey const& rhs) = delete;
@@ -270,6 +292,10 @@ randomSecretKey(KeyType type);
  * SHAKE256 of the ASCII domain "XRPL SLH-DSA-SHA2-128s key" and the 16 seed bytes. A key from
  * randomSecretKey(KeyType::Sphincs) draws the 48 bytes at random.
  *
+ * An ML-DSA-65 key takes its 32-byte ML-DSA seed from the SHA-512 half of the 16-byte Seed, as a
+ * Dilithium key does, so it has at most 128 bits of seed entropy. A key from
+ * randomSecretKey(KeyType::MLDSA65) has the full 256 bits.
+ *
  * @param type the type of key to generate
  * @param seed the seed the key is derived from
  * @return the secret key
@@ -314,6 +340,8 @@ shrincsValidatorSecretKey(Slice const& shrincsSeed);
  *     not match its first 48 bytes and structure bytes.
  * @throws std::invalid_argument for a SLH-DSA secret key that is not 64 bytes, or whose PK.root
  *     is not the one its SK.seed and PK.seed give.
+ * @throws std::invalid_argument for an ML-DSA-65 secret key that is not 4032 bytes, or whose tr
+ *     is not H(pk, 64).
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
@@ -402,6 +430,11 @@ signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
  * A SLH-DSA signature is hedged and PublicKey::kSphincsSignatureSize bytes.
  *
  * @throws std::invalid_argument for a SLH-DSA key with a secret key that is not 64 bytes.
+ *
+ * An ML-DSA-65 signature is hedged, has an empty context and is PublicKey::kMLDSA65SignatureSize
+ * bytes.
+ *
+ * @throws std::invalid_argument for an ML-DSA-65 key with a secret key that is not 4032 bytes.
  */
 /** @{ */
 Buffer

@@ -11,6 +11,7 @@
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/detail/mldsa65.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/detail/shrincs.h>
 #include <xrpl/protocol/detail/sphincs.h>
@@ -57,6 +58,13 @@ static_assert(
 static_assert(
     CRYPTO_PUBLICKEYBYTES == xrpl::PublicKey::kDilithiumSize,
     "Dilithium public key size mismatch");
+
+static_assert(
+    XRPL_MLDSA65_PUBLIC_KEY_BYTES == xrpl::PublicKey::kMLDSA65Size,
+    "ML-DSA-65 public key size mismatch");
+static_assert(
+    XRPL_MLDSA65_SIGNATURE_BYTES == xrpl::PublicKey::kMLDSA65SignatureSize,
+    "ML-DSA-65 signature size mismatch");
 
 namespace xrpl {
 
@@ -237,7 +245,7 @@ PublicKey::PublicKey(Slice const& slice)
             "buffer");
     }
 
-    if (slice.size() > kDilithiumSize)
+    if (slice.size() > kMLDSA65Size)
         logicError("PublicKey::PublicKey - Input slice exceeds the largest key size");
 
     if (!publicKeyType(slice))
@@ -260,6 +268,16 @@ PublicKey::PublicKey(Slice const& slice)
         std::memcpy(bytes.get(), slice.data(), kShrincsSize);
         dilithium_ = std::move(bytes);
         shrincs_ = true;
+        return;
+    }
+
+    // An ML-DSA-65 key is held in the same heap block, marked by mldsa65_.
+    if (slice.size() == kMLDSA65Size)
+    {
+        auto bytes = std::make_shared<std::uint8_t[]>(kMLDSA65Size);
+        std::memcpy(bytes.get(), slice.data(), kMLDSA65Size);
+        dilithium_ = std::move(bytes);
+        mldsa65_ = true;
         return;
     }
 
@@ -311,6 +329,9 @@ publicKeyType(Slice const& slice)
     if (slice.size() == PublicKey::kShrincsSize && slice[0] == kShrincsPublicKeyHeader)
         return KeyType::Shrincs;
 
+    if (slice.size() == PublicKey::kMLDSA65Size)
+        return KeyType::MLDSA65;
+
     return std::nullopt;
 }
 
@@ -326,6 +347,8 @@ enabledPublicKeyType(Slice const& slice, Rules const& rules)
         return std::nullopt;
     if (type == KeyType::Sphincs && !rules.enabled(featureQuantumSphincs))
         return std::nullopt;
+    if (type == KeyType::MLDSA65 && !rules.enabled(featureQuantumMLDSA65))
+        return std::nullopt;
     return type;
 }
 
@@ -340,6 +363,8 @@ enabledPublicKeyType(Slice const& slice)
     if (type == KeyType::Shrincs)
         return std::nullopt;
     if (type == KeyType::Sphincs)
+        return std::nullopt;
+    if (type == KeyType::MLDSA65)
         return std::nullopt;
     return type;
 }
@@ -425,6 +450,11 @@ verifyDigest(
         return detail::shrincsVerify(publicKey, Slice{digest.data(), digest.size()}, sig);
     if (type == KeyType::Sphincs)
         return detail::sphincsVerify(publicKey, Slice{digest.data(), digest.size()}, sig);
+    if (type == KeyType::MLDSA65)
+    {
+        return xrpl_mldsa65_verify(
+                   sig.data(), sig.size(), digest.data(), digest.size(), publicKey.data()) == 0;
+    }
     if (type != KeyType::Secp256k1)
         return false;
 
@@ -500,6 +530,11 @@ verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
             return verifyDigest(publicKey, sha512Half(m), sig);
         if (*type == KeyType::Sphincs)
             return detail::sphincsVerify(publicKey, m, sig);
+        if (*type == KeyType::MLDSA65)
+        {
+            return xrpl_mldsa65_verify(
+                       sig.data(), sig.size(), m.data(), m.size(), publicKey.data()) == 0;
+        }
     }
     return false;
 }

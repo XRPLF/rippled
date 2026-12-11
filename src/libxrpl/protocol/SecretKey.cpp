@@ -13,6 +13,7 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/detail/falcon.h>
+#include <xrpl/protocol/detail/mldsa65.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/detail/shrincs.h>
 #include <xrpl/protocol/detail/sphincs.h>
@@ -118,6 +119,16 @@ static_assert(
         XRPL_FALCON_SIGNATURE_BYTES == xrpl::PublicKey::kFalconSignatureSize,
     "Falcon signature size mismatch");
 
+static_assert(
+    XRPL_MLDSA65_PUBLIC_KEY_BYTES == xrpl::PublicKey::kMLDSA65Size,
+    "ML-DSA-65 public key size mismatch");
+static_assert(
+    XRPL_MLDSA65_SECRET_KEY_BYTES == xrpl::SecretKey::kMLDSA65Size,
+    "ML-DSA-65 secret key size mismatch");
+static_assert(
+    XRPL_MLDSA65_SIGNATURE_BYTES == xrpl::PublicKey::kMLDSA65SignatureSize,
+    "ML-DSA-65 signature size mismatch");
+
 // The random source of the Falcon code (cmake/deps/falcon_shims/randombytes.h): its key
 // generation seed, signing nonce and sampler seed.
 extern "C" void
@@ -188,6 +199,21 @@ SecretKey::makeSphincs(std::uint8_t const* bytes)
     return result;
 }
 
+void
+SecretKey::MLDSA65SecureDelete::operator()(std::uint8_t* p) const noexcept
+{
+    secureErase(p, kMLDSA65Size);
+    delete[] p;
+}
+
+SecretKey::MLDSA65Bytes
+SecretKey::makeMLDSA65(std::uint8_t const* bytes)
+{
+    MLDSA65Bytes result(new std::uint8_t[kMLDSA65Size]);
+    std::memcpy(result.get(), bytes, kMLDSA65Size);
+    return result;
+}
+
 SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
 {
     std::memcpy(buf_, key.data(), key.size());
@@ -220,6 +246,10 @@ SecretKey::SecretKey(Slice const& slice)
     {
         sphincs_ = makeSphincs(slice.data());
     }
+    else if (slice.size() == kMLDSA65Size)
+    {
+        mldsa65_ = makeMLDSA65(slice.data());
+    }
     else
     {
         logicError("SecretKey::SecretKey: invalid size");
@@ -240,6 +270,8 @@ SecretKey::SecretKey(SecretKey const& other)
         shrincs_ = makeShrincs(other.shrincs_.get());
     if (other.sphincs_)
         sphincs_ = makeSphincs(other.sphincs_.get());
+    if (other.mldsa65_)
+        mldsa65_ = makeMLDSA65(other.mldsa65_.get());
     std::memcpy(buf_, other.buf_, kSize);
 }
 
@@ -257,6 +289,7 @@ SecretKey::SecretKey(SecretKey&& other) noexcept : dilithium_(std::move(other.di
     falcon_ = std::move(other.falcon_);
     shrincs_ = std::move(other.shrincs_);
     sphincs_ = std::move(other.sphincs_);
+    mldsa65_ = std::move(other.mldsa65_);
     std::memcpy(buf_, other.buf_, kSize);
     secureErase(other.buf_, kSize);
 }
@@ -273,6 +306,7 @@ SecretKey::operator=(SecretKey&& other) noexcept
     falcon_ = std::move(other.falcon_);
     shrincs_ = std::move(other.shrincs_);
     sphincs_ = std::move(other.sphincs_);
+    mldsa65_ = std::move(other.mldsa65_);
     secureErase(buf_, kSize);
     std::memcpy(buf_, other.buf_, kSize);
     secureErase(other.buf_, kSize);
@@ -286,6 +320,7 @@ SecretKey::swap(SecretKey& other) noexcept
     falcon_.swap(other.falcon_);
     shrincs_.swap(other.shrincs_);
     sphincs_.swap(other.sphincs_);
+    mldsa65_.swap(other.mldsa65_);
     std::swap_ranges(std::begin(buf_), std::end(buf_), std::begin(other.buf_));
 }
 
@@ -465,6 +500,19 @@ signFalcon(SecretKey const& sk, Slice const& m)
     return sig;
 }
 
+// Signs `m` with an ML-DSA-65 secret key and an empty context.
+Buffer
+signMLDSA65(SecretKey const& sk, Slice const& m)
+{
+    if (sk.size() != SecretKey::kMLDSA65Size)
+        Throw<std::invalid_argument>("sign: an ML-DSA-65 key needs a 4032-byte secret key");
+
+    Buffer sig(PublicKey::kMLDSA65SignatureSize);
+    if (xrpl_mldsa65_sign(sig.data(), m.data(), m.size(), sk.data()) != 0)
+        logicError("sign: an ML-DSA-65 signature is not 3309 bytes");
+    return sig;
+}
+
 }  // namespace
 
 Buffer
@@ -478,6 +526,9 @@ signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 
     if (publicKeyType(pk.slice()) == KeyType::Sphincs)
         return detail::sphincsSign(sk, Slice{digest.data(), digest.size()});
+
+    if (publicKeyType(pk.slice()) == KeyType::MLDSA65)
+        return signMLDSA65(sk, Slice{digest.data(), digest.size()});
 
     if (publicKeyType(pk.slice()) == KeyType::Dilithium)
     {
@@ -598,6 +649,8 @@ sign(PublicKey const& pk, SecretKey const& sk, Slice const& m)
         }
         case KeyType::Sphincs:
             return detail::sphincsSign(sk, m);
+        case KeyType::MLDSA65:
+            return signMLDSA65(sk, m);
         default:
             logicError("sign: invalid type");
     }
@@ -643,6 +696,19 @@ randomSecretKey(KeyType type)
             logicError("randomSecretKey: Falcon key generation failed");
         SecretKey const sk(Slice{buf, sizeof(buf)});
         secureErase(buf, sizeof(buf));
+        return sk;
+    }
+
+    if (type == KeyType::MLDSA65)
+    {
+        std::array<std::uint8_t, XRPL_MLDSA65_SEED_BYTES> xi{};
+        beast::rngfill(xi.data(), xi.size(), cryptoPrng());
+        std::uint8_t pk[PublicKey::kMLDSA65Size];
+        std::uint8_t buf[SecretKey::kMLDSA65Size];
+        xrpl_mldsa65_keypair_from_seed(pk, buf, xi.data());
+        SecretKey const sk(Slice{buf, sizeof(buf)});
+        secureErase(buf, sizeof(buf));
+        secureErase(xi.data(), xi.size());
         return sk;
     }
 
@@ -791,6 +857,19 @@ generateSecretKey(KeyType type, Seed const& seed)
         return sk;
     }
 
+    if (type == KeyType::MLDSA65)
+    {
+        std::uint8_t pk[PublicKey::kMLDSA65Size];
+        std::uint8_t buf[SecretKey::kMLDSA65Size];
+        auto key = sha512HalfS(Slice(seed.data(), seed.size()));
+        static_assert(decltype(key)::kBytes == XRPL_MLDSA65_SEED_BYTES);
+        xrpl_mldsa65_keypair_from_seed(pk, buf, key.data());
+        SecretKey const sk{Slice{buf, sizeof(buf)}};
+        secureErase(buf, sizeof(buf));
+        secureErase(key.data(), key.size());
+        return sk;
+    }
+
     if (type == KeyType::Falcon)
     {
         std::array<std::uint8_t, kFalconSeedDomain.size() + kSeedBytes> input{};
@@ -920,6 +999,21 @@ derivePublicKey(KeyType type, SecretKey const& sk)
             return detail::shrincsPublicKey(sk);
         case KeyType::Sphincs:
             return detail::sphincsPublicKey(sk);
+        case KeyType::MLDSA65: {
+            if (sk.size() != SecretKey::kMLDSA65Size)
+            {
+                Throw<std::invalid_argument>(
+                    "derivePublicKey: an ML-DSA-65 key needs a 4032-byte secret key");
+            }
+
+            std::uint8_t pk[PublicKey::kMLDSA65Size];
+            if (xrpl_mldsa65_public_from_secret(pk, sk.data()) != 0)
+            {
+                Throw<std::invalid_argument>(
+                    "derivePublicKey: ML-DSA-65 secret key does not match its public key");
+            }
+            return PublicKey{Slice{pk, sizeof(pk)}};
+        }
         default:
             logicError("derivePublicKey: bad key type");
     };
@@ -938,6 +1032,9 @@ tryDerivePublicKey(KeyType type, SecretKey const& sk)
         return std::nullopt;
     // So is a SLH-DSA secret.
     if (type != KeyType::Sphincs && sk.size() == SecretKey::kSphincsSize)
+        return std::nullopt;
+    // So is an ML-DSA-65 secret.
+    if (type != KeyType::MLDSA65 && sk.size() == SecretKey::kMLDSA65Size)
         return std::nullopt;
     if (type == KeyType::Secp256k1 &&
         secp256k1_ec_seckey_verify(

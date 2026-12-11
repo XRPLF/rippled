@@ -164,6 +164,10 @@ checkValidity(
     if (sphincsGatesSignature(tx, rules))
         return {Validity::SigBad, "Invalid signature."};
 
+    // The same for an ML-DSA-65 key while featureQuantumMLDSA65 is disabled.
+    if (mldsa65GatesSignature(tx, rules))
+        return {Validity::SigBad, "Invalid signature."};
+
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix
     // is disabled, uses the separate slot. Every other transaction, and every
@@ -268,6 +272,8 @@ sigBadIsFinal(STTx const& tx, Rules const& rules)
         return false;
     if (sphincsGatesSignature(tx, rules))
         return false;
+    if (mldsa65GatesSignature(tx, rules))
+        return false;
     return (pq::isEnabled(rules) || tx.pqKeyReferences().empty()) &&
         !quantumGatesSignature(tx, rules);
 }
@@ -354,6 +360,12 @@ bool
 sphincsGatesSignature(STTx const& tx, Rules const& rules)
 {
     return !rules.enabled(featureQuantumSphincs) && pq::signsWithSphincs(tx);
+}
+
+bool
+mldsa65GatesSignature(STTx const& tx, Rules const& rules)
+{
+    return !rules.enabled(featureQuantumMLDSA65) && pq::signsWithMLDSA65(tx);
 }
 
 void

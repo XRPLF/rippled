@@ -13,6 +13,7 @@ enum class KeyType {
     Falcon = 5,
     Sphincs = 6,
     Shrincs = 7,
+    MLDSA65 = 8,
 };
 
 inline std::optional<KeyType>
@@ -34,6 +35,8 @@ keyTypeFromString(std::string const& s)
         return KeyType::Sphincs;
     if (s == "shrincs")
         return KeyType::Shrincs;
+    if (s == "ml-dsa-65")
+        return KeyType::MLDSA65;
 
     return {};
 }
@@ -57,6 +60,8 @@ to_string(KeyType type)
         return "sphincs";
     if (type == KeyType::Shrincs)
         return "shrincs";
+    if (type == KeyType::MLDSA65)
+        return "ml-dsa-65";
 
     return "INVALID";
 }

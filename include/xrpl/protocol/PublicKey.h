@@ -37,7 +37,7 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing seven systems are supported:
+ * As of this writing eight systems are supported:
  *
  *     secp256k1
  *     ed25519
@@ -46,6 +46,7 @@ namespace xrpl {
  *     falcon
  *     shrincs
  *     sphincs
+ *     ml-dsa-65
  *
  * secp256k1 public keys consist of a 33 byte
  * compressed public key, with the lead byte equal
@@ -74,6 +75,10 @@ namespace xrpl {
  *
  * A sphincs (SLH-DSA-SHA2-128s, FIPS 205) public key has kSphincsSize bytes:
  * the header byte 0xF5, followed by PK.seed and PK.root, 16 bytes each.
+ *
+ * An ml-dsa-65 (ML-DSA-65, FIPS 204) public key has kMLDSA65Size bytes, held
+ * on the heap and shared by every copy, as a dilithium key is. It is an
+ * account key only: no validator, manifest or peer role accepts it.
  */
 class PublicKey
 {
@@ -95,6 +100,9 @@ protected:
     // Whether the heap block of dilithium_ holds the kShrincsSize bytes of a SHRINCS key, as a
     // Falcon key does.
     bool shrincs_ = false;
+    // Whether the heap block of dilithium_ holds the kMLDSA65Size bytes of an ML-DSA-65 key, as a
+    // Falcon key does.
+    bool mldsa65_ = false;
 
 public:
     using const_iterator = std::uint8_t const*;
@@ -149,6 +157,16 @@ public:
      */
     static constexpr std::size_t kSphincsSignatureSize = 7856;
 
+    /**
+     * Size in bytes of every ML-DSA-65 public key.
+     */
+    static constexpr std::size_t kMLDSA65Size = 1952;
+
+    /**
+     * Size in bytes of every ML-DSA-65 signature.
+     */
+    static constexpr std::size_t kMLDSA65SignatureSize = 3309;
+
 public:
     PublicKey() = delete;
 
@@ -179,6 +197,8 @@ public:
             return kFalconSize;
         if (shrincs_)
             return kShrincsSize;
+        if (mldsa65_)
+            return kMLDSA65Size;
         return dilithium_ ? kDilithiumSize : size_;
     }
 
@@ -343,6 +363,7 @@ ecdsaCanonicality(Slice const& sig);
  * bytes with the first byte 0x09 is falcon.
  * PublicKey::kShrincsSize bytes with the first byte 0xF7 is shrincs.
  * 33 bytes with 0xF5 is sphincs.
+ * PublicKey::kMLDSA65Size bytes is ml-dsa-65.
  *
  * @return std::nullopt If the public key does not
  *         represent a known type.
@@ -373,6 +394,10 @@ class Rules;
  *
  * A sphincs key is accepted while featureQuantumSphincs is enabled.
  *
+ * An ml-dsa-65 key is accepted while featureQuantumMLDSA65 is enabled. It is an
+ * account key only, so a caller that checks a validator, manifest or peer key
+ * refuses KeyType::MLDSA65 itself.
+ *
  * @param slice The key.
  * @param rules The rules in force.
  * @return The key type, or nullopt when the rules do not accept the key.
@@ -391,6 +416,8 @@ enabledPublicKeyType(Slice const& slice, Rules const& rules);
  * nullopt for a shrincs key too.
  *
  * nullopt for a sphincs key too.
+ *
+ * nullopt for an ml-dsa-65 key too.
  */
 [[nodiscard]] std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice);
@@ -399,6 +426,8 @@ enabledPublicKeyType(Slice const& slice);
  * Whether `slice` is a validator master key: a secp256k1 or Ed25519 key, a
  * dilithium key while Quantum is enabled, or a uov validator reference while
  * QuantumUOV is enabled.
+ *
+ * An ml-dsa-65 key is never one, whatever is enabled.
  *
  * @param slice The key.
  * @param quantumEnabled Whether Quantum is enabled.
@@ -457,6 +486,8 @@ validatorMasterKeyEnabled(Slice const& slice, Rules const& rules);
  *
  * A SLH-DSA signature too, and must be exactly PublicKey::kSphincsSignatureSize
  * bytes.
+ *
+ * An ML-DSA-65 signature too, with an empty context.
  */
 [[nodiscard]] bool
 verifyDigest(
@@ -474,6 +505,7 @@ verifyDigest(
  * A Falcon signature must be exactly PublicKey::kFalconSignatureSize bytes.
  * A SHRINCS signature is checked on the SHA512-Half of the data, as verifyDigest checks it.
  * A SLH-DSA signature must be exactly PublicKey::kSphincsSignatureSize bytes.
+ * An ML-DSA-65 signature is checked on the data with an empty context.
  */
 [[nodiscard]] bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;

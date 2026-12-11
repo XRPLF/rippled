@@ -93,6 +93,7 @@ checkValidity(
  * Nor does it for one that signs with a Falcon key before QuantumFalcon.
  * Nor for one that signs with a SHRINCS key before QuantumShrincs.
  * Nor for one that signs with a SLH-DSA key before QuantumSphincs.
+ * Nor for one that signs with an ML-DSA-65 key before QuantumMLDSA65.
  *
  * @param tx The transaction checkValidity refused.
  * @param rules The rules checkValidity was called with.
@@ -152,6 +153,19 @@ shrincsGatesSignature(STTx const& tx, Rules const& rules);
  */
 [[nodiscard]] bool
 sphincsGatesSignature(STTx const& tx, Rules const& rules);
+
+/**
+ * Whether the signature verdict for a transaction under a set of rules changes when
+ * featureQuantumMLDSA65 is enabled: the amendment is not enabled in the rules and a signing key of
+ * the transaction, as pq::signsWithMLDSA65 walks them, is an ML-DSA-65 key. Such a verdict is not
+ * cached, so the transaction is judged again once the amendment is enabled.
+ *
+ * @param tx The transaction.
+ * @param rules The rules its signatures are checked under.
+ * @return true when no verdict for the transaction under these rules may be cached.
+ */
+[[nodiscard]] bool
+mldsa65GatesSignature(STTx const& tx, Rules const& rules);
 
 /**
  * Sets the validity of a given transaction in the cache.

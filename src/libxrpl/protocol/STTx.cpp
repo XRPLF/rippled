@@ -474,6 +474,16 @@ pq::signsWithSphincs(STTx const& tx)
 }
 
 bool
+pq::signsWithMLDSA65(STTx const& tx)
+{
+    bool found = false;
+    forEachSigningPubKey(tx, [&found](Blob const& key) {
+        found = found || publicKeyType(makeSlice(key)) == xrpl::KeyType::MLDSA65;
+    });
+    return found;
+}
+
+bool
 pq::hasPostQuantumSignature(STTx const& tx)
 {
     if (signsWithFalcon(tx))
@@ -481,6 +491,8 @@ pq::hasPostQuantumSignature(STTx const& tx)
     if (signsWithShrincs(tx))
         return true;
     if (signsWithSphincs(tx))
+        return true;
+    if (signsWithMLDSA65(tx))
         return true;
     return signsWithDilithium(tx) || !tx.pqKeyReferences().empty();
 }

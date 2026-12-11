@@ -80,9 +80,12 @@ getManifests(
             }
 
             // A stored manifest is applied as a received one is: only with keys the rules in force
-            // enable.
-            if (!enabledPublicKeyType(mo->masterKey.slice(), rules) ||
-                (mo->signingKey && !enabledPublicKeyType(mo->signingKey->slice(), rules)))
+            // enable. An ML-DSA-65 key is an account key only, so no rules enable it here.
+            auto const keyEnabled = [&rules](PublicKey const& key) {
+                return publicKeyType(key) != KeyType::MLDSA65 &&
+                    enabledPublicKeyType(key.slice(), rules);
+            };
+            if (!keyEnabled(mo->masterKey) || (mo->signingKey && !keyEnabled(*mo->signingKey)))
             {
                 JLOG(j.warn()) << "Manifest in db has a key type the rules do not enable";
                 continue;

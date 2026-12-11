@@ -512,13 +512,13 @@ TEST(Base58Test, reference_fallback)
     using xrpl::TokenType;
 
     EXPECT_EQ(maxTokenPayload(TokenType::NodePublic), 1312u);
-    EXPECT_EQ(maxTokenPayload(TokenType::AccountPublic), 1312u);
+    EXPECT_EQ(maxTokenPayload(TokenType::AccountPublic), 1952u);
     EXPECT_EQ(maxTokenPayload(TokenType::NodePrivate), 2560u);
     EXPECT_EQ(maxTokenPayload(TokenType::AccountSecret), 2560u);
     EXPECT_EQ(maxTokenPayload(TokenType::AccountID), 0u);
     EXPECT_EQ(maxTokenPayload(TokenType::FamilySeed), 0u);
     EXPECT_EQ(maxTokenChars(TokenType::NodePublic), 1799u);
-    EXPECT_EQ(maxTokenChars(TokenType::AccountPublic), 1799u);
+    EXPECT_EQ(maxTokenChars(TokenType::AccountPublic), 2673u);
     EXPECT_EQ(maxTokenChars(TokenType::NodePrivate), 3503u);
     EXPECT_EQ(maxTokenChars(TokenType::AccountSecret), 3503u);
     EXPECT_EQ(maxTokenChars(TokenType::AccountID), 0u);
@@ -541,9 +541,12 @@ TEST(Base58Test, reference_fallback)
     EXPECT_FALSE(encodeFallbackAllowed(TokenType::AccountID, tooLarge, 20));
     EXPECT_FALSE(encodeFallbackAllowed(TokenType::NodePublic, TokenCodecErrc::InputTooSmall, 0));
 
-    // Dilithium-sized payloads round-trip through the public codec.
+    // Dilithium-sized payloads round-trip through the public codec, and an ML-DSA-65 account
+    // public key.
     for (auto const& [type, size] :
-         {std::pair{TokenType::NodePublic, 1312uz}, std::pair{TokenType::NodePrivate, 2560uz}})
+         {std::pair{TokenType::NodePublic, 1312uz},
+          std::pair{TokenType::NodePrivate, 2560uz},
+          std::pair{TokenType::AccountPublic, 1952uz}})
     {
         std::string const payload(size, '\xAB');
         auto const encoded = xrpl::encodeBase58Token(type, payload.data(), payload.size());

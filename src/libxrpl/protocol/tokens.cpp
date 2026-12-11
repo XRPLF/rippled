@@ -309,8 +309,9 @@ maxTokenPayload(TokenType type)
     switch (type)
     {
         case TokenType::NodePublic:
-        case TokenType::AccountPublic:
             return 1312;
+        case TokenType::AccountPublic:
+            return 1952;
         case TokenType::NodePrivate:
         case TokenType::AccountSecret:
             return 2560;
@@ -325,8 +326,9 @@ maxTokenChars(TokenType type)
     switch (type)
     {
         case TokenType::NodePublic:
-        case TokenType::AccountPublic:
             return 1799;
+        case TokenType::AccountPublic:
+            return 2673;
         case TokenType::NodePrivate:
         case TokenType::AccountSecret:
             return 3503;
@@ -376,7 +378,7 @@ std::string
 decodeBase58Token(std::string const& s, TokenType type)
 {
     // The bounds of b58_fast, so a text decodes alike on every platform: a token of the four key
-    // types up to its longest Dilithium text, any other token up to the fast decoder's limit.
+    // types up to its longest text (maxTokenChars), any other token up to the fast decoder's limit.
     if (s.size() > std::max(detail::maxTokenChars(type), kMaxFastDecodeChars))
         return {};
 
