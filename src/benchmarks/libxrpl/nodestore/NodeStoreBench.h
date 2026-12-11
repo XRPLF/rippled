@@ -14,7 +14,6 @@
 #include <xrpl/nodestore/DummyScheduler.h>
 #include <xrpl/nodestore/Manager.h>
 #include <xrpl/nodestore/NodeObject.h>
-#include <xrpl/nodestore/Scheduler.h>
 #include <xrpl/nodestore/Types.h>
 
 #include <boost/algorithm/string/classification.hpp>
@@ -26,6 +25,7 @@
 #include <cstring>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <ranges>
 #include <string>
@@ -35,12 +35,17 @@
 // Shared helpers for the NodeStore benchmarks.
 namespace xrpl::node_store {
 
+// One in every kMissEvery fetches of the Mixed workloads targets a missing key,
+// giving an 80% hit / 20% miss blend.
+constexpr std::size_t kMissEvery = 5;
+
 // Fill `bytes` of memory at `buffer` with random bits drawn from `g`.
 template <class Generator>
 inline void
 rngcpy(void* buffer, std::size_t bytes, Generator& g)
 {
     using ResultType = typename Generator::result_type;
+
     while (bytes > 0)
     {
         auto const v = g();
@@ -213,13 +218,14 @@ makeShuffle(std::size_t size, std::uint64_t seed)
 inline std::vector<Batch>
 sliceFixedBatches(Batch const& pool, std::size_t batchSize)
 {
-    std::vector<Batch> batches;
     if (batchSize == 0)
-        return batches;
-    batches.reserve(pool.size() / batchSize);
-    for (std::size_t i = 0; i + batchSize <= pool.size(); i += batchSize)
-        batches.emplace_back(pool.begin() + i, pool.begin() + i + batchSize);
-    return batches;
+        return {};
+    return std::views::iota(0uz, pool.size() / batchSize)  //
+        | std::views::transform([&](auto i) {
+               auto const first = pool.begin() + static_cast<std::ptrdiff_t>(i * batchSize);
+               return Batch(first, first + static_cast<std::ptrdiff_t>(batchSize));
+           })  //
+        | std::ranges::to<std::vector>();
 }
 
 /**
@@ -243,6 +249,10 @@ struct BackendHarness
         backend->setDeletePath();
         backend->open();
     }
+
+    BackendHarness(BackendHarness const&) = delete;
+    BackendHarness&
+    operator=(BackendHarness const&) = delete;
 
     ~BackendHarness()
     {
@@ -270,10 +280,50 @@ struct DatabaseHarness
             megabytes(std::size_t{4}), scheduler, readThreads, config, journal);
     }
 
+    DatabaseHarness(DatabaseHarness const&) = delete;
+    DatabaseHarness&
+    operator=(DatabaseHarness const&) = delete;
+
     ~DatabaseHarness()
     {
         if (db)
             db->stop();
+    }
+};
+
+/**
+ * @brief Per-run state shared between a benchmark's setup and its timed loop.
+ *
+ * Every run rebuilds the harness and regenerates the datasets it needs, so a
+ * run never observes on-disk or in-memory state left behind by another.
+ *
+ * @tparam Harness BackendHarness or DatabaseHarness.
+ */
+template <class Harness>
+struct RunState
+{
+    std::optional<Harness> harness;    ///< Store under test, rebuilt per run.
+    Batch present;                     ///< Prefix-1 objects, eligible to be stored.
+    Batch recent;                      ///< Prefix-1 objects in the "future" key space.
+    std::vector<UInt256> missing;      ///< Prefix-2 keys that are never stored.
+    std::vector<std::size_t> shuffle;  ///< [0, poolSize) permutation for random-like access.
+    std::size_t avgPayload = 0;        ///< Mean getData().size() over `present`.
+
+    /**
+     * @brief Close the harness and free every dataset.
+     *
+     * Registered benchmarks outlive their runs, so without this each one would
+     * hold its last pool in memory for the rest of the process.
+     */
+    void
+    release()
+    {
+        harness.reset();
+        present = Batch{};
+        recent = Batch{};
+        missing = std::vector<UInt256>{};
+        shuffle = std::vector<std::size_t>{};
+        avgPayload = 0;
     }
 };
 
