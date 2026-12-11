@@ -32,6 +32,7 @@
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STArray.h>
@@ -2427,13 +2428,16 @@ class PermissionedDEX_test : public beast::unit_test::Suite
         }
     }
 
+    // Alice moves her domain A offer into domain B with one OfferCreate that cancels it. Bob's
+    // offers at the same quality, if any, keep domain A's book directory alive.
     void
-    testReplaceDomainOfferWithOtherDomainOffer(FeatureBitset features)
+    replaceDomainOffer(FeatureBitset features, std::size_t bobOffers)
     {
-        bool const fixEnabled = features[fixCleanup3_4_0];
-
-        testcase << "Replace domain offer via OfferCreate"
-                 << (fixEnabled ? " (fixCleanup3_4_0 enabled)" : " (fixCleanup3_4_0 disabled)");
+        // The invariant should reject mixing active Permissioned DEX domains, not a domain that
+        // is only touched because its offer is being deleted. fixCleanup3_4_0 covers a directory
+        // that the cancel erases, fixCleanup3_6_0 one that it only shrinks or relinks.
+        bool const replaced =
+            features[fixCleanup3_4_0] && (bobOffers == 0 || features[fixCleanup3_6_0]);
 
         Env env(*this, features);
         auto const& [gw, domainOwner, alice, bob, carol, usd, domainA, credType] =
@@ -2444,6 +2448,8 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             setupDomain(env, {alice, bob, carol, gw}, domainOwnerB, "permdex-other-domain");
         BEAST_EXPECT(domainA != domainB);
 
+        for (std::size_t i = 0; i < bobOffers; ++i)
+            env(offer(bob, usd(100), XRP(1)), Domain(domainA));
         auto const oldSeq = env.seq(alice);
         env(offer(alice, usd(100), XRP(1)), Domain(domainA));
         env.close();
@@ -2455,9 +2461,7 @@ class PermissionedDEX_test : public beast::unit_test::Suite
         BEAST_EXPECT(oldOffer->getFieldH256(sfDomainID) == domainA);
 
         auto const newSeq = env.seq(alice);
-        // The invariant should reject mixing active Permissioned DEX domains,
-        // not a domain that is only touched because its offer is being deleted.
-        if (fixEnabled)
+        if (replaced)
         {
             env(offer(alice, usd(100), XRP(2)), Domain(domainB), Json(jss::OfferSequence, oldSeq));
             env.close();
@@ -2480,6 +2484,40 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             BEAST_EXPECT(checkOffer(env, alice, oldSeq, usd(100), XRP(1), 0, true));
             BEAST_EXPECT(!offerExists(env, alice, newSeq));
         }
+    }
+
+    void
+    testReplaceDomainOfferWithOtherDomainOffer(FeatureBitset features)
+    {
+        testcase << "Replace domain offer via OfferCreate"
+                 << (features[fixCleanup3_4_0] ? " (fixCleanup3_4_0 enabled)"
+                                               : " (fixCleanup3_4_0 disabled)");
+
+        // Alice's offer is the only one in the book, so the cancel erases its directory.
+        replaceDomainOffer(features, 0);
+    }
+
+    void
+    testReplaceDomainOfferSharingDirectoryPage(FeatureBitset features)
+    {
+        testcase << "Replace domain offer sharing a directory page"
+                 << (features[fixCleanup3_6_0] ? " (fixCleanup3_6_0 enabled)"
+                                               : " (fixCleanup3_6_0 disabled)");
+
+        // Alice's offer sits on the root page next to Bob's, so the cancel shrinks that page.
+        replaceDomainOffer(features, 1);
+    }
+
+    void
+    testReplaceDomainOfferOnOverflowPage(FeatureBitset features)
+    {
+        testcase << "Replace domain offer on an overflow directory page"
+                 << (features[fixCleanup3_6_0] ? " (fixCleanup3_6_0 enabled)"
+                                               : " (fixCleanup3_6_0 disabled)");
+
+        // Bob fills the root page, so Alice's offer is alone on the next page. The cancel erases
+        // that page and relinks the root without changing its entries.
+        replaceDomainOffer(features, kDirNodeMaxEntries);
     }
 
 public:
@@ -2535,6 +2573,10 @@ public:
 
         testReplaceDomainOfferWithOtherDomainOffer(all);
         testReplaceDomainOfferWithOtherDomainOffer(all - fixCleanup3_4_0);
+        testReplaceDomainOfferSharingDirectoryPage(all);
+        testReplaceDomainOfferSharingDirectoryPage(all - fixCleanup3_6_0);
+        testReplaceDomainOfferOnOverflowPage(all);
+        testReplaceDomainOfferOnOverflowPage(all - fixCleanup3_6_0);
     }
 };
 
