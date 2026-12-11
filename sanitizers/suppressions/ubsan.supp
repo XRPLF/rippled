@@ -130,16 +130,16 @@ unsigned-integer-overflow:xxhash.h
 unsigned-integer-overflow:xxhash.c
 unsigned-integer-overflow:lz4.c
 unsigned-integer-overflow:sqlite3.c
-# OpenSSL builds from its source root, so its paths are relative;
+# OpenSSL builds in a folder next to its source root, so its paths start with `../src/`;
 # the anchor keeps these from matching xrpl's own crypto/ directories.
-unsigned-integer-overflow:^crypto/
-unsigned-integer-overflow:^include/crypto/
-unsigned-integer-overflow:^include/internal/
+unsigned-integer-overflow:^../src/crypto/
+unsigned-integer-overflow:^../src/include/crypto/
+unsigned-integer-overflow:^../src/include/internal/
 # OpenSSL's generic containers (OBJ_bsearch, OPENSSL_sk_*) and provider
 # dispatch tables call typed callbacks through void-pointer function types.
-function:^crypto/
-function:^providers/
-function:^ssl/
+function:^../src/crypto/
+function:^../src/providers/
+function:^../src/ssl/
 # SQLite stores callbacks of differing signatures behind generic function pointers.
 function:sqlite3.c
 # ed25519-donna reads uint64_t limbs from unaligned byte buffers on x86_64.
