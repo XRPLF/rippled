@@ -205,7 +205,7 @@ it. `.github/scripts/strategy-matrix/` lists the configurations per event.
   It works on a draft as well, and it wins over "Merge CI" and
   "Ready to merge".
 
-A pull request that changes only documentation and repository metadata builds nothing, even with "Ready to merge" and in the merge queue. Only "Merge CI" and "Full CI" force a build for it. A change starts a build only if it touches a path in `files` in `.github/workflows/on-pr.yml`, other than a Markdown file below the repository root. `.github/workflows/on-trigger.yml` must list the same paths. The root `README.md` and `LICENSE.md` still start a build, because packages include them. The rename check runs whenever CI runs, even when nothing else builds, since it also checks Markdown files.
+A pull request that changes only documentation and repository metadata builds nothing, even with "Ready to merge". Only "Merge CI" and "Full CI" force a build for it. The merge queue always builds. A change starts a build only if it touches a path in `files` in `.github/workflows/on-pr.yml`, other than a Markdown file below the repository root. `.github/workflows/on-trigger.yml` must list the same paths. The root `README.md` and `LICENSE.md` still start a build, because packages include them. The rename check runs whenever CI runs, even when nothing else builds, since it also checks Markdown files.
 
 ### "Ready to merge"
 

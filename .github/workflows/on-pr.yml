@@ -135,16 +135,18 @@ jobs:
         #   modified, deleted, or had their type changed (`any_changed` and
         #   `any_modified` ignore type changes)
         # * The PR is labeled "Merge CI" or "Full CI" (draft or not)
+        # * The workflow is running from the merge queue
         # A change that touches none of those files builds nothing, even with
-        # the "Ready to merge" label or in the merge queue. The skipped jobs
-        # count as passed, so such a change still merges.
+        # the "Ready to merge" label. The skipped jobs count as passed, so
+        # such a change still merges.
         id: go
         env:
           FILES: ${{ steps.changes.outputs.all_changed_and_modified_files_count }}
           MERGE_CI: ${{ contains(github.event.pull_request.labels.*.name, 'Merge CI') }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'Full CI') }}
+          MERGE: ${{ github.event_name == 'merge_group' }}
         run: |
-          echo "go=${{ env.MERGE_CI == 'true' || env.FULL_CI == 'true' || env.FILES != '0' }}" >>"${GITHUB_OUTPUT}"
+          echo "go=${{ env.MERGE_CI == 'true' || env.FULL_CI == 'true' || env.FILES != '0' || env.MERGE == 'true' }}" >>"${GITHUB_OUTPUT}"
           cat "${GITHUB_OUTPUT}"
     outputs:
       go: ${{ steps.go.outputs.go == 'true' }}
