@@ -36,6 +36,7 @@ Version 3.6.0 is not yet released.
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
 - `simulate`: A request is now charged the heavy RPC resource cost instead of the medium one, because it runs the transaction engine. Clients that call `simulate` at a high rate may receive a load warning or be disconnected sooner. ([#6841](https://github.com/XRPLF/rippled/pull/6841))
+- `OfferCreate`, `Payment`: With the `fixCleanup3_6_0` amendment enabled, a domain transaction can reach a hybrid offer whose owner is no longer in the domain. The transaction now removes that offer from the domain book only. The offer stays in the open book as a regular offer without `DomainID`, `AdditionalBooks` or `lsfHybrid`. The metadata shows it as modified instead of deleted, also for a domain `OfferCreate` that fails with `tecKILLED`. ([#8849](https://github.com/XRPLF/rippled/pull/8849))
 
 ## XRP Ledger server version 3.5.0
 

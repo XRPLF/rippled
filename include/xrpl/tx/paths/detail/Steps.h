@@ -225,6 +225,18 @@ public:
     }
 
     /**
+     * Add the hybrid offers that this step took out of its domain book
+     * because their owner left the domain. They are among the removed offers,
+     * but they stay in the open book.
+     *
+     * @param offers collection the offers are added to
+     */
+    virtual void
+    addOffersToOpenBook(boost::container::flat_set<UInt256>& offers) const
+    {
+    }
+
+    /**
      * If this step is a BookStep, return the book.
      */
     [[nodiscard]] virtual std::optional<Book>

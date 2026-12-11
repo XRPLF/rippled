@@ -145,7 +145,10 @@ flow(
         dstAsset.getAmountType());
 
     if (!result.removableOffers.empty())
+    {
         addSelfCrossedOffers(strands, result.selfCrossedOffers);
+        addOffersToOpenBook(strands, result.offersToOpenBook);
+    }
     return result;
 }
 

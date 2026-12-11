@@ -6,6 +6,7 @@
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/Quality.h>
 #include <xrpl/protocol/STLedgerEntry.h>
+#include <xrpl/protocol/TER.h>
 
 namespace xrpl {
 
@@ -65,6 +66,15 @@ public:
      */
     bool
     step(beast::Journal j);
+
+    /**
+     * Removes the current hybrid offer from this domain book and keeps it in
+     * the open book as a regular offer. On success the next step() advances
+     * without erasing the offer.
+     * @return tesSUCCESS on success, otherwise an error code.
+     */
+    [[nodiscard]] TER
+    removeFromDomainBook();
 };
 
 }  // namespace xrpl
