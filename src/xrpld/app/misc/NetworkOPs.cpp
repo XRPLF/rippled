@@ -33,6 +33,7 @@
 #include <xrpld/rpc/ServerHandler.h>
 #include <xrpld/rpc/detail/SyntheticFields.h>
 
+#include <xrpl/basics/CondVarWait.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/ToString.h>
@@ -1670,7 +1671,7 @@ NetworkOPsImp::doTransactionSyncBatch(
         if (dispatchState_ == DispatchState::Running)
         {
             // A batch processing job is already running, so wait.
-            cond_.wait(lock);
+            waitOnCondVar(cond_, lock, "NetworkOPs::doTransactionSyncBatch");
         }
         else
         {
