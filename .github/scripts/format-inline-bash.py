@@ -15,9 +15,9 @@ Two shapes are recognised:
 Any block that shfmt cannot parse is skipped with a warning on stderr, so
 the file is left untouched and surrounding blocks still get formatted.
 
-For each occurrence the body is dedented, written to a temp .sh file,
-formatted via `pre-commit run shfmt --files <temp>` (falling back to
-`prek`), then re-indented and written back in place.
+Each occurrence's body is dedented and written to its own temp .sh file. All
+temp files are formatted with one `pre-commit run shfmt --files ...` call
+(falling back to `prek`), then re-indented and written back in place.
 
 When invoked without arguments, every .yml/.yaml under .github/ plus every
 .md file in the repo is scanned. When invoked with file arguments (the
@@ -33,7 +33,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Union
+from typing import Callable, Union
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -228,36 +228,67 @@ def _decode_gha_exprs(text: str, exprs: list[str]) -> str:
     return _GHA_PLACEHOLDER_RE.sub(lambda m: exprs[int(m.group(1))], text)
 
 
-def shfmt_via_hook(tmp_path: Path) -> tuple[bool, str]:
-    # `${{ ... }}` is not valid shell, so swap it for a placeholder identifier
-    # that shfmt can parse, then restore it after formatting.
-    encoded, exprs = _encode_gha_exprs(tmp_path.read_text())
-    if exprs:
-        tmp_path.write_text(encoded)
-    res = subprocess.run(
-        [_HOOK_RUNNER, "run", "shfmt", "--files", str(tmp_path)],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-    )
-    output = res.stdout + res.stderr
-    # shfmt emits parse errors as "<path>:<line>:<col>: <message>".
-    parse_err = bool(_SHFMT_ERR_RE.search(output))
-    # A non-zero exit that is neither a parse error nor pre-commit's "I had
-    # to modify files" signal means the hook itself failed to run (missing
-    # binary, install failure, bad config, ...). Surface that loudly rather
-    # than silently treating it as a no-op.
-    if (
-        res.returncode != 0
-        and not parse_err
-        and "files were modified by this hook" not in output
-    ):
-        sys.exit(
-            f"error: `{_HOOK_RUNNER} run shfmt` failed with exit {res.returncode}:\n{output}"
+def shfmt_batch(snippets: list[str]) -> dict[str, tuple[bool, str]]:
+    """Format every snippet with a single `shfmt` hook run.
+
+    Starting the hook once per snippet costs more than formatting does, so all
+    snippets go to one `pre-commit run shfmt --files ...` call. Returns a map
+    from each snippet to `(ok, text)`: the formatted text when `ok`, otherwise
+    the shfmt parse error.
+    """
+    unique = list(dict.fromkeys(snippets))
+    if not unique:
+        return {}
+    with tempfile.TemporaryDirectory(prefix="format-inline-bash-") as tmpdir:
+        paths = [Path(tmpdir) / f"{i}.sh" for i in range(len(unique))]
+        all_exprs: list[list[str]] = []
+        for path, snippet in zip(paths, unique):
+            # `${{ ... }}` is not valid shell, so swap it for a placeholder
+            # identifier that shfmt can parse, then restore it afterwards.
+            encoded, exprs = _encode_gha_exprs(snippet)
+            path.write_text(encoded)
+            all_exprs.append(exprs)
+        res = subprocess.run(
+            [_HOOK_RUNNER, "run", "shfmt", "--files", *map(str, paths)],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
         )
-    if exprs and not parse_err:
-        tmp_path.write_text(_decode_gha_exprs(tmp_path.read_text(), exprs))
-    return not parse_err, output
+        output = res.stdout + res.stderr
+        # shfmt emits parse errors as "<path>:<line>:<col>: <message>". The hook
+        # may print the path relative to REPO, so match on the unique
+        # "<tmpdir name>/<file name>" suffix, which both forms share.
+        tails = {path: f"{path.parent.name}/{path.name}" for path in paths}
+        errors = {
+            path: "\n".join(line for line in output.splitlines() if tail in line)
+            for path, tail in tails.items()
+            if re.search(re.escape(tail) + r":\d+:\d+:\s", output)
+        }
+        # A non-zero exit that is neither a parse error nor pre-commit's "I had
+        # to modify files" signal means the hook itself failed to run (missing
+        # binary, install failure, bad config, ...). Surface that loudly rather
+        # than silently treating it as a no-op.
+        if (
+            res.returncode != 0
+            and not errors
+            and "files were modified by this hook" not in output
+        ):
+            sys.exit(
+                f"error: `{_HOOK_RUNNER} run shfmt` failed with exit {res.returncode}:\n{output}"
+            )
+        results: dict[str, tuple[bool, str]] = {}
+        for path, snippet, exprs in zip(paths, unique, all_exprs):
+            if path in errors:
+                results[snippet] = (False, errors[path])
+            else:
+                formatted = path.read_text()
+                # Skip decoding when nothing was encoded, so a snippet that
+                # contains placeholder-like text stays as written.
+                results[snippet] = (
+                    True,
+                    _decode_gha_exprs(formatted, exprs) if exprs else formatted,
+                )
+        return results
 
 
 def _skip(path: Path, where: int, kind: str, output: str) -> None:
@@ -268,12 +299,39 @@ def _skip(path: Path, where: int, kind: str, output: str) -> None:
     print(f"    {output.strip()}", file=sys.stderr)
 
 
-def process_yaml_file(path: Path, tmp_path: Path) -> int:
+Formatter = Callable[[str], tuple[bool, str]]
+
+
+def _yaml_snippet(lines: list[str], item: RunItem) -> str:
+    if isinstance(item, BlockRun):
+        body = lines[item.body_start : item.body_end]
+        return "\n".join(dedent(body, item.body_indent)) + "\n"
+    return item.value + "\n"
+
+
+def _md_snippet(lines: list[str], block: MdBashBlock) -> str:
+    body = lines[block.body_start : block.body_end]
+    return "\n".join(dedent(body, block.body_indent)) + "\n"
+
+
+def _split_lines(text: str) -> list[str]:
+    return text.removesuffix("\n").split("\n")
+
+
+def collect_snippets(path: Path) -> list[str]:
+    """Return the shell snippets in `path` that `process_file` will format."""
+    lines = _split_lines(path.read_text())
+    if path.suffix in (".yml", ".yaml"):
+        return [_yaml_snippet(lines, item) for item in find_run_blocks(lines)]
+    if path.suffix == ".md":
+        return [_md_snippet(lines, b) for b in find_md_bash_blocks(lines)]
+    return []
+
+
+def process_yaml_file(path: Path, fmt: Formatter) -> int:
     text = path.read_text()
     had_nl = text.endswith("\n")
-    lines = text.split("\n")
-    if had_nl:
-        lines = lines[:-1]
+    lines = _split_lines(text)
     items = find_run_blocks(lines)
     if not items:
         return 0
@@ -282,23 +340,21 @@ def process_yaml_file(path: Path, tmp_path: Path) -> int:
     for item in reversed(items):
         if isinstance(item, BlockRun):
             body = lines[item.body_start : item.body_end]
-            tmp_path.write_text("\n".join(dedent(body, item.body_indent)) + "\n")
-            ok, output = shfmt_via_hook(tmp_path)
+            ok, output = fmt(_yaml_snippet(lines, item))
             if not ok:
                 _skip(path, item.body_start, "block", output)
                 continue
-            formatted = tmp_path.read_text().rstrip("\n")
+            formatted = output.rstrip("\n")
             new_body = reindent(formatted.split("\n"), item.body_indent)
             if new_body != body:
                 lines[item.body_start : item.body_end] = new_body
                 changed += 1
         else:
-            tmp_path.write_text(item.value + "\n")
-            ok, output = shfmt_via_hook(tmp_path)
+            ok, output = fmt(_yaml_snippet(lines, item))
             if not ok:
                 _skip(path, item.line_idx, "inline run", output)
                 continue
-            formatted = tmp_path.read_text().rstrip("\n")
+            formatted = output.rstrip("\n")
             if formatted == item.value:
                 continue
             formatted_lines = formatted.split("\n")
@@ -317,24 +373,21 @@ def process_yaml_file(path: Path, tmp_path: Path) -> int:
     return changed
 
 
-def process_md_file(path: Path, tmp_path: Path) -> int:
+def process_md_file(path: Path, fmt: Formatter) -> int:
     text = path.read_text()
     had_nl = text.endswith("\n")
-    lines = text.split("\n")
-    if had_nl:
-        lines = lines[:-1]
+    lines = _split_lines(text)
     blocks = find_md_bash_blocks(lines)
     if not blocks:
         return 0
     changed = 0
     for block in reversed(blocks):
         body = lines[block.body_start : block.body_end]
-        tmp_path.write_text("\n".join(dedent(body, block.body_indent)) + "\n")
-        ok, output = shfmt_via_hook(tmp_path)
+        ok, output = fmt(_md_snippet(lines, block))
         if not ok:
             _skip(path, block.open_line_idx, "```bash block", output)
             continue
-        formatted = tmp_path.read_text().rstrip("\n")
+        formatted = output.rstrip("\n")
         formatted_lines = formatted.split("\n") if formatted else []
         new_body = reindent(formatted_lines, block.body_indent)
         if new_body != body:
@@ -346,11 +399,11 @@ def process_md_file(path: Path, tmp_path: Path) -> int:
     return changed
 
 
-def process_file(path: Path, tmp_path: Path) -> int:
+def process_file(path: Path, fmt: Formatter) -> int:
     if path.suffix in (".yml", ".yaml"):
-        return process_yaml_file(path, tmp_path)
+        return process_yaml_file(path, fmt)
     if path.suffix == ".md":
-        return process_md_file(path, tmp_path)
+        return process_md_file(path, fmt)
     return 0
 
 
@@ -373,14 +426,18 @@ def gather_files(argv: list[str]) -> list[Path]:
                 if "external" not in p.relative_to(REPO).parts
             ),
         ]
+    # A set drops repeated arguments (such as `a.md ./a.md`), which would
+    # otherwise be formatted twice.
     return sorted(
-        p
-        for p in candidates
-        if p.exists()
-        and (
-            (p.suffix in (".yml", ".yaml") and ".github" in p.parts)
-            or p.suffix == ".md"
-        )
+        {
+            p
+            for p in candidates
+            if p.exists()
+            and (
+                (p.suffix in (".yml", ".yaml") and ".github" in p.parts)
+                or p.suffix == ".md"
+            )
+        }
     )
 
 
@@ -388,15 +445,16 @@ def main(argv: list[str]) -> int:
     files = gather_files(argv)
     if not files:
         return 0
-    with tempfile.TemporaryDirectory(prefix="format-inline-bash-") as tmpdir:
-        tmp_path = Path(tmpdir) / "shfmt.sh"
-        total = 0
-        for f in files:
-            n = process_file(f, tmp_path)
-            if n:
-                print(f"{f.relative_to(REPO)}: reformatted {n} block(s)")
-                total += n
-        return 1 if total else 0
+    results = shfmt_batch(
+        [snippet for path in files for snippet in collect_snippets(path)]
+    )
+    total = 0
+    for path in files:
+        changed = process_file(path, results.__getitem__)
+        if changed:
+            print(f"{path.relative_to(REPO)}: reformatted {changed} block(s)")
+            total += changed
+    return 1 if total else 0
 
 
 if __name__ == "__main__":
