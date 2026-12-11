@@ -23,7 +23,6 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
-#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -42,7 +41,6 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/tx/ApplyContext.h>
-#include <xrpl/tx/PQKeyLedger.h>
 #include <xrpl/tx/SignerEntries.h>
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
@@ -51,7 +49,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <functional>
 #include <map>
 #include <optional>
@@ -144,7 +141,7 @@ preflightCheckSigningKeys(
 
     if (!signingPubKey.empty())
     {
-        if (!publicKeyType(makeSlice(signingPubKey)))
+        if (!isSigningKey(makeSlice(signingPubKey), rules))
         {
             JLOG(j.debug()) << "preflightCheckSigningKeys: invalid signing key";
             return temBAD_SIGNATURE;
@@ -538,21 +535,7 @@ Transactor::calculateBaseFee(ReadView const& view, STTx const& tx)
             sponsorSignerCount += sponsorObj.getFieldArray(sfSigners).size();
     }
 
-    XRPAmount accumulator = baseFee + ((signerCount + sponsorSignerCount) * baseFee);
-
-    // featurePQSignatures: publishing a post-quantum public key to the
-    // ledger costs one drop per byte, charged on the transaction that
-    // first carries the key inline. Like memo bytes it is part of the
-    // accumulator and therefore scales with the load fee.
-    if (view.rules().enabled(featurePQSignatures))
-    {
-        XRPAmount const keyBytes{static_cast<std::int64_t>(pqkey::unrevealedKeyBytes(view, tx))};
-        if (accumulator + keyBytes < accumulator)
-            return XRPAmount{kInitialXrp.drops()};
-        accumulator += keyBytes;
-    }
-
-    return accumulator;
+    return baseFee + ((signerCount + sponsorSignerCount) * baseFee);
 }
 
 XRPAmount
@@ -1044,62 +1027,62 @@ Transactor::apply()
             sle->setFieldH256(sfAccountTxnID, ctx_.tx.getTransactionID());
 
         view().update(sle);
-
-        // featurePQSignatures: the byte fee was just paid, so publish any
-        // inline post-quantum keys now. reset() repeats this on the tec
-        // path so that a claimed fee always buys the key object.
-        result = pqkey::reveal(view(), ctx_.tx, j_);
-        if (!isTesSuccess(result))
-            return result;
     }
 
     return doApply();
 }
 
-// featurePQSignatures. The AccountID a signing key stands for, in any of
-// the supported encodings, or std::nullopt if the key is not acceptable.
-// For a post-quantum key *reference* the ledger object must exist; its
-// signature is then verified here, against this view, because the
-// signature check at ingress / preflight could not (see checkValidity).
-static std::optional<AccountID>
-signerAccountID(
-    ReadView const& view,
-    ApplyFlags flags,
-    beast::Journal const j,
-    Blob const& spk,
-    std::function<std::expected<void, std::string>(STTx::PQKeyLookup const&)> verifyWithLedger)
+namespace {
+
+// Test that the PublishedKey entry of each UOV account reference of a
+// transaction exists in the view it is applied to, then take the verdict on
+// its signatures.
+//
+// A good verdict that checkValidity kept for the transaction ID stands: a
+// key id binds its key, so only the existence of the entry differs between
+// the ledger that screened the transaction and this view. With no kept
+// verdict the signatures are verified against this view.
+[[nodiscard]] NotTEC
+checkKeyReferences(PreclaimContext const& ctx)
 {
-    auto const key = makeSlice(spk);
-    if (publicKeyType(key))
-        return calcAccountID(PublicKey(key));
+    auto const& rules = ctx.view.rules();
+    if (!rules.enabled(featureQuantumUOV))
+        return tesSUCCESS;
 
-    if (!view.rules().enabled(featurePQSignatures))
-        return std::nullopt;
+    auto const references = ctx.tx.keyReferences();
+    if (references.empty())
+        return tesSUCCESS;
 
-    if (pq::isInlineKey(key))
-        return pq::calcAccountID(key);
-
-    if (pq::isKeyReference(key))
+    auto const ownKeyID = ctx.tx.publishedKeyID();
+    for (auto const& keyID : references)
     {
-        auto const id = pq::referenceAccountID(key);
-        if (!pqkey::read(view, id))
+        if (keyID != ownKeyID && !ctx.view.exists(keylet::publishedKey(keyID)))
         {
-            JLOG(j.trace()) << "PQ key reference " << toBase58(id) << " not in ledger";
-            return std::nullopt;
+            JLOG(ctx.j.trace()) << "checkSign: no PublishedKey entry for " << toBase58(keyID);
+            return terNO_PUBLISHED_KEY;
         }
-        if ((flags & TapDryRun) == 0u)
-        {
-            auto const ok = verifyWithLedger(pqkey::makeLookup(view));
-            if (!ok)
-            {
-                JLOG(j.trace()) << "PQ key reference signature: " << ok.error();
-                return std::nullopt;
-            }
-        }
-        return id;
     }
-    return std::nullopt;
+
+    // A simulation carries no signatures.
+    if ((ctx.flags & TapDryRun) != 0u)
+        return tesSUCCESS;
+
+    auto const [validity, reason] = checkValidity(
+        ctx.registry.get().getHashRouter(),
+        ctx.tx,
+        rules,
+        ctx.registry.get().getNetworkIDService().getNetworkID(),
+        &ctx.view);
+    if (validity == Validity::SigBad)
+    {
+        JLOG(ctx.j.trace()) << "checkSign: " << reason;
+        return temINVALID;
+    }
+
+    return tesSUCCESS;
 }
+
+}  // namespace
 
 NotTEC
 Transactor::checkSign(
@@ -1170,26 +1153,14 @@ Transactor::checkSign(
     // Check Single Sign
     XRPL_ASSERT(!pkSigner.empty(), "xrpl::Transactor::checkSign : non-empty signer");
 
-    bool const pqEnabled = view.rules().enabled(featurePQSignatures);
-    if (!publicKeyType(makeSlice(pkSigner)) &&
-        !(pqEnabled &&
-          (pq::isInlineKey(makeSlice(pkSigner)) || pq::isKeyReference(makeSlice(pkSigner)))))
+    auto const idSignerOpt = signingKeyAccountID(makeSlice(pkSigner), view.rules());
+    if (!idSignerOpt)
     {
         JLOG(j.trace()) << "checkSign: signing public key type is unknown";
         return tefBAD_AUTH;  // FIXME: should be better error!
     }
 
     // Look up the account.
-    auto const idSignerOpt = signerAccountID(
-        view, flags, j, pkSigner, [&view, &sigObject](STTx::PQKeyLookup const& lookup) {
-            auto const* tx = dynamic_cast<STTx const*>(&sigObject);
-            if (tx == nullptr)
-                return std::expected<void, std::string>(
-                    std::unexpected("PQ key reference outside a transaction."));
-            return tx->checkSign(view.rules(), lookup, STTx::PQReferencePolicy::reject);
-        });
-    if (!idSignerOpt)
-        return tefBAD_AUTH;
     auto const idSigner = *idSignerOpt;
     auto const sleAccount = view.read(keylet::account(idAccount));
     if (!sleAccount)
@@ -1210,6 +1181,13 @@ Transactor::checkSign(
 NotTEC
 Transactor::checkSign(PreclaimContext const& ctx)
 {
+    // The signatures of a batch inner transaction are not checked.
+    if (!ctx.parentBatchId)
+    {
+        if (auto const ret = checkKeyReferences(ctx); !isTesSuccess(ret))
+            return ret;
+    }
+
     return checkSign(ctx.view, ctx.flags, ctx.parentBatchId, ctx.tx.getInitiator(), ctx.tx, ctx.j);
 }
 
@@ -1326,40 +1304,17 @@ Transactor::checkMultiSign(
 
         // spk being non-empty in non-simulate is checked in
         // STTx::checkMultiSign
-        bool const pqEnabled = view.rules().enabled(featurePQSignatures);
-
-        if (!spk.empty() && !publicKeyType(makeSlice(spk)) &&
-            !(pqEnabled && (pq::isInlineKey(makeSlice(spk)) || pq::isKeyReference(makeSlice(spk)))))
-        {
-            JLOG(j.trace()) << "checkMultiSign: signing public key type is unknown";
-            return tefBAD_SIGNATURE;
-        }
-
         XRPL_ASSERT(
             (flags & TapDryRun) || !spk.empty(),
             "xrpl::Transactor::checkMultiSign : non-empty signer or "
             "simulation");
-        std::optional<AccountID> fromPubKey;
-        if (spk.empty())
-        {
-            fromPubKey = txSignerAcctID;
-        }
-        else
-        {
-            fromPubKey = signerAccountID(
-                view, flags, j, spk, [&view, &sigObject](STTx::PQKeyLookup const& lookup) {
-                    // Verifies every signer; the whole Signers array is
-                    // checked once per reference-form signer, which is
-                    // cheap next to the verification itself.
-                    auto const* tx = dynamic_cast<STTx const*>(&sigObject);
-                    if (tx == nullptr)
-                        return std::expected<void, std::string>(
-                            std::unexpected("PQ key reference outside a transaction."));
-                    return tx->checkSign(view.rules(), lookup, STTx::PQReferencePolicy::reject);
-                });
-        }
+        auto const fromPubKey =
+            spk.empty() ? txSignerAcctID : signingKeyAccountID(makeSlice(spk), view.rules());
         if (!fromPubKey)
+        {
+            JLOG(j.trace()) << "checkMultiSign: signing public key type is unknown";
             return tefBAD_SIGNATURE;
+        }
         AccountID const signingAcctIDFromPubKey = *fromPubKey;
 
         // Verify that the signingAcctID and the signingAcctIDFromPubKey
@@ -1606,11 +1561,6 @@ Transactor::reset(XRPAmount fee)
         view().update(txnAcct);
         if (payerSle != txnAcct)
             view().update(payerSle);
-        // featurePQSignatures: the view was discarded, so the inline key
-        // objects created in apply() are gone; recreate them, the fee for
-        // them has just been charged again.
-        if (TER const r = pqkey::reveal(view(), ctx_.tx, j_); !isTesSuccess(r))
-            return {r, fee};
     }
 
     return {ter, fee};

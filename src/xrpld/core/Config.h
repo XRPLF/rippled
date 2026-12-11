@@ -384,11 +384,8 @@ public:
     std::optional<std::size_t> maxTrustedCount;
 
     // Bounds for both counts above. The lower bound leaves room for a small
-    // network or a deliberately tight limit; note that setting a count below
-    // what peers actually send means their manifest messages are dropped for
-    // being oversized. The upper bound keeps the implied message size well
-    // under the overall protocol message limit. Peers charge a TMManifests
-    // larger than the upper bound allows as oversized (MessageLimits).
+    // network or a deliberately tight limit. They bound the entries of a
+    // received TMManifests message; see kMaxTrustedCount in Manifest.h.
     static constexpr std::size_t kMinManifestCount = 50;
     static constexpr std::size_t kMaxManifestCount = 1000;
 

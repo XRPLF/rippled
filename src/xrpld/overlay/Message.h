@@ -4,7 +4,6 @@
 #include <xrpld/overlay/detail/TrafficCount.h>
 
 #include <xrpl/basics/ByteUtilities.h>
-#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/server/Manifest.h>
 
@@ -30,41 +29,16 @@ constexpr std::size_t kMaximumPingMessageSize = kilobytes(1);
 constexpr std::size_t kManifestFramingBytes = 8;
 
 /**
- * Upper bound on the wire size of a TMManifests message.
+ * Largest TMManifests message, in bytes of its payload, in every state.
  *
- * Allows both counts' worth of entries at @ref maxManifestBytes each, plus
- * framing per entry. Messages larger than this are dropped before parsing,
- * which bounds the work an oversized message can cause.
- *
- * @param enabled The algorithms a key of a manifest can have.
- *
- * @param trustedCount Trusted manifests per message.
- *
- * @param untrustedCount Untrusted manifests per message.
- *
- * @note A node that raises either count accepts larger messages than a peer
- *     running the defaults, and the messages it sends may be dropped by such a
- *     peer. Lowering either count below what peers send drops their manifest
- *     messages, including any trusted key rotations they carry, and the drop
- *     is not recorded on either side.
+ * A sender splits its manifests over several messages so that none is
+ * larger; a receiver drops a larger one before parsing it. It holds several
+ * manifests of @ref kMaxManifestBytes.
  */
-constexpr std::size_t
-maximumManifestsMessageSize(
-    EnabledAlgorithms const enabled,
-    std::size_t const trustedCount,
-    std::size_t const untrustedCount)
-{
-    return (trustedCount + untrustedCount) * (maxManifestBytes(enabled) + kManifestFramingBytes);
-}
+inline constexpr std::size_t kMaxManifestsMessageBytes = megabytes(32);
 
-// The message size the defaults imply must stay within the overall protocol
-// message limit. The same check for the largest configurable counts lives in
-// OverlayImpl.h, where the configured bound is visible.
-static_assert(
-    maximumManifestsMessageSize(
-        EnabledAlgorithms::compiled(),
-        kMaxTrustedCount,
-        kMaxUntrustedCount) < kMaximumMessageSize);
+static_assert(kMaxManifestsMessageBytes < kMaximumMessageSize);
+static_assert(kMaxManifestBytes + kManifestFramingBytes <= kMaxManifestsMessageBytes);
 
 // VFALCO NOTE If we forward declare Message and write out shared_ptr
 //             instead of using the in-class type alias, we can remove the

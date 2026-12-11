@@ -92,6 +92,54 @@ public:
     }
 
     /**
+     * @brief Get sfMasterKeyForm (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_VL::type::value_type>
+    getMasterKeyForm() const
+    {
+        if (hasMasterKeyForm())
+            return this->sle_->at(sfMasterKeyForm);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfMasterKeyForm is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasMasterKeyForm() const
+    {
+        return this->sle_->isFieldPresent(sfMasterKeyForm);
+    }
+
+    /**
+     * @brief Get sfSigningKeyForm (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_VL::type::value_type>
+    getSigningKeyForm() const
+    {
+        if (hasSigningKeyForm())
+            return this->sle_->at(sfSigningKeyForm);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfSigningKeyForm is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasSigningKeyForm() const
+    {
+        return this->sle_->isFieldPresent(sfSigningKeyForm);
+    }
+
+    /**
      * @brief Get sfSequence (SoeRequired)
      * @return The field value.
      */
@@ -299,6 +347,28 @@ public:
     setSigningPubKey(std::decay_t<typename SF_VL::type::value_type> const& value)
     {
         object_[sfSigningPubKey] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfMasterKeyForm (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    ManifestBuilder&
+    setMasterKeyForm(std::decay_t<typename SF_VL::type::value_type> const& value)
+    {
+        object_[sfMasterKeyForm] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfSigningKeyForm (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    ManifestBuilder&
+    setSigningKeyForm(std::decay_t<typename SF_VL::type::value_type> const& value)
+    {
+        object_[sfSigningKeyForm] = value;
         return *this;
     }
 

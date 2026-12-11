@@ -1,5 +1,6 @@
 
 #include <test/jtx/ReorderFields.h>
+#include <test/jtx/UOVValidatorKey.h>
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
@@ -17,6 +18,8 @@
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/UOVKey.h>
+#include <xrpl/protocol/tokens.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -357,6 +360,95 @@ public:
     }
 
     void
+    testUovReference()
+    {
+        testcase("uov validator reference");
+
+        auto const& signing = test::jtx::uovKey(0);
+        auto const keyForm = test::jtx::sharedKeyForm(signing.keyForm);
+        auto const nodeID = calcNodeID(randomKeyPair(KeyType::Secp256k1).first);
+        auto const signTime = NetClock::time_point{NetClock::duration{1}};
+
+        auto const signedValidation = std::make_shared<STValidation>(
+            signTime, signing.reference, signing.seed, nodeID, [](STValidation& v) {
+                v.setFieldU32(sfLedgerSequence, 1);
+                v.setFieldH256(sfLedgerHash, uint256{});
+            });
+        BEAST_EXPECTS(
+            signedValidation->getFieldVL(sfSigningPubKey).size() == 33,
+            std::to_string(signedValidation->getFieldVL(sfSigningPubKey).size()));
+        BEAST_EXPECTS(
+            signedValidation->getSignature().size() == 135,
+            std::to_string(signedValidation->getSignature().size()));
+
+        Serializer s;
+        signedValidation->add(s);
+
+        auto const parse = [&s, &nodeID](uov::SharedKeyForm const& form) {
+            SerialIter sit{s.slice()};
+            return std::make_shared<STValidation>(
+                sit,
+                [&nodeID](PublicKey const&) { return nodeID; },
+                [&form](PublicKey const&) { return form; },
+                STValidation::DeserializeOptions{.checkSignature = false});
+        };
+
+        // Resolved to its key form, the validation verifies.
+        auto const resolved = parse(keyForm);
+        BEAST_EXPECT(resolved->getSigningKeyForm() == keyForm);
+        BEAST_EXPECTS(
+            resolved->getSignerPublic() == signing.reference, strHex(resolved->getSignerPublic()));
+        BEAST_EXPECTS(resolved->getNodeID() == nodeID, to_string(resolved->getNodeID()));
+        BEAST_EXPECT(resolved->isValid());
+
+        // The log text names the reference in hex, its only text form.
+        auto const text = resolved->render();
+        BEAST_EXPECTS(text.contains(strHex(signing.reference)), text);
+        BEAST_EXPECTS(
+            !text.contains(encodeBase58Token(
+                TokenType::NodePublic, signing.reference.data(), signing.reference.size())),
+            text);
+
+        // With no current manifest, or another key's form, it does not.
+        BEAST_EXPECT(!parse(nullptr)->isValid());
+        BEAST_EXPECT(!parse(test::jtx::sharedKeyForm(test::jtx::uovKey(1).keyForm))->isValid());
+
+        // The constructor without a key form lookup resolves nothing.
+        {
+            SerialIter sit{s.slice()};
+            auto const plain = std::make_shared<STValidation>(
+                sit,
+                [&nodeID](PublicKey const&) { return nodeID; },
+                STValidation::DeserializeOptions{.checkSignature = false});
+            BEAST_EXPECT(!plain->getSigningKeyForm());
+            BEAST_EXPECT(!plain->isValid());
+        }
+
+        // A uov account reference does not sign validations.
+        {
+            auto copy = *resolved;
+            copy.setFieldVL(
+                sfSigningPubKey, uov::makeAccountReference(calcAccountID(signing.reference)));
+            Serializer bad;
+            copy.add(bad);
+            SerialIter sit{bad.slice()};
+            try
+            {
+                auto const val = std::make_shared<STValidation>(
+                    sit,
+                    [&nodeID](PublicKey const&) { return nodeID; },
+                    STValidation::DeserializeOptions{.checkSignature = false});
+                BEAST_EXPECTS(false, "An account reference was accepted");
+            }
+            catch (std::exception const& ex)
+            {
+                BEAST_EXPECTS(
+                    strcmp(ex.what(), "Invalid public key in validation") == 0, ex.what());
+            }
+        }
+    }
+
+    void
     testSigningVector()
     {
         testcase("Signing: fixed key and fields");
@@ -411,6 +503,7 @@ public:
     {
         testDeserialization();
         testCanonicalOrder();
+        testUovReference();
         testSigningVector();
     }
 };

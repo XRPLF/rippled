@@ -6,7 +6,6 @@
 #include <xrpld/app/ledger/InboundTransactions.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/LedgerNodeHelpers.h>
-#include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/ledger/TransactionMaster.h>
 #include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
@@ -56,15 +55,16 @@
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
-#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
@@ -156,6 +156,22 @@ static_assert(
     (LedgerMaster::kFetchPackMaxObjects * kFetchPackObjectFramingBytes) + kFetchPackFramingBytes <
         tuning::kFreeReplyBytes,
     "an honest fetch pack's framing must fit the bytes a reply is not charged for");
+
+namespace detail {
+
+bool
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig)
+{
+    auto const* const algorithm =
+        keyAlgorithmFor(nodePubKey, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled());
+    if (algorithm == nullptr)
+        return false;
+    // A DER encoded secp256k1 signature is 64 to 72 bytes. A uov signature has one size.
+    std::size_t const minSize = algorithm->type == KeyType::UOV ? algorithm->maxSignatureSize : 64;
+    return sig.size() >= minSize && sig.size() <= algorithm->maxSignatureSize;
+}
+
+}  // namespace detail
 
 namespace {
 /**
@@ -1216,8 +1232,10 @@ PeerImp::doProtocolStart()
             });
     }
 
-    if (auto const m = overlay_.getManifestsMessage())
+    // LCOV_EXCL_START runs only after the handshake of a connected peer socket
+    for (auto const& m : overlay_.getManifestsMessages())
         send(m);
+    // LCOV_EXCL_STOP
 
     setTimer();
 }
@@ -1476,8 +1494,6 @@ PeerImp::onMessageRejected(std::uint16_t type, RejectedSize const& size, Message
         {
             case MessageRejection::Oversized:
                 return "oversized message";
-            case MessageRejection::OverConfiguredSize:
-                return "over configured size";
             case MessageRejection::TooManyEntries:
                 return "too many entries";
             case MessageRejection::EntryTooSmall:
@@ -1514,8 +1530,7 @@ PeerImp::onMessageRejected(std::uint16_t type, RejectedSize const& size, Message
     // singular fields, so these are invalid data. A TMGetObjectByHash over its cap may be
     // a query or a reply, so it pays the query's oversized charge, which is the larger. Size limits
     // are estimates, so an oversized message is useless data, as is a cluster message from outside
-    // the cluster. A relay configured with larger manifest counts may send a TMManifests over this
-    // node's configured size, so that costs what any message does.
+    // the cluster.
     switch (reason)
     {
         case MessageRejection::TooManyEntries:
@@ -1534,9 +1549,6 @@ PeerImp::onMessageRejected(std::uint16_t type, RejectedSize const& size, Message
         case MessageRejection::Oversized:
         case MessageRejection::NotFromCluster:
             charge(resource::kFeeUselessData, why);
-            break;
-        case MessageRejection::OverConfiguredSize:
-            charge(resource::kFeeTrivialPeer, why);
             break;
     }
 }
@@ -1599,6 +1611,16 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMManifests> const& m)
     if (s == 0)
     {
         fee_.update(resource::kFeeUselessData, "empty");
+        return;
+    }
+
+    // The byte bound does not follow the configured counts, so the counts bound the entries: a
+    // sender puts at most that many in a message.
+    auto const maxEntries =
+        maxManifestsMessageEntries(app_.config().maxTrustedCount, app_.config().maxUntrustedCount);
+    if (static_cast<std::size_t>(s) > maxEntries)
+    {
+        fee_.update(resource::kFeeInvalidData, "too many manifests");
         return;
     }
 
@@ -1890,7 +1912,10 @@ PeerImp::handleTransaction(
 
             // for non-validator nodes only -- localPublicKey is set for
             // validators only
-            if (!app_.getValidationPublicKey())
+            // A cluster peer is known by its secp256k1 node key, which stands in for no uov
+            // signature: a transaction that signs with a uov reference is checked whatever the
+            // peer.
+            if (!app_.getValidationPublicKey() && stx->keyReferences().empty())
             {
                 // For now, be paranoid and have each validator
                 // check each transaction, regardless of source
@@ -2574,16 +2599,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
 
     auto const sig = makeSlice(set.signature());
 
-    // Preliminary check for the validity of the signature: A DER encoded
-    // signature can't be longer than 72 bytes.
-    if ((std::clamp<std::size_t>(sig.size(), 64, 72) != sig.size()) ||
-        (!isKeyAllowed(
-            makeSlice(set.nodepubkey()),
-            KeyRole::ValidatorSigning,
-            EnabledAlgorithms::alwaysEnabled())))
+    if (!detail::proposalKeyAndSignatureValid(makeSlice(set.nodepubkey()), sig))
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
-        fee_.update(resource::kFeeInvalidSignature, " signature can't be longer than 72 bytes");
+        fee_.update(resource::kFeeInvalidSignature, " invalid signature size for key type");
         return;
     }
 
@@ -2596,10 +2615,27 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
         return;
     }
 
+    PublicKey const publicKey{makeSlice(set.nodepubkey())};
+
+    // A uov validator reference verifies with the key form of the manifest
+    // that names it, held by this server. It can arrive before that manifest,
+    // so a reference with no current manifest is dropped without a charge and
+    // is not relayed. When the manifest is stored in the last validated
+    // ledger, a job applies it and a later message verifies.
+    uov::SharedKeyForm keyForm;
+    if (uov::isValidatorReference(publicKey.slice()))
+    {
+        keyForm = validatorKeyForm(publicKey);
+        if (!keyForm)
+        {
+            JLOG(pJournal_.debug()) << "Proposal: no current manifest for the uov reference";
+            return;
+        }
+    }
+
     // RH TODO: when isTrusted = false we should probably also cache a key
     // suppression for 30 seconds to avoid doing a relatively expensive lookup
     // every time a spam packet is received
-    PublicKey const publicKey{makeSlice(set.nodepubkey())};
     // The signer's master key if the signer is trusted, unset otherwise.
     auto const trustedMaster = app_.getValidators().getTrustedKey(publicKey);
     bool const isTrusted = trustedMaster.has_value();
@@ -2669,9 +2705,13 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
             proposeHash,
             closeTime,
             app_.getTimeKeeper().closeTime(),
-            signerNodeID(publicKey, trustedMaster, [this](PublicKey const& pk) {
-                return app_.getValidatorManifests().getMasterKey(pk);
-            })});
+            signerNodeID(
+                publicKey,
+                trustedMaster,
+                [this](PublicKey const& pk) {
+                    return app_.getValidatorManifests().getMasterKey(pk);
+                })},
+        std::move(keyForm));
 
     std::weak_ptr<PeerImp> const weak = shared_from_this();
     app_.getJobQueue().addJob(
@@ -2679,6 +2719,16 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
             if (auto const peer = weak.lock())
                 peer->checkPropose(isTrusted, m, proposal);
         });
+}
+
+uov::SharedKeyForm
+PeerImp::validatorKeyForm(PublicKey const& pk)
+{
+    if (auto form = app_.getValidatorManifests().getSigningKeyForm(pk))
+        return form;
+
+    // On a miss the lookup adds a job that reads the ledger; this message is dropped.
+    return overlay_.manifestLookup().lookUp(pk, app_.getLedgerMaster().getValidatedLedger());
 }
 
 void
@@ -2938,12 +2988,9 @@ PeerImp::onValidatorListMessage(
     }
 
     // Reject oversized manifests before hashing or applying the message.
-    if (manifest.size() >
-            base64::encodedSize(maxManifestBytes(EnabledAlgorithms::alwaysEnabled())) ||
+    if (manifest.size() > kMaxManifestBase64 ||
         std::ranges::any_of(blobs, [](ValidatorBlobInfo const& b) {
-            return b.manifest &&
-                b.manifest->size() >
-                base64::encodedSize(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()));
+            return b.manifest && b.manifest->size() > kMaxManifestBase64;
         }))
     {
         JLOG(pJournal_.warn()) << "Ignored " << messageType << " with oversized manifest";
@@ -3203,6 +3250,18 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& packet)
         auto const& val = parsed->validation;
         val->setSeen(closeTime);
 
+        auto const& signer = val->getSignerPublic();
+        if (uov::isValidatorReference(signer.slice()))
+        {
+            // The reference can arrive before the manifest that resolves it,
+            // so it is dropped without a charge and is not relayed.
+            if (!val->getSigningKeyForm())
+            {
+                JLOG(pJournal_.debug()) << "Validation: no current manifest for the uov reference";
+                return;
+            }
+        }
+
         // Not flagged bad: whether a validation is current depends on the
         // time, not on its bytes.
         if (!isCurrent(
@@ -3263,6 +3322,7 @@ PeerImp::deserializeValidation(protocol::TMValidation const& packet, UInt256 con
                     return app_.getValidatorManifests().getMasterKey(signer);
                 });
             },
+            [this](PublicKey const& pk) { return validatorKeyForm(pk); },
             STValidation::DeserializeOptions{.checkSignature = false});
         return parsed;
     }
@@ -3869,22 +3929,23 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMTransactions> const& m)
 void
 PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
 {
+    if (!m->has_validatorpubkey())
+    {
+        fee_.update(resource::kFeeInvalidData, "squelch no pubkey");
+        return;
+    }
+    // A squelch names a validator by a secp256k1 or Ed25519 key or by a uov validator reference.
+    if (!isKeyAllowed(
+            makeSlice(m->validatorpubkey()),
+            KeyRole::ValidatorMaster,
+            EnabledAlgorithms::compiled()))
+    {
+        fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
+        return;
+    }
+
     dispatch(strand_, [self = shared_from_this(), m] {
-        if (!m->has_validatorpubkey())
-        {
-            self->fee_.update(resource::kFeeInvalidData, "squelch no pubkey");
-            return;
-        }
-        auto const validator = m->validatorpubkey();
-        auto const slice{makeSlice(validator)};
-        if (!isKeyAllowed(
-                slice,
-                KeyRole::ValidatorMaster | KeyRole::ValidatorSigning,
-                EnabledAlgorithms::alwaysEnabled()))
-        {
-            self->fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
-            return;
-        }
+        auto const slice{makeSlice(m->validatorpubkey())};
         PublicKey const key(slice);
 
         // Ignore the squelch for validator's own messages.
@@ -4131,7 +4192,7 @@ PeerImp::checkTransaction(
 
             // Check the signature before handing off to the job queue.
             if (auto const [valid, validReason, refusal] = checkIngressValidity(
-                    app_, *stx, validatedRules, app_.getOpenLedger().current());
+                    app_, *stx, validatedRules, app_.getLedgerMaster().getValidatedLedger());
                 valid != Validity::Valid)
             {
                 if (!validReason.empty())
@@ -4154,24 +4215,20 @@ PeerImp::checkTransaction(
                         charge(resource::kFeeUselessData, "manifest fee miss");
                         return;
                     case IngressRefusal::BeforeActivation:
-                        charge(resource::kFeeUselessData, "manifest before activation");
+                        // The refusal follows from the amendments of this
+                        // server, and the peer can hold a newer validated
+                        // ledger.
+                        charge(resource::kFeeUselessData, "tx before activation");
                         return;
                     case IngressRefusal::None:
                     case IngressRefusal::Invalid:
                         break;
                 }
 
-                // For a role-signature transaction, only cache BAD once
-                // fixCleanup3_4_0 is enabled on this node: the SigBad verdict
-                // then covers the post-fix prefix and cannot flip back.
-                // Before the amendment activates, checkValidity's own
-                // era-scoped cache handles the repeat lookups; setting BAD
-                // would block a correctly new-prefix-signed transaction until
-                // the router entry ages out. Remove the guard together with
-                // the amendment.
-                if (validatedRules.enabled(fixCleanup3_4_0) ||
-                    (!stx->isFieldPresent(sfSponsorSignature) &&
-                     !stx->isFieldPresent(sfCounterpartySignature)))
+                // Cache BAD only for a verdict that cannot flip under later rules: not
+                // for a role-signature transaction before fixCleanup3_4_0. Until then
+                // checkValidity's own era-scoped cache handles repeat lookups.
+                if (sigBadIsFinal(*stx, validatedRules))
                 {
                     app_.getHashRouter().setFlags(stx->getTransactionID(), HashRouterFlags::BAD);
                 }
@@ -4221,12 +4278,26 @@ PeerImp::checkPropose(
 
     XRPL_ASSERT(packet, "xrpl::PeerImp::checkPropose : non-null packet");
 
-    if (!cluster() && !peerPos.checkSign())
+    // A cluster peer is known by its secp256k1 node key, which stands in for no uov signature:
+    // a proposal by a uov validator reference is checked whatever the peer.
+    if (!cluster() || uov::isValidatorReference(peerPos.publicKey().slice()))
     {
-        std::string const desc{"Proposal fails sig check"};
-        JLOG(pJournal_.warn()) << desc;
-        charge(resource::kFeeInvalidSignature, desc);
-        return;
+        switch (peerPos.checkSign())
+        {
+            case uov::Verdict::Valid:
+                break;
+            case uov::Verdict::Invalid: {
+                std::string const desc{"Proposal fails sig check"};
+                JLOG(pJournal_.warn()) << desc;
+                charge(resource::kFeeInvalidSignature, desc);
+                return;
+            }
+            // LCOV_EXCL_START reached only when an allocation fails
+            case uov::Verdict::Unchecked:
+                JLOG(pJournal_.warn()) << "Proposal signature not checked";
+                return;
+                // LCOV_EXCL_STOP
+        }
     }
 
     bool relay = false;

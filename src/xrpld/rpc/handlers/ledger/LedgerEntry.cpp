@@ -23,6 +23,7 @@
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
@@ -353,20 +354,27 @@ parseDID(
     return keylet::did(*account).key;
 }
 
-// featurePQSignatures: "pq_public_key": "<r-address of the key>"
+// "published_key": the key id, as an address or 40 hex digits, or the
+// 21-byte account reference in hex.
 static std::expected<UInt256, json::Value>
-parsePublicKey(
+parsePublishedKey(
     json::Value const& params,
     json::StaticString const fieldName,
     [[maybe_unused]] unsigned const apiVersion)
 {
-    auto const account = ledger_entry_helpers::parse<AccountID>(params);
-    if (!account || account->isZero())
+    if (auto const keyID = ledger_entry_helpers::parse<AccountID>(params))
+        return keylet::publishedKey(*keyID).key;
+
+    if (auto const blob = ledger_entry_helpers::parseHexBlob(params, uov::kAccountReferenceBytes))
     {
-        return ledger_entry_helpers::invalidFieldError("malformedAddress", fieldName, "AccountID");
+        if (blob->size() == AccountID::kBytes)
+            return keylet::publishedKey(AccountID::fromVoid(blob->data())).key;
+        if (uov::isAccountReference(makeSlice(*blob)))
+            return keylet::publishedKey(uov::accountReferenceKeyID(makeSlice(*blob))).key;
     }
 
-    return keylet::pqPublicKey(*account).key;
+    return ledger_entry_helpers::invalidFieldError(
+        "malformedRequest", fieldName, "key id or account reference");
 }
 
 static std::expected<UInt256, json::Value>

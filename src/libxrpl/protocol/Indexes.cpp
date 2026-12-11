@@ -117,7 +117,7 @@ enum class LedgerNameSpace : std::uint16_t {
     Sponsorship = '>',
     TransactionProposal = 'y',
     Manifest = 'M',
-    PublicKey = (0x01 << 8) | 'K',
+    PublishedKey = 'k',
 
     // No longer used or supported. Left here to reserve the space to avoid accidental reuse.
     Contract [[deprecated]] = 'c',
@@ -603,9 +603,9 @@ manifest(PublicKey const& pk) noexcept
 }
 
 Keylet
-pqPublicKey(AccountID const& id) noexcept
+publishedKey(AccountID const& keyID) noexcept
 {
-    return {ltPUBLIC_KEY, indexHash(LedgerNameSpace::PublicKey, id)};
+    return {ltPUBLISHED_KEY, indexHash(LedgerNameSpace::PublishedKey, keyID)};
 }
 
 }  // namespace keylet

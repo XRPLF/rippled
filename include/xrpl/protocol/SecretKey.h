@@ -120,12 +120,17 @@ randomSecretKey();
 
 /**
  * Generate a new secret key deterministically.
+ *
+ * For uov, the secret key is the 32 byte seed uov::seedFromFamilySeed gives.
  */
 SecretKey
 generateSecretKey(KeyType type, Seed const& seed);
 
 /**
  * Derive the public key from a secret key.
+ *
+ * For uov, `sk` is the key's 32 byte seed and the result is the 21 byte
+ * account reference of the key made from it.
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
@@ -138,21 +143,29 @@ derivePublicKey(KeyType type, SecretKey const& sk);
  * For secp256k1 key pairs, the seed is converted
  * to a Generator and used to compute the key pair
  * corresponding to ordinal 0 for the generator.
+ *
+ * For uov, the secret key is the 32 byte seed uov::seedFromFamilySeed gives,
+ * and the public key is the 21 byte account reference of the key made from
+ * it, the SigningPubKey an account signs with.
  */
 std::pair<PublicKey, SecretKey>
 generateKeyPair(KeyType type, Seed const& seed);
 
 /**
  * Create a key pair using secure random numbers.
+ *
+ * For uov, the pair is a random 32 byte seed and its account reference.
  */
 std::pair<PublicKey, SecretKey>
 randomKeyPair(KeyType type);
 
 /**
  * Generate a signature for a message digest.
- * This can only be used with secp256k1 since Ed25519's
+ * This can only be used with secp256k1 and a uov validator
+ * reference (with the key's 32 byte seed as `sk`), since Ed25519's
  * security properties come, in part, from how the message
- * is hashed.
+ * is hashed. With a KeyType, KeyType::UOV is a contract violation as
+ * KeyType::Ed25519 is: only a validator reference signs a digest.
  */
 /** @{ */
 Buffer
@@ -168,7 +181,8 @@ signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
 /**
  * Generate a signature for a message.
  * With secp256k1 signatures, the data is first hashed with
- * SHA512-Half, and the resulting digest is signed.
+ * SHA512-Half, and the resulting digest is signed. With a uov
+ * reference, `sk` is the key's 32 byte seed.
  */
 /** @{ */
 Buffer

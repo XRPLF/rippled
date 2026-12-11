@@ -644,6 +644,8 @@ LEDGER_ENTRY(ltMANIFEST, 0x004D, Manifest, manifest_entry, ({
     {sfAccount,             SoeRequired},
     {sfPublicKey,           SoeRequired}, /* the 33-byte form of the master key */
     {sfSigningPubKey,       SoeOptional}, /* absent if the master is revoked */
+    {sfMasterKeyForm,       SoeOptional}, /* the key form of a uov master key */
+    {sfSigningKeyForm,      SoeOptional}, /* the key form of a uov signing key */
     {sfSequence,            SoeRequired},
     {sfDomain,              SoeOptional},
     /* The signatures, so that any node can rebuild the bytes that the keys
@@ -657,21 +659,22 @@ LEDGER_ENTRY(ltMANIFEST, 0x004D, Manifest, manifest_entry, ({
     {sfPreviousTxnLgrSeq,   SoeRequired},
 }))
 
-/** featurePQSignatures: a post-quantum public key stored once in the ledger.
+/** A UOV public key published by PublicKeySet, stored once in the ledger.
 
-    Content-addressed: keyed by the AccountID of the key (see
-    keylet::pqPublicKey and pq::calcAccountID). Like ltHOOK_DEFINITION it has
-    no owner and no owner directory; it is created by the first transaction
-    that signs with the key inline, paid for per byte, reference counted by
-    the AccountRoot / RegularKey / SignerEntry slots that name the key, and
-    deleted when the count reaches zero.
+    It is keyed by the key id, the AccountID of the key form, so a signature
+    that names the key by its 21-byte account reference finds it. Its Owner
+    published it, holds one owner reserve for it, and alone may delete it.
 
-    \sa keylet::pqPublicKey
-*/
-LEDGER_ENTRY(ltPUBLIC_KEY, 0x004B, PublicKey, pq_public_key, ({
+    PublicKeyData is not copied into transaction metadata. The publishing
+    transaction carries the key in KeyForm.
+
+    \sa keylet::publishedKey
+ */
+LEDGER_ENTRY(ltPUBLISHED_KEY, 0x0092, PublishedKey, published_key, ({
     {sfPublicKeyType,        SoeRequired},
     {sfPublicKeyData,        SoeRequired},
-    {sfReferenceCount,       SoeRequired},
+    {sfOwner,                SoeRequired},
+    {sfOwnerNode,            SoeRequired},
     {sfPreviousTxnID,        SoeRequired},
     {sfPreviousTxnLgrSeq,    SoeRequired},
 }))

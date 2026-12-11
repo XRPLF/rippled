@@ -8,7 +8,6 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/jss.h>
-#include <xrpl/protocol/tokens.h>
 
 namespace xrpl {
 json::Value
@@ -23,14 +22,14 @@ doValidatorInfo(rpc::JsonContext& context)
 
     // assume validationPK is ephemeral key, get master key
     auto const mk = context.app.getValidatorManifests().getMasterKey(*validationPK);
-    ret[jss::master_key] = toBase58(TokenType::NodePublic, mk);
+    ret[jss::master_key] = toNodePublicText(mk);
 
     // validationPK is master key, this implies that there is no ephemeral
     // key, no manifest, hence return
     if (mk == validationPK)
         return ret;
 
-    ret[jss::ephemeral_key] = toBase58(TokenType::NodePublic, *validationPK);
+    ret[jss::ephemeral_key] = toNodePublicText(*validationPK);
 
     if (auto const manifest = context.app.getValidatorManifests().getManifest(mk))
         ret[jss::manifest] = base64Encode(*manifest);

@@ -240,6 +240,7 @@ enum TERcodes : TERUnderlyingType {
                                 // until the reservation is released
     terINSUF_RESERVE,           // The account cannot hold the reserve of the
                                 // entry; it may succeed once it holds more XRP
+    terNO_PUBLISHED_KEY,        // A UOV key reference names no PublishedKey entry
 };
 
 //------------------------------------------------------------------------------

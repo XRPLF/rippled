@@ -448,16 +448,13 @@ struct MessageLimits<protocol::TMPing> : SmallMessageLimits
 {
 };
 
-// The most manifests any node may be configured to send; a message over this node's configured
-// size is also dropped, as OverConfiguredSize. Each manifest listed is at least the smallest one,
-// so the size also bounds how many it lists.
+// A sender splits its manifests so that no message is larger. Each manifest listed is at least
+// the smallest one, so the size also bounds how many it lists; PeerImp also holds the count to
+// maxManifestsMessageEntries for this node's configuration.
 template <>
 struct MessageLimits<protocol::TMManifests> : MessageLimitsBase
 {
-    static constexpr std::size_t kMaxPayloadBytes = maximumManifestsMessageSize(
-        EnabledAlgorithms::compiled(),
-        Config::kMaxManifestCount,
-        Config::kMaxManifestCount);
+    static constexpr std::size_t kMaxPayloadBytes = kMaxManifestsMessageBytes;
     // A TMManifest holds only its manifest, and the parser would keep up to kMaxUnknownFields
     // more fields' storage for each of the thousands of entries a message can list. No release
     // sends one with unknown fields: each builds the entries it sends or relays. So a field later

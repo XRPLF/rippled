@@ -9,6 +9,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/entries/LedgerHashesEntry.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -50,8 +51,12 @@ NegativeUNLVote::doVoting(
     // Build NodeID to PublicKey map for lookup before creating ttUNL_MODIFY Tx.
     HashSet<NodeID> unlNodeIDs;
     HashMap<NodeID, PublicKey> nidToKeyMap;
+    // A validator named by a uov reference is voted on only with QuantumUOV.
+    auto const enabled = EnabledAlgorithms{prevLedger->rules()};
     for (auto const& k : unlKeys)
     {
+        if (!isKeyAllowed(k.slice(), KeyRole::ValidatorMaster, enabled))
+            continue;
         auto nid = calcNodeID(k);
         nidToKeyMap.emplace(nid, k);
         unlNodeIDs.emplace(nid);

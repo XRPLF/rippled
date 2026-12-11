@@ -7,6 +7,7 @@
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/Slot.h>
 #include <xrpld/overlay/detail/Handshake.h>
+#include <xrpld/overlay/detail/ManifestLookup.h>
 #include <xrpld/overlay/detail/TrafficCount.h>
 #include <xrpld/overlay/detail/TxMetrics.h>
 #include <xrpld/peerfinder/detail/StoreSqdb.h>
@@ -26,7 +27,6 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/peerfinder/PeerfinderManager.h>
 #include <xrpl/peerfinder/Slot.h>
-#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/resource/ResourceManager.h>
 #include <xrpl/server/Handoff.h>
 #include <xrpl/server/Writer.h>
@@ -58,14 +58,25 @@
 
 namespace xrpl {
 
-// The largest counts an operator can configure must still imply a message size
-// within the overall protocol message limit. The same check for the defaults
-// lives in Message.h.
-static_assert(
-    maximumManifestsMessageSize(
-        EnabledAlgorithms::compiled(),
-        Config::kMaxManifestCount,
-        Config::kMaxManifestCount) < kMaximumMessageSize);
+namespace detail {
+
+/**
+ * Group serialized manifests into TMManifests messages of at most `budget`
+ * bytes of payload and at most `maxEntries` manifests each.
+ *
+ * @param manifests Serialized manifests, each at most @ref kMaxManifestBytes.
+ * @param budget The largest payload of one message:
+ *        @ref kMaxManifestsMessageBytes between peers.
+ * @param maxEntries The largest number of manifests in one message:
+ *        @ref maxManifestsMessageEntries between peers. A message holds one
+ *        manifest when this is 0.
+ * @return The messages, holding `manifests` in their order; none for no
+ *         manifests.
+ */
+[[nodiscard]] std::vector<protocol::TMManifests>
+splitManifests(std::vector<std::string> manifests, std::size_t budget, std::size_t maxEntries);
+
+}  // namespace detail
 
 class PeerImp;
 class BasicConfig;
@@ -139,10 +150,13 @@ private:
     // Transaction reduce-relay metrics
     metrics::TxMetrics txMetrics_;
 
-    // A message with the list of manifests we send to peers
-    std::shared_ptr<Message> manifestMessage_;
+    // The messages with the list of manifests we send to peers
+    std::vector<std::shared_ptr<Message>> manifestMessages_;
     // Used to track whether we need to update the cached list of manifests
     std::optional<std::uint32_t> manifestListSeq_;
+    // Whether manifestMessages_ was built with QuantumUOV enabled: only then does it hold a
+    // manifest with a uov key
+    bool manifestListUovEnabled_ = false;
     // Protects the message and the sequence list of manifests
     std::mutex manifestLock_;
 
@@ -197,6 +211,9 @@ private:
     // targets. Guarded by manifestQueueMutex_.
     std::uint64_t manifestDeadPeerDrops_{0};
 
+    // Finds the uov key forms of validator references in the ledger
+    ManifestLookup manifestLookup_;
+
     //--------------------------------------------------------------------------
 
 public:
@@ -230,6 +247,16 @@ public:
     resourceManager()
     {
         return resourceManager_;
+    }
+
+    /**
+     * Returns the lookup of uov key forms in the last validated ledger, for a
+     * validator reference that the manifest cache does not hold.
+     */
+    ManifestLookup&
+    manifestLookup()
+    {
+        return manifestLookup_;
     }
 
     Setup const&
@@ -309,8 +336,17 @@ public:
     relay(STTx const& tx, protocol::TMTransaction const& m, std::set<Peer::ID> const& toSkip)
         override;
 
-    std::shared_ptr<Message>
-    getManifestsMessage();
+    /**
+     * The manifests this node sends a peer, split so that no message is
+     * larger than @ref kMaxManifestsMessageBytes or holds more entries than
+     * @ref maxManifestsMessageEntries gives for this node's configuration.
+     * They hold a manifest with a uov key only while QuantumUOV is in the last
+     * validated ledger.
+     *
+     * @return The messages; none when the cache holds no manifest.
+     */
+    std::vector<std::shared_ptr<Message>>
+    getManifestsMessages();
 
     //--------------------------------------------------------------------------
     //
@@ -591,6 +627,14 @@ private:
      */
     std::function<void()>
     ignoredSquelchCallback();
+
+    /**
+     * Whether the server sends a TMSquelch that names `validator`: a uov
+     * validator reference only while featureQuantumUOV is enabled in the last
+     * validated ledger.
+     */
+    [[nodiscard]] bool
+    maySquelch(PublicKey const& validator) const;
 
     std::shared_ptr<Writer>
     makeRedirectResponse(

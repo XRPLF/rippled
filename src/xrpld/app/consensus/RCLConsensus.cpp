@@ -19,6 +19,7 @@
 #include <xrpld/overlay/Overlay.h>
 #include <xrpld/overlay/predicates.h>
 
+#include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
@@ -52,11 +53,11 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/STValidation.h>
-#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/UintTypes.h>
-#include <xrpl/protocol/tokens.h>
+#include <xrpl/protocol/digest.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
@@ -80,6 +81,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -134,12 +136,12 @@ RCLConsensus::Adaptor::Adaptor(
     if (validatorKeys_.nodeID != beast::kZero && validatorKeys_.keys)
     {
         JLOG(j_.info()) << "Validator identity: "
-                        << toBase58(TokenType::NodePublic, validatorKeys_.keys->masterPublicKey);
+                        << toNodePublicText(validatorKeys_.keys->masterPublicKey);
 
         if (validatorKeys_.keys->masterPublicKey != validatorKeys_.keys->publicKey)
         {
             JLOG(j_.debug()) << "Validator ephemeral signing key: "
-                             << toBase58(TokenType::NodePublic, validatorKeys_.keys->publicKey)
+                             << toNodePublicText(validatorKeys_.keys->publicKey)
                              << " (seq: " << std::to_string(validatorKeys_.sequence) << ")";
         }
     }
@@ -240,14 +242,25 @@ RCLConsensus::Adaptor::propose(RCLCxPeerPos::Proposal const& proposal)
     {
         JLOG(j_.warn()) << "RCLConsensus::Adaptor::propose: ValidatorKeys "
                            "not set: \n";
-        return;
+        return;  // LCOV_EXCL_LINE not reachable: a server with no keys does not propose
     }
 
     auto const& keys = *validatorKeys_.keys;
 
     prop.set_nodepubkey(keys.publicKey.data(), keys.publicKey.size());
 
-    auto sig = signDigest(keys.publicKey, keys.secretKey, proposal.signingHash());
+    Buffer sig;
+    try
+    {
+        sig = keys.signDigest(proposal.signingHash());
+    }
+    // LCOV_EXCL_START pqov failure: no input is known that makes its sign fail
+    catch (std::runtime_error const& ex)
+    {
+        JLOG(j_.error()) << "Proposal not sent: " << ex.what();
+        return;
+    }
+    // LCOV_EXCL_STOP
 
     prop.set_signature(sig.data(), sig.size());
 
@@ -840,62 +853,73 @@ RCLConsensus::Adaptor::validate(RCLCxLedger const& ledger, RCLTxSet const& txns,
     {
         JLOG(j_.warn()) << "RCLConsensus::Adaptor::validate: ValidatorKeys "
                            "not set\n";
-        return;
+        return;  // LCOV_EXCL_LINE not reachable: validating_ is false with no keys
     }
 
     auto const& keys = *validatorKeys_.keys;
 
-    auto const v = std::make_shared<STValidation>(
-        lastValidationTime_,
-        keys.publicKey,
-        keys.secretKey,
-        validatorKeys_.nodeID,
-        [&](STValidation& v) {
-            v.setFieldH256(sfLedgerHash, ledger.id());
-            v.setFieldH256(sfConsensusHash, txns.id());
+    std::shared_ptr<STValidation> v;
+    try
+    {
+        v = std::make_shared<STValidation>(
+            lastValidationTime_,
+            keys.publicKey,
+            [&keys](UInt256 const& digest) { return keys.signDigest(digest); },
+            validatorKeys_.nodeID,
+            [&](STValidation& v) {
+                v.setFieldH256(sfLedgerHash, ledger.id());
+                v.setFieldH256(sfConsensusHash, txns.id());
 
-            v.setFieldU32(sfLedgerSequence, ledger.seq());
+                v.setFieldU32(sfLedgerSequence, ledger.seq());
 
-            if (proposing)
-                v.setFlag(kVfFullValidation);
+                if (proposing)
+                    v.setFlag(kVfFullValidation);
 
-            // Attest to the hash of what we consider to be the last fully
-            // validated ledger. This may be the hash of the ledger we are
-            // validating here, and that's fine.
-            if (auto const vl = ledgerMaster_.getValidatedLedger())
-                v.setFieldH256(sfValidatedHash, vl->header().hash);
+                // Attest to the hash of what we consider to be the last fully
+                // validated ledger. This may be the hash of the ledger we are
+                // validating here, and that's fine.
+                if (auto const vl = ledgerMaster_.getValidatedLedger())
+                    v.setFieldH256(sfValidatedHash, vl->header().hash);
 
-            v.setFieldU64(sfCookie, valCookie_);
+                v.setFieldU64(sfCookie, valCookie_);
 
-            // Report our server version every flag ledger:
-            if (ledger.ledger->isVotingLedger())
-                v.setFieldU64(sfServerVersion, build_info::getEncodedVersion());
+                // Report our server version every flag ledger:
+                if (ledger.ledger->isVotingLedger())
+                    v.setFieldU64(sfServerVersion, build_info::getEncodedVersion());
 
-            // Report our load
-            {
-                auto const& ft = app_.getFeeTrack();
-                auto const fee = std::max(ft.getLocalFee(), ft.getClusterFee());
-                if (fee > ft.getLoadBase())
-                    v.setFieldU32(sfLoadFee, fee);
-            }
+                // Report our load
+                {
+                    auto const& ft = app_.getFeeTrack();
+                    auto const fee = std::max(ft.getLocalFee(), ft.getClusterFee());
+                    if (fee > ft.getLoadBase())
+                        v.setFieldU32(sfLoadFee, fee);
+                }
 
-            // If the next ledger is a flag ledger, suggest fee changes and
-            // new features:
-            if (ledger.ledger->isVotingLedger())
-            {
-                // Fees:
-                feeVote_->doValidation(ledger.ledger->fees(), ledger.ledger->rules(), v);
+                // If the next ledger is a flag ledger, suggest fee changes and
+                // new features:
+                if (ledger.ledger->isVotingLedger())
+                {
+                    // Fees:
+                    feeVote_->doValidation(ledger.ledger->fees(), ledger.ledger->rules(), v);
 
-                // Amendments
-                // FIXME: pass `v` and have the function insert the array
-                // directly?
-                auto const amendments =
-                    app_.getAmendmentTable().doValidation(getEnabledAmendments(*ledger.ledger));
+                    // Amendments
+                    // FIXME: pass `v` and have the function insert the array
+                    // directly?
+                    auto const amendments =
+                        app_.getAmendmentTable().doValidation(getEnabledAmendments(*ledger.ledger));
 
-                if (!amendments.empty())
-                    v.setFieldV256(sfAmendments, STVector256(sfAmendments, amendments));
-            }
-        });
+                    if (!amendments.empty())
+                        v.setFieldV256(sfAmendments, STVector256(sfAmendments, amendments));
+                }
+            });
+    }
+    // LCOV_EXCL_START pqov failure: no input is known that makes its sign fail
+    catch (std::runtime_error const& ex)
+    {
+        JLOG(j_.error()) << "Validation not sent: " << ex.what();
+        return;
+    }
+    // LCOV_EXCL_STOP
 
     auto const serialized = v->getSerialized();
 
@@ -1000,10 +1024,23 @@ RCLConsensus::peerProposal(NetClock::time_point const& now, RCLCxPeerPos const& 
 bool
 RCLConsensus::Adaptor::preStartRound(RCLCxLedger const& prevLgr, HashSet<NodeID> const& nowTrusted)
 {
+    auto const& keys = validatorKeys_.keys;
+    // A uov validator key signs no validation or proposal until QuantumUOV is in the rules
+    // that peers check a validation and a proposal against. A uov master key has a uov
+    // signing key, so the signing key tells both.
+    bool const uovKeyWaits =
+        keys && !ledgerMaster_.isUovEnabled() && uov::isValidatorReference(keys->publicKey);
     // We have a key, we do not want out of sync validations after a restart
     // and are not amendment blocked.
-    validating_ = validatorKeys_.keys && prevLgr.seq() >= app_.getMaxDisallowedLedger() &&
-        !app_.getOPs().isBlocked();
+    bool const validating =
+        keys && prevLgr.seq() >= app_.getMaxDisallowedLedger() && !app_.getOPs().isBlocked();
+    if (validating && uovKeyWaits && !uovKeyWaitLogged_)
+    {
+        JLOG(j_.warn()) << "Not validating: the uov validator key "
+                        << toNodePublicText(keys->publicKey) << " waits for QuantumUOV";
+        uovKeyWaitLogged_ = true;
+    }
+    validating_.store(validating && !uovKeyWaits);
 
     // If we are not running in standalone mode and there's a configured UNL,
     // check to make sure that it's not expired.

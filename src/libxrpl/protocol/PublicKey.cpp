@@ -1,11 +1,17 @@
 #include <xrpl/protocol/PublicKey.h>
 
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/Rules.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/detail/KeyBytes.h>
 #include <xrpl/protocol/digest.h>
@@ -30,13 +36,40 @@ operator<<(std::ostream& os, PublicKey const& pk)
     return os;
 }
 
+std::string
+toBase58(TokenType type, PublicKey const& pk)
+{
+    XRPL_ASSERT(publicKeyType(pk) != KeyType::UOV, "xrpl::toBase58 : not a uov reference");
+    return encodeBase58Token(type, pk.data(), pk.size());
+}
+
+std::string
+toNodePublicText(PublicKey const& pk)
+{
+    if (publicKeyType(pk) == KeyType::UOV)
+        return strHex(pk);
+    return toBase58(TokenType::NodePublic, pk);
+}
+
+std::optional<PublicKey>
+parseNodePublicText(std::string const& s)
+{
+    if (auto const blob = strUnHex(s); blob && uov::isValidatorReference(makeSlice(*blob)))
+        return PublicKey(makeSlice(*blob));
+    return parseBase58<PublicKey>(TokenType::NodePublic, s);
+}
+
 template <>
 std::optional<PublicKey>
 parseBase58(TokenType type, std::string const& s)
 {
     auto const result = decodeBase58Token(s, type);
     auto const pks = makeSlice(result);
-    if (!publicKeyType(pks))
+    auto roles = KeyRole::Account;
+    if (type == TokenType::NodePublic)
+        roles = KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::NodeIdentity;
+    // A uov reference has no Base58 form.
+    if (!isKeyAllowed(pks, roles, EnabledAlgorithms::alwaysEnabled()))
         return std::nullopt;
     return PublicKey(pks);
 }
@@ -66,14 +99,16 @@ KeyBytes::KeyBytes(Slice const& bytes) : size_(bytes.size())
 static Slice
 checkedPublicKey(Slice const& slice)
 {
-    if (slice.size() < minPublicKeySize())
+    if (slice.size() < minPublicKeySize() && !uov::isAccountReference(slice))
     {
+        // LCOV_EXCL_START aborts the process
         logicError(
             "PublicKey::PublicKey - Input slice cannot be an undersized "
             "buffer");
+        // LCOV_EXCL_STOP
     }
 
-    if (keyAlgorithmOf(slice) == nullptr)
+    if (!publicKeyType(slice))
         logicError("PublicKey::PublicKey invalid type");
     return slice;
 }
@@ -121,11 +156,46 @@ isWeakEd25519Key(Slice const keyData)
 std::optional<KeyType>
 publicKeyType(Slice const& slice)
 {
-    if (auto const* const algorithm =
-            keyAlgorithmFor(slice, KeyRole::Account, EnabledAlgorithms::compiled()))
+    if (auto const* const algorithm = keyAlgorithmOf(slice))
+        return algorithm->type;
+
+    // The account reference of a uov key has no row of the table.
+    if (uov::isAccountReference(slice))
+        return KeyType::UOV;
+
+    return std::nullopt;
+}
+
+std::optional<KeyType>
+publicKeyType(Slice const& slice, Rules const& rules)
+{
+    if (auto const* const algorithm = keyAlgorithmFor(slice, KeyRole::Account, rules))
         return algorithm->type;
 
     return std::nullopt;
+}
+
+bool
+isSigningKey(Slice const& key, Rules const& rules)
+{
+    return publicKeyType(key, rules) ||
+        (rules.enabled(featureQuantumUOV) && uov::isAccountReference(key));
+}
+
+std::optional<AccountID>
+signingKeyAccountID(Slice const& key, Rules const& rules)
+{
+    if (!isSigningKey(key, rules))
+        return std::nullopt;
+
+    return uov::isAccountReference(key) ? uov::accountReferenceKeyID(key)
+                                        : calcAccountID(PublicKey(key));
+}
+
+PublicKey
+validatorReferenceKey(Slice const& keyForm)
+{
+    return PublicKey(makeSlice(uov::makeValidatorReference(keyForm)));
 }
 
 bool
@@ -137,7 +207,12 @@ verifyDigest(
 {
     auto const* const algorithm = keyAlgorithmOf(publicKey);
     if (algorithm == nullptr || algorithm->operations->verifyDigest == nullptr)
+    {
+        // A uov reference verifies nothing.
+        if (publicKeyType(publicKey) == KeyType::UOV)
+            return false;
         logicError("verifyDigest: the algorithm of this key cannot verify a digest");
+    }
 
     return algorithm->operations->verifyDigest(publicKey, digest, sig, mustBeFullyCanonical);
 }

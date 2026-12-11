@@ -6,6 +6,7 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PayChan.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
@@ -49,8 +50,9 @@ doChannelVerify(rpc::JsonContext& context)
             auto pkHex = strUnHex(strPk);
             if (!pkHex)
                 return rpcError(RpcPublicMalformed);
-            auto const pkType = publicKeyType(makeSlice(*pkHex));
-            if (!pkType)
+            // A payment channel takes no uov key.
+            if (!isKeyAllowed(
+                    makeSlice(*pkHex), KeyRole::Account, EnabledAlgorithms::alwaysEnabled()))
                 return rpcError(RpcPublicMalformed);
             pk.emplace(makeSlice(*pkHex));
         }

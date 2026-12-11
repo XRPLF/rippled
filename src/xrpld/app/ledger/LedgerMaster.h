@@ -215,6 +215,33 @@ public:
     getValidatedRules();
 
     /**
+     * Whether QuantumUOV is in the rules for what the server sends: the rules
+     * of the last validated ledger, or the configured amendments while no
+     * ledger is validated. Reads one atomic.
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently.
+     */
+    [[nodiscard]] bool
+    isUovEnabled() const;
+
+    /**
+     * Whether a list's uov master keys are trusted: QuantumUOV is in the last
+     * validated ledger, or the server holds no validated ledger and so does
+     * not know the state.
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently: it reads two atomics.
+     */
+    [[nodiscard]] bool
+    uovMastersTrusted() const
+    {
+        return validLedgerSeq_ == 0 || uovEnabled_.load();
+    }
+
+    /**
      * This is the last ledger we published to clients and can lag the validated
      * ledger.
      *
@@ -557,6 +584,26 @@ public:
      */
     void
     checkAccept(std::shared_ptr<Ledger const> const& ledger);
+
+    /**
+     * Reads the trusted validators' manifests from a ledger that is not
+     * validated, when the last validated ledger is one minute old or older, or
+     * there is none.
+     *
+     * A server that holds no manifest of a validator cannot verify a validation
+     * that names its signing key by reference, so it counts none and validates
+     * no ledger. A complete ledger that it holds has the manifests. Each one
+     * carries the signatures of its master key, so the read needs no validated
+     * ledger. checkAccept() calls this for a ledger that has too few trusted
+     * validations. Does nothing when the ledger does not enable
+     * OnChainManifests, or is the ledger of the last call. The read runs in a
+     * job.
+     *
+     * @param ledger A complete ledger that is newer than the last validated
+     * ledger.
+     */
+    void
+    readManifestsBelowQuorum(std::shared_ptr<Ledger const> const& ledger);
 
     /**
      * Check if the specified ledger can become the new last fully-validated
@@ -1071,10 +1118,22 @@ private:
     std::atomic<LedgerIndex> validLedgerSeq_{0};
 
     /**
+     * Whether QuantumUOV is in the rules of validLedger_, or in the configured
+     * amendments if nothing is validated.
+     */
+    std::atomic<bool> uovEnabled_;
+
+    /**
      * Sequence consensus is building; 0 once it is built. Can stay set if a
      * round ends without building it.
      */
     std::atomic<LedgerIndex> buildingLedgerSeq_{0};
+
+    /**
+     * Hash of the ledger that readManifestsBelowQuorum() last posted a job
+     * for. Guarded by mutex_.
+     */
+    UInt256 manifestsReadFrom_;
 
     /**
      * The server is in standalone mode.

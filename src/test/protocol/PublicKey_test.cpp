@@ -1,9 +1,12 @@
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/hardened_hash.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/tokens.h>
 
@@ -13,6 +16,8 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace xrpl {
@@ -446,11 +451,69 @@ public:
     }
 
     void
+    testCopyAcrossSizes()
+    {
+        testcase("Copy, assignment and move across key sizes");
+
+        static_assert(std::is_nothrow_copy_constructible_v<PublicKey>);
+        static_assert(std::is_nothrow_copy_assignable_v<PublicKey>);
+        static_assert(std::is_nothrow_move_constructible_v<PublicKey>);
+        static_assert(sizeof(PublicKey) <= 64);
+
+        auto const secp = randomKeyPair(KeyType::Secp256k1).first;
+        auto const secpHex = strHex(secp);
+        HardenedHash<> const hasher;
+
+        // A 21 byte uov account reference keeps its length through a copy and an
+        // assignment over a 33 byte key, and back.
+        auto const refBlob = uov::makeAccountReference(calcAccountID(secp));
+        PublicKey const ref{makeSlice(refBlob)};
+        BEAST_EXPECTS(ref.size() == 21, std::to_string(ref.size()));
+        BEAST_EXPECT(publicKeyType(ref) == KeyType::UOV);
+        BEAST_EXPECTS(strHex(ref) == strHex(refBlob), strHex(ref));
+        BEAST_EXPECT(!(ref == secp));
+        BEAST_EXPECT(!(secp == ref));
+
+        for (auto const& key : {ref, secp})
+        {
+            PublicKey const copy{key};
+            BEAST_EXPECTS(copy == key, strHex(copy));
+            BEAST_EXPECTS(copy.size() == key.size(), std::to_string(copy.size()));
+            BEAST_EXPECTS(strHex(copy) == strHex(key), strHex(copy));
+            BEAST_EXPECTS(hasher(copy) == hasher(key), std::to_string(hasher(copy)));
+        }
+
+        PublicKey key{secp};
+        key = ref;
+        BEAST_EXPECTS(key.size() == 21, std::to_string(key.size()));
+        BEAST_EXPECTS(key == ref, strHex(key));
+        BEAST_EXPECTS(hasher(key) == hasher(ref), std::to_string(hasher(key)));
+        key = secp;
+        BEAST_EXPECTS(key.size() == 33, std::to_string(key.size()));
+        BEAST_EXPECTS(strHex(key) == secpHex, strHex(key));
+        BEAST_EXPECTS(key == secp, strHex(key));
+        BEAST_EXPECTS(hasher(key) == hasher(secp), std::to_string(hasher(key)));
+
+        // PublicKey declares no move members, so a move copies and the source keeps its value.
+        for (auto const& original : {secp, ref})
+        {
+            // NOLINTNEXTLINE(misc-const-correctness) the test moves from source below
+            PublicKey source{original};
+            // NOLINTNEXTLINE(performance-move-const-arg) the test checks what a move does
+            PublicKey const target{std::move(source)};
+            BEAST_EXPECTS(target == original, strHex(target));
+            // NOLINTNEXTLINE(bugprone-use-after-move) the test checks the moved-from value
+            BEAST_EXPECTS(source == original, strHex(source));
+        }
+    }
+
+    void
     run() override
     {
         testBase58();
         testCanonical();
         testMiscOperations();
+        testCopyAcrossSizes();
     }
 };
 

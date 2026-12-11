@@ -106,8 +106,9 @@ doSubmit(rpc::JsonContext& context)
         if (!raw || raw->empty())
             return rpcError(RpcInvalidParams);
 
-        auto const manifest = deserializeManifest(makeSlice(*raw), context.j);
-        if (manifest && manifest->verify())
+        // The bound and the key types of these rules are tested before a key is expanded.
+        auto const manifest = deserializeManifest(makeSlice(*raw), view->rules(), context.j);
+        if (manifest && validatorKeysEnabled(*manifest, view->rules()) && manifest->verify())
         {
             // The envelope carries the sequence of the master key's account,
             // or 0 when the open ledger has no such account.
@@ -155,8 +156,11 @@ doSubmit(rpc::JsonContext& context)
 
     {
         // No verdict is forced for a SetManifest: only checkValidity() verifies
-        // the signatures of its manifest.
-        if (!context.app.checkSigs() && !hasManifestAuthorityMarkers(*stTx))
+        // the signatures of its manifest. Nor for a transaction that signs
+        // with a UOV reference: preclaim takes a kept verdict in place of a
+        // verify, so a good one comes only from a verify.
+        if (!context.app.checkSigs() && !hasManifestAuthorityMarkers(*stTx) &&
+            stTx->keyReferences().empty())
         {
             forceValidity(
                 context.app.getHashRouter(), stTx->getTransactionID(), Validity::SigGoodOnly);

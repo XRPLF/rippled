@@ -1,6 +1,8 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/Env_ss.h>
+#include <test/jtx/TestHelpers.h>
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/batch.h>
@@ -9,26 +11,37 @@
 #include <test/jtx/multisign.h>
 #include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
+#include <test/jtx/publickeyset.h>
 #include <test/jtx/trust.h>
 
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/rpc/Role.h>
 #include <xrpld/rpc/detail/TransactionSign.h>
 
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/NetworkOPs.h>
+
+#include <tests/libxrpl/helpers/UOVVectors.h>
 
 #include <array>
 #include <cassert>
@@ -3497,6 +3510,336 @@ public:
         }
     }
 
+    void
+    testSignWithoutSigChecks()
+    {
+        testcase("sign without signature checks");
+        using namespace test::jtx;
+
+        Env env{*this};
+        Account const a{"a"};
+        env.fund(XRP(100'000), a);
+        env.close();
+
+        // A server that does not check signatures still signs.
+        env.disableSigs();
+        json::Value toSign;
+        toSign[jss::secret] = "masterpassphrase";
+        toSign[jss::tx_json] = pay(env.master, a, XRP(1'000));
+        auto const result = env.rpc("json", "sign", to_string(toSign))[jss::result];
+
+        BEAST_EXPECTS(!rpc::containsError(result), to_string(result));
+        BEAST_EXPECTS(result.isMember(jss::tx_blob), to_string(result));
+        BEAST_EXPECTS(result[jss::tx_json].isMember(jss::TxnSignature), to_string(result));
+    }
+
+    void
+    testRPCSignWritesReference()
+    {
+        testcase("sign writes the account reference of the seed's key");
+        using namespace test::jtx;
+
+        Env env{*this};
+        // The account whose master key is the wallet key.
+        auto const key = uovWalletKey();
+        Account const account{"uov", key.keyID};
+        env(pay(env.master, account, XRP(10'000)));
+        env.close();
+        Account const bob{"bob"};
+        env.fund(XRP(10'000), bob);
+        env.close();
+
+        // The key is not published: sign reads no key entry.
+        json::Value request;
+        request[jss::seed] = std::string(test::kWalletVector.familySeed);
+        request[jss::key_type] = "uov";
+        request[jss::tx_json] = pay(account, bob, XRP(100));
+        auto const result = env.rpc("json", "sign", to_string(request))[jss::result];
+        BEAST_EXPECTS(
+            result[jss::tx_json][jss::SigningPubKey] ==
+                "F1B828679F57F8DD6C7B3AC9672C7BACF3985CD473",
+            to_string(result));
+        auto const sig = strUnHex(result[jss::tx_json][jss::TxnSignature].asString());
+        if (!BEAST_EXPECT(sig))
+            return;
+        BEAST_EXPECTS(sig->size() == 135, std::to_string(sig->size()));
+
+        // The signature is one by the wallet key over the signing data of the returned blob.
+        auto const blob = strUnHex(result[jss::tx_blob].asString());
+        if (!BEAST_EXPECT(blob))
+            return;
+        SerialIter sit{makeSlice(*blob)};
+        STTx const signedTx{sit};
+        Serializer data;
+        data.add32(HashPrefix::TxSign);
+        signedTx.addWithoutSigningFields(data);
+        auto const verdict = uov::verify(makeSlice(key.keyForm), data.slice(), makeSlice(*sig));
+        BEAST_EXPECTS(verdict == uov::Verdict::Valid, test::jtx::enumText(verdict));
+    }
+
+    void
+    testRPCSignDisabled()
+    {
+        testcase("sign with key_type uov returns notEnabled without QuantumUOV");
+        using namespace test::jtx;
+
+        Env env{*this, testableAmendments() - featureQuantumUOV};
+        auto const key = uovWalletKey();
+        Account const account{"uov", key.keyID};
+        env(pay(env.master, account, XRP(10'000)));
+        env.close();
+        Account const bob{"bob"};
+        env.fund(XRP(10'000), bob);
+        env.close();
+
+        json::Value request;
+        request[jss::seed] = std::string(test::kWalletVector.familySeed);
+        request[jss::key_type] = "uov";
+        request[jss::tx_json] = pay(account, bob, XRP(100));
+        auto const result = env.rpc("json", "sign", to_string(request))[jss::result];
+        BEAST_EXPECTS(result[jss::error] == "notEnabled", to_string(result));
+        BEAST_EXPECT(!result.isMember(jss::tx_json));
+    }
+
+    void
+    testRPCSignFor()
+    {
+        testcase("sign_for writes the signer's account reference");
+        using namespace test::jtx;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        auto const key = uovWalletKey();
+        Account const signer{"uovSigner", key.keyID};
+        env.fund(XRP(10'000), alice);
+        env.close();
+        env(publicKeySet::set(alice, key.keyForm),
+            publicKeySet::KeySig(key),
+            publicKeySet::setFee(env));
+        env(signers(alice, 1, {{signer, 1}}));
+        env.close();
+
+        json::Value request;
+        request[jss::account] = signer.human();
+        request[jss::seed] = std::string(test::kWalletVector.familySeed);
+        request[jss::key_type] = "uov";
+        auto& tx = request[jss::tx_json];
+        tx = noop(alice);
+        tx[jss::Sequence] = env.seq(alice);
+        tx[jss::Fee] = to_string(env.current()->fees().base * 2);
+        tx[jss::SigningPubKey] = "";
+        auto const result = env.rpc("json", "sign_for", to_string(request))[jss::result];
+        auto const& entry = result[jss::tx_json][sfSigners][0u][sfSigner];
+        BEAST_EXPECTS(
+            entry[jss::SigningPubKey] == "F1B828679F57F8DD6C7B3AC9672C7BACF3985CD473",
+            to_string(result));
+
+        auto const seq = env.seq(alice);
+        auto const submitted = env.rpc("submit", result[jss::tx_blob].asString())[jss::result];
+        BEAST_EXPECTS(submitted[jss::engine_result] == "tesSUCCESS", to_string(submitted));
+        env.close();
+        BEAST_EXPECTS(env.seq(alice) == seq + 1, std::to_string(env.seq(alice)));
+    }
+
+    // Check that `result` is the error with this token, code and message.
+    void
+    expectError(
+        json::Value const& result,
+        std::string const& token,
+        ErrorCodeI code,
+        std::string const& message)
+    {
+        BEAST_EXPECTS(result[jss::error] == token, to_string(result));
+        BEAST_EXPECTS(result[jss::error_code] == code, to_string(result));
+        BEAST_EXPECTS(result[jss::error_message] == message, to_string(result));
+    }
+
+    void
+    testTransactionPreProcessErrors()
+    {
+        testcase("sign pre-processing");
+        using namespace std::chrono_literals;
+        using namespace test::jtx;
+
+        auto const sign = [](Env& env, json::Value const& request) {
+            return transactionSign(
+                request, 1, NetworkOPs::FailHard::Yes, Role::ADMIN, 1s, env.app());
+        };
+
+        {
+            Env env{*this};
+            Account const a{"a"};
+            // Not in the ledger.
+            Account const b{"b"};
+            env.fund(XRP(100'000), a);
+            env.close();
+
+            // A payment of the master account, to sign with its key.
+            auto const payment = [&env, &a] {
+                json::Value request;
+                request[jss::secret] = "masterpassphrase";
+                request[jss::tx_json] = pay(env.master, a, XRP(1'000));
+                return request;
+            };
+            // The same with its fee and sequence set, so that the server
+            // fills in neither.
+            auto const filledPayment = [&env, &payment] {
+                auto request = payment();
+                request[jss::tx_json][jss::Fee] = "10";
+                request[jss::tx_json][jss::Sequence] = env.seq(env.master);
+                return request;
+            };
+
+            {
+                // An account address is not a secret.
+                auto request = payment();
+                request[jss::secret] = env.master.human();
+                expectError(sign(env, request), "badSeed", RpcBadSeed, "Invalid field 'secret'.");
+            }
+            {
+                // A signature target must be a field that holds a transaction
+                // signature. Memo is an inner object that holds none, and the
+                // other name is no field at all. The message is the name of
+                // the field, which is empty for a name that is not a field.
+                auto request = payment();
+                request[jss::signature_target] = "Memo";
+                expectError(sign(env, request), "invalidParams", RpcInvalidParams, "Memo");
+
+                request[jss::signature_target] = "NotAField";
+                expectError(sign(env, request), "invalidParams", RpcInvalidParams, "");
+            }
+            {
+                // The account is not in the ledger, so the server has no
+                // sequence to fill in.
+                json::Value request;
+                request[jss::secret] = b.name();
+                request[jss::tx_json] = pay(b, a, XRP(1'000));
+                expectError(
+                    sign(env, request),
+                    "srcActNotFound",
+                    RpcSrcActNotFound,
+                    "Source account not found.");
+            }
+            {
+                // With a TicketSequence and no Sequence, the Sequence is 0.
+                auto request = payment();
+                request[jss::tx_json][sfTicketSequence] = 1;
+                auto const result = sign(env, request);
+                BEAST_EXPECTS(!rpc::containsError(result), to_string(result));
+                BEAST_EXPECTS(result[jss::tx_json][jss::Sequence] == 0, to_string(result));
+                BEAST_EXPECTS(result[jss::tx_json][sfTicketSequence] == 1, to_string(result));
+            }
+            {
+                // A Delegate that is not a string is no address.
+                auto request = filledPayment();
+                request[jss::tx_json][sfDelegate] = 5;
+                expectError(
+                    sign(env, request),
+                    "srcActMalformed",
+                    RpcSrcActMalformed,
+                    "Invalid field 'tx_json.Delegate'.");
+            }
+            {
+                // A transaction with no SponsorSignature gets one when that
+                // field is the signature target. It holds the key and the
+                // signature of the second signer.
+                auto const signedPayment = sign(env, filledPayment());
+                BEAST_EXPECTS(!rpc::containsError(signedPayment), to_string(signedPayment));
+                BEAST_EXPECTS(
+                    !signedPayment[jss::tx_json].isMember(sfSponsorSignature),
+                    to_string(signedPayment));
+
+                json::Value request;
+                request[jss::secret] = a.name();
+                request[jss::signature_target] = sfSponsorSignature.jsonName;
+                request[jss::tx_json] = signedPayment[jss::tx_json];
+                auto const result = sign(env, request);
+                BEAST_EXPECTS(!rpc::containsError(result), to_string(result));
+                auto const& sponsorSignature = result[jss::tx_json][sfSponsorSignature];
+                BEAST_EXPECTS(
+                    sponsorSignature[jss::SigningPubKey] == strHex(a.pk()), to_string(result));
+                BEAST_EXPECTS(sponsorSignature.isMember(jss::TxnSignature), to_string(result));
+                BEAST_EXPECTS(
+                    result[jss::tx_json][jss::TxnSignature] ==
+                        signedPayment[jss::tx_json][jss::TxnSignature],
+                    to_string(result));
+            }
+            {
+                // A SponsorSignature that the transaction already holds has
+                // Signers. A single signature is not added to a signature
+                // object that is multi-signed.
+                auto const signedPayment = sign(env, filledPayment());
+                BEAST_EXPECTS(!rpc::containsError(signedPayment), to_string(signedPayment));
+
+                json::Value signer;
+                signer[jss::Account] = b.human();
+                signer[jss::SigningPubKey] = strHex(b.pk());
+                signer[jss::TxnSignature] = "00";
+                json::Value entry;
+                entry[sfSigner.jsonName] = signer;
+
+                json::Value request;
+                request[jss::secret] = a.name();
+                request[jss::signature_target] = sfSponsorSignature.jsonName;
+                request[jss::tx_json] = signedPayment[jss::tx_json];
+                request[jss::tx_json][sfSponsorSignature][sfSigners.jsonName].append(entry);
+                expectError(
+                    sign(env, request),
+                    "alreadyMultisig",
+                    RpcAlreadyMultisig,
+                    "Already multisigned.");
+            }
+            {
+                // An OfferCancel without its required OfferSequence.
+                json::Value request;
+                request[jss::secret] = "masterpassphrase";
+                request[jss::tx_json][jss::TransactionType] = jss::OfferCancel;
+                request[jss::tx_json][jss::Account] = env.master.human();
+                request[jss::tx_json][jss::Fee] = "10";
+                request[jss::tx_json][jss::Sequence] = env.seq(env.master);
+                expectError(
+                    sign(env, request),
+                    "invalidParams",
+                    RpcInvalidParams,
+                    "Field 'OfferSequence' is required but missing.");
+            }
+            {
+                // A number that is no transaction type.
+                auto request = filledPayment();
+                request[jss::tx_json][jss::TransactionType] = 9999;
+                expectError(
+                    sign(env, request),
+                    "internal",
+                    RpcInternal,
+                    "Exception occurred constructing serialized transaction");
+            }
+        }
+        {
+            // On a network with an id above 1024, the server fills in a
+            // NetworkID that is absent and keeps one that is given.
+            Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                        cfg->networkId = 21'337;
+                        return cfg;
+                    })};
+
+            json::Value request;
+            request[jss::secret] = "masterpassphrase";
+            request[jss::tx_json] = noop(env.master);
+            {
+                auto const result = sign(env, request);
+                BEAST_EXPECTS(!rpc::containsError(result), to_string(result));
+                BEAST_EXPECTS(result[jss::tx_json][jss::NetworkID] == 21'337, to_string(result));
+            }
+
+            request[jss::tx_json][jss::NetworkID] = 21'337;
+            {
+                auto const result = sign(env, request);
+                BEAST_EXPECTS(!rpc::containsError(result), to_string(result));
+                BEAST_EXPECTS(result[jss::tx_json][jss::NetworkID] == 21'337, to_string(result));
+            }
+        }
+    }
+
     // A function that can be called as though it would process a transaction.
     static void
     fakeProcessTransaction(std::shared_ptr<Transaction>&, bool, bool, NetworkOPs::FailHard)
@@ -3687,6 +4030,62 @@ public:
     }
 
     void
+    testSubmitMultiSignedWithoutSignatureChecks()
+    {
+        testcase("a server that checks no signature still verifies a UOV signature");
+        using namespace test::jtx;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        auto const key = uovWalletKey();
+        Account const signer{"uovSigner", key.keyID};
+        env.fund(XRP(10'000), alice);
+        env.close();
+        env(publicKeySet::set(alice, key.keyForm),
+            publicKeySet::KeySig(key),
+            publicKeySet::setFee(env));
+        env(signers(alice, 1, {{signer, 1}}));
+        env.close();
+        env.disableSigs();
+
+        json::Value request;
+        request[jss::account] = signer.human();
+        request[jss::seed] = std::string(test::kWalletVector.familySeed);
+        request[jss::key_type] = "uov";
+        auto& tx = request[jss::tx_json];
+        tx = noop(alice);
+        tx[jss::Sequence] = env.seq(alice);
+        tx[jss::Fee] = to_string(env.current()->fees().base * 2);
+        tx[jss::SigningPubKey] = "";
+        auto const signedFor = env.rpc("json", "sign_for", to_string(request))[jss::result];
+        if (!BEAST_EXPECTS(signedFor.isMember(jss::tx_json), to_string(signedFor)))
+            return;
+
+        // The same transaction with another last byte in the signer's signature.
+        json::Value bad;
+        bad[jss::tx_json] = signedFor[jss::tx_json];
+        auto& signature = bad[jss::tx_json][sfSigners][0u][sfSigner][jss::TxnSignature];
+        auto text = signature.asString();
+        text.back() = text.back() == '0' ? '1' : '0';
+        signature = text;
+
+        auto const seq = env.seq(alice);
+        auto const refused = env.rpc("json", "submit_multisigned", to_string(bad))[jss::result];
+        BEAST_EXPECTS(refused[jss::error] == "internal", to_string(refused));
+        BEAST_EXPECTS(refused[jss::error_message] == "Invalid signature.", to_string(refused));
+        env.close();
+        BEAST_EXPECTS(env.seq(alice) == seq, std::to_string(env.seq(alice)));
+
+        // The signature that the server made verifies.
+        json::Value good;
+        good[jss::tx_json] = signedFor[jss::tx_json];
+        auto const taken = env.rpc("json", "submit_multisigned", to_string(good))[jss::result];
+        BEAST_EXPECTS(taken[jss::engine_result] == "tesSUCCESS", to_string(taken));
+        env.close();
+        BEAST_EXPECTS(env.seq(alice) == seq + 1, std::to_string(env.seq(alice)));
+    }
+
+    void
     run() override
     {
         testBadRpcCommand();
@@ -3694,9 +4093,15 @@ public:
         testAutoFillFees();
         testAutoFillEscalatedFees();
         testAutoFillNetworkID();
+        testSignWithoutSigChecks();
+        testRPCSignWritesReference();
+        testRPCSignDisabled();
+        testRPCSignFor();
+        testTransactionPreProcessErrors();
         testTransactionRPC();
         testSignOversize();
         testSubmitWithoutSignatureChecks();
+        testSubmitMultiSignedWithoutSignatureChecks();
     }
 };
 

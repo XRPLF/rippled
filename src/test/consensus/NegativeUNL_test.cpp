@@ -1,5 +1,6 @@
 
 #include <test/jtx/Env.h>
+#include <test/jtx/UOVValidatorKey.h>
 
 #include <xrpld/app/consensus/RCLValidations.h>
 #include <xrpld/app/misc/NegativeUNLVote.h>
@@ -7,12 +8,14 @@
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Protocol.h>
@@ -27,10 +30,14 @@
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/shamap/SHAMapMissingNode.h>
 #include <xrpl/tx/apply.h>
+
+#include <tests/libxrpl/helpers/UOVVectors.h>
 
 #include <array>
 #include <cassert>
@@ -574,9 +581,280 @@ class NegativeUNL_test : public beast::unit_test::Suite
     }
 
     void
+    testUNLModifyUOV()
+    {
+        Blob const seed(uov::kSeedBytes, 0x5A);
+        auto const keyForm = jtx::uovKeyForm(makeSlice(seed));
+        auto const reference = uov::makeValidatorReference(makeSlice(keyForm));
+        for (bool const uov : {false, true})
+        {
+            testcase << "UNLModify with a uov validator reference" << (uov ? " with" : " without")
+                     << " QuantumUOV";
+            auto const all = jtx::testableAmendments();
+            jtx::Env env{*this, uov ? all : all - featureQuantumUOV};
+            auto l = std::make_shared<Ledger>(
+                kCreateGenesis,
+                Rules{env.app().config().features},
+                env.app().config().fees.toFees(),
+                std::vector<UInt256>{},
+                env.app().getNodeFamily());
+            for (auto i = 0; i < 256 - 1; ++i)
+                l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+            BEAST_EXPECT(l->isFlagLedger());
+            l->updateNegativeUNL();
+
+            auto const modify = [&](Blob const& validator) {
+                return STTx(ttUNL_MODIFY, [&](auto& obj) {
+                    obj.setFieldU8(sfUNLModifyDisabling, 1);
+                    obj.setFieldU32(sfLedgerSequence, l->seq());
+                    obj.setFieldVL(sfUNLModifyValidator, validator);
+                });
+            };
+
+            // An account reference and a key form are never validator keys.
+            for (auto const& validator :
+                 {uov::makeAccountReference(uov::calcKeyID(makeSlice(keyForm))), keyForm})
+            {
+                OpenView accum(&*l);
+                auto const ter =
+                    apply(env.app(), accum, modify(validator), ApplyFlags::TapNone, env.journal)
+                        .ter;
+                BEAST_EXPECTS(ter == tefFAILURE, transToken(ter));
+                accum.apply(*l);
+                BEAST_EXPECT(!l->validatorToDisable());
+            }
+
+            // A validator reference is one only with QuantumUOV.
+            OpenView accum(&*l);
+            auto const ter =
+                apply(env.app(), accum, modify(reference), ApplyFlags::TapNone, env.journal).ter;
+            BEAST_EXPECTS(ter == (uov ? TER{tesSUCCESS} : TER{tefFAILURE}), transToken(ter));
+            accum.apply(*l);
+            BEAST_EXPECT(
+                l->validatorToDisable() ==
+                (uov ? std::optional<PublicKey>(PublicKey(makeSlice(reference))) : std::nullopt));
+
+            // At the next flag ledger the reference is in the negative UNL.
+            for (auto i = 0; i < 256; ++i)
+                l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+            BEAST_EXPECT(l->isFlagLedger());
+            l->updateNegativeUNL();
+            BEAST_EXPECT(l->negativeUNL().contains(PublicKey(makeSlice(reference))) == uov);
+        }
+    }
+
+    void
+    testNegativeUNLEntryByReference()
+    {
+        testcase("Negative UNL entry with a UOV validator reference");
+
+        auto const reference = strUnHex(kVectors[0].validatorReference);
+        if (!BEAST_EXPECT(reference))
+            return;
+        PublicKey const key{makeSlice(*reference)};
+
+        for (bool const uov : {false, true})
+        {
+            testcase << "Negative UNL entry with a UOV validator reference"
+                     << (uov ? " with" : " without") << " QuantumUOV";
+            auto const all = jtx::testableAmendments();
+            jtx::Env env{*this, uov ? all : all - featureQuantumUOV};
+            auto l = std::make_shared<Ledger>(
+                kCreateGenesis,
+                Rules{env.app().config().features},
+                env.app().config().fees.toFees(),
+                std::vector<UInt256>{},
+                env.app().getNodeFamily());
+            // The genesis ledger is immutable: the entry goes into the
+            // ledger after it.
+            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+
+            // The reference is disabled, to disable and to re-enable.
+            STArray disabled(sfDisabledValidators);
+            disabled.pushBack(STObject::makeInnerObject(sfDisabledValidator));
+            disabled.back().setFieldVL(sfPublicKey, *reference);
+            disabled.back().setFieldU32(sfFirstLedgerSequence, 1);
+            auto const sle = std::make_shared<SLE>(keylet::negativeUNL());
+            sle->setFieldArray(sfDisabledValidators, disabled);
+            sle->setFieldVL(sfValidatorToDisable, *reference);
+            sle->setFieldVL(sfValidatorToReEnable, *reference);
+            l->rawInsert(sle);
+
+            // The ledger gives the reference only with QuantumUOV.
+            auto const negUnl = l->negativeUNL();
+            BEAST_EXPECTS(negUnl.size() == (uov ? 1u : 0u), std::to_string(negUnl.size()));
+            BEAST_EXPECT(negUnl.contains(key) == uov);
+            auto const expected = uov ? std::optional<PublicKey>(key) : std::nullopt;
+            BEAST_EXPECT(l->validatorToDisable() == expected);
+            BEAST_EXPECT(l->validatorToReEnable() == expected);
+        }
+    }
+
+    void
+    testUNLModifyEdges()
+    {
+        testcase("UNLModify that does not apply");
+
+        jtx::Env env{*this, jtx::testableAmendments()};
+        std::vector<PublicKey> const publicKeys = createPublicKeys(2);
+        auto l = std::make_shared<Ledger>(
+            kCreateGenesis,
+            Rules{env.app().config().features},
+            env.app().config().fees.toFees(),
+            std::vector<UInt256>{},
+            env.app().getNodeFamily());
+
+        // At the first flag ledger the first key is to disable; at the
+        // second it is in the negative UNL.
+        for (auto i = 0; i < 256 - 1; ++i)
+            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+        BEAST_EXPECT(l->isFlagLedger());
+        l->updateNegativeUNL();
+        {
+            OpenView accum(&*l);
+            BEAST_EXPECT(
+                applyAndTestResult(env, accum, createTx(true, l->seq(), publicKeys[0]), true));
+            accum.apply(*l);
+        }
+        for (auto i = 0; i < 256; ++i)
+            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+        BEAST_EXPECT(l->isFlagLedger());
+        l->updateNegativeUNL();
+        BEAST_EXPECT(negUnlSizeTest(l, 1, false, false));
+
+        // The transaction fails with tefFAILURE and leaves no change.
+        auto const expectFailure = [&](STTx const& tx) {
+            OpenView accum(&*l);
+            auto const res = apply(env.app(), accum, tx, ApplyFlags::TapNone, env.journal);
+            BEAST_EXPECTS(res.ter == tefFAILURE, transToken(res.ter));
+            BEAST_EXPECT(!res.applied);
+            BEAST_EXPECTS(accum.txCount() == 0, std::to_string(accum.txCount()));
+            accum.apply(*l);
+        };
+
+        // UNLModifyDisabling is neither 0 nor 1.
+        expectFailure(STTx(ttUNL_MODIFY, [&](auto& obj) {
+            obj.setFieldU8(sfUNLModifyDisabling, 2);
+            obj.setFieldU32(sfLedgerSequence, l->seq());
+            obj.setFieldVL(sfUNLModifyValidator, publicKeys[1]);
+        }));
+        // LedgerSequence is not the sequence of the ledger.
+        expectFailure(createTx(true, l->seq() + 1, publicKeys[1]));
+        // The validator to disable is in the negative UNL already.
+        expectFailure(createTx(true, l->seq(), publicKeys[0]));
+        BEAST_EXPECT(negUnlSizeTest(l, 1, false, false));
+
+        // The ledger has a validator to re-enable already.
+        {
+            OpenView accum(&*l);
+            BEAST_EXPECT(
+                applyAndTestResult(env, accum, createTx(false, l->seq(), publicKeys[0]), true));
+            accum.apply(*l);
+        }
+        expectFailure(createTx(false, l->seq(), publicKeys[0]));
+        BEAST_EXPECT(negUnlSizeTest(l, 1, false, true));
+        BEAST_EXPECT(l->negativeUNL().contains(publicKeys[0]));
+        BEAST_EXPECT(l->validatorToReEnable() == publicKeys[0]);
+    }
+
+    void
+    testUNLModifyDisableAfterReEnable()
+    {
+        testcase("UNLModify to disable after one to re-enable another validator");
+
+        jtx::Env env{*this, jtx::testableAmendments()};
+        std::vector<PublicKey> const publicKeys = createPublicKeys(2);
+        auto l = std::make_shared<Ledger>(
+            kCreateGenesis,
+            Rules{env.app().config().features},
+            env.app().config().fees.toFees(),
+            std::vector<UInt256>{},
+            env.app().getNodeFamily());
+
+        // At the first flag ledger the first key is to disable; at the
+        // second it is in the negative UNL.
+        for (auto i = 0; i < 256 - 1; ++i)
+            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+        BEAST_EXPECT(l->isFlagLedger());
+        l->updateNegativeUNL();
+        {
+            OpenView accum(&*l);
+            BEAST_EXPECT(
+                applyAndTestResult(env, accum, createTx(true, l->seq(), publicKeys[0]), true));
+            accum.apply(*l);
+        }
+        for (auto i = 0; i < 256; ++i)
+            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+        BEAST_EXPECT(l->isFlagLedger());
+        l->updateNegativeUNL();
+        BEAST_EXPECT(negUnlSizeTest(l, 1, false, false));
+
+        // The first key is to re-enable. The second key is another key, so
+        // it is to disable in the same ledger.
+        {
+            OpenView accum(&*l);
+            BEAST_EXPECT(
+                applyAndTestResult(env, accum, createTx(false, l->seq(), publicKeys[0]), true));
+            BEAST_EXPECT(
+                applyAndTestResult(env, accum, createTx(true, l->seq(), publicKeys[1]), true));
+            accum.apply(*l);
+        }
+        BEAST_EXPECT(negUnlSizeTest(l, 1, true, true));
+        BEAST_EXPECT(l->validatorToReEnable() == publicKeys[0]);
+        BEAST_EXPECT(l->validatorToDisable() == publicKeys[1]);
+    }
+
+    void
+    testUNLModifyEntryWithoutKey()
+    {
+        testcase("UNLModify with a negative UNL entry that has no PublicKey");
+
+        jtx::Env env{*this, jtx::testableAmendments()};
+        std::vector<PublicKey> const publicKeys = createPublicKeys(1);
+        auto l = std::make_shared<Ledger>(
+            kCreateGenesis,
+            Rules{env.app().config().features},
+            env.app().config().fees.toFees(),
+            std::vector<UInt256>{},
+            env.app().getNodeFamily());
+        for (auto i = 0; i < 256 - 1; ++i)
+            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+        BEAST_EXPECT(l->isFlagLedger());
+        l->updateNegativeUNL();
+
+        // The view holds the entry as an object with no format, which no
+        // ledger read gives: the format of a DisabledValidator requires
+        // PublicKey.
+        OpenView accum(&*l);
+        STArray disabled(sfDisabledValidators);
+        STObject entry(sfDisabledValidator);
+        entry.setFieldU32(sfFirstLedgerSequence, 1);
+        disabled.pushBack(std::move(entry));
+        auto const sle = std::make_shared<SLE>(keylet::negativeUNL());
+        sle->setFieldArray(sfDisabledValidators, disabled);
+        accum.rawInsert(sle);
+
+        // The entry without a key is no validator: the key of the
+        // transaction is not in the negative UNL, so it is to disable.
+        BEAST_EXPECT(applyAndTestResult(env, accum, createTx(true, l->seq(), publicKeys[0]), true));
+        auto const after = accum.read(keylet::negativeUNL());
+        if (!BEAST_EXPECT(after))
+            return;
+        BEAST_EXPECT(after->isFieldPresent(sfValidatorToDisable));
+        BEAST_EXPECT(
+            after->getFieldVL(sfValidatorToDisable) ==
+            Blob(publicKeys[0].data(), publicKeys[0].data() + publicKeys[0].size()));
+    }
+
+    void
     run() override
     {
         testNegativeUNL();
+        testUNLModifyUOV();
+        testNegativeUNLEntryByReference();
+        testUNLModifyEdges();
+        testUNLModifyDisableAfterReEnable();
+        testUNLModifyEntryWithoutKey();
         testMalformedKeys();
     }
 };
@@ -603,10 +881,11 @@ struct NetworkHistory
          * from negUNLSize, hasToDisable, and hasToReEnable
          */
         std::optional<int> numLedgers;
+        FeatureBitset features = jtx::testableAmendments();
     };
 
     NetworkHistory(beast::unit_test::Suite& suite, Parameter const& p)
-        : env(suite, jtx::testableAmendments()), param(p), validations(env.app().getValidations())
+        : env(suite, p.features), param(p), validations(env.app().getValidations())
     {
         createNodes();
         if (!param.numLedgers)
@@ -1684,9 +1963,51 @@ class NegativeUNLVoteOffline_test : public beast::unit_test::Suite
     }
 
     void
+    testDoVotingUov()
+    {
+        auto const all = jtx::testableAmendments();
+        for (bool const uov : {false, true})
+        {
+            testcase << "Do Voting with uov validator references" << (uov ? " with" : " without")
+                     << " QuantumUOV";
+            //== 2 validators named by uov references offline, negativeUNL empty
+            //-- txSet.size = 1 with QuantumUOV, 0 without
+            NetworkHistory history = {
+                *this,
+                {
+                    .numNodes = 20,
+                    .negUNLSize = 0,
+                    .hasToDisable = false,
+                    .hasToReEnable = false,
+                    .numLedgers = {},
+                    .features = uov ? all : all - featureQuantumUOV,
+                }};
+            BEAST_EXPECT(history.goodHistory);
+            if (!history.goodHistory)
+                continue;
+            for (std::size_t i = 0; i < 2; ++i)
+            {
+                history.unlKeySet.erase(history.unlKeys[i]);
+                history.unlNodeIdSet.erase(history.unlNodeIDs[i]);
+                history.unlKeys[i] = jtx::uovReferenceOfIndex(i);
+                history.unlKeySet.insert(history.unlKeys[i]);
+                history.unlNodeIDs[i] = calcNodeID(history.unlKeys[i]);
+                history.unlNodeIdSet.insert(history.unlNodeIDs[i]);
+            }
+            history.walkHistoryAndAddValidations(
+                [&](std::shared_ptr<Ledger const> const& l, std::size_t idx) -> bool {
+                    // skip node 0 and node 1
+                    return idx > 1;
+                });
+            BEAST_EXPECT(voteAndCheck(history, history.unlNodeIDs.back(), uov ? 1 : 0));
+        }
+    }
+
+    void
     run() override
     {
         testDoVoting();
+        testDoVotingUov();
     }
 };
 
@@ -1954,7 +2275,8 @@ class NegativeUNLVoteFilterValidations_test : public beast::unit_test::Suite
             env.timeKeeper().now(),
             env.app().getOPs(),
             env.app().getOverlay(),
-            env.app().getHashRouter());
+            env.app().getHashRouter(),
+            false);
         BEAST_EXPECT(validators.getTrustedMasterKeys().size() == numNodes);
         validators.setNegativeUNL(nUnlKeys);
         BEAST_EXPECT(validators.getNegativeUNL().size() == negUnlSize);

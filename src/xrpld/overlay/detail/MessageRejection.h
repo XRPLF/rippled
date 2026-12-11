@@ -15,11 +15,6 @@ enum class MessageRejection : std::uint8_t {
      */
     Oversized,
     /**
-     * Its payload is larger than this node is configured to accept, but no larger than a peer
-     * configured otherwise may send.
-     */
-    OverConfiguredSize,
-    /**
      * It lists more entries in a repeated field than its type can carry.
      */
     TooManyEntries,

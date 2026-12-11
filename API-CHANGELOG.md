@@ -32,6 +32,31 @@ Version 3.6.0 is not yet released.
 - `ledger_entry`: Accepts `manifest_entry`, either the index of the entry as a hex string, or an object with `public_key`: the master key or the current signing key of the manifest, as a node public key in base58 or in hex. Returns the `Manifest` entry that `SetManifest` wrote; it holds the fields of the signed manifest (`PublicKey`, `SigningPubKey`, `Sequence`, `Domain`, `MasterSignature`, `Signature`), from which a server rebuilds and verifies the manifest. ([#8835](https://github.com/XRPLF/rippled/pull/8835))
 - New transaction results of `SetManifest`: `telMANIFEST_FEE_MISMATCH` (the `Fee` is not the fixed fee for this server's open ledger, or the `Sequence` is not the sequence of the account in this server's open ledger), `tefPAST_MANIFEST_SEQ`, `tefREVOKED_MANIFEST`, `tefMANIFEST_KEY_IN_USE`, `terINSUF_RESERVE` (the account cannot hold the owner reserve of the `Manifest` entries that its first manifest adds). ([#8835](https://github.com/XRPLF/rippled/pull/8835))
 - `account_objects`: Lists the `Manifest` entries of an account. With `deletion_blockers_only`, the response includes only the `Manifest` entry of a revocation: an account whose manifest is a revocation cannot be deleted. ([#8835](https://github.com/XRPLF/rippled/pull/8835))
+- `ledger_entry`: Accepts `published_key`, the key id of a UOV public key (an address or 40 hex digits) or its 21-byte account reference in hex, and returns the key's `PublishedKey` entry. A `PublicKeySet` transaction publishes the entry under the `QuantumUOV` amendment.
+- `submit`, `submit_multisigned`: Under the `QuantumUOV` amendment, a transaction may be signed by a published UOV key: its `SigningPubKey` (and that of a `Signers` entry, a `BatchSigners` entry, `SponsorSignature` or `CounterpartySignature`) is the 21-byte account reference `F1` followed by the key id.
+- `submit`, `submit_multisigned`: A reference to a key with no `PublishedKey` entry returns `terNO_PUBLISHED_KEY`.
+- `submit`, `submit_multisigned`: The 46,593-byte UOV key form is not accepted as a `SigningPubKey`.
+- `manifest`: For a validator whose ephemeral key is a UOV key, `details.ephemeral_key` is the 33-byte validator reference (`F2` followed by SHA-512-half of the key form) in hex, since a UOV key has no Base58 form.
+- `validators`: A validator signing key that is a UOV key is given as its 33-byte validator reference in hex in `signing_keys`.
+- `validator_info`: A validator signing key that is a UOV key is given as its 33-byte validator reference in hex in `ephemeral_key`.
+- `consensus_info`: A validator signing key that is a UOV key is given as its 33-byte validator reference in hex in `peer_positions[].peer_id`.
+- `subscribe`: A validator signing key that is a UOV key is given as its 33-byte validator reference in hex in the `signing_key` of the `manifests` stream and in the `validation_public_key` of the `validations` stream.
+- `validators`: For a validator list publisher whose master key is a UOV key, `publisher_lists[].pubkey_publisher` is its 33-byte reference (`F2` followed by SHA-512-half of the key form) in hex, the value `[validator_list_keys]` takes.
+- The peer port serves the validator list of a publisher whose master key is a UOV key at `/vl/<reference>`.
+- `manifest`: Under the `QuantumUOV` amendment a validator's master key may be a UOV key, named by its 33-byte validator reference in hex (66 characters). `manifest` takes it as `public_key` and returns it as `details.master_key`. The Base58 form of a reference is refused as `public_key`.
+- `validators`: Gives a validator's UOV master key as its 33-byte validator reference in hex in `local_static_keys`, `trusted_validator_keys`, `publisher_lists[].list`, `signing_keys` and `NegativeUNL`.
+- `validator_info`: Gives a validator's UOV master key as its 33-byte validator reference in hex in `master_key`.
+- `unl_list`, `server_info`: Give a validator's UOV master key as its 33-byte validator reference in hex in `pubkey_validator`.
+- `subscribe`: The `manifests` and `validations` streams give a validator's UOV master key as its 33-byte validator reference in hex in `master_key`.
+- `wallet_propose`, `validation_create`, `sign`, `sign_for`, `submit`: Accept `key_type` `uov`. The fields of a UOV key are hex. The 32-byte seed is SHA-512-half of the family seed.
+- `wallet_propose`: For `key_type` `uov`, returns the 21-byte account reference (`F1` followed by the key id) as `public_key` and `public_key_hex`, the key id as `account_id`, and the 46,593-byte key form, which `PublicKeySet` publishes, as `key_form`.
+- `validation_create`: For `key_type` `uov`, returns the 33-byte validator reference as `validation_public_key`, the 32-byte seed as `validation_private_key` and the key form as `key_form`.
+- `sign`, `sign_for`, `submit`: For `key_type` `uov`, write the account reference as the `SigningPubKey` and read no ledger entry for it.
+- `channel_authorize`: Returns `badKeyType` (`invalidParams` in API version 1) for `key_type` `uov`, since a payment channel takes no UOV key.
+- `channel_verify`: Returns `publicMalformed` for a UOV reference.
+- `sign`, `sign_for`, `submit`: Return `notEnabled` for `key_type` `uov` while the `QuantumUOV` amendment is not enabled.
+- `validation_create`: Returns `key_type` in every reply, and returns `badKeyType` for a `key_type` other than `secp256k1` or `uov`.
+- `ledger_entry`: The `Manifest` entry of a manifest with a UOV key holds the 33-byte validator reference of that key in `PublicKey` or `SigningPubKey`, and its 46,593-byte key form in `MasterKeyForm` or `SigningKeyForm`. The two key-form fields are not copied into transaction metadata.
 
 ### Bugfixes in 3.6.0
 

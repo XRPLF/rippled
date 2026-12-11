@@ -1,32 +1,52 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/TestHelpers.h>
 #include <test/jtx/TrustedPublisherServer.h>
+#include <test/jtx/UOVValidatorKey.h>
+#include <test/jtx/WSClient.h>
 #include <test/jtx/envconfig.h>
+#include <test/unit_test/SuiteJournal.h>
 #include <test/unit_test/utils.h>
 
+#include <xrpld/app/consensus/RCLValidations.h>
 #include <xrpld/app/misc/ValidatorKeys.h>
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base64.h>
+#include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
+#include <xrpl/ledger/AmendmentTable.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
+#include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/Manifest.h>
+#include <xrpl/server/NetworkOPs.h>
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -199,7 +219,8 @@ public:
         auto const master = generateKeyPair(KeyType::Ed25519, generateSeed("master"));
 
         {
-            // The signing key of the token's manifest must be secp256k1
+            // With no [validator_ephemeral_key_type], the signing key of the
+            // token's manifest must be secp256k1
             auto const signing = generateKeyPair(KeyType::Ed25519, generateSeed("signing"));
             Config c;
             c.section(Sections::kValidatorToken)
@@ -234,6 +255,387 @@ public:
             BEAST_EXPECT(!k.keys);
             BEAST_EXPECT(k.manifest.empty());
         }
+
+        testUovEphemeralKeyType(journal);
+        testUovKeyWaitsWithoutQuantumUOV();
+        testUovKeySignsWithQuantumUOV();
+        testUovKeySignsFromValidatedRules();
+        testTokenAndSeedTogether();
+        testTokenManifestNotParsed();
+        testSecpValidatorWithoutQuantumUOV();
+        testValidationLoadFee();
+        testValidationTimeMonotonic();
+        testObservingValidator();
+        testValidationAmendmentVote();
+    }
+
+private:
+    void
+    testUovEphemeralKeyType(beast::Journal const& journal)
+    {
+        testcase("The token's manifest names a uov signing key");
+
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const& signing = test::jtx::uovKey(0);
+
+        auto const tokenOf = [](std::string const& manifest, SecretKey const& secret) {
+            json::Value token;
+            token["manifest"] = base64Encode(manifest);
+            token["validation_secret_key"] = strHex(secret);
+            return base64Encode(to_string(token));
+        };
+        auto const load = [&journal](std::string const& token) {
+            Config c;
+            c.section(Sections::kValidatorToken).append(token);
+            return ValidatorKeys{c, journal};
+        };
+
+        auto const token =
+            tokenOf(test::jtx::uovValidatorManifest(master, signing, 1), signing.seed);
+
+        // A secp256k1 master with a uov ephemeral key: the node signs with the reference.
+        {
+            auto const k = load(token);
+            BEAST_EXPECT(!k.configInvalid());
+            BEAST_EXPECT(k.keys);
+            if (!k.keys)
+                return;
+            BEAST_EXPECTS(k.keys->publicKey == signing.reference, strHex(k.keys->publicKey));
+            BEAST_EXPECTS(k.keys->masterPublicKey == master.first, strHex(k.keys->masterPublicKey));
+            BEAST_EXPECTS(k.nodeID == calcNodeID(master.first), to_string(k.nodeID));
+            BEAST_EXPECTS(k.sequence == 1, std::to_string(k.sequence));
+
+            // The secret is expanded once, when the keys load, and signs
+            // with the key of the reference.
+            BEAST_EXPECT(k.keys && k.keys->uovSecretKey);
+            if (k.keys && k.keys->uovSecretKey)
+            {
+                UInt256 const digest{7};
+                auto const sig = k.keys->signDigest(digest);
+                auto const verdict = uov::verify(
+                    makeSlice(signing.keyForm),
+                    Slice(digest.data(), digest.size()),
+                    Slice(sig.data(), sig.size()));
+                BEAST_EXPECTS(verdict == uov::Verdict::Valid, test::jtx::enumText(verdict));
+            }
+        }
+
+        auto const refused = [&](ValidatorKeys const& k) {
+            BEAST_EXPECT(k.configInvalid());
+            BEAST_EXPECT(!k.keys);
+        };
+
+        // A uov master key signs only for a uov signing key: its token with a secp256k1
+        // signing key is refused at start.
+        {
+            auto const& uovMaster = test::jtx::uovKey(1);
+            auto const secp = randomKeyPair(KeyType::Secp256k1);
+            refused(load(tokenOf(test::jtx::uovMasterManifest(uovMaster, secp, 1), secp.second)));
+        }
+        // A seed that is not the manifest's signing key.
+        refused(load(tokenOf(
+            test::jtx::uovValidatorManifest(master, signing, 1), test::jtx::uovKey(2).seed)));
+    }
+
+    void
+    testUovKeyWaitsWithoutQuantumUOV()
+    {
+        testcase("A uov validator key signs nothing without QuantumUOV");
+        using namespace test::jtx;
+
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const& signing = test::jtx::uovKey(0);
+        json::Value token;
+        token["manifest"] = base64Encode(test::jtx::uovValidatorManifest(master, signing, 1));
+        token["validation_secret_key"] = strHex(signing.seed);
+        auto const tokenText = base64Encode(to_string(token));
+
+        Env env{
+            *this,
+            envconfig([&tokenText](std::unique_ptr<Config> cfg) {
+                cfg->section(Sections::kValidatorToken).append(tokenText);
+                return cfg;
+            }),
+            testableAmendments() - featureQuantumUOV};
+
+        // The server holds no validation of its own for a ledger it closed without
+        // QuantumUOV.
+        for (int i = 0; i < 3; ++i)
+        {
+            env.close();
+            auto const held =
+                env.app().getValidations().numTrustedForLedger(env.closed()->header().hash);
+            BEAST_EXPECTS(held == 0, std::to_string(held));
+        }
+    }
+
+    void
+    testUovKeySignsWithQuantumUOV()
+    {
+        testcase("A uov validator key signs once QuantumUOV is enabled");
+        using namespace test::jtx;
+
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const& signing = test::jtx::uovKey(0);
+        json::Value token;
+        token["manifest"] = base64Encode(test::jtx::uovValidatorManifest(master, signing, 1));
+        token["validation_secret_key"] = strHex(signing.seed);
+        auto const tokenText = base64Encode(to_string(token));
+
+        Env env{
+            *this,
+            envconfig([&tokenText](std::unique_ptr<Config> cfg) {
+                cfg->section(Sections::kValidatorToken).append(tokenText);
+                return cfg;
+            }),
+            testableAmendments()};
+
+        // A validation signed by the uov key is sent only with QuantumUOV in the last
+        // validated ledger. The Env adds its amendments after its first ledger is
+        // validated, so the key waits through the first close and the third close is the
+        // one asserted.
+        env.close();
+        env.close();
+        env.close();
+        auto const held =
+            env.app().getValidations().numTrustedForLedger(env.closed()->header().hash);
+        BEAST_EXPECTS(held == 1, std::to_string(held));
+    }
+
+    void
+    testUovKeySignsFromValidatedRules()
+    {
+        testcase("A uov validator key signs by the rules of the last validated ledger");
+        using namespace test::jtx;
+
+        auto const master = randomKeyPair(KeyType::Secp256k1);
+        auto const& signing = test::jtx::uovKey(0);
+        json::Value token;
+        token["manifest"] = base64Encode(test::jtx::uovValidatorManifest(master, signing, 1));
+        token["validation_secret_key"] = strHex(signing.seed);
+        auto const tokenText = base64Encode(to_string(token));
+
+        Env env{
+            *this,
+            envconfig([&tokenText](std::unique_ptr<Config> cfg) {
+                cfg->section(Sections::kValidatorToken).append(tokenText);
+                return cfg;
+            }),
+            testableAmendments() - featureQuantumUOV,
+            nullptr,
+            beast::Severity::Disabled};
+        auto const held = [&env] {
+            return env.app().getValidations().numTrustedForLedger(env.closed()->header().hash);
+        };
+
+        env.close();
+        BEAST_EXPECTS(held() == 0, std::to_string(held()));
+
+        // The ledger validated last, before this close, has no QuantumUOV: the key waits.
+        env.enableFeature(featureQuantumUOV);
+        env.close();
+        BEAST_EXPECTS(held() == 0, std::to_string(held()));
+
+        // The ledger validated last has QuantumUOV: the key signs.
+        env.close();
+        BEAST_EXPECTS(held() == 1, std::to_string(held()));
+    }
+
+    void
+    testTokenAndSeedTogether()
+    {
+        testcase("A validator token and a validation seed together are refused");
+
+        test::StreamSink sink{beast::Severity::Trace};
+        Config c;
+        c.section(Sections::kValidationSeed).append(seed_);
+        c.section(Sections::kValidatorToken).append(tokenBlob_);
+        ValidatorKeys const k{c, beast::Journal{sink}};
+
+        BEAST_EXPECT(k.configInvalid());
+        BEAST_EXPECT(!k.keys);
+        BEAST_EXPECT(k.manifest.empty());
+    }
+
+    void
+    testTokenManifestNotParsed()
+    {
+        testcase("A validator token whose manifest does not parse is refused");
+
+        // The secret is a secp256k1 key; the manifest is base64 of text that is no manifest.
+        auto const secret =
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+            *parseBase58<SecretKey>(TokenType::NodePrivate, tokenSecretStr_);
+        json::Value token;
+        token["manifest"] = base64Encode(std::string{"not a manifest"});
+        token["validation_secret_key"] = strHex(secret);
+
+        test::StreamSink sink{beast::Severity::Trace};
+        Config c;
+        c.section(Sections::kValidatorToken).append(base64Encode(to_string(token)));
+        ValidatorKeys const k{c, beast::Journal{sink}};
+
+        BEAST_EXPECT(k.configInvalid());
+        BEAST_EXPECT(!k.keys);
+        BEAST_EXPECT(k.manifest.empty());
+    }
+
+    // The server's own validation of its last closed ledger, when it holds exactly one
+    // trusted full validation of that ledger.
+    static std::shared_ptr<STValidation>
+    ownValidation(test::jtx::Env& env)
+    {
+        auto const closed = env.closed();
+        auto const held = env.app().getValidations().getTrustedForLedger(
+            closed->header().hash, closed->header().seq);
+        if (held.size() != 1)
+            return nullptr;
+        return held.front();
+    }
+
+    void
+    testSecpValidatorWithoutQuantumUOV()
+    {
+        testcase("A secp256k1 validator key signs without QuantumUOV");
+        using namespace test::jtx;
+
+        Env env{*this, envconfig(validator, ""), testableAmendments() - featureQuantumUOV};
+        for (int i = 0; i < 3; ++i)
+            env.close();
+
+        auto const held =
+            env.app().getValidations().numTrustedForLedger(env.closed()->header().hash);
+        BEAST_EXPECTS(held == 1, std::to_string(held));
+    }
+
+    void
+    testValidationLoadFee()
+    {
+        testcase("A validation reports a load fee above the normal one");
+        using namespace test::jtx;
+
+        Env env{*this, envconfig(validator, "")};
+
+        // At the normal load fee of 256 the validation carries no load fee.
+        env.close();
+        auto const normal = ownValidation(env);
+        if (!BEAST_EXPECT(normal))
+            return;
+        BEAST_EXPECT(!normal->isFieldPresent(sfLoadFee));
+
+        env.app().getFeeTrack().setClusterFee(512);
+        env.close();
+        auto const loaded = ownValidation(env);
+        if (!BEAST_EXPECT(loaded))
+            return;
+        if (!BEAST_EXPECT(loaded->isFieldPresent(sfLoadFee)))
+            return;
+        BEAST_EXPECTS(
+            loaded->getFieldU32(sfLoadFee) == 512, std::to_string(loaded->getFieldU32(sfLoadFee)));
+    }
+
+    void
+    testValidationTimeMonotonic()
+    {
+        testcase("A validation's sign time is after the one before it");
+        using namespace test::jtx;
+        using namespace std::chrono_literals;
+
+        Env env{*this, envconfig(validator, "")};
+
+        // The first ledger closes an hour after the start, so that a minute earlier is a time
+        // the clock can hold.
+        env.close(env.now() + 1h);
+        auto const first = ownValidation(env);
+        if (!BEAST_EXPECT(first))
+            return;
+
+        // The clock goes back by a minute before the next ledger closes.
+        env.close(env.now() - 60s);
+        auto const second = ownValidation(env);
+        if (!BEAST_EXPECT(second))
+            return;
+        BEAST_EXPECTS(
+            second->getSignTime() == first->getSignTime() + 1s,
+            to_string(first->getSignTime()) + " then " + to_string(second->getSignTime()));
+    }
+
+    void
+    testObservingValidator()
+    {
+        testcase("A validator that is not in full operating mode signs partial validations");
+        using namespace test::jtx;
+        using namespace std::chrono_literals;
+
+        Env env{*this, envconfig(validator, "")};
+
+        auto wsc = makeWSClient(env.app().config());
+        json::Value stream;
+        stream[jss::streams] = json::ValueType::Array;
+        stream[jss::streams].append("validations");
+        auto const subscribed = wsc->invoke("subscribe", stream);
+        BEAST_EXPECTS(subscribed[jss::status] == "success", to_string(subscribed[jss::status]));
+
+        // Close a ledger and give the `full` member of the validation the server sent for it.
+        auto const closeAndReadFull = [&]() -> std::optional<bool> {
+            env.close();
+            auto const hash = to_string(env.closed()->header().hash);
+            auto const msg = wsc->findMsg(5s, [&hash](json::Value const& jv) {
+                return jv[jss::type] == "validationReceived" && jv[jss::ledger_hash] == hash;
+            });
+            if (!msg || !(*msg)[jss::full].isBool())
+                return std::nullopt;
+            return (*msg)[jss::full].asBool();
+        };
+
+        BEAST_EXPECT(closeAndReadFull() == std::optional<bool>{true});
+
+        env.app().getOPs().setMode(OperatingMode::TRACKING);
+        for (int i = 0; i < 2; ++i)
+        {
+            BEAST_EXPECT(closeAndReadFull() == std::optional<bool>{false});
+            BEAST_EXPECTS(
+                env.app().getOPs().getOperatingMode() == OperatingMode::TRACKING,
+                enumText(env.app().getOPs().getOperatingMode()));
+        }
+    }
+
+    void
+    testValidationAmendmentVote()
+    {
+        testcase("The validation before a flag ledger votes for an amendment");
+        using namespace test::jtx;
+
+        Env env{*this, envconfig(validator, "")};
+
+        // The server votes for QuantumUOV, which no ledger of this Env has in its
+        // Amendments entry.
+        BEAST_EXPECT(env.app().getAmendmentTable().unVeto(featureQuantumUOV));
+
+        env.close();
+        auto const early = ownValidation(env);
+        if (!BEAST_EXPECT(early))
+            return;
+        BEAST_EXPECT(!early->isFieldPresent(sfAmendments));
+
+        // Ledger 255 is the last one before the flag ledger 256.
+        while (env.closed()->header().seq < 255)
+            env.close();
+        auto const voting = ownValidation(env);
+        if (!BEAST_EXPECT(voting))
+            return;
+        BEAST_EXPECTS(
+            voting->getFieldU32(sfLedgerSequence) == 255,
+            std::to_string(voting->getFieldU32(sfLedgerSequence)));
+        if (!BEAST_EXPECT(voting->isFieldPresent(sfAmendments)))
+            return;
+        std::size_t votes = 0;
+        for (auto const& amendment : voting->getFieldV256(sfAmendments))
+        {
+            if (amendment == featureQuantumUOV)
+                ++votes;
+        }
+        BEAST_EXPECTS(votes == 1, std::to_string(votes));
     }
 };  // namespace test
 

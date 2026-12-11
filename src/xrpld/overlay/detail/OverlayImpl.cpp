@@ -1,9 +1,11 @@
 #include <xrpld/overlay/detail/OverlayImpl.h>
 
+#include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/app/misc/ValidatorSite.h>
 #include <xrpld/overlay/Cluster.h>
+#include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/detail/ConnectAttempt.h>
 #include <xrpld/overlay/detail/Handshake.h>
 #include <xrpld/overlay/detail/PeerImp.h>
@@ -25,7 +27,6 @@
 #include <xrpl/basics/make_SSLContext.h>
 #include <xrpl/basics/random.h>
 #include <xrpl/basics/scope.h>
-#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/core/LexicalCast.h>
 #include <xrpl/beast/insight/Collector.h>
 #include <xrpl/beast/net/IPAddress.h>
@@ -44,9 +45,11 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/make_Manager.h>
 #include <xrpl/protocol/BuildInfo.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/SystemParameters.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Fees.h>
 #include <xrpl/resource/ResourceManager.h>
@@ -99,6 +102,30 @@
 #include <vector>
 
 namespace xrpl {
+
+namespace detail {
+
+std::vector<protocol::TMManifests>
+splitManifests(std::vector<std::string> manifests, std::size_t budget, std::size_t maxEntries)
+{
+    std::vector<protocol::TMManifests> messages;
+    std::size_t used = 0;
+    for (auto& manifest : manifests)
+    {
+        auto const size = manifest.size() + kManifestFramingBytes;
+        if (messages.empty() || used + size > budget ||
+            static_cast<std::size_t>(messages.back().list_size()) >= maxEntries)
+        {
+            messages.emplace_back();
+            used = 0;
+        }
+        messages.back().add_list()->set_stobject(std::move(manifest));
+        used += size;
+    }
+    return messages;
+}
+
+}  // namespace detail
 
 namespace crawl_options {
 static constexpr auto kDisabled = 0;
@@ -198,6 +225,11 @@ OverlayImpl::OverlayImpl(
     , resolver_(resolver)
     , nextId_(1)
     , slots_(app, *this, app.config())
+    , manifestLookup_(
+          app_.getValidatorManifests(),
+          app_.getValidators(),
+          app_.getJobQueue(),
+          app_.getJournal("ManifestLookup"))
     , stats_(
           [this] { collectMetrics(); },
           collector,
@@ -953,22 +985,32 @@ OverlayImpl::onManifests(
     // count-capped: a peer's connect-time message carries all of its trusted
     // manifests, which may exceed this node's max_trusted_count, and the list
     // is shuffled, so a count cap could skip a trusted rotation. The scan is
-    // bounded by the ingress byte cap (maxManifestsMessageSize) instead.
+    // bounded by the ingress byte cap (kMaxManifestsMessageBytes) and the
+    // entries bound of PeerImp::onMessage instead.
     auto const maxUntrusted = untrustedManifestCount(app_.config().maxUntrustedCount);
     auto const total = static_cast<std::size_t>(m->list_size());
     std::size_t untrusted = 0;
     std::size_t throttled = 0;
     bool skippedUntrusted = false;
+    bool malformed = false;
 
-    protocol::TMManifests relay;
+    std::vector<std::string> relay;
+    bool const uovEnabled = app_.getLedgerMaster().isUovEnabled();
 
     for (std::size_t i = 0; i < total; ++i)
     {
         auto& s = m->list().Get(i).stobject();
 
-        if (auto mo = deserializeManifest(s))
+        if (auto mo = deserializeManifest(s, journal))
         {
-            auto const serialized = mo->serialized;
+            // A uov master key signs only for a uov signing key.
+            if (!validatorKeysEnabled(*mo, true))
+            {
+                JLOG(journal.debug()) << "Manifest: a key of a type that is not accepted";
+                continue;
+            }
+
+            bool const hasUovKey = mo->hasUovKey();
             // Resolve trust before applyGossipManifest takes the manifest-cache
             // lock: listed() takes the validator-list lock, so ordering it
             // first avoids holding the two locks in opposite orders.
@@ -1013,7 +1055,7 @@ OverlayImpl::onManifests(
                 // N.B.: this is important; the applyGossipManifest call above moves
                 //       the loaded Manifest out of the optional so we need to
                 //       reload it here.
-                mo = deserializeManifest(serialized);
+                mo = deserializeManifest(s);
                 XRPL_ASSERT(
                     mo,
                     "xrpl::OverlayImpl::onManifests : manifest "
@@ -1032,20 +1074,24 @@ OverlayImpl::onManifests(
                     continue;
                 }
 
-                relay.add_list()->set_stobject(s);
+                // A manifest with a uov key is sent to no peer before QuantumUOV.
+                if (!hasUovKey || uovEnabled)
+                    relay.emplace_back(s);
 
                 // Persist to the wallet DB only for trusted keys, so untrusted
                 // gossip never survives a restart.
                 if (isTrusted)
                 {
                     auto db = app_.getWalletDB().checkoutDb();
-                    addValidatorManifest(*db, serialized);
+                    addValidatorManifest(*db, s);
                 }
             }
         }
         else
         {
-            JLOG(journal.debug()) << "Malformed manifest #" << i + 1 << ": " << strHex(s);
+            JLOG(journal.debug()) << "Malformed manifest #" << i + 1 << ": " << s.size()
+                                  << " bytes";
+            malformed = true;
             continue;
         }
     }
@@ -1067,9 +1113,17 @@ OverlayImpl::onManifests(
                               << " untrusted updates stored with relay deferred";
     }
 
-    if (!relay.list().empty())
+    // One charge for a message, however many of its entries do not parse.
+    if (malformed)
+        from->charge(resource::kFeeInvalidData, "malformed manifest");
+
+    for (auto const& message : detail::splitManifests(
+             std::move(relay),
+             kMaxManifestsMessageBytes,
+             maxManifestsMessageEntries(
+                 app_.config().maxTrustedCount, app_.config().maxUntrustedCount)))
     {
-        forEach([m2 = std::make_shared<Message>(relay, protocol::mtMANIFESTS)](
+        forEach([m2 = std::make_shared<Message>(message, protocol::mtMANIFESTS)](
                     std::shared_ptr<PeerImp> const& p) { p->send(m2); });
     }
 }
@@ -1608,46 +1662,47 @@ OverlayImpl::relay(
     return {};
 }
 
-std::shared_ptr<Message>
-OverlayImpl::getManifestsMessage()
+std::vector<std::shared_ptr<Message>>
+OverlayImpl::getManifestsMessages()
 {
     std::scoped_lock const g(manifestLock_);
 
-    if (auto seq = app_.getValidatorManifests().sequence(); seq != manifestListSeq_)
+    // A manifest with a uov key is sent to no peer before QuantumUOV, so the messages are
+    // built again when that state changes.
+    bool const uovEnabled = app_.getLedgerMaster().isUovEnabled();
+    if (auto seq = app_.getValidatorManifests().sequence();
+        seq != manifestListSeq_ || uovEnabled != manifestListUovEnabled_)
     {
         // Phase 1: snapshot the cache under its own lock. Do not call
         // Validators::listed() here — that takes the validator-list lock, and
         // forEachManifest holds the manifest-cache lock, so consulting trust
         // inside the callback would invert the lock order used elsewhere
-        // (see onManifests) and risk deadlock. Capture the manifest hash now,
-        // while we have the Manifest object, for the suppression key.
-        // Probation entries are local-only and never sent to peers.
+        // (see onManifests) and risk deadlock. Probation entries are
+        // local-only and never sent to peers.
         struct CachedManifest
         {
             PublicKey masterKey;
-            std::string serialized;
-            UInt256 hash;
+            std::shared_ptr<std::string const> serialized;
         };
         std::vector<CachedManifest> cached;
         app_.getValidatorManifests().forEachManifest(
             [&cached](std::size_t s) { cached.reserve(s); },
-            [&cached](Manifest const& manifest, std::optional<UntrustedTier> tier) {
-                if (tier == UntrustedTier::Probation)
+            [&cached, uovEnabled](Manifest const& manifest, std::optional<UntrustedTier> tier) {
+                if (tier == UntrustedTier::Probation || (manifest.hasUovKey() && !uovEnabled))
                     return;
                 cached.push_back({
                     .masterKey = manifest.masterKey,
                     .serialized = manifest.serialized,
-                    .hash = manifest.hash(),
                 });
             });
 
         // Phase 2: no cache lock held, so trust checks are safe. Include every
         // trusted manifest, then fill any remaining headroom up to the
         // configured untrusted count with gossip. Trusted manifests are never
-        // dropped; the trusted count only sizes the accepted message.
-        std::vector<CachedManifest const*> selected;
-        std::vector<CachedManifest const*> untrusted;
-        for (auto const& e : cached)
+        // dropped; the trusted count only sizes a message.
+        std::vector<CachedManifest*> selected;
+        std::vector<CachedManifest*> untrusted;
+        for (auto& e : cached)
         {
             if (app_.getValidators().listed(e.masterKey))
             {
@@ -1667,24 +1722,28 @@ OverlayImpl::getManifestsMessage()
         // Shuffle the order. Cryptographic randomness is not needed here.
         std::shuffle(selected.begin(), selected.end(), defaultPrng());
 
-        protocol::TMManifests tm;
+        std::vector<std::string> manifests;
         auto& hr = app_.getHashRouter();
-        tm.mutable_list()->Reserve(static_cast<int>(selected.size()));
-        for (auto const* e : selected)
+        manifests.reserve(selected.size());
+        for (auto* e : selected)
         {
-            tm.add_list()->set_stobject(e->serialized.data(), e->serialized.size());
-            hr.addSuppression(e->hash);
+            hr.addSuppression(manifestHash(makeSlice(*e->serialized)));
+            manifests.push_back(*e->serialized);
         }
 
-        manifestMessage_.reset();
-
-        if (tm.list_size() != 0)
-            manifestMessage_ = std::make_shared<Message>(tm, protocol::mtMANIFESTS);
+        manifestMessages_.clear();
+        for (auto const& tm : detail::splitManifests(
+                 std::move(manifests),
+                 kMaxManifestsMessageBytes,
+                 maxManifestsMessageEntries(
+                     app_.config().maxTrustedCount, app_.config().maxUntrustedCount)))
+            manifestMessages_.push_back(std::make_shared<Message>(tm, protocol::mtMANIFESTS));
 
         manifestListSeq_ = seq;
+        manifestListUovEnabled_ = uovEnabled;
     }
 
-    return manifestMessage_;
+    return manifestMessages_;
 }
 
 void
@@ -1880,9 +1939,18 @@ makeSquelchMessage(PublicKey const& validator, bool squelch, std::chrono::second
     return std::make_shared<Message>(m, protocol::mtSQUELCH);
 }
 
+bool
+OverlayImpl::maySquelch(PublicKey const& validator) const
+{
+    return !uov::isValidatorReference(validator.slice()) || app_.getLedgerMaster().isUovEnabled();
+}
+
 void
 OverlayImpl::unsquelch(PublicKey const& validator, Peer::ID id) const
 {
+    if (!maySquelch(validator))
+        return;
+
     if (auto const peer = findPeerByShortID(id); peer)
     {
         // optimize - multiple message with different
@@ -1895,6 +1963,9 @@ void
 OverlayImpl::squelch(PublicKey const& validator, Peer::ID id, std::chrono::seconds squelchDuration)
     const
 {
+    if (!maySquelch(validator))
+        return;
+
     if (auto const peer = findPeerByShortID(id); peer)
     {
         peer->send(makeSquelchMessage(validator, true, squelchDuration));

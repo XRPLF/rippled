@@ -59,6 +59,7 @@ isReserveSponsorAllowed(TxType txType)
         ttREGULAR_KEY_SET,
         ttSPONSORSHIP_TRANSFER,
         ttTRANSACTION_PROPOSAL_CREATE,
+        ttPUBLIC_KEY_SET,
     };
     return kReserveSponsorAllowed.contains(txType);
 }
@@ -259,6 +260,7 @@ isLedgerEntryOwner(ReadView const& view, SLE const& sle, AccountID const& accoun
             return false;
         }
         case ltTRANSACTION_PROPOSAL:
+        case ltPUBLISHED_KEY:
             return sle.getAccountID(sfOwner) == account;
         default:
             // LCOV_EXCL_START
@@ -284,6 +286,7 @@ isLedgerEntrySupportedBySponsorship(SLE const& sle)
         case ltCREDENTIAL:
         case ltRIPPLE_STATE:
         case ltTRANSACTION_PROPOSAL:
+        case ltPUBLISHED_KEY:
             return true;
         default:
             return false;

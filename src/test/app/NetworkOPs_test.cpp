@@ -3,12 +3,14 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/JTx.h>
 #include <test/jtx/TestHelpers.h>
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/WSClient.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>  // IWYU pragma: keep
 #include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/manifest.h>
+#include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/seq.h>
 #include <test/jtx/sig.h>
@@ -16,47 +18,66 @@
 #include <test/jtx/ter.h>
 #include <test/jtx/ticket.h>
 #include <test/jtx/txflags.h>
+#include <test/jtx/utility.h>
+#include <test/overlay/ValidatorTrust.h>
 
 #include <xrpld/app/consensus/RCLValidations.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/OpenLedger.h>
+#include <xrpld/app/ledger/TransactionMaster.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/Transaction.h>
+#include <xrpld/app/misc/TxQ.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
 #include <xrpld/core/TimeKeeper.h>
 
+#include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/core/JobQueue.h>
+#include <xrpl/core/NetworkIDService.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/CanonicalTXSet.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UOVKey.h>
+#include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
+#include <xrpl/tx/apply.h>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace xrpl::test {
 
@@ -70,6 +91,15 @@ public:
         testSubmitTransactionPaths();
         testBadSignatureVerdict();
         testTrustRemoved();
+        testListNotReceived();
+
+        auto const all = jtx::testableAmendments();
+        testPreProcessReferenceVerdict(all);
+        testPreProcessReferenceVerdict(all - featureQuantumUOV);
+        testApplyBatchOutcomes();
+        testNoValidatedLedgerState();
+        testFailHardOutOfSync();
+        testPoppedTransactionLimit();
         testRoundStartReportsPhase();
         testRoundStartWithoutParent();
     }
@@ -281,6 +311,396 @@ public:
             auto const trusted = validations.numTrustedForLedger(hash);
             BEAST_EXPECTS(trusted == 0, std::to_string(trusted));
         }
+    }
+
+    // Submit `stx` through processTransaction and wait for the jobs that it
+    // started. The Transaction that NetworkOPs worked on is returned.
+    static std::shared_ptr<Transaction>
+    process(
+        jtx::Env& env,
+        std::shared_ptr<STTx const> const& stx,
+        bool local,
+        NetworkOPs::FailHard failType = NetworkOPs::FailHard::No)
+    {
+        std::string reason;
+        auto transaction = std::make_shared<Transaction>(stx, reason, env.app());
+        env.app().getOPs().processTransaction(transaction, false, local, failType);
+        env.app().getJobQueue().rendezvous();
+        return transaction;
+    }
+
+    void
+    testListNotReceived()
+    {
+        using namespace jtx;
+
+        // A server in network mode with a validation key and one key in [validators]. With
+        // `publisher` it also has a publisher key, and it gets no list of that publisher.
+        Account const listed{"listed", KeyType::Secp256k1};
+        for (bool const publisher : {false, true})
+        {
+            testcase << "A validator in network mode "
+                     << (publisher ? "does not validate before it has the list of a publisher"
+                                   : "validates with the keys of its config");
+            TempDir const databases;
+            auto config = validator(networkModeConfig(databases, listed.pk()), "");
+            if (publisher)
+            {
+                config->section(Sections::kValidatorListKeys)
+                    .append(strHex(randomKeyPair(KeyType::Ed25519).first));
+            }
+            // The Error line of the refusal goes to a string, which has it when the server
+            // is gone.
+            std::string logs;
+            {
+                Env env{
+                    *this,
+                    std::move(config),
+                    std::make_unique<CaptureLogs>(&logs),
+                    beast::Severity::Error};
+
+                env.app().getOPs().beginConsensus(env.closed()->header().hash, {});
+                auto const validating = env.app().getOPs().getConsensusInfo()["validating"];
+                BEAST_EXPECTS(validating == !publisher, to_string(validating));
+            }
+            BEAST_EXPECTS(logs.contains("expired validator list") == publisher, logs);
+        }
+    }
+
+    void
+    testPreProcessReferenceVerdict(FeatureBitset features)
+    {
+        testcase("Bad signature of a transaction signed with a UOV reference");
+        using namespace jtx;
+
+        bool const uov = features[featureQuantumUOV];
+        Env env{*this, features};
+        Account const alice{"alice"};
+        env.fund(XRP(10'000), alice);
+        env.close();
+
+        auto const seed =
+            strUnHex("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F");
+        if (!BEAST_EXPECT(seed))
+            return;
+        auto const keyForm = uovKeyForm(makeSlice(*seed));
+        auto const reference = uov::makeAccountReference(uov::calcKeyID(makeSlice(keyForm)));
+
+        // An AccountSet of alice signed by the key, with the key's account
+        // reference as SigningPubKey.
+        auto const signedNoop = [&](bool changeSignature) {
+            STTx tx = *env.jt(noop(alice)).stx;
+            tx.setFieldVL(sfSigningPubKey, reference);
+            Serializer data;
+            data.add32(HashPrefix::TxSign);
+            tx.addWithoutSigningFields(data);
+            auto signature = uovSign(makeSlice(*seed), data.slice());
+            if (changeSignature)
+                signature[10] ^= 0xFF;
+            tx.setFieldVL(sfTxnSignature, signature);
+            // Parsed again, so that the transaction ID covers the new fields.
+            Serializer s;
+            tx.add(s);
+            SerialIter sit{s.slice()};
+            return std::make_shared<STTx const>(std::ref(sit));
+        };
+
+        auto& router = env.app().getHashRouter();
+        std::shared_ptr<STTx const> stx;
+        if (uov)
+        {
+            // alice publishes the key. The key signs the transaction for
+            // her account, which shows that she has the key.
+            json::Value publish;
+            publish[jss::TransactionType] = jss::PublicKeySet;
+            publish[jss::Account] = alice.human();
+            publish[sfKeyForm.jsonName] = strHex(keyForm);
+            auto const possession = [&](Env&, JTx& jt) {
+                jt.postSigners.emplace_back([&](Env&, JTx& jtx) {
+                    auto const data =
+                        buildMultiSigningData(parse(jtx.jv), alice.id(), HashPrefix::TxMultiSign);
+                    jtx.jv[sfKeySignature.jsonName] =
+                        strHex(uovSign(makeSlice(*seed), data.slice()));
+                });
+            };
+            // The fee is the base fee and one base fee for each 10 of the
+            // 46'593 bytes of the key form.
+            auto const base = env.current()->fees().base;
+            env(publish, possession, Fee(drops(base + XRPAmount{base.drops() * 46'593 / 10})));
+            env.close();
+
+            // The signature verifies with the published key; with one byte
+            // changed it does not.
+            auto const good = signedNoop(false);
+            BEAST_EXPECT(
+                checkValidity(
+                    router,
+                    *good,
+                    env.current()->rules(),
+                    env.app().getNetworkIDService().getNetworkID(),
+                    env.current().get())
+                    .first == Validity::Valid);
+            stx = signedNoop(true);
+        }
+        else
+        {
+            // Without QuantumUOV no reference verifies.
+            stx = signedNoop(false);
+        }
+
+        auto const transaction = process(env, stx, true);
+        BEAST_EXPECT(transaction->getStatus() == TransStatus::INVALID);
+        BEAST_EXPECTS(
+            transaction->getResult() == temBAD_SIGNATURE, transToken(transaction->getResult()));
+        BEAST_EXPECT(!env.current()->txExists(stx->getTransactionID()));
+        // The verdict is kept only with QuantumUOV: without it, the same
+        // transaction can verify after the amendment.
+        BEAST_EXPECT(any(router.getFlags(stx->getTransactionID()) & HashRouterFlags::BAD) == uov);
+    }
+
+    // The result, the status and the relay of a transaction that
+    // processTransaction or processTransactionSet applied.
+    void
+    expectOutcome(
+        std::shared_ptr<Transaction> const& transaction,
+        TER result,
+        TransStatus status,
+        bool broadcast,
+        int line)
+    {
+        if (!BEAST_EXPECTS(transaction, "no transaction, line " + std::to_string(line)))
+            return;
+        auto const where = " line " + std::to_string(line);
+        BEAST_EXPECTS(
+            transaction->getResult() == result, transToken(transaction->getResult()) + where);
+        BEAST_EXPECTS(
+            transaction->getStatus() == status,
+            std::to_string(static_cast<int>(transaction->getStatus())) + where);
+        BEAST_EXPECTS(
+            transaction->getSubmitResult().broadcast == broadcast,
+            (broadcast ? "not relayed," : "relayed,") + where);
+    }
+
+    void
+    testApplyBatchOutcomes()
+    {
+        testcase("Outcomes of a transaction batch");
+        using namespace jtx;
+
+        {
+            // One batch of two transactions: the first does not apply and
+            // the second does.
+            Env env{*this};
+            Account const alice{"alice"};
+            Account const bob{"bob"};
+            env.fund(XRP(10'000), alice, bob);
+            env.close();
+
+            // The set gives its transactions in the order of their
+            // accounts.
+            bool const aliceFirst = alice.id() < bob.id();
+            auto const& first = aliceFirst ? alice : bob;
+            auto const& second = aliceFirst ? bob : alice;
+            auto const lowFee = env.jt(noop(first), Fee(1)).stx;
+            auto const paid = env.jt(noop(second)).stx;
+            CanonicalTXSet set{uint256{}};
+            set.insert(lowFee);
+            set.insert(paid);
+            BEAST_EXPECT(set.begin()->second->getTransactionID() == lowFee->getTransactionID());
+
+            env.app().getOPs().processTransactionSet(set);
+            env.app().getJobQueue().rendezvous();
+
+            auto& master = env.app().getMasterTransaction();
+            expectOutcome(
+                master.fetchFromCache(lowFee->getTransactionID()),
+                telINSUF_FEE_P,
+                TransStatus::HELD,
+                false,
+                __LINE__);
+            expectOutcome(
+                master.fetchFromCache(paid->getTransactionID()),
+                tesSUCCESS,
+                TransStatus::INCLUDED,
+                true,
+                __LINE__);
+            BEAST_EXPECT(!env.current()->txExists(lowFee->getTransactionID()));
+            BEAST_EXPECT(env.current()->txExists(paid->getTransactionID()));
+        }
+        {
+            // A fail-hard transaction that does not apply is neither held
+            // nor relayed.
+            Env env{*this};
+            Account const alice{"alice"};
+            env.fund(XRP(10'000), alice);
+            env.close();
+
+            auto const stx = env.jt(noop(alice), Seq(env.seq(alice) + 1)).stx;
+            auto const transaction = process(env, stx, true, NetworkOPs::FailHard::Yes);
+            expectOutcome(transaction, terPRE_SEQ, TransStatus::NEW, false, __LINE__);
+            BEAST_EXPECT(!transaction->getSubmitResult().any());
+            BEAST_EXPECT(!env.current()->txExists(stx->getTransactionID()));
+        }
+        {
+            // A queued transaction is relayed. The open ledger has more
+            // transactions than the three that it expects, so the next one
+            // at the base fee is queued.
+            Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                        cfg->section(Sections::kTransactionQueue)
+                            .set(Keys::kMinimumTxnInLedgerStandalone, "3");
+                        return cfg;
+                    })};
+            Account const alice{"alice"};
+            env.fund(XRP(10'000), alice);
+            env.close();
+            auto const metrics = env.app().getTxQ().getMetrics(*env.current());
+            BEAST_EXPECTS(metrics.txPerLedger == 3, std::to_string(metrics.txPerLedger));
+            for (auto i = metrics.txInLedger; i <= metrics.txPerLedger; ++i)
+                env(noop(alice));
+
+            auto const stx = env.jt(noop(alice)).stx;
+            auto const transaction = process(env, stx, true);
+            expectOutcome(transaction, terQUEUED, TransStatus::HELD, true, __LINE__);
+            BEAST_EXPECT(transaction->getSubmitResult().queued);
+            BEAST_EXPECT(!transaction->getSubmitResult().applied);
+            BEAST_EXPECT(!env.current()->txExists(stx->getTransactionID()));
+        }
+        {
+            // A transaction submitted a second time is not relayed again.
+            Env env{*this};
+            Account const alice{"alice"};
+            env.fund(XRP(10'000), alice);
+            env.close();
+
+            auto const stx = env.jt(noop(alice)).stx;
+            expectOutcome(
+                process(env, stx, true), tesSUCCESS, TransStatus::INCLUDED, true, __LINE__);
+
+            // A server that is not in sync relays a local transaction that
+            // did not apply, unless it relayed that transaction before.
+            auto& ops = env.app().getOPs();
+            ops.setMode(OperatingMode::SYNCING);
+            BEAST_EXPECT(ops.getOperatingMode() != OperatingMode::FULL);
+            auto const again = process(env, stx, true);
+            ops.setMode(OperatingMode::FULL);
+            expectOutcome(again, tefPAST_SEQ, TransStatus::OBSOLETE, false, __LINE__);
+            BEAST_EXPECT(env.current()->txExists(stx->getTransactionID()));
+        }
+        {
+            // A transaction of an account that is not in the ledger is not
+            // held: no account authorises its signer. Its ledger state has
+            // sequence 0 for the account.
+            Env env{*this};
+            Account const carol{"carol"};
+            env.memoize(carol);
+
+            auto const stx = env.jt(noop(carol), Seq(1), Fee(10)).stx;
+            auto const transaction = process(env, stx, true);
+            expectOutcome(transaction, terNO_ACCOUNT, TransStatus::NEW, false, __LINE__);
+            auto const state = transaction->getCurrentLedgerState();
+            BEAST_EXPECT(state);
+            if (!state)
+                return;
+            BEAST_EXPECTS(state->accountSeqNext == 0, std::to_string(state->accountSeqNext));
+            BEAST_EXPECTS(state->accountSeqAvail == 0, std::to_string(state->accountSeqAvail));
+        }
+    }
+
+    void
+    testNoValidatedLedgerState()
+    {
+        testcase("A transaction applied with no validated ledger has no ledger state");
+        using namespace jtx;
+
+        // A server in network mode has no validated ledger before it gets a
+        // quorum of validations.
+        Account const validator{"validator", KeyType::Secp256k1};
+        TempDir const databases;
+        Env env{*this, networkModeConfig(databases, validator.pk())};
+        BEAST_EXPECT(!env.app().getLedgerMaster().getValidatedLedger());
+
+        // The transaction applies to the open ledger. The server is not in
+        // sync and the transaction applied, so it is relayed. Its ledger
+        // state names a validated ledger, and there is none to name.
+        auto const stx = env.jt(noop(env.master)).stx;
+        auto const transaction = process(env, stx, true);
+        expectOutcome(transaction, tesSUCCESS, TransStatus::INCLUDED, true, __LINE__);
+        BEAST_EXPECT(env.current()->txExists(stx->getTransactionID()));
+        BEAST_EXPECT(!transaction->getCurrentLedgerState());
+    }
+
+    void
+    testFailHardOutOfSync()
+    {
+        testcase("A fail-hard transaction that does not apply on a server out of sync");
+        using namespace jtx;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        env.fund(XRP(10'000), alice);
+        env.close();
+
+        // A server that is not in sync relays a local transaction that did
+        // not apply, but not a fail-hard one: it is neither held nor relayed.
+        auto const stx = env.jt(noop(alice), Seq(env.seq(alice) + 1)).stx;
+        auto& ops = env.app().getOPs();
+        ops.setMode(OperatingMode::SYNCING);
+        BEAST_EXPECT(ops.getOperatingMode() != OperatingMode::FULL);
+        auto const transaction = process(env, stx, true, NetworkOPs::FailHard::Yes);
+        ops.setMode(OperatingMode::FULL);
+        expectOutcome(transaction, terPRE_SEQ, TransStatus::NEW, false, __LINE__);
+        BEAST_EXPECT(!transaction->getSubmitResult().any());
+        BEAST_EXPECT(!env.current()->txExists(stx->getTransactionID()));
+    }
+
+    void
+    testPoppedTransactionLimit()
+    {
+        testcase("Limit of held transactions of one account");
+        using namespace jtx;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        env.fund(XRP(10'000), alice);
+        env.close();
+
+        // 11 transactions of alice, each with a ticket that she does not
+        // have yet. They are not local, so the server holds them only in
+        // its set of held transactions. That set takes 10 transactions of
+        // one account: the server does not hold the eleventh.
+        std::uint32_t const createSeq = env.seq(alice);
+        std::vector<std::shared_ptr<STTx const>> held;
+        for (std::uint32_t i = 1; i <= 11; ++i)
+        {
+            held.push_back(env.jt(noop(alice), ticket::Use(createSeq + i)).stx);
+            expectOutcome(
+                process(env, held.back(), false),
+                terPRE_TICKET,
+                i <= 10 ? TransStatus::HELD : TransStatus::NEW,
+                false,
+                __LINE__);
+        }
+
+        // The TicketCreate that makes the 11 tickets applies. The server
+        // then takes the held transactions of alice, and applies the 10.
+        expectOutcome(
+            process(env, env.jt(ticket::create(alice, 11)).stx, true),
+            tesSUCCESS,
+            TransStatus::INCLUDED,
+            true,
+            __LINE__);
+        for (std::size_t i = 0; i < 10; ++i)
+        {
+            BEAST_EXPECTS(env.current()->txExists(held[i]->getTransactionID()), std::to_string(i));
+        }
+        BEAST_EXPECT(!env.current()->txExists(held[10]->getTransactionID()));
+
+        // The eleventh was not held: the next ledger does not apply it, and
+        // its ticket stays.
+        env.close();
+        BEAST_EXPECT(!env.closed()->txExists(held[10]->getTransactionID()));
+        BEAST_EXPECT(!env.current()->txExists(held[10]->getTransactionID()));
+        BEAST_EXPECTS(env.ownerCount(alice) == 1, std::to_string(env.ownerCount(alice)));
     }
 
     void

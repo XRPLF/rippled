@@ -394,11 +394,13 @@ Keylet
 manifest(PublicKey const& pk) noexcept;
 
 /**
- * The ltPUBLIC_KEY object holding the post-quantum public key whose
- * AccountID is `id` (featurePQSignatures).
+ * The PublishedKey entry of a UOV public key.
+ *
+ * @param keyID The key id: the AccountID of the key form.
+ * @return The keylet of the entry.
  */
-Keylet
-pqPublicKey(AccountID const& id) noexcept;
+[[nodiscard]] Keylet
+publishedKey(AccountID const& keyID) noexcept;
 }  // namespace keylet
 
 // Everything below is deprecated and should be removed in favor of keylets:

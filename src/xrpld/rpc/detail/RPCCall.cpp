@@ -24,6 +24,7 @@
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/JsonRpc.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
@@ -239,7 +240,8 @@ private:
         if (!pkHex)
             return false;
 
-        if (!publicKeyType(makeSlice(*pkHex)))
+        // A uov reference is not a key these commands take.
+        if (!isKeyAllowed(makeSlice(*pkHex), KeyRole::Account, EnabledAlgorithms::alwaysEnabled()))
             return false;
 
         return true;
@@ -285,8 +287,10 @@ private:
         {
             json::Value jvRequest(json::ValueType::Object);
 
+            // A validator key as the manifest method takes it: Base58, or a 0xF2 reference in
+            // hex.
             std::string const strPk = jvParams[0u].asString();
-            if (!validPublicKey(strPk, TokenType::NodePublic))
+            if (!parseNodePublicText(strPk))
                 return rpcError(RpcPublicMalformed);
 
             jvRequest[jss::public_key] = strPk;

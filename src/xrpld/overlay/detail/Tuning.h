@@ -338,14 +338,13 @@ static constexpr std::size_t kMaxManifestQueue = 10000;
  * of retained heap rather than the smaller serialized size, so a flood of
  * tiny manifest entries cannot stay under the budget while pinning far more
  * memory). This is the memory bound that matters in practice: the per-message
- * wire size is capped at ingress (maximumManifestsMessageSize, ~214 KiB at
- * default counts), but the count cap alone would still permit many GiB of
- * queued payload, so this budget bounds it directly. It is deliberately not sized to peer count:
- * its purpose is to buffer the manifest backlog that accumulates while the single drain job is
- * starved (the job queue can stall for seconds, up to a minute, under worker contention, which is
- * the failure this queue exists to survive), so legitimate manifests are retained rather than
- * tail-dropped before the drain resumes. 1 GiB is deliberate headroom for a prolonged stall or
- * flood; it only bites once sustained inflow exceeds it.
+ * wire size is capped at ingress (kMaxManifestsMessageBytes), but the count cap alone would
+ * still permit many GiB of queued payload, so this budget bounds it directly. It is deliberately
+ * not sized to peer count: its purpose is to buffer the manifest backlog that accumulates while the
+ * single drain job is starved (the job queue can stall for seconds, up to a minute, under worker
+ * contention, which is the failure this queue exists to survive), so legitimate manifests are
+ * retained rather than tail-dropped before the drain resumes. 1 GiB is deliberate headroom for a
+ * prolonged stall or flood; it only bites once sustained inflow exceeds it.
  */
 static constexpr std::size_t kMaxManifestQueueBytes = std::size_t{1} << 30;
 

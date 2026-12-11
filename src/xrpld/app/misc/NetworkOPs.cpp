@@ -388,6 +388,9 @@ public:
     void
     processTransactionSet(CanonicalTXSet const& set) override;
 
+    [[nodiscard]] std::optional<std::set<HashRouter::PeerShortID>>
+    shouldRelay(STTx const& tx, std::uint32_t ledgerSeq) override;
+
     /**
      * For transactions submitted directly by a client, apply batch of
      * transactions and wait for this transaction to complete.
@@ -1140,6 +1143,12 @@ private:
     std::set<UInt256> pendingValidations_;
     std::mutex validationsMutex_;
 
+    // The accounts that had a publishing PublicKeySet relayed in the open ledger
+    // publicKeySetRelayLedger_.
+    std::mutex publicKeySetRelayMutex_;
+    std::uint32_t publicKeySetRelayLedger_ = 0;
+    HashSet<AccountID> publicKeySetRelayAccounts_;
+
 private:
     struct Stats
     {
@@ -1527,7 +1536,7 @@ NetworkOPsImp::submitTransaction(std::shared_ptr<STTx const> const& iTrans)
             registry_.get(),
             *trans,
             ledgerMaster_.getValidatedRules(),
-            registry_.get().getOpenLedger().current());
+            ledgerMaster_.getValidatedLedger());
 
         if (validity != Validity::Valid)
         {
@@ -1631,7 +1640,7 @@ NetworkOPsImp::publishNewerManifests(std::vector<PublicKey> const& heldNewer)
         auto const tx = std::make_shared<Transaction>(stTx, reason, registry_.get().getApp());
 
         JLOG(journal_.info()) << "publishNewerManifests: publishing manifest seq " << sequence
-                              << " for " << toBase58(TokenType::NodePublic, pk);
+                              << " for " << toNodePublicText(pk);
 
         // Submitted from the job queue because this runs on the consensus
         // thread, which must not block on transaction processing.
@@ -1700,13 +1709,12 @@ NetworkOPsImp::preProcessTransaction(std::shared_ptr<Transaction>& transaction)
         }
         transaction->setStatus(TransStatus::INVALID);
         transaction->setResult(feeRefusal ? TER{telMANIFEST_FEE_MISMATCH} : TER{temBAD_SIGNATURE});
-        // Only a final verdict is cached as BAD. See the matching guard in
-        // PeerImp::checkTransaction for a role-signature transaction; remove
-        // it together with fixCleanup3_4_0.
-        if (refusal == IngressRefusal::Invalid &&
-            (viewRules.enabled(fixCleanup3_4_0) ||
-             (!sttx.isFieldPresent(sfSponsorSignature) &&
-              !sttx.isFieldPresent(sfCounterpartySignature))))
+        // Only a final verdict is cached as BAD: not that of a canonical
+        // SetManifest envelope before OnChainManifests is enabled, or before
+        // QuantumUOV when its manifest holds a uov key form, nor one that
+        // sigBadIsFinal says can flip. See the matching guard in
+        // PeerImp::checkTransaction.
+        if (refusal == IngressRefusal::Invalid && sigBadIsFinal(sttx, viewRules))
         {
             registry_.get().getHashRouter().setFlags(transaction->getID(), HashRouterFlags::BAD);
         }
@@ -1810,6 +1818,64 @@ NetworkOPsImp::doTransactionSyncBatch(
             }
         }
     } while (retryCallback(lock));
+}
+
+namespace {
+
+// The accounts of the publishing PublicKeySets that relaying `tx` relays: `tx`
+// itself, or the inner transactions of a Batch.
+std::vector<AccountID>
+publicKeySetPublishers(STTx const& tx)
+{
+    std::vector<AccountID> accounts;
+    if (tx.publishesKey())
+        accounts.push_back(tx.getAccountID(sfAccount));
+    if (tx.getTxnType() == ttBATCH)
+    {
+        for (auto const& inner : tx.getBatchTransactions())
+        {
+            if (inner->publishesKey())
+                accounts.push_back(inner->getAccountID(sfAccount));
+        }
+    }
+    return accounts;
+}
+
+}  // namespace
+
+std::optional<std::set<HashRouter::PeerShortID>>
+NetworkOPsImp::shouldRelay(STTx const& tx, std::uint32_t ledgerSeq)
+{
+    auto& router = registry_.get().getHashRouter();
+    auto accounts = publicKeySetPublishers(tx);
+    if (accounts.empty())
+        return router.shouldRelay(tx.getTransactionID());
+
+    // Two in one Batch for one account exceed the limit as two relays would.
+    std::ranges::sort(accounts);
+    if (std::ranges::adjacent_find(accounts) != accounts.end())
+        return std::nullopt;
+
+    // Built before the lock, so that the insert under it moves nodes only.
+    HashSet<AccountID> incoming(accounts.begin(), accounts.end());
+
+    // The HashRouter is asked under the lock, so that a transaction it
+    // refuses takes no relay of its accounts and a transaction the limit
+    // refuses takes no relay time.
+    std::scoped_lock const lock(publicKeySetRelayMutex_);
+    if (ledgerSeq > publicKeySetRelayLedger_)
+    {
+        publicKeySetRelayLedger_ = ledgerSeq;
+        publicKeySetRelayAccounts_.clear();
+    }
+    if (std::ranges::any_of(accounts, [this](AccountID const& a) {
+            return publicKeySetRelayAccounts_.contains(a);
+        }))
+        return std::nullopt;
+    auto toSkip = router.shouldRelay(tx.getTransactionID());
+    if (toSkip)
+        publicKeySetRelayAccounts_.merge(incoming);
+    return toSkip;
 }
 
 void
@@ -2056,7 +2122,7 @@ NetworkOPsImp::postProcess(
             auto const trans = sterilize(*txNext);
             auto const tx = std::make_shared<Transaction>(trans, reason, registry_.get().getApp());
             if (tx->getApplying())
-                break;
+                break;  // LCOV_EXCL_LINE another submit marked the popped transaction
             submitHeld.emplace_back(tx, false, false, FailHard::No);
             tx->setApplying();
         }
@@ -2147,15 +2213,20 @@ NetworkOPsImp::postProcess(
         txStatus.transaction->setKept();
     }
 
+    // A PublicKeySet that publishes a key, alone or inside a Batch, is
+    // relayed only once it applied or was queued here: preflight and
+    // preclaim then checked its form, its possession signature and
+    // that its account can pay the base fee and the byte fee.
+    auto const& sttx = *txStatus.transaction->getSTransaction();
+    bool const publishesKey = !publicKeySetPublishers(sttx).empty();
     if ((txStatus.applied ||
-         ((mode_ != OperatingMode::FULL) && (txStatus.failType != FailHard::Yes) &&
+         (!publishesKey && (mode_ != OperatingMode::FULL) && (txStatus.failType != FailHard::Yes) &&
           txStatus.local) ||
          (txStatus.result == terQUEUED)) &&
         !enforceFailHard)
     {
-        auto const toSkip =
-            registry_.get().getHashRouter().shouldRelay(txStatus.transaction->getID());
-        if (auto const& sttx = *txStatus.transaction->getSTransaction(); toSkip &&
+        auto const toSkip = shouldRelay(sttx, newOL->seq());
+        if (toSkip &&
             // Skip relaying if it's an inner batch txn. The flag should
             // only be set if the Batch feature is enabled. If Batch is
             // not enabled, the flag is always invalid, so don't relay
@@ -2252,9 +2323,12 @@ NetworkOPsImp::apply(std::unique_lock<std::mutex>& batchLock)
         }
         else
         {
+            // LCOV_EXCL_START reached only when another thread queued a batch while this one
+            // applied
             transactions_.reserve(transactions_.size() + submitHeld.size());
             for (auto& e : submitHeld)
                 transactions_.push_back(std::move(e));
+            // LCOV_EXCL_STOP
         }
     }
 
@@ -2614,7 +2688,11 @@ NetworkOPsImp::beginConsensus(
         closingInfo.parentCloseTime,
         *this,
         registry_.get().getOverlay(),
-        registry_.get().getHashRouter());
+        registry_.get().getHashRouter(),
+        // List trust in a uov master follows QuantumUOV in the last validated ledger. With no
+        // validated ledger every listed master counts, so the quorum is the quorum of the
+        // whole list.
+        ledgerMaster_.uovMastersTrusted());
 
     if (!changes.added.empty() || !changes.removed.empty())
     {
@@ -2765,16 +2843,16 @@ NetworkOPsImp::pubManifest(Manifest const& mo)
         json::Value jvObj(json::ValueType::Object);
 
         jvObj[jss::type] = "manifestReceived";
-        jvObj[jss::master_key] = toBase58(TokenType::NodePublic, mo.masterKey);
+        jvObj[jss::master_key] = toNodePublicText(mo.masterKey);
         if (mo.signingKey)
-            jvObj[jss::signing_key] = toBase58(TokenType::NodePublic, *mo.signingKey);
+            jvObj[jss::signing_key] = toNodePublicText(*mo.signingKey);
         jvObj[jss::seq] = json::UInt(mo.sequence);
         if (auto sig = mo.getSignature())
             jvObj[jss::signature] = strHex(*sig);
         jvObj[jss::master_signature] = strHex(mo.getMasterSignature());
         if (!mo.domain.empty())
             jvObj[jss::domain] = mo.domain;
-        jvObj[jss::manifest] = strHex(mo.serialized);
+        jvObj[jss::manifest] = strHex(*mo.serialized);
 
         for (auto i = streamMaps_[SManifests].begin(); i != streamMaps_[SManifests].end();)
         {
@@ -2950,7 +3028,7 @@ NetworkOPsImp::pubValidation(std::shared_ptr<STValidation> const& val)
         auto const signerPublic = val->getSignerPublic();
 
         jvObj[jss::type] = "validationReceived";
-        jvObj[jss::validation_public_key] = toBase58(TokenType::NodePublic, signerPublic);
+        jvObj[jss::validation_public_key] = toNodePublicText(signerPublic);
         jvObj[jss::ledger_hash] = to_string(val->getLedgerHash());
         jvObj[jss::signature] = strHex(val->getSignature());
         jvObj[jss::full] = val->isFull();
@@ -2971,7 +3049,7 @@ NetworkOPsImp::pubValidation(std::shared_ptr<STValidation> const& val)
         auto const masterKey = registry_.get().getValidatorManifests().getMasterKey(signerPublic);
 
         if (masterKey != signerPublic)
-            jvObj[jss::master_key] = toBase58(TokenType::NodePublic, masterKey);
+            jvObj[jss::master_key] = toNodePublicText(masterKey);
 
         // NOTE *seq is a number, but old API versions used string. We replace
         // number with a string using MultiApiJson near end of this function
@@ -3155,7 +3233,7 @@ NetworkOPsImp::recvValidation(std::shared_ptr<STValidation> const& val, std::str
         auto master = registry_.get().getValidators().getTrustedKey(val->getSignerPublic());
         if (master)
         {
-            ss << toBase58(TokenType::NodePublic, *master);
+            ss << toNodePublicText(*master);
         }
         else
         {
@@ -3359,7 +3437,7 @@ NetworkOPsImp::getServerInfo(bool human, bool admin, bool counters)
         if (auto const localPubKey = registry_.get().getValidators().localPublicKey();
             localPubKey && registry_.get().getApp().getValidationPublicKey())
         {
-            info[jss::pubkey_validator] = toBase58(TokenType::NodePublic, localPubKey.value());
+            info[jss::pubkey_validator] = toNodePublicText(localPubKey.value());
         }
         else
         {
