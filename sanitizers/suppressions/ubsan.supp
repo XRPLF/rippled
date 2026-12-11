@@ -115,6 +115,8 @@ unsigned-integer-overflow:^../src/include/internal/
 function:^../src/crypto/
 function:^../src/providers/
 function:^../src/ssl/
+# OpenSSL generates some headers, so their paths have no `../src/`.
+function:^include/openssl/
 # SQLite stores callbacks of differing signatures behind generic function pointers.
 function:sqlite3.c
 # ed25519-donna reads uint64_t limbs from unaligned byte buffers on x86_64.
