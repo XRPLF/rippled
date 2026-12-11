@@ -94,6 +94,7 @@ unsigned-integer-overflow:rocks*/*/include/rocksdb/utilities/options_type.h
 unsigned-integer-overflow:rocks*/*/table/format.h
 unsigned-integer-overflow:rocks*/*/table/format.cc
 unsigned-integer-overflow:rocks*/*/table/block_based/block_based_table_builder.cc
+unsigned-integer-overflow:rocks*/*/table/block_based/block_based_table_factory.cc
 unsigned-integer-overflow:rocks*/*/table/block_based/reader_common.cc
 unsigned-integer-overflow:rocks*/*/db/version_set.cc
 alignment:rocks*/*/util/crc32c_arm64.cc

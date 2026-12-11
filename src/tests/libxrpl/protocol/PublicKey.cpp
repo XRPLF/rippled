@@ -185,8 +185,9 @@ TEST_P(PublicKeyBase58Test, parses_the_well_known_master_key)
         parseBase58<PublicKey>(TokenType::NodePublic, std::string{masterNodePublic(GetParam())});
 
     ASSERT_TRUE(pk);
-    EXPECT_EQ(*pk, masterPublicKey(GetParam()));  // NOLINT(bugprone-unchecked-optional-access)
-    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
+    EXPECT_EQ(*pk, masterPublicKey(GetParam()));
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
     EXPECT_EQ(toBase58(TokenType::NodePublic, *pk), masterNodePublic(GetParam()));
 }
 
@@ -266,7 +267,8 @@ TEST_P(PublicKeyBase58Test, round_trips_random_keys)
 
         auto const ski = parseBase58<PublicKey>(TokenType::NodePublic, si);
         ASSERT_TRUE(ski);
-        EXPECT_EQ(keys[i], *ski);  // NOLINT(bugprone-unchecked-optional-access)
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
+        EXPECT_EQ(keys[i], *ski);
 
         for (std::size_t j = i; j != keys.size(); ++j)
         {
@@ -277,8 +279,10 @@ TEST_P(PublicKeyBase58Test, round_trips_random_keys)
 
             auto const skj = parseBase58<PublicKey>(TokenType::NodePublic, sj);
             ASSERT_TRUE(skj);
-            EXPECT_EQ(keys[j], *skj);         // NOLINT(bugprone-unchecked-optional-access)
-            EXPECT_EQ(*ski == *skj, i == j);  // NOLINT(bugprone-unchecked-optional-access)
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
+            EXPECT_EQ(keys[j], *skj);
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
+            EXPECT_EQ(*ski == *skj, i == j);
         }
     }
 }
