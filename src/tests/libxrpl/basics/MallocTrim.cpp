@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <expected>
 #include <memory>
 #endif
 
@@ -237,15 +238,16 @@ TEST(MallocTrim, repeated_calls)
 
 namespace {
 
-// The bytes jemalloc has allocated for the calling thread so far. The count is
-// per thread, so that other threads cannot disturb the difference between two
-// readings.
-std::uint64_t
+// The bytes jemalloc has allocated for the calling thread so far, or the error
+// code that mallctl returned. The count is per thread, so that other threads
+// cannot disturb the difference between two readings.
+std::expected<std::uint64_t, int>
 bytesAllocatedByThread()
 {
     std::uint64_t bytes = 0;
     std::size_t size = sizeof(bytes);
-    EXPECT_EQ(mallctl("thread.allocated", &bytes, &size, nullptr, 0), 0);
+    if (int const error = mallctl("thread.allocated", &bytes, &size, nullptr, 0); error != 0)
+        return std::unexpected(error);
     return bytes;
 }
 
@@ -265,7 +267,10 @@ TEST(MallocTrim, jemalloc_serves_allocations)
         auto const before = bytesAllocatedByThread();
         auto const block = std::make_unique<char[]>(kSize);
         escaped = block.get();
-        EXPECT_GE(bytesAllocatedByThread() - before, kSize) << "operator new";
+        auto const after = bytesAllocatedByThread();
+        ASSERT_TRUE(before.has_value()) << "mallctl error " << before.error();
+        ASSERT_TRUE(after.has_value()) << "mallctl error " << after.error();
+        EXPECT_GE(*after - *before, kSize) << "operator new";
     }
 
     // glibc allocates the result of getcwd, so its own calls to malloc have to
@@ -275,7 +280,10 @@ TEST(MallocTrim, jemalloc_serves_allocations)
         std::unique_ptr<char, decltype(&std::free)> const cwd{::getcwd(nullptr, 0), &std::free};
         ASSERT_NE(cwd, nullptr);
         escaped = cwd.get();
-        EXPECT_GT(bytesAllocatedByThread() - before, 0U) << "malloc";
+        auto const after = bytesAllocatedByThread();
+        ASSERT_TRUE(before.has_value()) << "mallctl error " << before.error();
+        ASSERT_TRUE(after.has_value()) << "mallctl error " << after.error();
+        EXPECT_GT(*after - *before, 0U) << "malloc";
     }
 }
 

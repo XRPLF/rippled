@@ -287,7 +287,7 @@ See [Sanitizers docs](./docs/build/sanitizers.md) for more details.
 | ---------------- | ------------- | ----------------------------------------------------------------------------- |
 | `assert`         | OFF           | Force enabling assertions.                                                    |
 | `coverage`       | OFF           | Prepare the coverage report.                                                  |
-| `jemalloc`       | OFF           | Use jemalloc instead of the system memory allocator.                          |
+| `jemalloc`       | OFF           | Use `jemalloc` instead of the system memory allocator.                        |
 | `rust`           | OFF           | Build the Rust crates and the C++ code that depends on them.                  |
 | `tests`          | OFF           | Build tests.                                                                  |
 | `unity`          | OFF           | Configure a unity build.                                                      |
@@ -304,13 +304,13 @@ builds may be faster for incremental builds, and can be helpful for detecting
 ### jemalloc
 
 By default `xrpld` allocates memory with the allocator of the C library. With
-the `jemalloc` option it uses [jemalloc](https://jemalloc.net) instead. jemalloc
-is linked statically into `xrpld` and into the test and benchmark binaries,
-where it replaces `malloc`, `free` and the C++ `new` and `delete` operators, so
-the binaries need no additional library at run time.
+the `jemalloc` option it uses [`jemalloc`](https://jemalloc.net) instead.
+`jemalloc` is linked statically into `xrpld` and into the test and benchmark
+binaries, where it replaces `malloc`, `free` and the C++ `new` and `delete`
+operators, so the binaries need no additional library at run time.
 
 Enable the option when installing the dependencies. Conan then also installs
-jemalloc and turns the option on in CMake through the toolchain file it
+`jemalloc` and turns the option on in CMake through the toolchain file it
 generates:
 
 ```bash
@@ -322,18 +322,18 @@ Configure and build as usual. When the option is in effect, CMake prints
 configured keeps the value CMake cached for it, so either start from a clean
 build directory or pass `-Djemalloc=ON` (or `-Djemalloc=OFF`) to CMake as well.
 
-A build with jemalloc differs from the default build in these ways:
+A build with `jemalloc` differs from the default build in these ways:
 
 - `xrpld` does not trim the heap after its cache sweeps. On Linux the default
   build asks glibc to return free heap memory to the operating system
-  (`malloc_trim`), which cannot reach the memory that jemalloc manages. jemalloc
-  returns unused memory on its own, and can be tuned at run time through the
-  [`MALLOC_CONF`](https://jemalloc.net/jemalloc.3.html#tuning) environment
-  variable.
+  (`malloc_trim`), which cannot reach the memory that `jemalloc` manages.
+  `jemalloc` returns unused memory on its own, and can be tuned at run time
+  through the [`MALLOC_CONF`](https://jemalloc.net/jemalloc.3.html#tuning)
+  environment variable.
 - It cannot be combined with [sanitizers](#sanitizers), which intercept the
   system allocator. CMake rejects the combination.
 
-The option is tested on Linux. To profile the heap of such a build, see
+To profile the heap of such a build, see
 [Heap profiling](./docs/HeapProfiling.md).
 
 ### Rust crates
