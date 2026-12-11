@@ -45,8 +45,8 @@ public:
      */
     static constexpr std::size_t kDefaultMaxEntries = 250'000;
 
-    using EntryMapType = HardenedHashMap<key_type, SLE::const_pointer>;
-    using SuccessorMapType = HardenedHashMap<key_type, std::optional<key_type>>;
+    using EntryMapType = HardenedHashMap<Key, SLE::ConstPointer>;
+    using SuccessorMapType = HardenedHashMap<Key, std::optional<Key>>;
 
 private:
     std::reference_wrapper<Ledger const> base_;  ///< The ledger every read goes to
@@ -54,8 +54,8 @@ private:
     mutable EntryMapType entries_;               ///< By key; nullptr if no such entry
     mutable SuccessorMapType successors_;        ///< Next key, if any
 
-    SLE::const_pointer
-    entry(key_type const& key) const
+    SLE::ConstPointer
+    entry(Key const& key) const
     {
         if (auto const it = entries_.find(key); it != entries_.end())
             return it->second;
@@ -67,8 +67,8 @@ private:
         return sle;
     }
 
-    std::optional<key_type>
-    successor(key_type const& key) const
+    std::optional<Key>
+    successor(Key const& key) const
     {
         if (auto const it = successors_.find(key); it != successors_.end())
             return it->second;
@@ -124,8 +124,8 @@ public:
         return base_.get().exists(keylet);
     }
 
-    [[nodiscard]] std::optional<key_type>
-    succ(key_type const& key, std::optional<key_type> const& last = std::nullopt) const override
+    [[nodiscard]] std::optional<Key>
+    succ(Key const& key, std::optional<Key> const& last = std::nullopt) const override
     {
         auto const next = successor(key);
         if (!next || (last && *next >= *last))
@@ -134,7 +134,7 @@ public:
         return next;
     }
 
-    [[nodiscard]] SLE::const_pointer
+    [[nodiscard]] SLE::ConstPointer
     read(Keylet const& keylet) const override
     {
         auto sle = entry(keylet.key);
@@ -157,7 +157,7 @@ public:
     }
 
     [[nodiscard]] std::unique_ptr<SlesType::IterBase>
-    slesUpperBound(key_type const& key) const override
+    slesUpperBound(Key const& key) const override
     {
         return base_.get().slesUpperBound(key);
     }
@@ -175,13 +175,13 @@ public:
     }
 
     [[nodiscard]] bool
-    txExists(key_type const& key) const override
+    txExists(Key const& key) const override
     {
         return base_.get().txExists(key);
     }
 
     [[nodiscard]] TxType
-    txRead(key_type const& key) const override
+    txRead(Key const& key) const override
     {
         return base_.get().txRead(key);
     }

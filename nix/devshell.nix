@@ -102,7 +102,6 @@ let
       version ? null,
       versionedTools ? [ ],
       extraPackages ? [ ],
-      extraAttrs ? { },
       # The stock nixpkgs toolchain: warn that it doesn't match CI, keep the
       # clang tools off the custom toolchain, and opt out of PatchNixBinary.cmake
       # retargeting binaries to the system loader (the plain toolchain links a
@@ -134,6 +133,12 @@ let
         XRPL_DEVSHELL = shellName;
         # Nix store files all share one mtime, so ccache must hash the compiler.
         CCACHE_COMPILERCHECK = "content";
+        # The CI images put the compilers on PATH and start no Nix shell, so the
+        # compiler wrappers add no hardening flags there. Those flags also hide
+        # findings from the sanitizers: one makes signed overflow wrap, which
+        # removes UBSan's check for it, and MSan does not intercept the __*_chk
+        # functions of _FORTIFY_SOURCE.
+        hardeningDisable = [ "all" ];
         shellHook = ''
           echo "Welcome to xrpld development shell";
           ${compilerVersionHook}
@@ -144,7 +149,6 @@ let
         '';
       }
       // pkgs.lib.optionalAttrs plain { XRPLD_NO_PATCH_NIX_BINARY = "1"; }
-      // extraAttrs
     );
 in
 rec {
@@ -226,11 +230,5 @@ rec {
     version = llvmVersion;
     versionedTools = clangVersionedTools;
     extraPackages = [ linux.msanClangLinks ];
-    extraAttrs = {
-      # MSan does not intercept the __*_chk functions of _FORTIFY_SOURCE, so the
-      # memory they write would read as uninitialized. Disabling fortify also
-      # disables fortify3.
-      hardeningDisable = [ "fortify" ];
-    };
   };
 }
