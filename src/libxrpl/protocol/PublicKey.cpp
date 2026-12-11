@@ -239,7 +239,7 @@ PublicKey::PublicKey(Slice const& slice)
     if (slice.size() < kSize && !pq::isKeyReference(slice))
     {
         logicError(
-            "PublicKey::PublicKey - Input slice cannot be an undersized "
+            "PublicKey::PublicKey - Input slice cannot be an oversized "
             "buffer");
     }
 
@@ -249,38 +249,19 @@ PublicKey::PublicKey(Slice const& slice)
     if (!publicKeyType(slice))
         logicError("PublicKey::PublicKey invalid type");
 
-    // A Falcon key is held in the heap block of dilithium_, marked by falcon_.
-    if (slice.size() == kFalconSize)
+    // publicKeyType accepts only 33, 49 (SHRINCS), 65 (P-256), kFalconSize or kDilithiumSize bytes,
+    // or 21 for a uov account reference. A key longer than kSize goes on the heap.
+    if (slice.size() > kSize)
     {
-        auto bytes = std::make_shared<std::uint8_t[]>(kFalconSize);
-        std::memcpy(bytes.get(), slice.data(), kFalconSize);
-        dilithium_ = std::move(bytes);
-        falcon_ = true;
-        return;
-    }
-
-    // A SHRINCS key is held in the same heap block, marked by shrincs_.
-    if (slice.size() == kShrincsSize)
-    {
-        auto bytes = std::make_shared<std::uint8_t[]>(kShrincsSize);
-        std::memcpy(bytes.get(), slice.data(), kShrincsSize);
-        dilithium_ = std::move(bytes);
-        shrincs_ = true;
-        return;
-    }
-
-    // publicKeyType accepts only 33 or kDilithiumSize bytes, or 21 for a uov account reference.
-    if (slice.size() == kDilithiumSize)
-    {
-        auto bytes = std::make_shared<std::uint8_t[]>(kDilithiumSize);
-        std::memcpy(bytes.get(), slice.data(), kDilithiumSize);
-        dilithium_ = std::move(bytes);
+        auto bytes = std::make_shared<std::uint8_t[]>(slice.size());
+        std::memcpy(bytes.get(), slice.data(), slice.size());
+        heap_ = std::move(bytes);
     }
     else
     {
         std::memcpy(buf_, slice.data(), slice.size());
-        size_ = static_cast<std::uint8_t>(slice.size());
     }
+    size_ = static_cast<std::uint16_t>(slice.size());
 }
 
 //------------------------------------------------------------------------------
@@ -308,14 +289,14 @@ publicKeyType(Slice const& slice)
         return KeyType::Dilithium;
     }
 
+    if (slice.size() == 65 && slice[0] == 0xF6)
+        return KeyType::P256;
+
     if (slice.size() == PublicKey::kFalconSize && slice[0] == kFalconPublicKeyHeader)
         return KeyType::Falcon;
 
     if (slice.size() == PublicKey::kShrincsSize && slice[0] == kShrincsPublicKeyHeader)
         return KeyType::Shrincs;
-
-    if (slice.size() == 65 && slice[0] == 0xF6)
-        return KeyType::P256;
 
     return std::nullopt;
 }
@@ -324,13 +305,12 @@ std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice, Rules const& rules)
 {
     auto const type = publicKeyType(slice);
-    if (type == KeyType::UOV || (type == KeyType::Dilithium && !rules.enabled(featureQuantum)))
+    if (type == KeyType::UOV || (type == KeyType::Dilithium && !rules.enabled(featureQuantum)) ||
+        (type == KeyType::P256 && !rules.enabled(featurePasskey)))
         return std::nullopt;
     if (type == KeyType::Falcon && !rules.enabled(featureQuantumFalcon))
         return std::nullopt;
     if (type == KeyType::Shrincs && !rules.enabled(featureQuantumShrincs))
-        return std::nullopt;
-    if (type == KeyType::P256 && !rules.enabled(featurePasskey))
         return std::nullopt;
     return type;
 }
@@ -339,14 +319,11 @@ std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice)
 {
     auto const type = publicKeyType(slice);
-    if (type == KeyType::UOV || type == KeyType::Dilithium)
+    if (type == KeyType::UOV || type == KeyType::Dilithium || type == KeyType::P256)
         return std::nullopt;
     if (type == KeyType::Falcon)
         return std::nullopt;
     if (type == KeyType::Shrincs)
-        return std::nullopt;
-    // A P-256 key needs featurePasskey, which this overload cannot read.
-    if (type == KeyType::P256)
         return std::nullopt;
     return type;
 }
@@ -572,26 +549,25 @@ verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
             // first strip that prefix.
             return ed25519_sign_open(m.data(), m.size(), publicKey.data() + 1, sig.data()) == 0;
         }
+        if (*type == KeyType::Dilithium)
+        {
+            return pqcrystals_dilithium2_ref_verify(
+                       sig.data(), sig.size(), m.data(), m.size(), nullptr, 0, publicKey.data()) ==
+                0;
+        }
         if (*type == KeyType::P256)
         {
             auto const parsedSig = parseDERSignature(sig);
             if (!parsedSig)
                 return false;
 
-            // Only the low-S form of (r, s) and (r, n - s) is accepted, so it cannot be
-            // swapped.
+            // Only the low-S form of (r, s) and (r, n - s) is accepted, so it cannot be swapped.
             if (std::ranges::lexicographical_compare(kP256HalfOrder, parsedSig->s))
                 return false;
 
             // The key is the 0xF6 prefix followed by the 32-byte x and y coordinates.
             return verifyP256ECDSA(
                 sha256(m), *parsedSig, publicKey.data() + 1, publicKey.data() + 33);
-        }
-        if (*type == KeyType::Dilithium)
-        {
-            return pqcrystals_dilithium2_ref_verify(
-                       sig.data(), sig.size(), m.data(), m.size(), nullptr, 0, publicKey.data()) ==
-                0;
         }
         if (*type == KeyType::Falcon)
             return verifyFalcon(publicKey, m, sig);

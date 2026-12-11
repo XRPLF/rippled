@@ -48,7 +48,6 @@ to_string(KeyType type)
 
     if (type == KeyType::P256)
         return "p256";
-
     if (type == KeyType::Dilithium)
         return "dilithium";
     if (type == KeyType::UOV)

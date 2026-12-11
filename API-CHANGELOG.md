@@ -22,6 +22,16 @@ API version 2 is available in `xrpld` version 2.0.0 and later. See [API-VERSION-
 
 This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-RPC requests, it is currently the default API version used when no `api_version` is specified.
 
+## Unreleased
+
+These changes are not yet in a release.
+
+### Additions
+
+- `vault_info`: With `featureStructuredCredit`, a vault with tranches carries `tranches`, an array of `{mpt_issuance_id, claim, value, shares}` per debt class (most senior first, computed at the ledger's parent close time), and `equity_value`, the value left to the vault's own share.
+- `ledger_entry`: A vault's entry now carries `accrued_interest`, `nav` and `share_price` (the last while shares are outstanding), computed from the vault's fields. With `featureManagedVault`, a vault that has a manager entry also carries `positions_value`, `dealing_halted_until` and a `positions` array of `{asset, holding, mark_price, last_mark_time, cost_basis, value, stale}`.
+- `ledger_entry`: New `vault_manager` selector, by index or `{"vault_id"}`, and `vault_position` selector, by index or `{"vault_id", "asset"}`. `account_objects` accepts `vault_manager` and `vault_position` as a `type`.
+
 ## XRP Ledger server version 3.6.0
 
 Version 3.6.0 is not yet released.
@@ -39,9 +49,6 @@ Version 3.6.0 is not yet released.
 
 - `validation_create`, `wallet_propose`, `sign`, `channel_authorize`: Accept `key_type` `falcon` (Falcon-512). A Falcon key is accepted by the ledger and the peer network once the `QuantumFalcon` amendment is enabled.
 - `validation_create`, `wallet_propose`, `sign`, `channel_authorize`: Accept `key_type` `shrincs` (SHRINCS, draft BIP SHRINCS/shrincs-bip `f6ec72b`). A SHRINCS key is accepted by the ledger and the peer network once the `QuantumShrincs` amendment is enabled. Its public key is 49 bytes with the first byte `F7`; the server signs only stateless signatures of 5777 bytes and accepts stateful signatures of 548 to 4619 bytes. `validation_create` makes a validator signing key, whose stateful tree has depth 0. A validator with `[validator_key_type] shrincs` keeps a secp256k1 node identity.
-- `vault_info`: With `featureStructuredCredit`, a vault with tranches carries `tranches`, an array of `{mpt_issuance_id, claim, value, shares}` per debt class (most senior first, computed at the ledger's parent close time), and `equity_value`, the value left to the vault's own share.
-- `ledger_entry`: A vault's entry now carries `accrued_interest`, `nav` and `share_price` (the last while shares are outstanding), computed from the vault's fields. With `featureManagedVault`, a vault that has a manager entry also carries `positions_value`, `dealing_halted_until` and a `positions` array of `{asset, holding, mark_price, last_mark_time, cost_basis, value, stale}`.
-- `ledger_entry`: New `vault_manager` selector, by index or `{"vault_id"}`, and `vault_position` selector, by index or `{"vault_id", "asset"}`. `account_objects` accepts `vault_manager` and `vault_position` as a `type`.
 
 ### Bugfixes in 3.6.0
 

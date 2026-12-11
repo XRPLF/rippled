@@ -8,6 +8,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 cxx.workspace = true
+rs-shrincs = { path = "../shrincs" }
 xrpl-host-functions = { path = "../xrpl-host-functions" }
 xrpl-wasm-vm = { path = "../xrpl-wasm-vm" }
 

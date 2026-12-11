@@ -1,13 +1,11 @@
 [workspace]
 members = [
-    "hello_world",
-    "shrincs",
-    "xrpl",
     "xrpl-wasm-vm-ffi",
     "xrpl-wasm-vm",
     "xrpl-wasm-testkit",
     "xrpl-host-functions",
     "xrpl-host-functions-macros",
+    "shrincs",
 ]
 resolver = "3"
 

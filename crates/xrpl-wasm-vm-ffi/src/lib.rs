@@ -29,6 +29,8 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
+// Links the SHRINCS crate, with the C++ functions of its cxx bridge, into this static library.
+pub use rs_shrincs;
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use xrpl_host_functions::{FloatOrdering, HostError, HostFunctions, HostResult, TraceDataType};

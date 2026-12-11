@@ -55,8 +55,8 @@ namespace xrpl {
  * prefix constant 0xED, followed by 32 bytes of
  * public key data.
  *
- * A p256 public key has 65 bytes: the prefix byte 0xF6, followed by the
- * 32-byte x and y coordinates of the uncompressed point.
+ * A p256 public key has 65 bytes: the 0xF6 prefix followed by the 32 byte x
+ * and y coordinates. It is held on the heap and shared by every copy.
  *
  * A dilithium (ML-DSA-44) public key has kDilithiumSize bytes, held on the
  * heap and shared by every copy.
@@ -81,23 +81,16 @@ protected:
     // Size of a secp256k1 or Ed25519 public key, and of a uov validator
     // reference. The only smaller key is the 21 byte uov account reference.
     static constexpr std::size_t kSize = 33;
-    // Size of the largest key held in buf_: an uncompressed p256 key.
-    static constexpr std::size_t kMaxSize = 65;
-    // The bytes of a Dilithium key, shared by every copy, or null for every other key. They are
-    // on the heap so that a PublicKey stays small on the stack and in containers.
-    std::shared_ptr<std::uint8_t const[]> dilithium_;
-    // The bytes of every other key; a 21 byte uov account reference fills the first 21, a
-    // secp256k1 or Ed25519 key the first kSize. All zero for a Dilithium key.
-    std::uint8_t buf_[kMaxSize]{};
-    // The length of the key in buf_: kSize, 21 for a uov account reference, or kMaxSize for a
-    // p256 key.
-    std::uint8_t size_ = kSize;
-    // Whether the heap block of dilithium_ holds the kFalconSize bytes of a Falcon key. A Falcon
-    // key uses the same heap block so that a PublicKey keeps one pointer.
-    bool falcon_ = false;
-    // Whether the heap block of dilithium_ holds the kShrincsSize bytes of a SHRINCS key, as a
-    // Falcon key does.
-    bool shrincs_ = false;
+    // The bytes of a key longer than kSize (a SHRINCS, P-256, Dilithium or Falcon key), shared by
+    // every copy, or null for every other key. They are on the heap so that a PublicKey stays small
+    // on the stack and in containers.
+    std::shared_ptr<std::uint8_t const[]> heap_;
+    // The bytes of every other key; a 21 byte uov account reference fills the first 21. All
+    // zero for a key on the heap.
+    std::uint8_t buf_[kSize]{};
+    // The length of the key: kSize, 21 for a uov account reference, or the length of a key on
+    // the heap.
+    std::uint16_t size_ = kSize;
 
 public:
     using const_iterator = std::uint8_t const*;
@@ -162,17 +155,13 @@ public:
     [[nodiscard]] std::uint8_t const*
     data() const noexcept
     {
-        return dilithium_ ? dilithium_.get() : buf_;
+        return heap_ ? heap_.get() : buf_;
     }
 
     [[nodiscard]] std::size_t
     size() const noexcept
     {
-        if (falcon_)
-            return kFalconSize;
-        if (shrincs_)
-            return kShrincsSize;
-        return dilithium_ ? kDilithiumSize : size_;
+        return size_;
     }
 
     [[nodiscard]] const_iterator
@@ -211,8 +200,8 @@ public:
     }
 };
 
-// A PublicKey of any type is a pointer, 65 bytes and a length, and a copy cannot throw.
-static_assert(sizeof(PublicKey) <= 96, "PublicKey must stay small");
+// A PublicKey of any type is a pointer, 33 bytes and a length, and a copy cannot throw.
+static_assert(sizeof(PublicKey) <= 64, "PublicKey must stay small");
 static_assert(std::is_nothrow_copy_constructible_v<PublicKey>, "PublicKey copy must not throw");
 
 /**
@@ -335,7 +324,6 @@ ecdsaCanonicality(Slice const& sig);
  * is not a PublicKey; pq::inlineKeyType reads its type. PublicKey::kFalconSize
  * bytes with the first byte 0x09 is falcon.
  * PublicKey::kShrincsSize bytes with the first byte 0xF7 is shrincs.
- * 65 bytes with the first byte 0xF6 is p256.
  *
  * @return std::nullopt If the public key does not
  *         represent a known type.
@@ -354,8 +342,9 @@ publicKeyType(PublicKey const& publicKey)
 class Rules;
 
 /**
- * The key type of `slice` when it is a secp256k1 or Ed25519 key, or a
- * dilithium key while featureQuantum is enabled.
+ * The key type of `slice` when it is a secp256k1 or Ed25519 key, a P-256 key
+ * while featurePasskey is enabled, or a dilithium key while featureQuantum is
+ * enabled.
  *
  * nullopt for a uov reference: a uov reference is resolved and verified with
  * the functions of PQPublicKey.h, each behind its own featureQuantumUOV check.
@@ -364,12 +353,9 @@ class Rules;
  *
  * A shrincs key is accepted while featureQuantumShrincs is enabled.
  *
- * A p256 key is accepted while featurePasskey is enabled.
- *
  * @param slice The key.
  * @param rules The rules in force.
- * @return The key type, or nullopt for an unknown key type and when the
- *         rules do not accept the key.
+ * @return The key type, or nullopt when the rules do not accept the key.
  */
 [[nodiscard]] std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice, Rules const& rules);
@@ -377,15 +363,12 @@ enabledPublicKeyType(Slice const& slice, Rules const& rules);
 /**
  * The key type of `slice` when it is a secp256k1 or Ed25519 key.
  *
- * Secp256k1 or Ed25519 only; nullopt for a dilithium key and a uov reference;
- * no amendment check.
+ * Secp256k1 or Ed25519 only; nullopt for a P-256 key, a dilithium key and a
+ * uov reference; no amendment check.
  *
  * nullopt for a falcon key too.
  *
  * nullopt for a shrincs key too.
- *
- * nullopt for a p256 key too: it needs featurePasskey, which this overload
- * cannot read.
  */
 [[nodiscard]] std::optional<KeyType>
 enabledPublicKeyType(Slice const& slice);
