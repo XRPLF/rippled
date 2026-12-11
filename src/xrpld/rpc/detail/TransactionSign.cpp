@@ -1144,11 +1144,37 @@ checkMultiSignFields(json::Value const& jvRequest)
     return json::Value();
 }
 
+// Returns the field that holds the role's account: Account, Counterparty or
+// Sponsor. Note: this is different from the signatureField() in Sign.h.
+static SF_ACCOUNT const&
+accountFieldForRole(SignatureRole role)
+{
+    switch (role)
+    {
+        case SignatureRole::Transaction:
+            return sfAccount;
+        case SignatureRole::Counterparty:
+            return sfCounterparty;
+        case SignatureRole::Sponsor:
+            return sfSponsor;
+    }
+    // LCOV_EXCL_START
+    UNREACHABLE("xrpl::rpc::detail::accountFieldForRole : unknown SignatureRole");
+    return sfAccount;
+    // LCOV_EXCL_STOP
+}
+
 // Sort and validate an stSigners array.
+//
+// The signers sign for the given role in tx. That role's account may not be
+// one of them.
 //
 // Returns a null json::Value if there are no errors.
 static json::Value
-sortAndValidateSigners(STArray& signers, AccountID const& signingForID)
+sortAndValidateSigners(
+    STArray& signers,
+    STTx const& tx,
+    SignatureRole role = SignatureRole::Transaction)
 {
     if (signers.empty())
         return rpc::makeParamError("Signers array may not be empty.");
@@ -1171,13 +1197,20 @@ sortAndValidateSigners(STArray& signers, AccountID const& signingForID)
         return rpc::makeParamError(err.str());
     }
 
-    // An account may not sign for itself.
-    if (signers.end() != std::ranges::find_if(signers, [&signingForID](STObject const& elem) {
-            return elem[sfAccount] == signingForID;
+    // An account may not sign for itself. The transaction itself is signed
+    // for its initiator: the delegate if there is one, otherwise the Account.
+    auto const& field = accountFieldForRole(role);
+    auto const signingForID = role == SignatureRole::Transaction
+        ? std::optional<AccountID>(tx.getInitiator())
+        : tx[~field];
+    if (signingForID &&
+        signers.end() != std::ranges::find_if(signers, [id = *signingForID](STObject const& elem) {
+            return elem[sfAccount] == id;
         }))
     {
         std::ostringstream err;
-        err << "A Signer may not be the transaction's Account (" << toBase58(signingForID) << ").";
+        err << "A Signer may not be the transaction's " << field.getName() << " ("
+            << toBase58(*signingForID) << ").";
         return rpc::makeParamError(err.str());
     }
     return {};
@@ -1277,12 +1310,8 @@ transactionSignFor(
         signer.setFieldVL(sfTxnSignature, signForParams.getSignature());
         signer.setFieldVL(sfSigningPubKey, signForParams.getPublicKey().slice());
 
-        STObject& sigTarget = [&] -> STObject& {
-            auto const target = signForParams.getSignatureTarget();
-            if (target)
-                return sttx->peekFieldObject(*target);
-            return *sttx;
-        }();
+        auto const target = signForParams.getSignatureTarget();
+        STObject& sigTarget = target ? sttx->peekFieldObject(*target) : *sttx;
         // If there is not yet a Signers array, make one.
         if (!sigTarget.isFieldPresent(sfSigners))
             sigTarget.setFieldArray(sfSigners, {});
@@ -1291,9 +1320,9 @@ transactionSignFor(
         signers.emplaceBack(std::move(signer));
 
         // The array must be sorted and validated.
-        // For delegated transactions, the delegate account is
-        // the one forbidden from appearing in its own Signers array.
-        auto err = sortAndValidateSigners(signers, sttx->getInitiator());
+        auto const role = target ? signatureRole(target->get()) : std::nullopt;
+        auto err =
+            sortAndValidateSigners(signers, *sttx, role.value_or(SignatureRole::Transaction));
         if (rpc::containsError(err))
             return err;
     }
@@ -1462,9 +1491,7 @@ transactionSubmitMultiSigned(
     }
 
     // The array must be sorted and validated.
-    // For delegated transactions, getInitiator() returns sfDelegate,
-    // that account is the one forbidden from appearing in its own Signers array.
-    auto err = sortAndValidateSigners(signers, stTx->getInitiator());
+    auto err = sortAndValidateSigners(signers, *stTx);
     if (rpc::containsError(err))
         return err;
 

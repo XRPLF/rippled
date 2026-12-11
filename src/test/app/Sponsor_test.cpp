@@ -42,6 +42,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/AccountID.h>
@@ -546,6 +547,54 @@ public:
             sponsor::As(sponsor, spfSponsorReserve),
             Msig(sfSponsorSignature, {stranger}),
             Ter(tefBAD_SIGNATURE));
+    }
+
+    void
+    testSignForSponsorSignature()
+    {
+        testcase("sign_for SponsorSignature: signer is the Sponsor");
+        using namespace test::jtx;
+        Env env{*this, testableAmendments()};
+        Account const alice("alice");
+        Account const sponsor("sponsor");
+        Account const carol("carol");
+
+        env.fund(XRP(10000), alice, sponsor, carol);
+        env.close();
+
+        // alice, the transaction's Account, is on the sponsor's signer list.
+        env(signers(sponsor, 1, {{alice, 1}, {carol, 1}}));
+        env.close();
+
+        // Signed by alice, not yet by the sponsor.
+        auto const signedTx =
+            env.json(noop(alice), Fee(XRP(1)), sponsor::As(sponsor, spfSponsorFee));
+
+        auto const signFor = [&](Account const& signer) {
+            json::Value req;
+            req[jss::account] = signer.human();
+            req[jss::secret] = signer.name();
+            req[jss::signature_target] = "SponsorSignature";
+            req[jss::tx_json] = signedTx;
+            return env.rpc("json", "sign_for", to_string(req))[jss::result];
+        };
+
+        // The sponsor may not sign for itself.
+        {
+            auto const jrr = signFor(sponsor);
+            BEAST_EXPECT(jrr[jss::error] == "invalidParams");
+            BEAST_EXPECT(
+                jrr[jss::error_message] ==
+                "A Signer may not be the transaction's Sponsor (" + sponsor.human() + ").");
+        }
+
+        // The transaction's Account may sign for the sponsor.
+        {
+            auto const jrr = signFor(alice);
+            BEAST_EXPECT(jrr[jss::status] == "success");
+            auto const jSubmit = env.rpc("submit", jrr[jss::tx_blob].asString())[jss::result];
+            BEAST_EXPECT(jSubmit[jss::engine_result] == "tesSUCCESS");
+        }
     }
 
     void
@@ -5952,6 +6001,7 @@ protected:
         testSingleSigning(jtx::testableAmendments() - fixCleanup3_4_0);
         testMultiSigning(jtx::testableAmendments());
         testMultiSigning(jtx::testableAmendments() - fixCleanup3_4_0);
+        testSignForSponsorSignature();
 
         testInvalidSponsorField();
 
