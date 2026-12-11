@@ -64,9 +64,41 @@ target_include_directories(
 # passed here: a second definition is an error under -Werror.
 target_compile_definitions(dilithium_dilithium2_ref PUBLIC DILITHIUM_MODE=2)
 target_link_libraries(dilithium_dilithium2_ref PUBLIC dilithium_fips202_ref)
+
+# ML-DSA-65: the same pinned sources compiled a second time with the mode 3
+# parameters, and xrpld's own C for that mode (key generation from a seed and
+# the public key of a secret key, which need the mode's internal headers).
+# The reference code prefixes every name with its mode
+# (pqcrystals_dilithium3_ref_*), so the two sets of objects link together.
+# The definition is PRIVATE: no consumer gets a DILITHIUM_MODE from this
+# target, and libxrpl reaches it only through the functions of
+# include/xrpl/protocol/detail/mldsa65.h, which needs no mode.
+add_library(
+    dilithium_dilithium3_ref
+    OBJECT
+    "${dilithium_ref_dir}/sign.c"
+    "${dilithium_ref_dir}/packing.c"
+    "${dilithium_ref_dir}/polyvec.c"
+    "${dilithium_ref_dir}/poly.c"
+    "${dilithium_ref_dir}/ntt.c"
+    "${dilithium_ref_dir}/reduce.c"
+    "${dilithium_ref_dir}/rounding.c"
+    "${dilithium_ref_dir}/symmetric-shake.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/libxrpl/protocol/detail/mldsa65_keys.c"
+)
+target_include_directories(
+    dilithium_dilithium3_ref
+    PRIVATE "${dilithium_ref_dir}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_compile_definitions(dilithium_dilithium3_ref PRIVATE DILITHIUM_MODE=3)
+target_link_libraries(
+    dilithium_dilithium3_ref
+    PRIVATE dilithium_fips202_ref OpenSSL::Crypto
+)
 set_target_properties(
     dilithium_fips202_ref
     dilithium_dilithium2_ref
+    dilithium_dilithium3_ref
     PROPERTIES UNITY_BUILD OFF
 )
 

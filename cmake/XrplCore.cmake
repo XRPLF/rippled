@@ -246,6 +246,7 @@ target_sources(
     PRIVATE
         $<TARGET_OBJECTS:dilithium_fips202_ref>
         $<TARGET_OBJECTS:dilithium_dilithium2_ref>
+        $<TARGET_OBJECTS:dilithium_dilithium3_ref>
 )
 # The pqov objects (cmake/deps/pqov.cmake) go into libxrpl itself, so a
 # consumer of the installed library needs no other archive.
