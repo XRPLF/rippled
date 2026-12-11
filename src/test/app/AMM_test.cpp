@@ -5913,6 +5913,260 @@ private:
         }
     }
 
+    // alice owns an AMM of poolUSD against poolEUR. carol holds carolUSD to
+    // pay with, dan receives EUR, and bob holds 100 EUR to make offers with.
+    jtx::AMM
+    setupQualityOverflow(
+        jtx::Env& env,
+        jtx::Account const& dan,
+        STAmount const& poolUSD,
+        STAmount const& poolEUR,
+        STAmount const& carolUSD)
+    {
+        using namespace jtx;
+        env.fund(XRP(10'000), gw_, alice_, bob_, carol_, dan);
+        env.close();
+        env(trust(alice_, STAmount{USD, 1, 22}));
+        env(trust(alice_, EUR(1'000)));
+        env(trust(bob_, USD(1'000)));
+        env(trust(bob_, EUR(1'000)));
+        env(trust(carol_, STAmount{USD, 1, 22}));
+        env(trust(dan, EUR(1'000)));
+        env.close();
+        env(pay(gw_, alice_, poolUSD));
+        env(pay(gw_, alice_, poolEUR));
+        env(pay(gw_, bob_, EUR(100)));
+        env(pay(gw_, carol_, carolUSD));
+        env.close();
+        return AMM(env, alice_, poolUSD, poolEUR);
+    }
+
+    void
+    testAMMQualityOverflow(FeatureBitset features)
+    {
+        testcase("AMM Quality Overflow");
+        using namespace jtx;
+
+        // A pool of 1e18 USD against 1e-79 EUR has a spot price of 1e97 USD
+        // per EUR, which does not fit the quality encoding. getRate() folds
+        // that overflow into 0, the best quality, which ranks the AMM ahead
+        // of a CLOB offer selling EUR at par.
+        auto const poolUSD = STAmount{USD, 1, 18};
+        auto const poolEUR = STAmount{EUR, 1, -79};
+        auto const senderUSD = STAmount{USD, 1, 20};
+        Account const dan{"dan"};
+
+        auto const setup = [&](Env& env) {
+            auto amm = setupQualityOverflow(env, dan, poolUSD, poolEUR, senderUSD);
+            env(offer(bob_, USD(100), EUR(100)));
+            env.close();
+            return amm;
+        };
+
+        // A large SendMax: the CLOB offer alone fills the payment at par.
+        {
+            Env env(*this, features);
+            auto const amm = setup(env);
+
+            env(pay(carol_, dan, EUR(100)),
+                Path(~EUR),
+                Sendmax(senderUSD),
+                Txflags(tfNoRippleDirect));
+            env.close();
+
+            BEAST_EXPECT(env.balance(dan, EUR) == EUR(100));
+            BEAST_EXPECT(expectOffers(env, bob_, 0));
+            if (features[fixCleanup3_6_0])
+            {
+                BEAST_EXPECT(amm.expectBalances(poolUSD, poolEUR, amm.tokens()));
+                BEAST_EXPECT(env.balance(carol_, USD) == senderUSD - USD(100));
+            }
+            else
+            {
+                // The AMM takes 99% of its EUR side for 9.9e19 USD first; the
+                // 100 USD paid to the CLOB offer is lost in the 16-digit
+                // mantissa of the sender's total.
+                BEAST_EXPECT(
+                    amm.expectBalances(STAmount{USD, 1, 20}, STAmount{EUR, 1, -81}, amm.tokens()));
+                BEAST_EXPECT(env.balance(carol_, USD) == poolUSD);
+            }
+        }
+
+        // A SendMax the CLOB offer can satisfy but the AMM cannot.
+        {
+            Env env(*this, features);
+            auto const amm = setup(env);
+
+            auto const ter = features[fixCleanup3_6_0] ? Ter(tesSUCCESS) : Ter(tecPATH_PARTIAL);
+            env(pay(carol_, dan, EUR(100)),
+                Path(~EUR),
+                Sendmax(USD(200)),
+                Txflags(tfNoRippleDirect),
+                ter);
+            env.close();
+
+            BEAST_EXPECT(amm.expectBalances(poolUSD, poolEUR, amm.tokens()));
+            if (features[fixCleanup3_6_0])
+            {
+                BEAST_EXPECT(env.balance(dan, EUR) == EUR(100));
+                BEAST_EXPECT(expectOffers(env, bob_, 0));
+                BEAST_EXPECT(env.balance(carol_, USD) == senderUSD - USD(100));
+            }
+            else
+            {
+                BEAST_EXPECT(env.balance(dan, EUR) == EUR(0));
+                BEAST_EXPECT(expectOffers(env, bob_, 1, {{Amounts{USD(100), EUR(100)}}}));
+                BEAST_EXPECT(env.balance(carol_, USD) == senderUSD);
+            }
+        }
+    }
+
+    void
+    testAMMQualityOverflowNoCLOB(FeatureBitset features)
+    {
+        testcase("AMM Quality Overflow without a CLOB offer");
+        using namespace jtx;
+
+        // With a single path and no CLOB offer the AMM offer's quality is not
+        // compared with anything, so the pool is crossed at its own price
+        // with or without fixCleanup3_6_0.
+        Account const dan{"dan"};
+
+        // A plain payment pays the pool's price, above 1e97 USD per EUR.
+        {
+            Env env(*this, features);
+            auto const amm = setupQualityOverflow(
+                env, dan, STAmount{USD, 1, 18}, STAmount{EUR, 1, -79}, STAmount{USD, 1, 20});
+
+            env(pay(carol_, dan, STAmount{EUR, 1, -80}),
+                Path(~EUR),
+                Sendmax(STAmount{USD, 1, 20}),
+                Txflags(tfNoRippleDirect));
+            env.close();
+
+            BEAST_EXPECT(amm.expectBalances(
+                STAmount{USD, UINT64_C(1'111'111'111'111'112), 3},
+                STAmount{EUR, 9, -80},
+                amm.tokens()));
+            BEAST_EXPECT(
+                env.balance(carol_, USD) == STAmount(USD, UINT64_C(9'988'888'888'888'889), 4));
+            BEAST_EXPECT(env.balance(dan, EUR) == STAmount(EUR, 1, -80));
+        }
+
+        // A partial payment with a limit of 1e95 USD per EUR crosses a pool
+        // priced at 1e94.
+        {
+            Env env(*this, features);
+            auto const amm = setupQualityOverflow(
+                env, dan, STAmount{USD, 1, 15}, STAmount{EUR, 1, -79}, STAmount{USD, 1, 15});
+
+            env(pay(carol_, dan, STAmount{EUR, 1, -80}),
+                Path(~EUR),
+                Sendmax(STAmount{USD, 1, 15}),
+                Txflags(tfNoRippleDirect | tfPartialPayment | tfLimitQuality));
+            env.close();
+
+            BEAST_EXPECT(amm.expectBalances(
+                STAmount{USD, UINT64_C(1'111'111'111'111'112)},
+                STAmount{EUR, 9, -80},
+                amm.tokens()));
+            BEAST_EXPECT(
+                env.balance(carol_, USD) == STAmount(USD, UINT64_C(8'888'888'888'888'880), -1));
+            BEAST_EXPECT(env.balance(dan, EUR) == STAmount(EUR, 1, -80));
+        }
+
+        // A limit of 2 USD per EUR finds no liquidity.
+        {
+            Env env(*this, features);
+            auto const amm = setupQualityOverflow(
+                env, dan, STAmount{USD, 1, 18}, STAmount{EUR, 1, -79}, USD(200));
+
+            env(pay(carol_, dan, EUR(100)),
+                Path(~EUR),
+                Sendmax(USD(200)),
+                Txflags(tfNoRippleDirect | tfPartialPayment | tfLimitQuality),
+                Ter(tecPATH_DRY));
+            env.close();
+
+            BEAST_EXPECT(
+                amm.expectBalances(STAmount{USD, 1, 18}, STAmount{EUR, 1, -79}, amm.tokens()));
+            BEAST_EXPECT(env.balance(carol_, USD) == USD(200));
+        }
+    }
+
+    void
+    testAMMQualityOverflowLimitQuality(FeatureBitset features)
+    {
+        testcase("AMM Quality Overflow against a limit quality");
+        using namespace jtx;
+
+        // The realized rate of a pool priced above 1e97 USD per EUR is too
+        // large for a quality. Without fixCleanup3_6_0 it reads as the best
+        // quality and passes a limit of 1e15 USD per EUR.
+        bool const fix360Enabled = features[fixCleanup3_6_0];
+        Account const dan{"dan"};
+        Env env(*this, features);
+        auto const amm = setupQualityOverflow(
+            env, dan, STAmount{USD, 1, 18}, STAmount{EUR, 1, -79}, STAmount{USD, 1, 17});
+
+        env(pay(carol_, dan, EUR(100)),
+            Path(~EUR),
+            Sendmax(STAmount{USD, 1, 17}),
+            Txflags(tfNoRippleDirect | tfPartialPayment | tfLimitQuality),
+            Ter(fix360Enabled ? TER{tecPATH_DRY} : TER{tesSUCCESS}));
+        env.close();
+
+        if (fix360Enabled)
+        {
+            BEAST_EXPECT(
+                amm.expectBalances(STAmount{USD, 1, 18}, STAmount{EUR, 1, -79}, amm.tokens()));
+            BEAST_EXPECT(env.balance(carol_, USD) == STAmount(USD, 1, 17));
+            BEAST_EXPECT(env.balance(dan, EUR) == EUR(0));
+        }
+        else
+        {
+            // All of SendMax is paid in for 9.09e-81 EUR.
+            BEAST_EXPECT(amm.expectBalances(
+                STAmount{USD, 11, 17},
+                STAmount{EUR, UINT64_C(9'090'909'090'909'091), -95},
+                amm.tokens()));
+            BEAST_EXPECT(env.balance(carol_, USD) == USD(0));
+            BEAST_EXPECT(
+                env.balance(dan, EUR) == STAmount(EUR, UINT64_C(9'090'909'090'909'090), -96));
+        }
+    }
+
+    void
+    testAMMQualityOverflowMultiPath(FeatureBitset features)
+    {
+        testcase("AMM Quality Overflow on a multi-path payment");
+        using namespace jtx;
+
+        // On a multi-path payment the AMM offer's quality is ranked against
+        // the other strands. Without fixCleanup3_6_0 the overflowed quality
+        // reaches composedQuality() as 0 and trips its assertion, so this case
+        // runs only with the amendment.
+        Account const dan{"dan"};
+        Env env(*this, features);
+        auto const amm =
+            setupQualityOverflow(env, dan, STAmount{USD, 1, 20}, STAmount{EUR, 1, -77}, USD(1'000));
+        env(offer(bob_, USD(100), XRP(100)));
+        env(offer(bob_, XRP(100), EUR(100)));
+        env.close();
+
+        env(pay(carol_, dan, EUR(100)),
+            Path(~EUR),
+            Path(~XRP, ~EUR),
+            Sendmax(USD(1'000)),
+            Txflags(tfNoRippleDirect));
+        env.close();
+
+        BEAST_EXPECT(amm.expectBalances(STAmount{USD, 1, 20}, STAmount{EUR, 1, -77}, amm.tokens()));
+        BEAST_EXPECT(env.balance(dan, EUR) == EUR(100));
+        BEAST_EXPECT(env.balance(carol_, USD) == USD(900));
+        BEAST_EXPECT(expectOffers(env, bob_, 0));
+    }
+
     void
     testLPTokenBalance(FeatureBitset features)
     {
@@ -6859,6 +7113,13 @@ private:
         testFixChangeSpotPriceQuality(all - fixAMMv1_3);
         testFixAMMOfferBlockedByLOB(all);
         testFixAMMOfferBlockedByLOB(all - fixAMMv1_3);
+        testAMMQualityOverflow(all);
+        testAMMQualityOverflow(all - fixCleanup3_6_0);
+        testAMMQualityOverflowNoCLOB(all);
+        testAMMQualityOverflowNoCLOB(all - fixCleanup3_6_0);
+        testAMMQualityOverflowLimitQuality(all);
+        testAMMQualityOverflowLimitQuality(all - fixCleanup3_6_0);
+        testAMMQualityOverflowMultiPath(all);
         testLPTokenBalance(all);
         testLPTokenBalance(all - fixAMMv1_3);
         testAMMClawback(all);

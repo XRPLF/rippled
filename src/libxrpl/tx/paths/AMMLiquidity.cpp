@@ -128,6 +128,8 @@ AMMLiquidity<TIn, TOut>::getOffer(ReadView const& view, std::optional<Quality> c
     if (ammContext_.maxItersReached())
         return std::nullopt;
 
+    bool const fix360Enabled = view.rules().enabled(fixCleanup3_6_0);
+
     auto const balances = fetchBalances(view);
 
     // Frozen accounts
@@ -203,6 +205,20 @@ AMMLiquidity<TIn, TOut>::getOffer(ReadView const& view, std::optional<Quality> c
 
     if (offer)
     {
+        // getRate() returns 0 on overflow, which Quality treats as the best
+        // quality. That matters where the offer's quality is compared: against
+        // the CLOB tip, or against other strands on a multi-path payment.
+        // Pre-fixCleanup3_6_0: the offer is returned and ranks first.
+        // Post-fixCleanup3_6_0: no offer in those cases.
+        if (fix360Enabled && (clobQuality || ammContext_.multiPath()) &&
+            !tryQuality(offer->amount()))
+        {
+            JLOG(j_.debug()) << "AMMLiquidity::getOffer, quality overflow "
+                             << to_string(offer->amount().in) << " "
+                             << to_string(offer->amount().out);
+            return std::nullopt;
+        }
+
         if (offer->amount().in > beast::kZero && offer->amount().out > beast::kZero)
         {
             JLOG(j_.trace()) << "AMMLiquidity::getOffer, created " << to_string(offer->amount().in)

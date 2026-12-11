@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -710,6 +711,18 @@ mulRatio(STAmount const& amt, std::uint32_t num, std::uint32_t den, Number::Roun
 // VFALCO TODO Return a Quality object
 std::uint64_t
 getRate(STAmount const& offerOut, STAmount const& offerIn);
+
+/**
+ * The rate of an offer, encoded as getRate() encodes it, or nullopt when the
+ * division throws, which is how a rate too large to represent shows up.
+ *
+ * getRate() returns 0 in that case, the value it also returns for a rate too
+ * small to represent, and Quality treats 0 as the best quality. A caller that
+ * must not rank an offer too bad to represent as the best one uses this
+ * function instead.
+ */
+std::optional<std::uint64_t>
+tryGetRate(STAmount const& offerOut, STAmount const& offerIn);
 
 /**
  * Round an arbitrary precision Amount to the precision of an STAmount that has

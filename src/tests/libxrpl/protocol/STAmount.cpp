@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 
 using namespace xrpl;
@@ -84,4 +85,27 @@ TEST(STAmount, mul_ratio_xrp)
         mulRatio(
             STAmount{XRPAmount{31}}, QUALITY_ONE, kTransferRate125, Number::RoundingMode::Upward),
         STAmount{XRPAmount{25}});
+}
+
+TEST(STAmount, try_get_rate)
+{
+    Issue const usd{toCurrency("USD"), kUsdIssuer};
+    Issue const eur{toCurrency("EUR"), kUsdIssuer};
+
+    // 1e18 USD for 1e-79 EUR is a rate of 1e97, past the STAmount range.
+    STAmount const in{usd, 1, 18};
+    STAmount const out{eur, 1, -79};
+    EXPECT_EQ(tryGetRate(out, in), std::nullopt);
+    EXPECT_EQ(getRate(out, in), 0);
+
+    // The inverse rate underflows to 0, the best rate, in both functions.
+    EXPECT_EQ(tryGetRate(in, out), 0);
+    EXPECT_EQ(getRate(in, out), 0);
+
+    // An ordinary rate and the two zero cases match getRate().
+    STAmount const eur100{eur, 100};
+    STAmount const usd100{usd, 100};
+    EXPECT_EQ(tryGetRate(eur100, usd100), getRate(eur100, usd100));
+    EXPECT_EQ(tryGetRate(STAmount{eur, 0}, in), 0);
+    EXPECT_EQ(tryGetRate(out, STAmount{usd, 0}), 0);
 }
