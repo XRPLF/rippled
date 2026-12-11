@@ -61,7 +61,7 @@ class FixNFTokenPageLinks_test : public beast::unit_test::Suite
         //
         // By manipulating the internal form of the taxon we can force
         // creation of NFT pages that are completely full.  This lambda
-        // tells us the taxon value we should pass in in order for the
+        // tells us the taxon value we should pass in, in order for the
         // internal representation to match the passed in value.
         auto const internalTaxon = [this, &env](
                                        Account const& acct, std::uint32_t taxon) -> std::uint32_t {
@@ -159,7 +159,9 @@ class FixNFTokenPageLinks_test : public beast::unit_test::Suite
             env(tx, ticket::Use(ticketSeq), Ter(temINVALID));
         }
         // Fee too low.
-        env(ledger_state_fix::nftPageLinks(alice, alice), Ter(telINSUF_FEE_P));
+        env(ledger_state_fix::nftPageLinks(alice, alice),
+            Fee(drops(env.current()->fees().base)),
+            Ter(telINSUF_FEE_P));
 
         // Invalid flags.
         auto const linkFixFee = drops(env.current()->fees().increment);

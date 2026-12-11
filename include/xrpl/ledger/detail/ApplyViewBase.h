@@ -14,6 +14,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 
 namespace xrpl::detail {
 
@@ -47,10 +48,10 @@ public:
     [[nodiscard]] bool
     exists(Keylet const& k) const override;
 
-    [[nodiscard]] std::optional<key_type>
-    succ(key_type const& key, std::optional<key_type> const& last = std::nullopt) const override;
+    [[nodiscard]] std::optional<Key>
+    succ(Key const& key, std::optional<Key> const& last = std::nullopt) const override;
 
-    [[nodiscard]] SLE::const_pointer
+    [[nodiscard]] SLE::ConstPointer
     read(Keylet const& k) const override;
 
     [[nodiscard]] std::unique_ptr<SlesType::IterBase>
@@ -69,21 +70,24 @@ public:
     txsEnd() const override;
 
     [[nodiscard]] bool
-    txExists(key_type const& key) const override;
+    txExists(Key const& key) const override;
 
     [[nodiscard]] TxType
-    txRead(key_type const& key) const override;
+    txRead(Key const& key) const override;
 
     // ApplyView
 
     [[nodiscard]] ApplyFlags
     flags() const override;
 
-    SLE::pointer
+    SLE::Pointer
     peek(Keylet const& k) override;
 
     void
     erase(SLE::Ref sle) override;
+
+    void
+    erasePersistent(SLE::Ref sle) override;
 
     void
     insert(SLE::Ref sle) override;
@@ -105,10 +109,42 @@ public:
     void
     rawDestroyXRP(XRPAmount const& feeDrops) override;
 
+    /**
+     * Record a key as a persistent delete without erasing anything.
+     *
+     * Use this when the entry was already erased in this view by a child
+     * view that was applied to it.
+     *
+     * @param key The key of the erased entry.
+     */
+    void
+    markPersistent(uint256 const& key);
+
+    /**
+     * Keys recorded as persistent deletes in this view.
+     *
+     * @return The recorded keys, including keys merged from applied child views.
+     */
+    [[nodiscard]] std::set<uint256> const&
+    persistentKeys() const
+    {
+        return persistent_;
+    }
+
 protected:
+    /**
+     * Add the persistent delete keys of this view to `to`, if `to` is
+     * also an ApplyViewBase. Call this from apply().
+     *
+     * @param to The parent view that this view is applied to.
+     */
+    void
+    applyPersistent(RawView& to) const;
+
     ApplyFlags flags_;
     ReadView const* base_;
     detail::ApplyStateTable items_;
+    std::set<uint256> persistent_;
 };
 
 }  // namespace xrpl::detail

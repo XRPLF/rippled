@@ -93,6 +93,7 @@ LedgerDeltaAcquire::trigger(std::size_t limit, ScopedLockType& sl)
                 return peer->supportsFeature(ProtocolFeature::LedgerReplay) &&
                     peer->hasLedger(hash_, ledgerSeq_);
             },
+            PeerSet::Candidates::Any,
             [this](auto peer) {
                 if (peer->supportsFeature(ProtocolFeature::LedgerReplay))
                 {
@@ -239,15 +240,9 @@ LedgerDeltaAcquire::onLedgerBuilt(ScopedLockType& sl, std::optional<InboundLedge
         JtReplayTask, "OnLedBuilt", [=, ledger = this->fullLedger_, &app = this->app_] {
             for (auto const reason : reasons)
             {
-                switch (reason)
-                {
-                    case InboundLedger::Reason::GENERIC:
-                        app.getLedgerMaster().storeLedger(ledger);
-                        break;
-                    default:
-                        // TODO for other use cases
-                        break;
-                }
+                // TODO: handle reasons other than GENERIC
+                if (reason == InboundLedger::Reason::GENERIC)
+                    app.getLedgerMaster().storeLedger(ledger);
             }
 
             if (firstTime)

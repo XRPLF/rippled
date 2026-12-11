@@ -80,7 +80,7 @@ PathRequestManager::updateAll(std::shared_ptr<ReadView const> const& inLedger)
 
     int processed = 0, removed = 0;
 
-    auto getSubscriber = [](PathRequest::pointer const& request) -> InfoSub::pointer {
+    auto getSubscriber = [](PathRequest::Pointer const& request) -> InfoSub::Pointer {
         if (auto ipSub = request->getSubscriber(); ipSub && ipSub->getRequest() == request)
         {
             return ipSub;
@@ -109,7 +109,9 @@ PathRequestManager::updateAll(std::shared_ptr<ReadView const> const& inLedger)
                     // indicates that this request is no longer relevant.
                     return (bool)getSubscriber(request);
                 };
-                if (!request->needsUpdate(newRequests, cache->getLedger()->seq()))
+
+                if (auto const& updateLedger = cache->getLedger();
+                    !request->needsUpdate(newRequests, updateLedger->seq(), updateLedger->open()))
                 {
                     remove = false;
                 }
@@ -206,6 +208,18 @@ PathRequestManager::updateAll(std::shared_ptr<ReadView const> const& inLedger)
                            << " removed";
 }
 
+void
+PathRequestManager::forceUpdateAll()
+{
+    std::scoped_lock const sl(lock_);
+
+    for (auto const& wr : requests_)
+    {
+        if (auto const request = wr.lock())
+            request->forceUpdate();
+    }
+}
+
 bool
 PathRequestManager::requestsPending() const
 {
@@ -214,7 +228,7 @@ PathRequestManager::requestsPending() const
 }
 
 void
-PathRequestManager::insertPathRequest(PathRequest::pointer const& req)
+PathRequestManager::insertPathRequest(PathRequest::Pointer const& req)
 {
     std::scoped_lock const sl(lock_);
 
@@ -254,7 +268,7 @@ PathRequestManager::makePathRequest(
 // Make an old-style ripple_path_find request
 json::Value
 PathRequestManager::makeLegacyPathRequest(
-    PathRequest::pointer& req,
+    PathRequest::Pointer& req,
     std::function<void()> completion,
     resource::Consumer& consumer,
     std::shared_ptr<ReadView const> const& inLedger,

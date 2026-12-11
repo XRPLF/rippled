@@ -1,3 +1,4 @@
+// cspell:words rngcpy
 #pragma once
 
 #include <xrpl/basics/Blob.h>
@@ -32,7 +33,6 @@
 #include <vector>
 
 // Shared helpers for the NodeStore benchmarks.
-//
 namespace xrpl::node_store {
 
 // One in every kMissRatio fetches of the Mixed workloads targets a missing key,
@@ -44,11 +44,12 @@ template <class Generator>
 inline void
 rngcpy(void* buffer, std::size_t bytes, Generator& g)
 {
-    using result_type = Generator::result_type;
+    using ResultType = typename Generator::result_type;
+
     while (bytes > 0)
     {
         auto const v = g();
-        auto const chunk = std::min(bytes, sizeof(result_type));
+        auto const chunk = std::min(bytes, sizeof(ResultType));
         std::memcpy(buffer, &v, chunk);
         buffer = reinterpret_cast<std::uint8_t*>(buffer) + chunk;
         bytes -= chunk;

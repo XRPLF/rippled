@@ -54,10 +54,10 @@ namespace xrpl {
 class CheckMPT_test : public beast::unit_test::Suite
 {
     // Helper function that returns the Checks on an account.
-    static std::vector<SLE::const_pointer>
+    static std::vector<SLE::ConstPointer>
     checksOnAccount(test::jtx::Env& env, test::jtx::Account account)
     {
-        std::vector<SLE::const_pointer> result;
+        std::vector<SLE::ConstPointer> result;
         forEachItem(*env.current(), account, [&result](SLE::ConstRef sle) {
             if (sle && sle->getType() == ltCHECK)
                 result.push_back(sle);
@@ -325,7 +325,7 @@ class CheckMPT_test : public beast::unit_test::Suite
 
         // Bad expiration.
         env(check::create(alice, bob, usd(50)),
-            Expiration(NetClock::time_point{}),
+            Expiration(NetClock::TimePoint{}),
             Ter(temBAD_EXPIRATION));
         env.close();
 
@@ -372,7 +372,7 @@ class CheckMPT_test : public beast::unit_test::Suite
 
             usdm.set({.holder = alice, .flags = tfMPTLock});
             // Setting MPT locked prevents alice from
-            // creating a check for USD ore receiving a check. This is different
+            // creating a check for USD or receiving a check. This is different
             // from IOU where alice can receive checks from bob or gw.
             env.close();
             env(check::create(alice, bob, usd(50)), Ter(tecLOCKED));
@@ -1403,7 +1403,7 @@ class CheckMPT_test : public beast::unit_test::Suite
         // An account that independently tracks its owner count.
         struct AccountOwns
         {
-            using iterator = HashMap<std::string, MPTTester>::iterator;
+            using Iterator = HashMap<std::string, MPTTester>::iterator;
             beast::unit_test::Suite& suite;
             Env& env;
             Account const acct;
@@ -1467,7 +1467,7 @@ class CheckMPT_test : public beast::unit_test::Suite
                 return it->second[s];
             }
 
-            iterator
+            Iterator
             getIt(MPT const& mpt)
             {
                 if (!isIssuer)
@@ -1506,7 +1506,7 @@ class CheckMPT_test : public beast::unit_test::Suite
             }
 
             void
-            pay(iterator& it, Account const& src, Account const& dst, std::uint64_t amount)
+            pay(Iterator& it, Account const& src, Account const& dst, std::uint64_t amount)
             {
                 if (env.le(keylet::account(dst))->isFlag(lsfDepositAuth))
                 {
@@ -1629,8 +1629,6 @@ class CheckMPT_test : public beast::unit_test::Suite
 
             // alice's automatically created trust line bumps her owner count.
             alice.verifyOwners(__LINE__);
-
-            // cmpTrustLines(gw1, alice, OF1, CK1);
         }
         //--------- No account root flags, check written by non-issuer ---------
         {
@@ -2011,8 +2009,6 @@ class CheckMPT_test : public beast::unit_test::Suite
             alice.verifyOwners(__LINE__);
             bob.verifyOwners(__LINE__);
 
-            // Because gw1 has set lsfGlobalFreeze, neither trust line
-            // is created.
             BEAST_EXPECT(env.le(keylet::mptoken(oF4, bob)) == nullptr);
             BEAST_EXPECT(env.le(keylet::mptoken(cK4, bob)) == nullptr);
 
