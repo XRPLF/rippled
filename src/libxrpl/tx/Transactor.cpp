@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/Number.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
@@ -15,6 +16,7 @@
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/DelegateHelpers.h>
+#include <xrpl/ledger/helpers/FirewallLimitHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
 #include <xrpl/ledger/helpers/OfferHelpers.h>
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
@@ -1226,6 +1228,126 @@ firewallChannelPreauthorized(ReadView const& view, AccountID const& account, SLE
         view, account, channel[sfDestination], channel[~sfDestinationTag].value_or(0));
 }
 
+// Whether a DelegateSet gives its delegate a permission the delegate does not
+// already hold from the account.
+bool
+firewallDelegateGrants(ReadView const& view, STTx const& tx)
+{
+    std::unordered_set<std::uint32_t> held;
+    if (auto const sle = view.read(keylet::delegate(tx[sfAccount], tx[sfAuthorize])))
+    {
+        for (auto const& permission : sle->getFieldArray(sfPermissions))
+            held.insert(permission[sfPermissionValue]);
+    }
+
+    return std::ranges::any_of(tx.getFieldArray(sfPermissions), [&held](auto const& permission) {
+        return !held.contains(permission[sfPermissionValue]);
+    });
+}
+
+// Refuses a transaction whose own fields would take the owner's limit on the
+// asset over its LimitAmount, or would let an asset with no limit out while
+// the firewall refuses unlisted assets.
+NotTEC
+checkFirewallLimits(PreclaimContext const& ctx, SLE const& firewall)
+{
+    if (!ctx.view.rules().enabled(featureFirewallLimits))
+        return tesSUCCESS;
+
+    auto const bound = firewallFieldBound(ctx.tx, firewall.getAccountID(sfBackup));
+    if (!bound)
+        return tesSUCCESS;
+
+    AccountID const owner = ctx.tx.getAccountID(sfAccount);
+    auto const location = firewallLimitField(owner, bound->asset());
+    SField const* const field = location ? location->field : nullptr;
+    auto const sleHolding = location ? ctx.view.read(location->entry) : nullptr;
+    if (sleHolding && sleHolding->isFieldPresent(*field))
+    {
+        STObject const& limit = sleHolding->getFieldObject(*field);
+        auto const period = firewallLimitPeriod(limit, ctx.view.parentCloseTime());
+        if (Number(period.spent) + Number(*bound) > Number(limit.getFieldAmount(sfLimitAmount)))
+        {
+            JLOG(ctx.j.trace()) << "Firewall: the transaction would exceed a limit";
+            return tefFIREWALL_LIMIT;
+        }
+        return tesSUCCESS;
+    }
+
+    if (firewall[~sfUnlistedAssets].value_or(0) == 1)
+    {
+        JLOG(ctx.j.trace()) << "Firewall: the asset has no limit and unlisted assets are refused";
+        return tefFIREWALL_LIMIT;
+    }
+
+    return tesSUCCESS;
+}
+
+// Charges the measured outflow of an applied transaction to the account's
+// limit on each asset, bringing it to the current period, and refuses an
+// outflow of an asset with no limit while the firewall refuses unlisted assets.
+TER
+chargeFirewallLimits(ApplyContext& ctx)
+{
+    ApplyView& view = ctx.view();
+    if (!view.rules().enabled(featureFirewallLimits) || ctx.tx.getTxnType() == ttFIREWALL_LIMIT_SET)
+        return tesSUCCESS;
+
+    AccountID const owner = ctx.tx.getAccountID(sfAccount);
+    auto const sleFirewall = view.read(keylet::firewall(owner));
+    if (!sleFirewall)
+        return tesSUCCESS;
+    bool const refusesUnlisted = (*sleFirewall)[~sfUnlistedAssets].value_or(0) == 1;
+    if (!refusesUnlisted && (*sleFirewall)[~sfLimitCount].value_or(0) == 0)
+        return tesSUCCESS;
+
+    FirewallEntries entries;
+    ctx.visit([&entries](UInt256 const&, bool isDelete, SLE::ConstRef before, SLE::ConstRef after) {
+        if (isFirewallEntry((before ? before : after)->getType()))
+            entries.emplace_back(before, isDelete ? nullptr : after);
+    });
+
+    AccountID const backup = sleFirewall->getAccountID(sfBackup);
+    XRPAmount const fee = ctx.tx.getFieldAmount(sfFee).xrp();
+    auto const now = view.parentCloseTime();
+    for (auto const& asset : firewallChargedAssets(entries, ctx.tx, owner))
+    {
+        Number const charge = firewallCharge(entries, ctx.tx, owner, backup, asset, fee);
+        auto const location = firewallLimitField(owner, asset);
+        SField const* const field = location ? location->field : nullptr;
+        auto const sleHolding = location ? view.peek(location->entry) : nullptr;
+        if (sleHolding && sleHolding->isFieldPresent(*field))
+        {
+            STObject& limit = sleHolding->peekFieldObject(*field);
+            auto const period = firewallLimitPeriod(limit, now);
+            Number const spent = Number(period.spent) + charge;
+            if (charge > Number{} && spent > Number(limit.getFieldAmount(sfLimitAmount)))
+            {
+                JLOG(ctx.journal.trace()) << "Firewall: the outflow exceeded a limit";
+                return tecFIREWALL_LIMIT;
+            }
+            STAmount const newSpent{asset, spent};
+            if (limit.getFieldAmount(sfSpent) != newSpent ||
+                limit.getFieldU32(sfStartDate) != period.startDate)
+            {
+                limit.setFieldAmount(sfSpent, newSpent);
+                limit.setFieldU32(sfStartDate, period.startDate);
+                view.update(sleHolding);
+            }
+            continue;
+        }
+
+        if (refusesUnlisted && charge > Number{})
+        {
+            JLOG(ctx.journal.trace())
+                << "Firewall: an asset with no limit left and unlisted assets are refused";
+            return tecFIREWALL_LIMIT;
+        }
+    }
+
+    return tesSUCCESS;
+}
+
 }  // namespace
 
 NotTEC
@@ -1295,6 +1417,32 @@ Transactor::checkFirewall(PreclaimContext const& ctx)
                 ctx.j);
         }
 
+        case ttDELEGATE_SET: {
+            if (!ctx.view.rules().enabled(featureFirewallLimits))
+                break;
+
+            // Granting a permission widens who can move the account's value,
+            // so it needs the counterparty's signature, which an inner Batch
+            // transaction cannot carry; removing permissions does not.
+            bool const hasCounterpartySignature = ctx.tx.isFieldPresent(sfCounterpartySignature);
+            if (firewallDelegateGrants(ctx.view, ctx.tx) &&
+                (!hasCounterpartySignature || ctx.parentBatchId))
+            {
+                JLOG(ctx.j.trace()) << "Firewall: granting a delegate needs the "
+                                       "counterparty's signature";
+                return tefFIREWALL_BLOCK;
+            }
+            if (!hasCounterpartySignature)
+                break;
+            return checkSign(
+                ctx.view,
+                ctx.flags,
+                ctx.parentBatchId,
+                sleFirewall->getAccountID(sfCounterparty),
+                ctx.tx.getFieldObject(sfCounterpartySignature),
+                ctx.j);
+        }
+
         case ttTRUST_SET: {
             // A line that ripples on the account's side, with a limit there,
             // lets others move the account's balances between issuers.
@@ -1337,7 +1485,7 @@ Transactor::checkFirewall(PreclaimContext const& ctx)
     }
 
     if (action == FirewallAction::Allow)
-        return tesSUCCESS;
+        return checkFirewallLimits(ctx, *sleFirewall);
 
     if (txType == ttPAYCHAN_FUND)
     {
@@ -1348,7 +1496,7 @@ Transactor::checkFirewall(PreclaimContext const& ctx)
             JLOG(ctx.j.trace()) << "Firewall: the channel's destination is not preauthorized";
             return tefFIREWALL_BLOCK;
         }
-        return tesSUCCESS;
+        return checkFirewallLimits(ctx, *sleFirewall);
     }
 
     if (txType == ttPAYMENT)
@@ -1382,7 +1530,7 @@ Transactor::checkFirewall(PreclaimContext const& ctx)
         return tefFIREWALL_BLOCK;
     }
 
-    return tesSUCCESS;
+    return checkFirewallLimits(ctx, *sleFirewall);
 }
 
 XRPAmount
@@ -2026,6 +2174,8 @@ Transactor::operator()()
     auto result = ctx_.preclaimResult;
     if (isTesSuccess(result))
         result = apply();
+    if (isTesSuccess(result))
+        result = chargeFirewallLimits(ctx_);
 
     // No transaction can return temUNKNOWN from apply,
     // and it can't be passed in from a preclaim.

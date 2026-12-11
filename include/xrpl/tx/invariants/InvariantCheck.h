@@ -534,6 +534,7 @@ using InvariantChecks = std::tuple<
     ValidClawback,
     ValidMPTIssuance,
     ValidFirewall,
+    ValidFirewallOutflow,
     ValidPermissionedDomain,
     ValidRepo,
     ValidPermissionedDEX,

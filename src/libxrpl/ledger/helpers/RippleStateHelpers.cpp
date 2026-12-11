@@ -306,6 +306,14 @@ trustDelete(
     AccountID const& uHighAccountID,
     beast::Journal j)
 {
+    // Only FirewallLimitSet removes a firewall limit, so a line carrying one stays.
+    if (sleRippleState->isFieldPresent(sfLowFirewallLimit) ||
+        sleRippleState->isFieldPresent(sfHighFirewallLimit))
+    {
+        JLOG(j.trace()) << "trustDelete: the line carries a firewall limit";
+        return tecHAS_OBLIGATIONS;
+    }
+
     // Detect legacy dirs.
     std::uint64_t const uLowNode = sleRippleState->getFieldU64(sfLowNode);
     std::uint64_t const uHighNode = sleRippleState->getFieldU64(sfHighNode);
@@ -374,8 +382,10 @@ updateTrustLine(
         // Sender trust limit is 0.
         && (state->getFieldU32(!bSenderHigh ? sfLowQualityIn : sfHighQualityIn) == 0u)
         // Sender quality in is 0.
-        && (state->getFieldU32(!bSenderHigh ? sfLowQualityOut : sfHighQualityOut) == 0u))
-    // Sender quality out is 0.
+        && (state->getFieldU32(!bSenderHigh ? sfLowQualityOut : sfHighQualityOut) == 0u)
+        // Sender quality out is 0.
+        && !state->isFieldPresent(bSenderHigh ? sfHighFirewallLimit : sfLowFirewallLimit))
+    // Sender has no firewall limit on the line.
     {
         // VFALCO Where is the line being deleted?
         // Clear the reserve of the sender, possibly delete the line!
@@ -760,6 +770,8 @@ removeEmptyHolding(
     if (!line)
         return accountIsIssuer ? (TER)tesSUCCESS : (TER)tecOBJECT_NOT_FOUND;
     if (!accountIsIssuer && line->at(sfBalance)->iou() != beast::kZero)
+        return tecHAS_OBLIGATIONS;
+    if (line->isFieldPresent(sfLowFirewallLimit) || line->isFieldPresent(sfHighFirewallLimit))
         return tecHAS_OBLIGATIONS;
 
     // Adjust the owner count(s)

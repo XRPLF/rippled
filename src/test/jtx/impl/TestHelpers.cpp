@@ -28,6 +28,7 @@
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
@@ -39,6 +40,7 @@
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STParsedJSON.h>
 #include <xrpl/protocol/STPathSet.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
@@ -820,6 +822,29 @@ unauthorize(AccountID const& account, UInt256 const& firewallID, AccountID const
     jv[sfAccount] = to_string(account);
     jv[sfFirewallID] = to_string(firewallID);
     jv[sfUnauthorize] = to_string(unauthorized);
+    return jv;
+}
+
+json::Value
+limitSet(AccountID const& account, STAmount const& limitAmount, std::uint32_t period)
+{
+    json::Value jv;
+    jv[sfTransactionType] = jss::FirewallLimitSet;
+    jv[sfAccount] = to_string(account);
+    jv[sfAsset] = toJson(limitAmount.asset());
+    jv[sfLimitAmount] = limitAmount.getJson(JsonOptions::Values::None);
+    jv[sfPeriod] = period;
+    return jv;
+}
+
+json::Value
+limitDelete(AccountID const& account, Asset const& asset)
+{
+    json::Value jv;
+    jv[sfTransactionType] = jss::FirewallLimitSet;
+    jv[sfAccount] = to_string(account);
+    jv[sfAsset] = toJson(asset);
+    jv[sfFlags] = tfLimitDelete;
     return jv;
 }
 
