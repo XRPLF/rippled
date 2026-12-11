@@ -58,7 +58,7 @@ jobs:
             base_image: debian:bookworm
           - name: rhel
             base_image: registry.access.redhat.com/ubi9/ubi:latest
-    uses: XRPLF/actions/.github/workflows/build-multiarch-image.yml@88ab980597cd98e87df1cf7c333b768ab24975e5
+    uses: XRPLF/actions/.github/workflows/build-multiarch-image.yml@0af4d43c20d0c38b917830802473628205749d62
     with:
       image_name: xrpld/nix-${{ matrix.distro.name }}
       dockerfile: nix/docker/Dockerfile
