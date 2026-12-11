@@ -1808,9 +1808,12 @@ NetworkOPsImp::applyTransactions(
     batchLock.unlock();
 
     {
-        std::unique_lock masterLock{registry_.get().getApp().getMasterMutex(), std::defer_lock};
         bool changed = false;
         {
+            // The master and ledger locks keep the open ledger change ordered with consensus
+            // accept. The post-processing after this scope uses components that have their own
+            // locks, so it does not hold them and does not block consensus.
+            std::unique_lock masterLock{registry_.get().getApp().getMasterMutex(), std::defer_lock};
             std::unique_lock ledgerLock{ledgerMaster_.peekMutex(), std::defer_lock};
             std::lock(masterLock, ledgerLock);
             registry_.get().getOpenLedger().modify([&](OpenView& view, beast::Journal j) {
