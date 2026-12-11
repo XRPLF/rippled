@@ -113,7 +113,7 @@ jobs:
   upload-recipe:
     needs: build-test
     # Only run when pushing to the develop branch.
-    if: ${{ github.repository == 'XRPLF/rippled' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+    if: ${{ github.repository == 'XRPLF/xrpld' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
     uses: ./.github/workflows/reusable-upload-recipe.yml
     secrets:
       remote_username: ${{ secrets.NEXUS_REMOTE_USERNAME }}
@@ -123,9 +123,9 @@ jobs:
     needs: build-test
     uses: ./.github/workflows/reusable-package.yml
     with:
-      # Packages are built on every trigger; only develop pushes in XRPLF/rippled
+      # Packages are built on every trigger; only develop pushes in XRPLF/xrpld
       # publish them, matching upload-recipe above.
-      publish: ${{ github.repository == 'XRPLF/rippled' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+      publish: ${{ github.repository == 'XRPLF/xrpld' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
     secrets:
       remote_username: ${{ secrets.NEXUS_REMOTE_USERNAME }}
       remote_password: ${{ secrets.NEXUS_REMOTE_PASSWORD }}

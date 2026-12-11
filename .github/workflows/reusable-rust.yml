@@ -56,7 +56,7 @@ jobs:
         run: cargo llvm-cov nextest --workspace --all-features --locked --no-tests=warn --lcov --output-path lcov.info
 
       - name: Upload coverage report
-        if: ${{ github.repository == 'XRPLF/rippled' }}
+        if: ${{ github.repository == 'XRPLF/xrpld' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           disable_search: true
