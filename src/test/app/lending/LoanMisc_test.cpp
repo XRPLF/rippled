@@ -133,6 +133,37 @@ private:
                 BEAST_EXPECT(jSignBorrower[jss::result][jss::error_message] == target);
             }
         }
+
+        {
+            testcase("RPC LoanSet - sign_for CounterpartySignature: signer is the Counterparty");
+
+            // Signed by the borrower, not yet by the counterparty.
+            auto const signedTx = env.json(
+                loan::set(borrower, UInt256{1}, Number{100}),
+                loan::kCounterparty(lender.id()),
+                Fee(XRP(1)));
+
+            auto const signFor = [&](Account const& signer, std::string const& pass) {
+                json::Value params{json::ValueType::Object};
+                params[jss::account] = signer.human();
+                params[jss::passphrase] = pass;
+                params[jss::key_type] = "ed25519";
+                params[jss::signature_target] = "CounterpartySignature";
+                params[jss::tx_json] = signedTx;
+                return env.rpc("json", "sign_for", to_string(params))[jss::result];
+            };
+
+            // The counterparty may not sign for itself.
+            auto const jLender = signFor(lender, lenderPass);
+            BEAST_EXPECT(jLender[jss::error] == "invalidParams");
+            BEAST_EXPECT(
+                jLender[jss::error_message] ==
+                "A Signer may not be the transaction's Counterparty (" + lender.human() + ").");
+
+            // The transaction's Account may sign for the counterparty.
+            BEAST_EXPECT(signFor(borrower, borrowerPass)[jss::status] == "success");
+        }
+
         {
             testcase("RPC LoanSet - sign and submit borrower initiated");
             // 1. Borrower creates the transaction

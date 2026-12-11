@@ -557,13 +557,12 @@ public:
         Env env{*this, testableAmendments()};
         Account const alice("alice");
         Account const sponsor("sponsor");
-        Account const carol("carol");
 
-        env.fund(XRP(10000), alice, sponsor, carol);
+        env.fund(XRP(10000), alice, sponsor);
         env.close();
 
         // alice, the transaction's Account, is on the sponsor's signer list.
-        env(signers(sponsor, 1, {{alice, 1}, {carol, 1}}));
+        env(signers(sponsor, 1, {{alice, 1}}));
         env.close();
 
         // Signed by alice, not yet by the sponsor.
