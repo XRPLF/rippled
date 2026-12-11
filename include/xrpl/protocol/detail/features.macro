@@ -179,3 +179,4 @@ XRPL_FEATURE(AccountLeasing,              Supported::No,  VoteBehavior::DefaultN
 XRPL_FEATURE(SmartContract,               Supported::Yes, VoteBehavior::DefaultNo)
 XRPL_FEATURE(StructuredCredit,            Supported::No,  VoteBehavior::DefaultNo)
 XRPL_FEATURE(LoanCollateral,              Supported::Yes, VoteBehavior::DefaultNo)
+XRPL_FIX    (TokenEscrowV1_1,             Supported::No,  VoteBehavior::DefaultNo)
