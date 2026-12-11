@@ -58,7 +58,7 @@ PaymentChannelClaim::preflight(PreflightContext const& ctx)
 
     {
         if (ctx.tx.isFlag(tfClose) && ctx.tx.isFlag(tfRenew))
-            return temMALFORMED;
+            return temMUTUALLY_EXCLUSIVE;
     }
 
     if (ctx.rules.enabled(fixCleanup3_5_0) && ctx.tx.isFieldPresent(sfPublicKey) &&
@@ -82,7 +82,7 @@ PaymentChannelClaim::preflight(PreflightContext const& ctx)
 
         Keylet const k(ltPAYCHAN, ctx.tx[sfChannel]);
         if (!publicKeyType(ctx.tx[sfPublicKey]))
-            return temMALFORMED;
+            return temBAD_SIGNATURE;
 
         if (ctx.rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(ctx.tx[sfPublicKey]))
             return temMALFORMED;
