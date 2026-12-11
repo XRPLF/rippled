@@ -461,8 +461,7 @@ AMMWithdraw::applyGuts(Sandbox& sb)
         }
     }
 
-    auto const res = deleteAMMAccountIfEmpty(
-        sb, ammEntry, newLPTokenBalance, ctx_.tx[sfAsset], ctx_.tx[sfAsset2], j_);
+    auto const res = deleteAMMAccountIfEmpty(ammEntry, newLPTokenBalance);
     // LCOV_EXCL_START
     if (!res.second)
         return {res.first, false};
@@ -860,19 +859,13 @@ AMMWithdraw::equalWithdrawTokens(
 }
 
 std::pair<TER, bool>
-AMMWithdraw::deleteAMMAccountIfEmpty(
-    Sandbox& sb,
-    AMMEntryW& ammEntry,
-    STAmount const& lpTokenBalance,
-    Asset const& asset1,
-    Asset const& asset2,
-    beast::Journal const& journal)
+AMMWithdraw::deleteAMMAccountIfEmpty(AMMEntryW& ammEntry, STAmount const& lpTokenBalance)
 {
     TER ter;
     bool updateBalance = true;
     if (lpTokenBalance == beast::kZero)
     {
-        ter = deleteAMMAccount(sb, asset1, asset2, journal);
+        ter = ammEntry.deleteAccount();
         if (!isTesSuccess(ter) && ter != tecINCOMPLETE)
             return {ter, false};  // LCOV_EXCL_LINE
 
