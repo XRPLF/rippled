@@ -23,7 +23,9 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/NetworkOPs.h>
@@ -34,6 +36,7 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 
 namespace xrpl::rpc {
@@ -3625,6 +3628,65 @@ public:
     }
 
     void
+    testSignOversize()
+    {
+        testcase("sign of a transaction over the size limit");
+        using namespace std::chrono_literals;
+        using namespace test::jtx;
+
+        Env env{*this};
+
+        // An AccountSet with two fields of 600'000 bytes each. The sign path
+        // has no limit for either field. The serialized transaction is over
+        // 1 MiB, so the parse of its own bytes throws.
+        std::string const large(1'200'000, 'A');
+        json::Value req;
+        req[jss::secret] = "masterpassphrase";
+        req[jss::tx_json][jss::TransactionType] = jss::AccountSet;
+        req[jss::tx_json][jss::Account] = env.master.human();
+        req[jss::tx_json][sfDomain.jsonName] = large;
+        req[jss::tx_json][sfMessageKey.jsonName] = large;
+
+        auto const result =
+            transactionSign(req, 1, NetworkOPs::FailHard::Yes, Role::ADMIN, 1s, env.app());
+        BEAST_EXPECTS(result[jss::error] == "internal", result[jss::error].asString());
+        BEAST_EXPECTS(
+            result[jss::error_message] == "Unable to sterilize transaction.",
+            result[jss::error_message].asString());
+    }
+
+    void
+    testSubmitWithoutSignatureChecks()
+    {
+        testcase("sign-and-submit on a server that checks no signature");
+        using namespace test::jtx;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        env.fund(XRP(10'000), alice);
+        env.close();
+        env.disableSigs();
+
+        json::Value req;
+        req[jss::secret] = "masterpassphrase";
+        req[jss::tx_json][jss::TransactionType] = jss::Payment;
+        req[jss::tx_json][jss::Account] = env.master.human();
+        req[jss::tx_json][jss::Destination] = alice.human();
+        req[jss::tx_json][jss::Amount] = "1000000";
+
+        // The server signs the transaction and takes its signature as good
+        // with no check.
+        auto const sequence = env.seq(env.master);
+        auto const result = env.rpc("json", "submit", to_string(req))[jss::result];
+        BEAST_EXPECTS(result[jss::engine_result] == "tesSUCCESS", result.toStyledString());
+        env.close();
+        BEAST_EXPECTS(env.seq(env.master) == sequence + 1, std::to_string(env.seq(env.master)));
+        BEAST_EXPECTS(
+            env.balance(alice).value().xrp() == XRPAmount{10'001'000'000},
+            to_string(env.balance(alice).value().xrp()));
+    }
+
+    void
     run() override
     {
         testBadRpcCommand();
@@ -3633,6 +3695,8 @@ public:
         testAutoFillEscalatedFees();
         testAutoFillNetworkID();
         testTransactionRPC();
+        testSignOversize();
+        testSubmitWithoutSignatureChecks();
     }
 };
 

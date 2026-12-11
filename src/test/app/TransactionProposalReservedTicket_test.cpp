@@ -3,6 +3,7 @@
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/balance.h>
 #include <test/jtx/batch.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
@@ -1737,6 +1738,43 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
         BEAST_EXPECT(ownerCount(env, alice) == 0);
     }
 
+    // Without the Cosign amendment no proposal can reserve a Ticket, so a
+    // Ticket-based transaction spends its Ticket with no reservation check.
+    void
+    testTicketWithoutCosign(FeatureBitset features)
+    {
+        testcase("ticket spends freely without the Cosign amendment");
+
+        using namespace jtx;
+
+        // The reference fee is held at 10 drops, so the base fee below does not
+        // depend on UNIT_TEST_REFERENCE_FEE.
+        Env env{
+            *this,
+            envconfig([](std::unique_ptr<Config> cfg) {
+                cfg->fees.referenceFee = 10;
+                return cfg;
+            }),
+            features - featureCosign};
+
+        Account const target{"target"};
+        env.fund(XRP(10'000), target);
+        env.close();
+
+        std::uint32_t const ticketSeq = proposal::createTicket(env, target);
+        auto const ticketKeylet = keylet::ticket(target.id(), SeqProxy::rawTicket(ticketSeq));
+        BEAST_EXPECT(env.le(ticketKeylet));
+        BEAST_EXPECTS(ownerCount(env, target) == 1, std::to_string(ownerCount(env, target)));
+
+        env(noop(target), ticket::Use(ticketSeq));
+        env.close();
+
+        BEAST_EXPECT(!env.le(ticketKeylet));
+        BEAST_EXPECTS(ownerCount(env, target) == 0, std::to_string(ownerCount(env, target)));
+        // The TicketCreate and the AccountSet each cost the base fee of 10 drops.
+        env.require(Balance(target, XRP(10'000) - drops(2 * 10)));
+    }
+
     void
     run() override
     {
@@ -1769,6 +1807,7 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
         testFeeFixedAtCreationCannotCoverSignatures(all);
         testSubmissionSignatureContent(all);
         testOpenLedgerFeeEscalation(all);
+        testTicketWithoutCosign(all);
     }
 };
 

@@ -383,6 +383,16 @@ Batch::preflight(PreflightContext const& ctx)
         if (rejectedPreV12)
             return temINVALID_INNER_BATCH;
 
+        // A SetManifest carries no account signature, so no Batch account can
+        // authorize it as an inner transaction.
+        if (ctx.rules.enabled(featureOnChainManifests) && txType == ttMANIFEST_SET)
+        {
+            JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]: "
+                                << "SetManifest cannot be an inner transaction. "
+                                << "txID: " << hash;
+            return temINVALID_INNER_BATCH;
+        }
+
         if (!stx.isFlag(tfInnerBatchTxn))
         {
             JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]: "

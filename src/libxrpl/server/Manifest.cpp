@@ -4,6 +4,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
+#include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
@@ -12,11 +13,14 @@
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SOTemplate.h>
 #include <xrpl/protocol/STExchange.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
@@ -43,6 +47,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -310,6 +315,14 @@ deserializeManifest(Slice s, beast::Journal journal)
     }
 }
 
+std::optional<Manifest>
+deserializeManifest(STObject const& st, beast::Journal journal)
+{
+    Serializer s;
+    st.add(s);
+    return deserializeManifest(makeSlice(s.peekData()), journal);
+}
+
 template <class Stream>
 Stream&
 logMftAct(
@@ -559,6 +572,236 @@ ManifestCache::revoked(PublicKey const& pk) const
         return iter->second.revoked();
 
     return false;
+}
+
+std::optional<std::pair<std::uint32_t, std::string>>
+ManifestCache::getRawManifest(PublicKey const& pk) const
+{
+    std::shared_lock const lock{mutex_};
+
+    if (auto const iter = map_.find(pk); iter != map_.end())
+        return std::make_pair(iter->second.sequence, iter->second.serialized);
+
+    return std::nullopt;
+}
+
+namespace {
+
+// Whether the cache stored the manifest that applyManifest() gave `disposition`
+// for.
+bool
+stored(ManifestDisposition disposition)
+{
+    return disposition == ManifestDisposition::Accepted ||
+        disposition == ManifestDisposition::AcceptedProbation ||
+        disposition == ManifestDisposition::UntrustedThrottled;
+}
+
+// The manifest that the fields of a ltMANIFEST entry make, or nullopt when
+// they do not make one. The caller verifies it.
+std::optional<Manifest>
+manifestFromSLE(SLE const& sle, beast::Journal j)
+{
+    STObject st{sfGeneric};
+    st.at(sfSequence) = sle.at(sfSequence);
+    st.at(sfPublicKey) = sle.at(sfPublicKey);
+    st.at(sfMasterSignature) = sle.at(sfMasterSignature);
+    st.at(~sfSigningPubKey) = sle.at(~sfSigningPubKey);
+    st.at(~sfSignature) = sle.at(~sfSignature);
+    st.at(~sfDomain) = sle.at(~sfDomain);
+    return deserializeManifest(st, j);
+}
+
+}  // namespace
+
+LedgerManifests
+ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> const& masterKeys)
+{
+    LedgerManifests found;
+
+    // The held keys are copied, because applyManifest() takes the write lock
+    // on mutex_ inside the loop.
+    std::vector<PublicKey> keys{masterKeys.begin(), masterKeys.end()};
+    {
+        std::shared_lock const lock{mutex_};
+        for (auto const& [pk, held] : map_)
+        {
+            if (!masterKeys.contains(pk))
+                keys.push_back(pk);
+        }
+    }
+
+    for (auto const& pk : keys)
+    {
+        bool const given = masterKeys.contains(pk);
+        auto const sle = read(keylet::manifest(pk));
+        if (!sle || sle->getType() != ltMANIFEST)
+            continue;
+
+        auto const ledgerSeq = sle->at(sfSequence);
+        bool heldNewer = false;
+        {
+            std::shared_lock const lock{mutex_};
+
+            // Cheap reject before the signature check, which is the expensive
+            // part: applyManifest() would call this stale anyway. A revoked
+            // manifest counts here, which getSequence() leaves out.
+            if (auto const held = map_.find(pk); held != map_.end())
+            {
+                if (held->second.sequence == ledgerSeq)
+                    continue;
+                heldNewer = held->second.sequence > ledgerSeq;
+            }
+
+            if (auto const declined = declined_.find(pk);
+                !heldNewer && declined != declined_.end() && declined->second == ledgerSeq)
+                continue;
+        }
+
+        // Only a key that the caller gave is reported.
+        if (heldNewer && !given)
+            continue;
+
+        auto mo = manifestFromSLE(*sle, j_);
+
+        // The entry at the key of a master key can be the signing copy of
+        // another account, and a ledger that is not validated can hold an
+        // entry under a key that did not sign it. Only the manifest of the
+        // key that was asked for is applied or reported.
+        if (!mo || mo->masterKey != pk)
+            continue;
+
+        if (heldNewer)
+        {
+            found.heldNewer.push_back(pk);
+            continue;
+        }
+
+        // An `Uncapped` update takes the key out of the untrusted tiers, so
+        // a key that the caller did not give stays `Capped`.
+        auto const disposition = applyManifest(
+            std::move(*mo),
+            given ? ManifestRateLimitCapPolicy::Uncapped : ManifestRateLimitCapPolicy::Capped);
+        if (stored(disposition))
+        {
+            ++found.accepted;
+        }
+        else if (disposition != ManifestDisposition::Stale)
+        {
+            std::scoped_lock const lock{mutex_};
+            declined_[pk] = ledgerSeq;
+        }
+    }
+
+    return found;
+}
+
+ManifestDisposition
+ManifestCache::applyGossip(
+    ManifestLedgerReader const& read,
+    Manifest&& m,
+    ManifestRateLimitCapPolicy policy)
+{
+    // The ledger is read for a manifest that is newer than the held one of
+    // its master key. For a master key that the cache holds no manifest of,
+    // the ledger is read only when the policy is `Uncapped`. A new `Capped`
+    // key gets no read here. applyLedger() reads the entry of that key after
+    // the cache holds the key.
+    bool readLedger = false;
+    {
+        std::shared_lock const lock{mutex_};
+        auto const held = map_.find(m.masterKey);
+        readLedger = held == map_.end() ? policy == ManifestRateLimitCapPolicy::Uncapped
+                                        : held->second.sequence < m.sequence;
+    }
+
+    if (readLedger)
+    {
+        auto const sle = read(keylet::manifest(m.masterKey));
+        if (sle && sle->getType() == ltMANIFEST)
+        {
+            // When the fields of the entry make the bytes of `m`, `m` is
+            // applied as gossip, so that the caller sees it accepted.
+            if (auto onLedger = manifestFromSLE(*sle, j_); onLedger &&
+                onLedger->masterKey == m.masterKey && onLedger->serialized != m.serialized &&
+                onLedger->sequence >= m.sequence)
+            {
+                if (stored(applyManifest(std::move(*onLedger), policy)))
+                    return ManifestDisposition::Stale;
+            }
+        }
+    }
+
+    return applyManifest(std::move(m), policy);
+}
+
+std::optional<PublicKey>
+ManifestCache::applyLedgerSigningKey(
+    ManifestLedgerReader const& read,
+    std::uint32_t ledgerSeq,
+    PublicKey const& signingKey)
+{
+    auto const held = [this, &signingKey] -> std::optional<PublicKey> {
+        std::shared_lock const lock{mutex_};
+
+        if (auto const iter = signingToMasterKeys_.find(signingKey);
+            iter != signingToMasterKeys_.end())
+            return iter->second;
+
+        return std::nullopt;
+    };
+
+    // A manifest for this key may have arrived by gossip or in a published
+    // list while the caller was deciding to ask.
+    if (auto const known = held())
+        return known;
+
+    {
+        std::scoped_lock const lock{probedMutex_};
+
+        if (probed_.size() >= kProbeLimit)
+            probed_.clear();
+
+        // One read per key per ledger. Reaching here already cost the sender a
+        // signature and this node a verification, so the read is not the
+        // cheapest thing an unknown key can ask for; the cap is to stop
+        // repeating it, not to stop anyone.
+        auto const [iter, inserted] = probed_.try_emplace(signingKey, ledgerSeq);
+        if (!inserted && iter->second == ledgerSeq)
+            return std::nullopt;
+
+        iter->second = ledgerSeq;
+    }
+
+    auto const sle = read(keylet::manifest(signingKey));
+    if (!sle || sle->getType() != ltMANIFEST)
+        return std::nullopt;
+
+    // Every manifest is written at both its master and its ephemeral keylet,
+    // so an object here is either the manifest naming signingKey as its
+    // ephemeral key -- the case worth having -- or the manifest of a master
+    // key that is what was asked about. Ingesting either is correct, and
+    // applyManifest() verifies both signatures, so nothing found here can
+    // assert a binding its key holder did not sign for.
+    auto const apply = [this, &sle] {
+        auto mo = manifestFromSLE(*sle, j_);
+        if (!mo)
+            return ManifestDisposition::Invalid;
+        return applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Capped);
+    };
+
+    // At a full probation tier the cache refuses a new `Capped` key, before
+    // the signature check, unless its signing key validated recently. The
+    // caller verified a validation that signingKey signed, and records it only
+    // after this call.
+    if (apply() == ManifestDisposition::UntrustedCapacity)
+    {
+        noteUnknownSigner(signingKey, clock_.now());
+        std::ignore = apply();
+    }
+
+    // Only a signing key resolves: a master key is its own master.
+    return held();
 }
 
 ManifestDisposition

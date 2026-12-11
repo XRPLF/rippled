@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -25,6 +26,10 @@
 #include <vector>
 
 namespace xrpl {
+
+struct Keylet;
+class STLedgerEntry;
+class STObject;
 
 /*
     Validator key manifests
@@ -348,6 +353,19 @@ deserializeManifest(
 {
     return deserializeManifest(makeSlice(v), journal);
 }
+
+/**
+ * Constructs Manifest from an STObject holding its fields.
+ *
+ * @param st The manifest object, as carried in sfManifest
+ * @param journal Journal for logging
+ *
+ * @return `std::nullopt` if the object is not a valid manifest
+ */
+std::optional<Manifest>
+deserializeManifest(
+    STObject const& st,
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()));
 /** @} */
 
 inline bool
@@ -437,6 +455,32 @@ enum class ManifestRateLimitCapPolicy : std::uint8_t {
 };
 
 class DatabaseCon;
+
+/**
+ * Reads one ledger entry by keylet.
+ *
+ * ManifestCache reads manifests stored in the ledger through this function,
+ * so this module does not depend on the ledger module. A caller passes a
+ * function that calls ReadView::read on the ledger it means.
+ */
+using ManifestLedgerReader = std::function<std::shared_ptr<STLedgerEntry const>(Keylet const&)>;
+
+/**
+ * What ManifestCache::applyLedger found for the master keys it read.
+ */
+struct LedgerManifests
+{
+    /**
+     * The number of ledger manifests that the cache newly accepted.
+     */
+    std::size_t accepted = 0;
+
+    /**
+     * The master keys given to applyLedger for which the cache holds a
+     * manifest with a higher sequence than the ledger does.
+     */
+    std::vector<PublicKey> heldNewer;
+};
 
 /**
  * Remembers manifests with the highest sequence number.
@@ -643,7 +687,42 @@ private:
     std::uint32_t
     cachedSeq(PublicKey const& pk, std::unique_lock<std::shared_mutex> const& lock) const;
 
+    /**
+     * Ephemeral keys already probed against the ledger, and at which ledger.
+     *
+     * Bounds the reads driven by incoming validations to one per key per
+     * ledger. A key that resolves does not come back here: the mapping then
+     * lives in signingToMasterKeys_ and applyLedgerSigningKey() answers from
+     * it before reaching this map.
+     *
+     * The keys come from peers, so the map has a hardened hash.
+     *
+     * Guarded by probedMutex_.
+     */
+    HardenedHashMap<PublicKey, std::uint32_t> probed_;
+    std::mutex mutable probedMutex_;
+
+    /**
+     * The sequence of the ledger manifest that applyManifest() last refused
+     * for a master key that applyLedger() read.
+     *
+     * A ledger manifest with that sequence is not verified again. The keys
+     * are the master keys given to applyLedger() and the master keys of
+     * map_.
+     *
+     * Guarded by mutex_.
+     */
+    HashMap<PublicKey, std::uint32_t> declined_;
+
 public:
+    /**
+     * Ceiling on remembered ephemeral key probes before they are dropped.
+     *
+     * A cache of negatives, so dropping it costs at most one extra ledger
+     * read per key.
+     */
+    static constexpr std::size_t kProbeLimit = 4096;
+
     /**
      * @param j Journal for logging.
      *
@@ -844,6 +923,140 @@ public:
      */
     void
     promoteToTrusted(PublicKey const& pk);
+
+    /**
+     * Returns the sequence and serialized form of a held manifest.
+     *
+     * Unlike getManifest() and getSequence(), a revoked master key is
+     * reported rather than skipped. Those two answer "what should I trust",
+     * for which a revocation is correctly nothing; a caller republishing what
+     * it holds needs the revocation most of all.
+     *
+     * @param pk Master public key
+     *
+     * @return the sequence and the serialized manifest, or nullopt if no
+     *     manifest is held for `pk`
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    std::optional<std::pair<std::uint32_t, std::string>>
+    getRawManifest(PublicKey const& pk) const;
+
+    /**
+     * Ingest manifests published on-ledger.
+     *
+     * Reads keylet::manifest() for each supplied master key and for each
+     * master key the cache holds a manifest of, reconstructs any manifest
+     * found and feeds it through applyManifest(), so an on-chain manifest is
+     * subject to exactly the same staleness, revocation and
+     * key-reuse rules -- and the same signature check -- as one arriving by
+     * peer gossip or in a published list. It is a third source of manifests,
+     * not a more trusted one.
+     *
+     * Probes a known key set rather than scanning the ledger's transactions:
+     * this costs one SHAMap read per key, and picks up manifests published in
+     * ledgers this node never saw.
+     *
+     * The supplied keys are the caller's trusted master keys, so their
+     * manifests are applied `Uncapped`. A manifest of a key that only the
+     * cache holds is applied `Capped`, so the key stays counted against the
+     * untrusted cap, and the key is not reported as held newer.
+     *
+     * Each entry is read once. A manifest that is not newer than the one
+     * held, that is stored under a key that is not its master key, or that
+     * applyManifest() refused at the same sequence before, is not verified.
+     *
+     * @param read Reads an entry from the ledger to probe
+     * @param masterKeys Trusted master public keys to probe for, besides the
+     *     master keys the cache holds
+     *
+     * @return the number of manifests newly accepted, and the keys of
+     *     `masterKeys` for which the cache holds a newer manifest than the
+     *     ledger
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    LedgerManifests
+    applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> const& masterKeys);
+
+    /**
+     * Add a manifest received from a peer, unless the ledger holds a manifest
+     * of the same master key that is not older.
+     *
+     * The ledger is read at most one time, and only for a manifest that is
+     * newer than the one held for its master key, or that is `Uncapped` and
+     * of a master key that the cache holds no manifest of. A `Capped`
+     * manifest of a master key that the cache holds no manifest of gets no
+     * read: applyLedger() reads the entry of that key after the cache holds
+     * the key.
+     *
+     * When the ledger is read and the manifest at keylet::manifest() of the
+     * master key of `m` has that master key, other bytes than `m` and a
+     * sequence that is not below that of `m`, the ledger's manifest goes
+     * through applyManifest() before `m`. When the cache stores it (the result
+     * is `Accepted`, `AcceptedProbation` or `UntrustedThrottled`), `m` is not
+     * applied. When the result is `Stale`, the cache holds a manifest with a
+     * sequence that is not below that of `m`, so applyManifest() gives `Stale`
+     * for `m` too. So a revocation or a rotation that the ledger holds is not
+     * replaced by an older manifest from a peer. In each other case `m` goes
+     * through applyManifest().
+     *
+     * @param read Reads an entry from the ledger to check against
+     * @param m Manifest received
+     * @param policy The cap policy for `m` and for the ledger's manifest; see
+     *     applyManifest()
+     *
+     * @return `Stale` if the cache now holds the ledger's manifest or a
+     *     newer one, else the result of applyManifest() for `m`
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    [[nodiscard]] ManifestDisposition
+    applyGossip(ManifestLedgerReader const& read, Manifest&& m, ManifestRateLimitCapPolicy policy);
+
+    /**
+     * Resolve an ephemeral signing key against a manifest published on-ledger.
+     *
+     * applyLedger() probes a known master key set, which cannot help a key
+     * this node has no manifest for: the master key is exactly what is
+     * missing. SetManifest writes a second copy of every manifest keyed by
+     * its ephemeral key, so that case is one read rather than a search.
+     *
+     * Anything found is fed through applyManifest() `Capped`, so an on-chain
+     * manifest faces the same signature check, the same staleness,
+     * revocation and key-reuse rules, and the same untrusted cap as one
+     * arriving by gossip. The ledger is a transport here, not an authority:
+     * the answer is read back out of the cache rather than taken from the
+     * ledger object, because applyManifest() may decline it.
+     *
+     * A key is probed at most once per ledger, and a key that resolves is
+     * answered from the cache thereafter without any ledger read.
+     *
+     * The caller must have verified a validation that `signingKey` signed.
+     * When the probation tier is full, that validation is recorded for
+     * `signingKey`, so that the cap admits the manifest that names it.
+     *
+     * @param read Reads an entry from the ledger to probe
+     * @param ledgerSeq Sequence of the ledger `read` reads
+     * @param signingKey Public key that signed the validation
+     *
+     * @return the master key now associated with signingKey, if any
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    std::optional<PublicKey>
+    applyLedgerSigningKey(
+        ManifestLedgerReader const& read,
+        std::uint32_t ledgerSeq,
+        PublicKey const& signingKey);
 
     /**
      * Populate manifest cache with manifests in database and config.

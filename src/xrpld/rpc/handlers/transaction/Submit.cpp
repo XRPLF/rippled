@@ -1,4 +1,6 @@
 #include <xrpld/app/ledger/LedgerMaster.h>
+#include <xrpld/app/ledger/OpenLedger.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/Role.h>
@@ -8,21 +10,30 @@
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/safe_cast.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/core/NetworkIDService.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Fees.h>
+#include <xrpl/server/Manifest.h>
 #include <xrpl/tx/apply.h>
+#include <xrpl/tx/transactors/system/SetManifest.h>
 
 #include <exception>
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <utility>
 
 namespace xrpl {
 
@@ -33,9 +44,20 @@ namespace xrpl {
 json::Value
 doSubmit(rpc::JsonContext& context)
 {
+    json::Value jvResult;
+
     context.loadType = resource::kFeeMediumBurdenRpc;
 
-    if (!context.params.isMember(jss::tx_blob))
+    bool const hasManifest = context.params.isMember(jss::manifest);
+    bool const hasTxBlob = context.params.isMember(jss::tx_blob);
+
+    if (hasManifest && hasTxBlob)
+    {
+        return rpc::makeError(
+            RpcInvalidParams, "Specify exactly one of either `tx_blob` or `manifest`");
+    }
+
+    if (!hasTxBlob && !hasManifest)
     {
         auto const failType = rpc::getFailHard(context.params);
         if (!failType)
@@ -62,41 +84,89 @@ doSubmit(rpc::JsonContext& context)
         return ret;
     }
 
-    json::Value jvResult;
-
-    auto ret = strUnHex(context.params[jss::tx_blob].asString());
-
-    if (!ret || ret->empty())
-        return rpcError(RpcInvalidParams);
-
-    SerialIter sitTrans(makeSlice(*ret));
-
     std::shared_ptr<STTx const> stTx;
 
-    try
+    if (hasManifest)
     {
-        stTx = std::make_shared<STTx const>(std::ref(sitTrans));
-    }
-    catch (std::exception& e)
-    {
-        jvResult[jss::error] = "invalidTransaction";
-        jvResult[jss::error_exception] = e.what();
+        // OnChainManifests amendment accepts a manifest submission here; turn
+        // it into the transaction that carries it.
+        auto const view = context.app.getOpenLedger().current();
 
-        return jvResult;
+        // The envelope has no account signature; checkValidity() accepts it
+        // only with OnChainManifests.
+        if (!view->rules().enabled(featureOnChainManifests))
+        {
+            return rpc::makeError(RpcNotEnabled, "The OnChainManifests amendment is not enabled.");
+        }
+
+        if (!context.params[jss::manifest].isString())
+            return rpcError(RpcInvalidParams);
+
+        auto const raw = strUnHex(context.params[jss::manifest].asString());
+        if (!raw || raw->empty())
+            return rpcError(RpcInvalidParams);
+
+        auto const manifest = deserializeManifest(makeSlice(*raw), context.j);
+        if (manifest && manifest->verify())
+        {
+            // The envelope carries the sequence of the master key's account,
+            // or 0 when the open ledger has no such account.
+            auto const sleAccount = view->read(keylet::account(calcAccountID(manifest->masterKey)));
+            if (auto tx = makeSetManifestTx(
+                    *manifest,
+                    context.app.getNetworkIDService().getNetworkID(),
+                    sleAccount ? sleAccount->at(sfSequence) : 0,
+                    view->fees().base))
+            {
+                stTx = std::make_shared<STTx const>(std::move(*tx));
+            }
+        }
+
+        if (!stTx)
+        {
+            return rpc::makeError(
+                RpcInvalidParams,
+                "The manifest does not parse or verify, or it has no canonical Fee.");
+        }
+    }
+    else
+    {
+        auto ret = strUnHex(context.params[jss::tx_blob].asString());
+
+        if (!ret || ret->empty())
+            return rpcError(RpcInvalidParams);
+
+        SerialIter sitTrans(makeSlice(*ret));
+
+        try
+        {
+            stTx = std::make_shared<STTx const>(std::ref(sitTrans));
+        }
+        // LCOV_EXCL_START the arc not taken is an exception that is not a std::exception
+        catch (std::exception& e)
+        // LCOV_EXCL_STOP
+        {
+            jvResult[jss::error] = "invalidTransaction";
+            jvResult[jss::error_exception] = e.what();
+
+            return jvResult;
+        }
     }
 
     {
-        if (!context.app.checkSigs())
+        // No verdict is forced for a SetManifest: only checkValidity() verifies
+        // the signatures of its manifest.
+        if (!context.app.checkSigs() && !hasManifestAuthorityMarkers(*stTx))
         {
             forceValidity(
                 context.app.getHashRouter(), stTx->getTransactionID(), Validity::SigGoodOnly);
         }
-        auto [validity, reason] = checkValidity(
-            context.app.getHashRouter(), *stTx, context.ledgerMaster.getCurrentLedger()->rules());
-        if (validity != Validity::Valid)
+        auto const ingress = checkIngressValidity(
+            context.app, *stTx, context.ledgerMaster.getCurrentLedger()->rules());
+        if (ingress.validity != Validity::Valid)
         {
             jvResult[jss::error] = "invalidTransaction";
-            jvResult[jss::error_exception] = "fails local checks: " + reason;
+            jvResult[jss::error_exception] = "fails local checks: " + ingress.reason;
 
             return jvResult;
         }

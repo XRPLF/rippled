@@ -36,6 +36,7 @@
 #include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/TxMeta.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/server/LoadFeeTrack.h>
@@ -386,7 +387,11 @@ Transactor::preflight2(PreflightContext const& ctx)
     // Do not add any checks after this point that are relevant for
     // batch inner transactions. They will be skipped.
 
-    auto const sigValid = checkValidity(ctx.registry.get().getHashRouter(), ctx.tx, ctx.rules);
+    auto const sigValid = checkValidity(
+        ctx.registry.get().getHashRouter(),
+        ctx.tx,
+        ctx.rules,
+        ctx.registry.get().getNetworkIDService().getNetworkID());
     if (sigValid.first == Validity::SigBad)
     {
         JLOG(ctx.j.debug()) << "preflight2: bad signature. " << sigValid.second;
@@ -861,10 +866,30 @@ Transactor::checkPriorTxAndLastLedger(PreclaimContext const& ctx)
     return tesSUCCESS;
 }
 
+namespace {
+
+// A SetManifest is not signed by its Account, so it does not consume the
+// account's sequence and does not record itself in sfAccountTxnID.
+bool
+isUnsignedEnvelope(STTx const& tx)
+{
+    return tx.getTxnType() == ttMANIFEST_SET;
+}
+
+}  // namespace
+
 TER
 Transactor::consumeSeqProxy(SLE::pointer const& sleAccount)
 {
     XRPL_ASSERT(sleAccount, "xrpl::Transactor::consumeSeqProxy : non-null account");
+
+    // A SetManifest carries the sequence of its Account and does not consume
+    // it: the Account did not sign the transaction. Handling it here rather
+    // than in apply() also covers reset(), which consumes again on the tec
+    // and failed-invariant path.
+    if (isUnsignedEnvelope(ctx_.tx))
+        return tesSUCCESS;
+
     SeqProxy const seqProxy = ctx_.tx.getSeqProxy();
     if (seqProxy.isSeq())
     {
@@ -998,7 +1023,7 @@ Transactor::apply()
         if (!isTesSuccess(result))
             return result;
 
-        if (sle->isFieldPresent(sfAccountTxnID))
+        if (sle->isFieldPresent(sfAccountTxnID) && !isUnsignedEnvelope(ctx_.tx))
             sle->setFieldH256(sfAccountTxnID, ctx_.tx.getTransactionID());
 
         view().update(sle);
