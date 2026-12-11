@@ -1,4 +1,4 @@
-<!-- cspell:words jeprof mallctl -->
+<!-- cspell:words mallctl -->
 
 # Heap profiling of xrpld with jemalloc
 
@@ -43,9 +43,7 @@ Heap profiles are analysed with `jeprof`:
 jeprof --text ./xrpld /tmp/xrpld.*.f.heap
 ```
 
-The `jemalloc` package that Conan installs does not contain `jeprof`. It is part
-of the `jemalloc` sources (`bin/jeprof`), and Linux distributions ship it with
-their `jemalloc` development package, e.g. `libjemalloc-dev` on Debian.
+The [Nix development shell](./build/nix.md) provides `jeprof`.
 
 ## Using the jemalloc API from within the code
 

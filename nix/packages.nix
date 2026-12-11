@@ -109,6 +109,15 @@ let
       }
     ];
 
+  # Analyses jemalloc heap profiles. Only the script is surfaced: the package
+  # also holds the library and headers, which the build must take from Conan.
+  jeprof = pkgs.linkFarm "jeprof" [
+    {
+      name = "bin/jeprof";
+      path = "${pkgs.jemalloc}/bin/jeprof";
+    }
+  ];
+
   clangToolLinks = mkVersionedToolLinks {
     name = "clang-tools";
     package = clangTools;
@@ -151,6 +160,7 @@ in
       gnumake
       gnupg # needed for signing commits & codecov/codecov-action
       graphviz
+      jeprof
       jq
       less # needed for git diff
       mold
