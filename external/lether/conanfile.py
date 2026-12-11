@@ -11,13 +11,15 @@ required_conan_version = ">=2.0.0"
 
 class LetherConan(ConanFile):
     name = "lether"
+    # The port commit; `conan export external/lether` needs no --version.
+    version = "e873392"
     description = (
         "Lattice proofs of the confidential MPT relations (Send, refresh, "
         "ConvertBack, Clawback, key registration) from a port of the Lether "
         "artifact (eprint 2026/076), with the ciphertext arithmetic around them."
     )
     license = "MIT"
-    homepage = "https://github.com/dingdangdangwhx/Lether-artifact"
+    homepage = "https://github.com/XRPLF/lether"
     topics = ("lattice", "zero-knowledge", "confidential-transfer", "post-quantum")
     package_type = "static-library"
     settings = "os", "arch", "compiler", "build_type"
