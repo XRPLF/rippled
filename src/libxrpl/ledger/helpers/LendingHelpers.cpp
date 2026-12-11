@@ -1941,19 +1941,22 @@ computeScheduledPaymentComponents(
         return roundToAsset(asset, target.managementFeeDue, scale, Number::RoundingMode::Downward);
     }();
 
+    // The principal part the schedule asks for next to a given fee part. The floor keeps interest
+    // outstanding non-negative.
+    auto const scheduledPrincipal = [&](Number const& fee) {
+        Number const principalFloor = current.principalOutstanding +
+            (current.managementFeeDue - fee) - (current.valueOutstanding - value);
+        return std::min(
+            std::max({kNumZero, principalFloor, current.principalOutstanding - targetPrincipal}),
+            current.principalOutstanding);
+    };
+
     Number const managementFee = std::max(
         kNumZero,
         std::min(
             {current.managementFeeDue - targetManagementFee, current.managementFeeDue, value}));
-    // Floor keeps interest outstanding non-negative; cap (value - fee) keeps the interest part
-    // non-negative. The cap wins.
-    Number const principalFloor = current.principalOutstanding +
-        (current.managementFeeDue - managementFee) - (current.valueOutstanding - value);
-    Number const principal = std::min({
-        std::max({kNumZero, principalFloor, current.principalOutstanding - targetPrincipal}),
-        current.principalOutstanding,
-        value - managementFee,
-    });
+    // The cap (value - fee) keeps the interest part non-negative. The cap wins over the floor.
+    Number const principal = std::min(scheduledPrincipal(managementFee), value - managementFee);
 
     XRPL_ASSERT_PARTS(
         value - principal - managementFee <= current.interestDue,
