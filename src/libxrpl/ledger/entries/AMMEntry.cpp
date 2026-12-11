@@ -108,7 +108,7 @@ deleteAMMMPTokens(ApplyView& view, AccountID const& ammAccountID, beast::Journal
                 }
 
                 MPTokenEntryW sleMpt(sleItem->key(), view, j);
-                return {deleteAMMMPToken(view, sleMpt, ammAccountID, j), SkipEntry::No};
+                return {sleMpt.removeForAMM(ammAccountID), SkipEntry::No};
             }
             if (nodeType == ltRIPPLE_STATE)
             {
