@@ -162,7 +162,11 @@ debitToPosteriorBrokerCoverScale(
 }
 
 [[nodiscard]] TER
-checkOptionalBrokerCoverInflow(SLE::ConstRef vault, SLE::ConstRef broker, STAmount const& amount)
+checkOptionalBrokerCoverInflow(
+    Rules const& rules,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    STAmount const& amount)
 {
     XRPL_ASSERT(
         vault && vault->getType() == ltVAULT,
@@ -182,10 +186,19 @@ checkOptionalBrokerCoverInflow(SLE::ConstRef vault, SLE::ConstRef broker, STAmou
     // again as a standalone delta could hide a crossing.
     STAmount const& rounded = amount;
     int const baseScale = getVaultBaseScale(vault);
+    // This runs before the depositor's balance is checked, so CoverAvailable
+    // plus the amount can pass the largest amount an XRP or MPT asset is able
+    // to hold. getPosteriorBrokerCoverScale throws when it converts such a sum
+    // to the asset. The Open limit of an XRP or MPT Vault is below that
+    // maximum, so such an inflow is over the limit.
+    // Pre-fixLendingProtocolV1_2: the exception escaped the transactor and the
+    // framework reported tefEXCEPTION. Kept so ledger replay matches.
+    auto const maybePosteriorScale = computeIfRepresentable(
+        rules, [&] { return detail::getPosteriorBrokerCoverScale(vault, broker, rounded); });
     // Keep this explicit even though the Open-limit capacity check below rejects
     // every coarsening transition too. The protocol defines both conditions
     // independently.
-    if (detail::getPosteriorBrokerCoverScale(vault, broker, rounded) != baseScale)
+    if (!maybePosteriorScale || *maybePosteriorScale != baseScale)
         return tecLIMIT_EXCEEDED;
 
     Number const posterior = [&] {
@@ -2939,17 +2952,26 @@ scheduledValueRounding(Number const& periodicRate)
     return periodicRate == 0 ? Number::RoundingMode::ToNearest : Number::RoundingMode::Upward;
 }
 
-// The scheduled value before rounding to the loan scale. Converting to
-// STAmount already rounds an IOU to 16 significant digits and an XRP or MPT
-// amount to a whole unit.
+// A new loan's value before rounding to the loan scale. Converting to STAmount
+// already rounds an IOU to 16 significant digits and an XRP or MPT amount to a
+// whole unit.
+//
+// fixLendingProtocolV1_2: A zero-interest loan is worth its exact principal.
+// Previously, recomputing the value from the 19-digit rounded periodic payment
+// could introduce a 1-unit rounding error, causing asset overflow, tecINTERNAL
+// in checkLoanGuards, or negative interest. Legacy path kept for ledger replay.
 STAmount
-unroundedScheduledValue(
+unroundedOriginationValue(
+    Rules const& rules,
     Asset const& asset,
+    Number const& principal,
     Number const& periodicPayment,
     Number const& periodicRate,
     std::uint32_t paymentsRemaining)
 {
     NumberRoundModeGuard const mg(scheduledValueRounding(periodicRate));
+    if (periodicRate == beast::kZero && rules.enabled(fixLendingProtocolV1_2))
+        return STAmount{asset, principal};
     // Equation (30) from XLS-66 spec, Section A-2 Equation Glossary
     return STAmount{asset, periodicPayment * paymentsRemaining};
 }
@@ -2964,11 +2986,11 @@ scheduledValue(
     std::uint32_t paymentsRemaining,
     std::int32_t loanScale)
 {
-    return roundToAsset(
-        asset,
-        unroundedScheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining),
-        loanScale,
-        scheduledValueRounding(periodicRate));
+    // The guard must cover the product: Number rounds it to 19 digits in the
+    // current mode.
+    NumberRoundModeGuard const mg(scheduledValueRounding(periodicRate));
+    // Equation (30) from XLS-66 spec, Section A-2 Equation Glossary
+    return roundToAsset(asset, periodicPayment * paymentsRemaining, loanScale);
 }
 
 /*
@@ -3023,34 +3045,32 @@ computeLoanProperties(
     auto const periodicPayment =
         detail::loanPeriodicPayment(rules, principalOutstanding, periodicRate, paymentsRemaining);
 
-    auto const loanScale = [&] {
-        // Use STAmount's internal rounding instead of roundToAsset, because
-        // we're going to use this result to determine the scale for all the
-        // other rounding.
-        STAmount const amount =
-            unroundedScheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining);
+    // Use STAmount's internal rounding instead of roundToAsset, because
+    // we're going to use this result to determine the scale for all the
+    // other rounding.
+    STAmount const unroundedValue = unroundedOriginationValue(
+        rules, asset, principalOutstanding, periodicPayment, periodicRate, paymentsRemaining);
 
-        // Base the loan scale on the total value, since that's going to be
-        // the biggest number involved (barring unusual parameters for late,
-        // full, or over payments)
-        auto const loanScale = std::max(minimumScale, amount.exponent());
-        XRPL_ASSERT_PARTS(
-            (amount.integral() && loanScale == 0) ||
-                (!amount.integral() && loanScale >= static_cast<Number>(amount).exponent()),
-            "xrpl::computeLoanProperties",
-            "loanScale value fits expectations");
-        return loanScale;
-    }();
-
-    // We may need to truncate the total value because of the minimum scale
-    auto const totalValueOutstanding =
-        scheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining, loanScale);
+    // Base the loan scale on the total value, since that's going to be
+    // the biggest number involved (barring unusual parameters for late,
+    // full, or over payments)
+    auto const loanScale = std::max(minimumScale, unroundedValue.exponent());
+    XRPL_ASSERT_PARTS(
+        (unroundedValue.integral() && loanScale == 0) ||
+            (!unroundedValue.integral() &&
+             loanScale >= static_cast<Number>(unroundedValue).exponent()),
+        "xrpl::computeLoanProperties",
+        "loanScale value fits expectations");
 
     // Since we just figured out the loan scale, we haven't been able to
     // validate that the principal fits in it, so to allow this function to
     // succeed, round it here, and let the caller do the validation.
     auto const roundedPrincipalOutstanding =
         roundToAsset(asset, principalOutstanding, loanScale, Number::RoundingMode::ToNearest);
+
+    // We may need to truncate the total value because of the minimum scale
+    auto const totalValueOutstanding =
+        roundToAsset(asset, unroundedValue, loanScale, scheduledValueRounding(periodicRate));
 
     // Equation (31) from XLS-66 spec, Section A-2 Equation Glossary
     auto const totalInterestOutstanding = totalValueOutstanding - roundedPrincipalOutstanding;
@@ -3060,19 +3080,14 @@ computeLoanProperties(
     // Compute the principal part of the first payment. This is needed
     // because the principal part may be rounded down to zero, which
     // would prevent the principal from ever being paid down.
-    auto const firstPaymentPrincipal = [&] {
-        // Compute the parts for the first payment. Ensure that the
-        // principal payment will actually change the principal.
-        auto const startingState = computeTheoreticalLoanState(
-            rules, periodicPayment, periodicRate, paymentsRemaining, managementFeeRate);
-
-        auto const firstPaymentState = computeTheoreticalLoanState(
-            rules, periodicPayment, periodicRate, paymentsRemaining - 1, managementFeeRate);
-
-        // The unrounded principal part needs to be large enough to affect
-        // the principal. What to do if not is left to the caller
-        return startingState.principalOutstanding - firstPaymentState.principalOutstanding;
-    }();
+    // It is the theoretical principal before the first payment less the one
+    // after it. The unrounded principal part needs to be large enough to
+    // affect the principal. What to do if not is left to the caller
+    auto const firstPaymentPrincipal =
+        detail::loanPrincipalFromPeriodicPayment(
+            rules, periodicPayment, periodicRate, paymentsRemaining) -
+        detail::loanPrincipalFromPeriodicPayment(
+            rules, periodicPayment, periodicRate, paymentsRemaining - 1);
 
     return LoanProperties{
         .periodicPayment = periodicPayment,

@@ -24,6 +24,7 @@
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/Units.h>
 
 #include <chrono>
@@ -872,6 +873,99 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
             });
     }
 
+    // Late interest can grow a FixedPrecision MPT vault far past its Open
+    // limit of 9 * 10^15 units, to a size where a zero-interest loan's
+    // principal needs all 19 digits. The loan's periodic payment times its
+    // PaymentTotal then rounds a unit above the principal.
+    //
+    // Pre-fixLendingProtocolV1_2: LoanSet takes that product as the loan's value,
+    // finds interest on a zero-interest loan and fails with tecINTERNAL.
+    // Post-fixLendingProtocolV1_2: the loan's value is its principal, and the
+    // transaction fails with tecLIMIT_EXCEEDED because the vault is above its
+    // Open limit.
+    void
+    testZeroRateLoanOnGrownMptVault()
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        auto const runScenario = [this](bool enableFix, TER expected) {
+            // Arrange: an MPT that allows 2^63 - 1 units, all of them held by
+            // the depositor. The vault grows as in 3.5.0, where each late
+            // payment charges the whole principal for every overdue second.
+            // With fixLendingProtocolV1_2 an overdue second is charged once,
+            // which is too little to reach this size before the vault's
+            // RedemptionDate.
+            Env env(*this, fixedPrecisionAsIn350(features()));
+            auto const [issuer, owner, depositor, asset] = setupMpt(
+                env,
+                {
+                    .maxAmt = kMaxMpTokenAmount,
+                    .withDepositor = true,
+                    .holderFunds = kMaxMpTokenAmount,
+                });
+
+            // A vault with 9 * 10^15 units, all of it lent in a first loan of
+            // ten payments with a LateInterestRate of 100%.
+            Number const vaultDeposit{9'000'000'000'000'000LL};
+            auto const fixture = setupLendingVault(
+                env, owner, depositor, asset, vaultDeposit, std::chrono::seconds{946'000'000});
+            BEAST_EXPECT(
+                getVaultVersion(env.le(fixture.vaultKeylet)) == VaultVersion::FixedPrecision);
+            Keylet const firstLoan = nextLoanKeylet(env, fixture);
+            env(set(depositor, fixture.brokerKeylet.key, vaultDeposit),
+                kLateInterestRate(percentageToTenthBips(100)),
+                kGracePeriod(60),
+                kPaymentInterval(60),
+                kPaymentTotal(10),
+                Sig(sfCounterpartySignature, owner),
+                Fee(env.current()->fees().base * 2));
+            env.close();
+
+            // The first loan is paid 945,000,000 seconds late. Its late
+            // interest takes AssetsAvailable to about 1.5 * 10^18 units.
+            std::uint32_t const dueDate = env.le(firstLoan)->at(sfNextPaymentDueDate);
+            env.close(
+                NetClock::time_point{NetClock::duration{dueDate}} +
+                std::chrono::seconds{945'000'000});
+            for (int payment = 0; payment < 10; ++payment)
+            {
+                env(
+                    pay(depositor,
+                        firstLoan.key,
+                        asset(Number{300'000'000'000'000'000LL}),
+                        tfLoanLatePayment));
+                env.close();
+            }
+            Number const principal{907'570'483'007'799'151LL};
+            Number const available = env.le(fixture.vaultKeylet)->at(sfAssetsAvailable);
+            BEAST_EXPECTS(available >= principal, to_string(available));
+
+            // The grown vault meets fixLendingProtocolV1_2, as a 3.5.0 vault
+            // does on the network.
+            if (enableFix)
+            {
+                env.enableFeature(fixLendingProtocolV1_2);
+                env.close();
+            }
+
+            // Act and Assert: 907,570,483,007,799,151 units at 0% in 97
+            // payments.
+            env(set(depositor, fixture.brokerKeylet.key, principal),
+                kGracePeriod(60),
+                kPaymentInterval(60),
+                kPaymentTotal(97),
+                Sig(sfCounterpartySignature, owner),
+                Fee(env.current()->fees().base * 2),
+                Ter(expected));
+        };
+
+        testcase("Zero-interest LoanSet on a grown MPT vault (pre-fixLendingProtocolV1_2)");
+        runScenario(false, tecINTERNAL);
+        testcase("Zero-interest LoanSet on a grown MPT vault (post-fixLendingProtocolV1_2)");
+        runScenario(true, tecLIMIT_EXCEEDED);
+    }
+
 public:
     void
     run() override
@@ -887,6 +981,7 @@ public:
         testAssetsMaximumBelowDerivedTotalRefused();
         testVaultDeleteRefusedWhileDebtOutstanding();
         testTotalValueAboveXrpRange();
+        testZeroRateLoanOnGrownMptVault();
         testManagementFeeRoundsDown();
     }
 };

@@ -131,7 +131,8 @@ LoanBrokerCoverDeposit::preclaim(PreclaimContext const& ctx)
         return tecPRECISION_LOSS;
     }
 
-    if (auto const ter = checkOptionalBrokerCoverInflow(vault, sleBroker, roundedAmount);
+    if (auto const ter =
+            checkOptionalBrokerCoverInflow(ctx.view.rules(), vault, sleBroker, roundedAmount);
         !isTesSuccess(ter))
         return ter;
 

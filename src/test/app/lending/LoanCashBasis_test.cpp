@@ -5,6 +5,7 @@
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/fee.h>
+#include <test/jtx/pay.h>
 #include <test/jtx/permissioned_domains.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/vault.h>
@@ -25,6 +26,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -1412,6 +1414,149 @@ private:
             });
     }
 
+    // The periodic payment of a zero-interest loan is the principal divided by
+    // PaymentTotal, rounded to 19 digits, and the loan's value used to be
+    // that payment times PaymentTotal. For an MPT principal that needs all 19
+    // digits the product lands a unit above or below the principal.
+    //
+    // Pre-fixLendingProtocolV1_2: a value above the principal fails LoanSet with
+    // tecINTERNAL. A value below it is stored on a Legacy Vault, as a loan
+    // with negative interest, and fails the ValidLoan invariant on a CashBasis
+    // Vault.
+    // Post-fixLendingProtocolV1_2: the value is the principal. The loan is made and
+    // is repaid in PaymentTotal payments.
+    void
+    testZeroRateLoanValueIsPrincipal()
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        struct ZeroRateLoan
+        {
+            std::string name;
+            Number principal;
+            std::uint32_t paymentTotal = 0;
+        };
+        ZeroRateLoan const above{
+            .name = "value rounds above the principal",
+            .principal = Number{907'570'483'007'799'151LL},
+            .paymentTotal = 97,
+        };
+        ZeroRateLoan const below{
+            .name = "value rounds below the principal",
+            .principal = Number{3'540'366'499'464'081'913LL},
+            .paymentTotal = 30,
+        };
+
+        // valueOffset is the loan's TotalValueOutstanding less its principal
+        // when the loan is made.
+        auto const runScenario = [this](
+                                     FeatureBitset const& features,
+                                     ZeroRateLoan const& terms,
+                                     TER expected,
+                                     Number const& valueOffset) {
+            // Arrange: an MPT vault with 4 * 10^18 units and a broker with no
+            // cover requirement and no management fee.
+            Env env(*this, withoutFixedPrecision(features));
+            Account const issuer{"issuer"};
+            Account const lender{"lender"};
+            Account const borrower{"borrower"};
+            env.fund(XRP(1'000'000), issuer, lender, borrower);
+            env.close();
+            Number const vaultDeposit{4'000'000'000'000'000'000LL};
+            BrokerParameters brokerParameters{
+                .vaultDeposit = vaultDeposit,
+                .debtMax = 0,
+                .coverRateMin = TenthBips32{0},
+                .coverDeposit = 0,
+                .managementFeeRate = TenthBips16{0},
+                .coverRateLiquidation = TenthBips32{0},
+            };
+            brokerParameters.mptAssetScale = 1;
+            PrettyAsset const asset =
+                createAsset(env, AssetType::MPT, brokerParameters, issuer, lender, borrower);
+            env(pay(issuer, lender, asset(vaultDeposit)));
+            env.close();
+            BrokerInfo const broker =
+                createVaultAndBrokerBeforeFix(env, features, asset, lender, brokerParameters);
+            Keylet const loanKeylet = keylet::loan(
+                broker.brokerID,
+                SeqProxy::rawSequence(env.le(broker.brokerKeylet())->at(sfLoanSequence)));
+
+            // Act
+            env(set(borrower, broker.brokerID, terms.principal),
+                kGracePeriod(60),
+                kPaymentInterval(60),
+                kPaymentTotal(terms.paymentTotal),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 2),
+                Ter(expected));
+            env.close();
+
+            // Assert
+            auto const loanSle = env.le(loanKeylet);
+            if (!isTesSuccess(expected))
+            {
+                BEAST_EXPECT(!loanSle);
+                return;
+            }
+            if (!BEAST_EXPECT(loanSle))
+                return;
+            BEAST_EXPECT(loanSle->at(sfPrincipalOutstanding) == terms.principal);
+            BEAST_EXPECT(loanSle->at(sfTotalValueOutstanding) == terms.principal + valueOffset);
+            if (valueOffset != beast::kZero)
+                return;
+
+            // Every payment is the periodic payment rounded up, and the last
+            // one is what is left.
+            STAmount const instalment{
+                asset.raw(),
+                roundPeriodicPayment(
+                    asset.raw(), loanSle->at(sfPeriodicPayment), loanSle->at(sfLoanScale)),
+            };
+            for (std::uint32_t payment = 0; payment < terms.paymentTotal; ++payment)
+            {
+                auto const current = env.le(loanKeylet);
+                BEAST_EXPECT(current->at(sfPaymentRemaining) == terms.paymentTotal - payment);
+                STAmount const outstanding{asset.raw(), current->at(sfTotalValueOutstanding)};
+                env(pay(borrower, loanKeylet.key, std::min(instalment, outstanding)));
+                env.close();
+            }
+            auto const paidLoan = env.le(loanKeylet);
+            if (!BEAST_EXPECT(paidLoan))
+                return;
+            BEAST_EXPECT(paidLoan->at(sfPaymentRemaining) == 0);
+            BEAST_EXPECT(paidLoan->at(sfPrincipalOutstanding) == beast::kZero);
+            BEAST_EXPECT(paidLoan->at(sfTotalValueOutstanding) == beast::kZero);
+            BEAST_EXPECT(env.balance(borrower, asset).value() == beast::kZero);
+            auto const vault = env.le(broker.vaultKeylet());
+            BEAST_EXPECT(vault->at(sfAssetsAvailable) == vaultDeposit);
+            BEAST_EXPECT(vault->at(sfAssetsTotal) == vaultDeposit);
+            BEAST_EXPECT(env.le(broker.brokerKeylet())->at(sfDebtTotal) == beast::kZero);
+        };
+
+        for (bool const cashBasis : {false, true})
+        {
+            FeatureBitset const features = cashBasis ? all_ | featureLendingProtocolV1_1 : all_;
+            std::string const vaultName =
+                std::string(cashBasis ? "CashBasis" : "Legacy") + " vault: zero-interest loan, ";
+
+            testcase(vaultName + above.name + " (pre-fixLendingProtocolV1_2)");
+            runScenario(features - fixLendingProtocolV1_2, above, tecINTERNAL, Number{0});
+            testcase(vaultName + above.name + " (post-fixLendingProtocolV1_2)");
+            runScenario(features, above, tesSUCCESS, Number{0});
+
+            testcase(vaultName + below.name + " (pre-fixLendingProtocolV1_2)");
+            runScenario(
+                features - fixLendingProtocolV1_2,
+                below,
+                cashBasis ? TER{tecINVARIANT_FAILED} : TER{tesSUCCESS},
+                Number{-1});
+            testcase(vaultName + below.name + " (post-fixLendingProtocolV1_2)");
+            runScenario(features, below, tesSUCCESS, Number{0});
+        }
+    }
+
 public:
     void
     run() override
@@ -1425,6 +1570,7 @@ public:
         testCashBasisEndToEndTrajectory();
         testLegacyLoanSetAboveXrpRange();
         testLegacyDepositTakesAssetsTotalAboveXrpRange();
+        testZeroRateLoanValueIsPrincipal();
     }
 };
 
