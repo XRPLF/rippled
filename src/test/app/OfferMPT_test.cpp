@@ -9,7 +9,6 @@
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>
 #include <test/jtx/envconfig.h>
-#include <test/jtx/fee.h>
 #include <test/jtx/jtx_json.h>
 #include <test/jtx/mpt.h>
 #include <test/jtx/noop.h>
@@ -1858,10 +1857,10 @@ public:
     }
 
     // Helper function that returns the Offers on an account.
-    static std::vector<SLE::const_pointer>
+    static std::vector<SLE::ConstPointer>
     offersOnAccount(jtx::Env& env, jtx::Account account)
     {
-        std::vector<SLE::const_pointer> result;
+        std::vector<SLE::ConstPointer> result;
         forEachItem(*env.current(), account, [&result](SLE::ConstRef sle) {
             if (sle->getType() == ltOFFER)
                 result.push_back(sle);
@@ -5785,7 +5784,7 @@ public:
                     auto actorOffers = offersOnAccount(env, actor.acct);
                     auto const offerCount = std::distance(
                         actorOffers.begin(),
-                        std::ranges::remove_if(actorOffers, [](SLE::const_pointer& offer) {
+                        std::ranges::remove_if(actorOffers, [](SLE::ConstPointer& offer) {
                             return (*offer)[sfTakerGets].signum() == 0;
                         }).begin());
                     BEAST_EXPECT(offerCount == actor.offers);
@@ -5954,7 +5953,7 @@ public:
                     auto actorOffers = offersOnAccount(env, actor.acct);
                     auto const offerCount = std::distance(
                         actorOffers.begin(),
-                        std::ranges::remove_if(actorOffers, [](SLE::const_pointer& offer) {
+                        std::ranges::remove_if(actorOffers, [](SLE::ConstPointer& offer) {
                             return (*offer)[sfTakerGets].signum() == 0;
                         }).begin());
                     BEAST_EXPECT(offerCount == actor.offers);
@@ -6244,7 +6243,7 @@ public:
                 env.close();
 
             // Account deletion has a high fee.  Account for that.
-            env(acctdelete(gw, alice), Fee(drops(env.current()->fees().increment)));
+            env(acctdelete(gw, alice));
             env.close();
 
             // Verify that gw's account root is gone from the ledger.
@@ -6288,10 +6287,10 @@ public:
     }
 
     // Helper function that returns offers on an account sorted by sequence.
-    static std::vector<SLE::const_pointer>
+    static std::vector<SLE::ConstPointer>
     sortedOffersOnAccount(jtx::Env& env, jtx::Account const& acct)
     {
-        std::vector<SLE::const_pointer> offers{offersOnAccount(env, acct)};
+        std::vector<SLE::ConstPointer> offers{offersOnAccount(env, acct)};
         std::ranges::sort(offers, [](SLE::ConstRef rhs, SLE::ConstRef lhs) {
             return (*rhs)[sfSequence] < (*lhs)[sfSequence];
         });

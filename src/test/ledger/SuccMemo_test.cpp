@@ -36,8 +36,8 @@ namespace xrpl::test {
 // discard sequences. Any memo entry that goes stale shows up as a mismatch.
 class SuccMemo_test : public beast::unit_test::Suite
 {
-    using key_type = ReadView::key_type;
-    using Model = std::set<key_type>;
+    using Key = ReadView::Key;
+    using Model = std::set<Key>;
 
     static Keylet
     k(std::uint64_t id)
@@ -45,7 +45,7 @@ class SuccMemo_test : public beast::unit_test::Suite
         return Keylet{ltACCOUNT_ROOT, UInt256(id)};
     }
 
-    static SLE::pointer
+    static SLE::Pointer
     sle(std::uint64_t id)
     {
         auto const le = std::make_shared<SLE>(k(id));
@@ -70,8 +70,8 @@ class SuccMemo_test : public beast::unit_test::Suite
         });
     }
 
-    static std::optional<key_type>
-    refSucc(Model const& m, key_type const& key, std::optional<key_type> const& last)
+    static std::optional<Key>
+    refSucc(Model const& m, Key const& key, std::optional<Key> const& last)
     {
         auto const it = m.upper_bound(key);
         if (it == m.end())
@@ -82,7 +82,7 @@ class SuccMemo_test : public beast::unit_test::Suite
     }
 
     template <class Rng>
-    static key_type
+    static Key
     randomKey(Rng& rng, std::uint64_t universe)
     {
         // Mostly keys in or just around the universe, sometimes anywhere.
@@ -94,7 +94,7 @@ class SuccMemo_test : public beast::unit_test::Suite
             std::uniform_int_distribution<std::uint64_t> id(0, universe + 1);
             return UInt256(id(rng));
         }
-        key_type x;
+        Key x;
         // NOLINTNEXTLINE(misc-const-correctness)
         std::uniform_int_distribution<int> byte(0, 255);
         for (auto& b : x)
@@ -112,17 +112,17 @@ class SuccMemo_test : public beast::unit_test::Suite
         std::uniform_int_distribution<int> coin(0, 2);
         for (std::uint64_t id = 0; id <= universe + 1; ++id)
         {
-            std::optional<key_type> last;
+            std::optional<Key> last;
             if (coin(rng) == 0)
                 last = randomKey(rng, universe);
-            key_type const key = UInt256(id);
+            Key const key = UInt256(id);
             if (v.succ(key, last) != refSucc(m, key, last))
                 ++mismatches;
         }
         for (int i = 0; i < 16; ++i)
         {
             auto const key = randomKey(rng, universe);
-            std::optional<key_type> last;
+            std::optional<Key> last;
             if (coin(rng) == 0)
                 last = randomKey(rng, universe);
             if (v.succ(key, last) != refSucc(m, key, last))
@@ -132,7 +132,7 @@ class SuccMemo_test : public beast::unit_test::Suite
     }
 
     template <class Rng>
-    static std::optional<key_type>
+    static std::optional<Key>
     pick(Model const& m, Rng& rng)
     {
         if (m.empty())
@@ -319,8 +319,8 @@ class SuccMemo_test : public beast::unit_test::Suite
             std::uniform_int_distribution<int> coin(0, 2);
             for (int i = 0; i < 2000; ++i)
             {
-                key_type const key = UInt256(id(rng));
-                std::optional<key_type> last;
+                Key const key = UInt256(id(rng));
+                std::optional<Key> last;
                 if (coin(rng) == 0)
                     last = UInt256(id(rng));
                 if (published.succ(key, last) != refSucc(model, key, last))
@@ -342,7 +342,7 @@ class SuccMemo_test : public beast::unit_test::Suite
             OpenView const copy(published);
             for (int q = 0; q < 50; ++q)
             {
-                key_type const key = UInt256(id(rng));
+                Key const key = UInt256(id(rng));
                 if (copy.succ(key) != refSucc(model, key, std::nullopt))
                     ++mismatches;
             }

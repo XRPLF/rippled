@@ -217,7 +217,7 @@ resource::Charge
 subscriptionListCharge(std::size_t entryCount)
 {
     auto const units = 1 + (entryCount / tuning::kSubscriptionsPerReferenceFee);
-    return resource::kFeeReferenceRpc * static_cast<resource::Charge::value_type>(units);
+    return resource::kFeeReferenceRpc * static_cast<resource::Charge::ValueType>(units);
 }
 
 HardenedHashSet<MPTID>
