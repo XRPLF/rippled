@@ -123,7 +123,7 @@ Workload const kMixed{
             auto const& [rs, backend, index, poolSize] = ctx;
             std::shared_ptr<NodeObject> result;
             auto const pick = rs.shuffle[index % poolSize];
-            if (index % kMissRatio == 0)
+            if (index % kMissEvery == 0)
             {
                 backend.fetch(rs.missing[pick], &result);
             }

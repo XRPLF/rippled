@@ -35,9 +35,9 @@
 // Shared helpers for the NodeStore benchmarks.
 namespace xrpl::node_store {
 
-// One in every kMissRatio fetches of the Mixed workloads targets a missing key,
+// One in every kMissEvery fetches of the Mixed workloads targets a missing key,
 // giving an 80% hit / 20% miss blend.
-constexpr std::size_t kMissRatio = 5;
+constexpr std::size_t kMissEvery = 5;
 
 // Fill `bytes` of memory at `buffer` with random bits drawn from `g`.
 template <class Generator>

@@ -135,7 +135,7 @@ Workload const kMixed{
             auto const& [rs, db, seq, index, poolSize] = ctx;
             auto const pick = rs.shuffle[index % poolSize];
             std::shared_ptr<NodeObject> obj;
-            if (index % kMissRatio == 0)
+            if (index % kMissEvery == 0)
             {
                 obj = db.fetchNodeObject(rs.missing[pick], seq);
             }
