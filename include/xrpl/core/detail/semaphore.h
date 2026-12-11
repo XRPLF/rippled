@@ -4,7 +4,7 @@
  * std::counting_semaphore.
  *
  * Background:
- * - PR: https://github.com/XRPLF/rippled/pull/5512/files
+ * - PR: https://github.com/XRPLF/xrpld/pull/5512/files
  * - std::counting_semaphore had a bug fixed in both GCC and Clang:
  *     * GCC PR 104928: https://gcc.gnu.org/bugzilla/show_bug.cgi?id=104928
  *     * LLVM PR 79265: https://github.com/llvm/llvm-project/pull/79265

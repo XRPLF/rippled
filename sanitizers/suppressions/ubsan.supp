@@ -171,7 +171,7 @@ unsigned-integer-overflow:include/c++/*/bit
 unsigned-integer-overflow:include/c++/*/format
 
 # =============================================================================
-# Rippled code suppressions
+# xrpld code suppressions
 # =============================================================================
 
 # These suppressions are keyed by SOURCE FILE, not function name. This UBSan
