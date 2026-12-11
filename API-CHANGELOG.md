@@ -28,6 +28,7 @@ Version 3.6.0 is not yet released.
 
 ### Bugfixes in 3.6.0
 
+- `tx`: A `ctid` request on a server whose network ID is above 65535 now returns `notSupported` instead of a misleading `wrongNetwork` error. CTIDs can only hold a 16-bit network ID. ([#8868](https://github.com/XRPLF/rippled/issues/8868))
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
 - `simulate`: A request is now charged the heavy RPC resource cost instead of the medium one, because it runs the transaction engine. Clients that call `simulate` at a high rate may receive a load warning or be disconnected sooner. ([#6841](https://github.com/XRPLF/rippled/pull/6841))
 
