@@ -171,9 +171,7 @@ class QuantumUOV_test : public beast::unit_test::Suite
 
         auto const classical = [](std::pair<PublicKey, SecretKey> const& master,
                                   std::pair<PublicKey, SecretKey> const& signing) {
-            return base64Decode(
-                TrustedPublisherServer::makeManifestString(
-                    master.first, master.second, signing.first, signing.second, 1));
+            return (makeManifest(master.first, master.second, signing.first, signing.second, 1));
         };
 
         enum class Kind { Classical, Dilithium, Uov };
@@ -517,13 +515,12 @@ class QuantumUOV_test : public beast::unit_test::Suite
 
         // History under Quantum: a Dilithium validator manifest and Dilithium-signed payments.
         BEAST_EXPECT(
-            applyManifest(base64Decode(
-                TrustedPublisherServer::makeManifestString(
-                    validator.first,
-                    validator.second,
-                    validatorSigning.first,
-                    validatorSigning.second,
-                    1))) == ManifestDisposition::Accepted);
+            applyManifest((makeManifest(
+                validator.first,
+                validator.second,
+                validatorSigning.first,
+                validatorSigning.second,
+                1))) == ManifestDisposition::Accepted);
         Account const alice{"alice", KeyType::Dilithium};
         Account const bob{"bob"};
         env.fund(XRP(10'000), noripple(alice), bob);

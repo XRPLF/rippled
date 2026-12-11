@@ -71,10 +71,12 @@ words:
   - Btrfs
   - Buildx
   - caddq
-  - canonicality
   - canonicalised
+  - canonicality
   - cctools
+  - CGNAT
   - changespq
+  - chattr
   - checkme
   - choco
   - chrono
@@ -146,9 +148,11 @@ words:
   - gpgkey
   - Hinnant
   - hotwallet
+  - hvssbqmgz
   - hwaddress
   - hwrap
   - ifndef
+  - Iiwib
   - inequation
   - Injectivity
   - insuf
@@ -157,12 +161,14 @@ words:
   - invntt
   - iou
   - ious
+  - isexcluded
   - isrdc
   - isystem
   - itype
   - jemalloc
   - jlog
   - jtnofill
+  - keyfile
   - keylet
   - keylets
   - keyvadb
@@ -189,11 +195,10 @@ words:
   - mathbunnyru
   - mcmodel
   - MEMORYSTATUSEX
-  - MPTAMM
-  - MPTDEX
   - Merkle
   - misprediction
   - missingok
+  - MPTAMM
   - mptbalance
   - MPTDEX
   - mptflags
@@ -278,8 +283,8 @@ words:
   - replayer
   - repodata
   - repomd
-  - rerandomize
   - rerandomization
+  - rerandomize
   - rerandomized
   - rerandomizes
   - rerere
@@ -302,8 +307,8 @@ words:
   - rustup
   - sahyadri
   - Satoshi
-  - scons
   - Schnorr
+  - scons
   - secp
   - sendq
   - seqit
@@ -336,6 +341,7 @@ words:
   - stobject
   - stpath
   - stpathset
+  - STRINGIZE
   - sttx
   - stvar
   - stvector
@@ -347,6 +353,7 @@ words:
   - takerpays
   - ters
   - TMEndpointv2
+  - tmutil
   - toolchain
   - tparam
   - TRBYTES
@@ -372,6 +379,7 @@ words:
   - unfindable
   - unflatten
   - unfund
+  - ungated
   - unimpair
   - unroutable
   - unscalable
@@ -413,5 +421,3 @@ words:
   - xxhash
   - xxhasher
   - zstdio
-  - CGNAT
-  - ungated

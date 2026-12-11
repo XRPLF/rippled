@@ -19,7 +19,8 @@ New source files must be organized as follows:
 
 - Files in any of the `libxrpl` modules: headers (`.h`) go under
   `include/xrpl`, and source files (`.cpp`) go under `src/libxrpl`.
-- All other non-test files go under `src/xrpld`.
+- All other non-test files go under `src/xrpld`, except a standalone tool
+  built as its own binary on top of `libxrpl`, which goes under `src/tools`.
 - Benchmark source files go under `src/benchmarks`.
 - Implementation details of a header (e.g. template definitions in an `.ipp`
   file) go in a `detail/` subdirectory next to that header.

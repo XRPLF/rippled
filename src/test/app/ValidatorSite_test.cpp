@@ -153,7 +153,8 @@ private:
      * @param good Directory the cache files are written to.
      * @param paths One server per entry, with what to serve and what to expect.
      * @param requestTimeout How long the ValidatorSite waits for a response
-     * before it reports that the request took too long.
+     * before it reports that the request took too long. The Dilithium pass
+     * waits 13 times as long.
      */
     void
     testFetchList(

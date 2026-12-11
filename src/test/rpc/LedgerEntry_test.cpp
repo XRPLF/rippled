@@ -3,7 +3,6 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/Oracle.h>
 #include <test/jtx/TestHelpers.h>
-#include <test/jtx/TrustedPublisherServer.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/credentials.h>
 #include <test/jtx/delegate.h>
@@ -25,7 +24,6 @@
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/StringUtilities.h>
-#include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
@@ -55,6 +53,7 @@
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
+#include <xrpl/server/Manifest.h>
 
 #include <algorithm>
 #include <array>
@@ -2368,9 +2367,8 @@ class LedgerEntry_test : public beast::unit_test::Suite
         env.fund(XRP(10000), master);
         env.close();
 
-        auto const manifest = base64Decode(
-            TrustedPublisherServer::makeManifestString(
-                master.pk(), master.sk(), ephemeral.pk(), ephemeral.sk(), 1));
+        auto const manifest =
+            makeManifest(master.pk(), master.sk(), ephemeral.pk(), ephemeral.sk(), 1);
         {
             json::Value submitParams;
             submitParams[jss::manifest] = strHex(manifest);
