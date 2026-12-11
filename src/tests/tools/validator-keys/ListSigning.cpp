@@ -270,7 +270,8 @@ TEST_F(ListSigningTest, unsigned_list_edges)
 
     // A manifest of exactly the most base64 characters a list's bound allows is read,
     // one more is not
-    auto const maxBase64 = base64::encodedSize(maxListedValidatorManifestBytes(true, true, true));
+    auto const maxBase64 =
+        base64::encodedSize(maxListedValidatorManifestBytes(true, true, true, true));
     auto const entryWith = [&](std::string const& manifest) {
         return head + R"(, "validators": [{"validation_public_key": ")" + strHex(key) +
             R"(", "manifest": ")" + manifest + "\"}]}";
@@ -326,7 +327,38 @@ TEST_F(ListSigningTest, shrincs_manifest_within_the_listed_bound)
     EXPECT_EQ(required(m.getSignature()).size(), 5777u);
     auto const bytes = base64Decode(token.manifest).size();
     EXPECT_GT(bytes, maxListedValidatorManifestBytes(true));
-    EXPECT_LE(bytes, maxListedValidatorManifestBytes(true, true, true));
+    EXPECT_LE(bytes, maxListedValidatorManifestBytes(true, true, true, false));
+
+    // A list carries it, and its signature verifies
+    auto const parsed = parseUnsignedList(unsignedListText({token}, 1, now_ + 100));
+    ASSERT_EQ(parsed.validators.size(), 1u);
+    EXPECT_EQ(parsed.validators[0], keys.publicKey());
+    auto const doc = makeSignedList(
+        publisher_.token.manifest,
+        publisher_.manifest.masterKey,
+        parsed,
+        signList(parsed, publisher_.signingKey, publisher_.token.validationSecret),
+        1,
+        std::nullopt,
+        now_);
+    auto const report = verifyList(doc, parsed, publisher_.keys.publicKey(), now_);
+    EXPECT_TRUE(report["ok"].asBool()) << to_string(report);
+}
+
+TEST_F(ListSigningTest, sphincs_manifest_within_the_listed_bound)
+{
+    // The largest sphincs manifest: a sphincs master and signing key, two
+    // 7856-byte signatures and a 128-character domain, 15924 bytes; 15928 by
+    // the bound's formula, which counts a 4-byte sfVersion. It is above the
+    // bound with QuantumShrincs, so the tool reads a list with the bound of a
+    // server with QuantumSphincs enabled.
+    SigningKeys keys(KeyType::Sphincs);
+    keys.domain(std::string(63, 'a') + "." + std::string(60, 'b') + ".com");
+    auto const token = keys.createToken(KeyType::Sphincs);
+    EXPECT_EQ(base64Decode(token.manifest).size(), 15924u);
+    EXPECT_EQ(token.manifest.size(), 21232u);
+    EXPECT_GT(15924u, maxListedValidatorManifestBytes(true, true, true, false));
+    EXPECT_LE(15924u, maxListedValidatorManifestBytes(true, true, true, true));
 
     // A list carries it, and its signature verifies
     auto const parsed = parseUnsignedList(unsignedListText({token}, 1, now_ + 100));

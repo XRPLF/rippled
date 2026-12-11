@@ -627,6 +627,34 @@ TEST_F(SigningKeysTest, shrincs_pending_token_secret)
     EXPECT_EQ(required(m.getSignature()).size(), 5777u);
 }
 
+TEST_F(SigningKeysTest, sphincs_key_file)
+{
+    // A sphincs key file reads back the same, and signs
+    SigningKeys const sphincs(KeyType::Sphincs);
+    sphincs.writeToFile(keyFile_);
+    auto const loaded = SigningKeys::makeSigningKeys(keyFile_);
+    EXPECT_EQ(loaded.publicKey(), sphincs.publicKey());
+    EXPECT_TRUE(verify(
+        sphincs.publicKey(),
+        makeSlice(std::string("data")),
+        makeSlice(required(strUnHex(loaded.sign("data"))))));
+
+    // A secret of another key type's size is refused: the 64-byte sphincs
+    // secret under ed25519, secp256k1, falcon or shrincs, and a 32-byte secret
+    // under sphincs
+    auto const sphincsSecret = keyFileJson()["secret_key"];
+    for (auto const* type : {"ed25519", "secp256k1", "falcon", "shrincs"})
+    {
+        auto bad = baseKeyFile(randomSecretKey());
+        bad["key_type"] = type;
+        bad["secret_key"] = sphincsSecret;
+        EXPECT_EQ(loadError(bad), invalidField("secret_key")) << type;
+    }
+    auto bad = baseKeyFile(randomSecretKey());
+    bad["key_type"] = "sphincs";
+    EXPECT_EQ(loadError(bad), invalidField("secret_key"));
+}
+
 TEST_F(SigningKeysTest, write_past_file_size_limit)
 {
     OwnerOnlyFile file(keyFile_, "key file");

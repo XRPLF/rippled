@@ -494,6 +494,100 @@ class ValidatorKeysTool_test : public beast::unit_test::Suite
     }
 
     void
+    testSphincsToolToken()
+    {
+        testcase("SLH-DSA tool token");
+        jtx::Env const env(*this);
+
+        SigningKeys keys(KeyType::Sphincs);
+        auto const token = keys.createToken(KeyType::Sphincs);
+        // Two 33-byte keys, two 7856-byte signatures and no domain
+        auto const manifestBytes = base64Decode(token.manifest).size();
+        BEAST_EXPECTS(manifestBytes == 15794, std::to_string(manifestBytes));
+        {
+            Config config;
+            config.section(Sections::kValidatorToken).append(tokenToBase64(token));
+            config.section(Sections::kValidatorKeyType).append("sphincs");
+            ValidatorKeys const loaded(config, env.journal);
+            BEAST_EXPECT(!loaded.configInvalid());
+            BEAST_EXPECT(loaded.keys && loaded.keys->masterPublicKey == keys.publicKey());
+            BEAST_EXPECT(
+                loaded.keys &&
+                publicKeyType(loaded.keys->publicKey) == std::optional{KeyType::Sphincs});
+        }
+        {
+            // Without [validator_key_type] the token's secret is not a secp256k1 key
+            Config config;
+            config.section(Sections::kValidatorToken).append(tokenToBase64(token));
+            ValidatorKeys const loaded(config, env.journal);
+            BEAST_EXPECT(loaded.configInvalid());
+        }
+        {
+            // A SLH-DSA master key with a Falcon signing key loads under
+            // [validator_key_type] falcon
+            auto const falconToken = keys.createToken(KeyType::Falcon);
+            Config config;
+            config.section(Sections::kValidatorToken).append(tokenToBase64(falconToken));
+            config.section(Sections::kValidatorKeyType).append("falcon");
+            ValidatorKeys const loaded(config, env.journal);
+            BEAST_EXPECT(!loaded.configInvalid());
+            BEAST_EXPECT(loaded.keys && loaded.keys->masterPublicKey == keys.publicKey());
+            BEAST_EXPECT(
+                loaded.keys &&
+                publicKeyType(loaded.keys->publicKey) == std::optional{KeyType::Falcon});
+        }
+    }
+
+    void
+    testSphincsToolSignedList()
+    {
+        testcase("SLH-DSA tool-signed list");
+        jtx::Env env(*this);
+        auto const now = nowOf(env);
+
+        // A SLH-DSA publisher lists a SLH-DSA, a SHRINCS and a Falcon validator
+        // with their manifests, and a UOV validator named by its reference
+        SigningKeys publisher(KeyType::Sphincs);
+        auto const signer = signerOf(publisher.createToken(KeyType::Sphincs));
+        auto const master = publisher.publicKey();
+        std::vector<ValidatorToken> validators;
+        SigningKeys sphincsValidator(KeyType::Sphincs);
+        validators.push_back(sphincsValidator.createToken(KeyType::Sphincs));
+        SigningKeys shrincsValidator(KeyType::Shrincs);
+        validators.push_back(shrincsValidator.createToken(KeyType::Shrincs));
+        SigningKeys falconValidator(KeyType::Falcon);
+        validators.push_back(falconValidator.createToken(KeyType::Falcon));
+        SigningKeys uovValidator(KeyType::UOV);
+        std::ignore = uovValidator.createToken(KeyType::UOV);
+        auto const entries = entriesOf(validators) + R"(, {"validation_public_key": ")" +
+            strHex(uovValidator.publicKey()) + R"("})";
+        auto const list = parseUnsignedList(listText(entries, 1, now + 3600));
+        auto const doc = signedList(signer, master, list, 1, std::nullopt, now);
+        BEAST_EXPECT(verifyList(doc, list, master, now)["ok"].asBool());
+
+        // Accepted with QuantumSphincs, QuantumShrincs, QuantumFalcon and QuantumUOV enabled
+        {
+            Server server(env, master);
+            BEAST_EXPECT(server.loaded);
+            auto const stats = apply(server.trusted, doc, env.current()->rules());
+            BEAST_EXPECT(stats.bestDisposition() == ListDisposition::Accepted);
+            for (auto const& v : validators)
+                BEAST_EXPECT(server.trusted.listed(masterOf(v)));
+            BEAST_EXPECT(server.trusted.listed(uovValidator.publicKey()));
+        }
+
+        // Refused before QuantumSphincs, as a node with no validated ledger and no [features]
+        // refuses it
+        {
+            Server server(env, master);
+            BEAST_EXPECT(server.loaded);
+            auto const stats =
+                apply(server.trusted, doc, Rules(std::unordered_set<UInt256, beast::Uhash<>>{}));
+            BEAST_EXPECT(stats.bestDisposition() != ListDisposition::Accepted);
+        }
+    }
+
+    void
     testUovToolSignedList()
     {
         testcase("UOV tool-signed list");
@@ -738,6 +832,8 @@ public:
         testFalconToolSignedList();
         testShrincsToolToken();
         testShrincsToolSignedList();
+        testSphincsToolToken();
+        testSphincsToolSignedList();
         testUovToolSignedList();
         testVerifyListAgreement();
     }

@@ -188,8 +188,9 @@ that manifest and the signing key, so a publisher's setup is:
 
 `--token-key-type ed25519` matches what hardware signers support; it is for a
 publisher's signing key only, since xrpld loads secp256k1, dilithium, uov,
-falcon and shrincs tokens from `[validator_token]` and no other. `--out` writes
-the token to a file readable only by its owner instead of printing it.
+falcon, shrincs and sphincs tokens from `[validator_token]` and no other.
+`--out` writes the token to a file readable only by its owner instead of
+printing it.
 
 On a network where the Quantum amendment is enabled, `create_keys --key-type
 dilithium` makes a dilithium master key, and `--token-key-type dilithium` a
@@ -258,6 +259,20 @@ sees both forge, so:
   path.
 - Never back up, restore or copy the counter directory, and never sign with
   one master key on two machines.
+
+On a network where the QuantumSphincs amendment is enabled, `create_keys
+--key-type sphincs` makes a sphincs (SLH-DSA-SHA2-128s, FIPS 205) master key,
+and `--token-key-type sphincs` a sphincs signing key under any master key.
+Under a sphincs master key a token's signing key is sphincs unless
+`--token-key-type` says otherwise. xrpld loads a sphincs token only with
+`[validator_key_type]` set to `sphincs`; the node identity stays secp256k1.
+A sphincs signature is 7856 bytes and takes about half a second to make, and a
+validator signs each proposal and validation with its token's key;
+`--token-key-type falcon` under a sphincs master key keeps the master key
+SLH-DSA and signs faster. A list publisher signs once per list. Before
+QuantumSphincs is enabled, peers refuse a sphincs manifest and a list signed
+by a sphincs key. A sphincs key is stateless: it has no counter and does not
+read `--shrincs-state`.
 
 The manifest's sequence is `token_sequence` in the key file. A server keeps
 the highest sequence it has seen for a master key, so a key migrated from

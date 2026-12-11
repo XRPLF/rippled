@@ -22,12 +22,12 @@ struct ToolOptions
     // Key type of the master key create_keys makes. Unset is ed25519.
     std::optional<KeyType> keyType;
     // Key type of a token's signing key. xrpld loads a secp256k1 validator
-    // token, a dilithium, falcon or shrincs one under [validator_key_type]
-    // dilithium, falcon or shrincs, or a uov one under
+    // token, a dilithium, falcon, shrincs or sphincs one under
+    // [validator_key_type] of that name, or a uov one under
     // [validator_ephemeral_key_type] uov; ed25519 is for a publisher's signing
     // key only. A uov master key signs only for a uov signing key. Unset is
-    // secp256k1, uov under a uov master key, falcon under a falcon master key,
-    // or shrincs under a shrincs master key.
+    // secp256k1, uov under a uov master key, or falcon, shrincs or sphincs
+    // under a master key of that type.
     std::optional<KeyType> tokenKeyType;
     // External signing key a token delegates to.
     std::optional<PublicKey> signingKey;

@@ -64,15 +64,15 @@ constexpr std::size_t kShrincsSeedSize = 48;
 // The size of a stateless signature, the largest SHRINCS signature.
 constexpr std::size_t kShrincsMaxSignatureSize = 5777;
 
-// A new secret of @p type. A uov seed is 32 random bytes, and a dilithium or falcon key
-// is drawn from its scheme's full key generation input; a seed would give each only 128
-// bits. A shrincs master key has the tree of kShrincsMasterStructure.
+// A new secret of @p type. A uov seed is 32 random bytes, and a dilithium, falcon or
+// sphincs key is drawn from its scheme's full key generation input; a seed would give
+// each only 128 bits. A shrincs master key has the tree of kShrincsMasterStructure.
 SecretKey
 newSecretKey(KeyType type)
 {
     if (type == KeyType::UOV)
         return randomSecretKey();
-    if (type == KeyType::Dilithium || type == KeyType::Falcon)
+    if (type == KeyType::Dilithium || type == KeyType::Falcon || type == KeyType::Sphincs)
         return randomKeyPair(type).second;
     if (type == KeyType::Shrincs)
         return shrincsMasterSecretKey(randomSeed());
@@ -121,6 +121,8 @@ parseSecretText(KeyType type, std::string const& text)
             size = SecretKey::kFalconSize;
         else if (type == KeyType::Shrincs)
             size = SecretKey::kShrincsSize;
+        else if (type == KeyType::Sphincs)
+            size = SecretKey::kSphincsSize;
         if (!secret || secret->size() != size)
             return std::nullopt;
         return secret;

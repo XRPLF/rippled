@@ -67,7 +67,8 @@ constexpr std::string_view kExhausted =
     "Revoke validator keys if previous token has been compromised.";
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads secp256k1, dilithium, uov, falcon and shrincs validator tokens only";
+    "xrpld loads secp256k1, dilithium, uov, falcon, shrincs and sphincs validator tokens "
+    "only";
 constexpr std::string_view kFalconConfig =
     "This token's signing key is falcon: xrpld loads it only with\n\n"
     "[validator_key_type]\nfalcon\n\n"
@@ -86,6 +87,14 @@ constexpr std::size_t kShrincsPublicKeySize = 49;
 constexpr std::size_t kShrincsSecretKeySize = 82;
 constexpr std::size_t kShrincsMinSignatureSize = 548;
 constexpr std::size_t kShrincsStatelessSize = 5777;
+constexpr std::string_view kSphincsConfig =
+    "This token's signing key is sphincs: xrpld loads it only with\n\n"
+    "[validator_key_type]\nsphincs\n\n"
+    "in xrpld.cfg; the node identity stays secp256k1";
+// The sizes of a SLH-DSA-SHA2-128s key, secret and signature.
+constexpr std::size_t kSphincsPublicKeySize = 33;
+constexpr std::size_t kSphincsSecretKeySize = 64;
+constexpr std::size_t kSphincsSignatureSize = 7856;
 constexpr std::string_view kUpdateConfig = "Update xrpld.cfg";
 constexpr std::string_view kAlsoUpdateConfig = "You also need to update the xrpld.cfg file";
 
@@ -402,9 +411,9 @@ TEST_F(CommandsTest, dilithium_master_signs_uov_token)
     EXPECT_EQ(publicKeyType(m.masterKey), KeyType::Dilithium);
     ASSERT_TRUE(m.signingKeyForm);
     EXPECT_EQ(*m.signingKeyForm, uovKeyForm(token.validationSecret));
-    EXPECT_TRUE(manifestKeysEnabled(m, true, true, false));
-    EXPECT_FALSE(manifestKeysEnabled(m, true, false, false));
-    EXPECT_FALSE(manifestKeysEnabled(m, false, true, false));
+    EXPECT_TRUE(manifestKeysEnabled(m, true, true, false, false, false));
+    EXPECT_FALSE(manifestKeysEnabled(m, true, false, false, false, false));
+    EXPECT_FALSE(manifestKeysEnabled(m, false, true, false, false, false));
 }
 
 namespace {
@@ -851,12 +860,12 @@ TEST_F(CommandsTest, listed_validator_manifest_bound)
     ASSERT_EQ(run("create_token", {}, listed).rc, EXIT_SUCCESS);
     auto const listedToken = loadTokenFile(*listed.outFile);
     auto const bytes = base64Decode(listedToken.manifest);
-    ASSERT_GT(bytes.size(), maxListedValidatorManifestBytes(true, true, true));
+    ASSERT_GT(bytes.size(), maxListedValidatorManifestBytes(true, true, true, true));
     EXPECT_TRUE(required(deserializeManifest(bytes)).verify());
     EXPECT_FALSE(deserializeManifest(
         bytes,
         beast::Journal(beast::Journal::getNullSink()),
-        maxListedValidatorManifestBytes(true, true, true)));
+        maxListedValidatorManifestBytes(true, true, true, true)));
 
     auto const master = strHex(keys(listed).publicKey());
     auto const withUovManifest = file("uov-manifest.json");
@@ -1479,11 +1488,180 @@ TEST_F(CommandsTest, shrincs_on_the_command_line)
             text += space ? ' ' : c;
     }
     EXPECT_NE(
-        text.find("or shrincs (peers accept a shrincs key only once the QuantumShrincs"),
+        text.find("shrincs (peers accept a shrincs key only once the QuantumShrincs"),
         std::string::npos)
         << help.err;
     EXPECT_NE(text.find("the default under a shrincs master key)"), std::string::npos) << help.err;
     EXPECT_NE(text.find("--shrincs-state"), std::string::npos) << help.err;
+}
+
+TEST_F(CommandsTest, sphincs_master_keys)
+{
+    options_.keyType = KeyType::Sphincs;
+    ASSERT_EQ(run("create_keys", {}, options_).rc, EXIT_SUCCESS);
+    options_.keyType.reset();
+
+    // The key file holds a sphincs master key and its 64-byte secret
+    json::Value written;
+    ASSERT_TRUE(json::Reader().parse(readFile(options_.keyFile), written));
+    EXPECT_EQ(written["key_type"].asString(), "sphincs");
+    auto const master = keys(options_).publicKey();
+    EXPECT_EQ(master.size(), kSphincsPublicKeySize);
+    EXPECT_EQ(master.data()[0], 0xF5);
+    EXPECT_EQ(publicKeyType(master), KeyType::Sphincs);
+    EXPECT_EQ(
+        required(parseBase58<SecretKey>(TokenType::NodePrivate, written["secret_key"].asString()))
+            .size(),
+        kSphincsSecretKeySize);
+
+    // A token without --token-key-type has a sphincs signing key, with the
+    // [validator_key_type] note, and its manifest is within the listed bound
+    auto const created = run("create_token", {}, options_);
+    ASSERT_EQ(created.rc, EXIT_SUCCESS);
+    EXPECT_NE(created.out.find(kSphincsConfig), std::string::npos) << created.out;
+    auto const token = required(loadValidatorToken({blockBody(created.out, "validator_token")}));
+    EXPECT_EQ(token.validationSecret.size(), kSphincsSecretKeySize);
+    auto const raw = base64Decode(token.manifest);
+    EXPECT_LE(raw.size(), kMaxSphincsManifestBytes);
+    auto const m = required(deserializeManifest(raw));
+    EXPECT_TRUE(m.verify());
+    EXPECT_EQ(m.masterKey, master);
+    EXPECT_EQ(required(m.signingKey), derivePublicKey(KeyType::Sphincs, token.validationSecret));
+
+    // sign makes a 7856-byte signature that verifies under the master key
+    auto const signed_ = run("sign", {"data"}, options_).out;
+    auto const signature = required(strUnHex(signed_.substr(0, signed_.find('\n'))));
+    EXPECT_EQ(signature.size(), kSphincsSignatureSize);
+    EXPECT_TRUE(verify(master, makeSlice(std::string("data")), makeSlice(signature)));
+
+    // set_domain makes a sphincs token too
+    auto const set = run("set_domain", {"validator.example.com"}, options_);
+    ASSERT_EQ(set.rc, EXIT_SUCCESS) << set.out;
+    EXPECT_NE(set.out.find(kSphincsConfig), std::string::npos) << set.out;
+    auto const domainToken = required(loadValidatorToken({blockBody(set.out, "validator_token")}));
+    auto const domainManifest = required(deserializeManifest(base64Decode(domainToken.manifest)));
+    EXPECT_TRUE(domainManifest.verify());
+    EXPECT_EQ(domainManifest.domain, "validator.example.com");
+    EXPECT_EQ(publicKeyType(required(domainManifest.signingKey)), KeyType::Sphincs);
+
+    // --token-key-type falcon keeps the master key SLH-DSA with a faster
+    // signing key
+    ToolOptions falcon = options_;
+    falcon.tokenKeyType = KeyType::Falcon;
+    auto const falconCreated = run("create_token", {}, falcon);
+    ASSERT_EQ(falconCreated.rc, EXIT_SUCCESS);
+    EXPECT_NE(falconCreated.out.find(kFalconConfig), std::string::npos) << falconCreated.out;
+    auto const falconToken =
+        required(loadValidatorToken({blockBody(falconCreated.out, "validator_token")}));
+    auto const falconManifest = required(deserializeManifest(base64Decode(falconToken.manifest)));
+    EXPECT_TRUE(falconManifest.verify());
+    EXPECT_EQ(falconManifest.masterKey, master);
+    EXPECT_EQ(publicKeyType(required(falconManifest.signingKey)), KeyType::Falcon);
+
+    // The revocation verifies under the sphincs master key
+    auto const revoked = run("revoke_keys", {}, options_);
+    auto const revocation = required(
+        deserializeManifest(base64Decode(blockBody(revoked.out, "validator_key_revocation"))));
+    EXPECT_TRUE(revocation.verify());
+    EXPECT_TRUE(revocation.revoked());
+}
+
+TEST_F(CommandsTest, sphincs_token_under_another_master)
+{
+    run("create_keys", {}, options_);
+    ToolOptions sphincs = options_;
+    sphincs.tokenKeyType = KeyType::Sphincs;
+    auto const created = run("create_token", {}, sphincs);
+    ASSERT_EQ(created.rc, EXIT_SUCCESS);
+    EXPECT_NE(created.out.find(kSphincsConfig), std::string::npos) << created.out;
+    auto const token = required(loadValidatorToken({blockBody(created.out, "validator_token")}));
+    auto const m = required(deserializeManifest(base64Decode(token.manifest)));
+    EXPECT_TRUE(m.verify());
+    EXPECT_EQ(publicKeyType(m.masterKey), KeyType::Ed25519);
+    EXPECT_EQ(required(m.signingKey), derivePublicKey(KeyType::Sphincs, token.validationSecret));
+}
+
+TEST_F(CommandsTest, sphincs_list_signing)
+{
+    // A publisher whose master and signing keys are both sphincs
+    ToolOptions publisher = optionsFor(file("publisher.json"));
+    publisher.keyType = KeyType::Sphincs;
+    ASSERT_EQ(run("create_keys", {}, publisher).rc, EXIT_SUCCESS);
+    publisher.keyType.reset();
+    ToolOptions tokenOut = publisher;
+    tokenOut.outFile = file("publisher-token.txt");
+    ASSERT_EQ(run("create_token", {}, tokenOut).rc, EXIT_SUCCESS);
+    auto const master = keys(publisher).publicKey();
+
+    // A sphincs and a falcon validator listed with their manifests, and a uov
+    // validator named by its reference
+    SigningKeys sphincsValidator(KeyType::Sphincs);
+    SigningKeys falconValidator(KeyType::Falcon);
+    SigningKeys const uovValidator(KeyType::UOV);
+    auto text = unsignedListText(
+        {sphincsValidator.createToken(KeyType::Sphincs),
+         falconValidator.createToken(KeyType::Falcon)},
+        1,
+        netClockNow() + 3600);
+    auto const last = text.rfind('}', text.rfind(']'));
+    ASSERT_NE(last, std::string::npos);
+    text.insert(
+        last + 1,
+        R"(,
+    {"validation_public_key": ")" +
+            strHex(uovValidator.publicKey()) + R"("})");
+    auto const unsignedList = file("unsigned.json");
+    writeFile(unsignedList, text);
+
+    ToolOptions signer = optionsFor(publisher.keyFile);
+    signer.tokenFile = tokenOut.outFile;
+    signer.outFile = file("vl.json");
+    auto const signedRun = run("sign_list", {unsignedList.string()}, signer);
+    ASSERT_EQ(signedRun.rc, EXIT_SUCCESS) << signedRun.out;
+    json::Value doc;
+    ASSERT_TRUE(json::Reader().parse(readFile(*signer.outFile), doc));
+    EXPECT_EQ(doc[jss::public_key].asString(), strHex(master));
+    EXPECT_EQ(required(strUnHex(doc[jss::signature].asString())).size(), kSphincsSignatureSize);
+
+    // verify_list with every check on, the sphincs master given as base58 and as hex
+    for (auto const& encoded : {toBase58(TokenType::NodePublic, master), strHex(master)})
+    {
+        ToolOptions verifier = optionsFor(publisher.keyFile);
+        verifier.validatorsFile = unsignedList;
+        verifier.expectedKey = parsePublicKey(encoded);
+        auto const r = run("verify_list", {signer.outFile->string()}, verifier);
+        EXPECT_EQ(r.rc, EXIT_SUCCESS) << r.out;
+    }
+    {
+        ToolOptions wrong = optionsFor(publisher.keyFile);
+        wrong.expectedKey = SigningKeys(KeyType::Sphincs).publicKey();
+        EXPECT_EQ(run("verify_list", {signer.outFile->string()}, wrong).rc, EXIT_FAILURE);
+    }
+}
+
+TEST_F(CommandsTest, sphincs_on_the_command_line)
+{
+    auto const keyFile = file("cli-sphincs.json");
+    auto const created =
+        runBinary(dir_, {"--keyfile", keyFile.string(), "--key-type", "sphincs", "create_keys"});
+    EXPECT_EQ(created.rc, EXIT_SUCCESS) << created.err;
+    EXPECT_EQ(publicKeyType(keys(optionsFor(keyFile)).publicKey()), KeyType::Sphincs);
+
+    // The help names sphincs for both key type options; the help wraps its
+    // lines, so runs of white space are read as one space
+    auto const help = runBinary(dir_, {"--help"});
+    std::string text;
+    for (char const c : help.err)
+    {
+        bool const space = c == ' ' || c == '\n';
+        if (!space || (!text.empty() && text.back() != ' '))
+            text += space ? ' ' : c;
+    }
+    EXPECT_NE(
+        text.find("or sphincs (peers accept a sphincs key only once the QuantumSphincs"),
+        std::string::npos)
+        << help.err;
+    EXPECT_NE(text.find("the default under a sphincs master key)"), std::string::npos) << help.err;
 }
 
 TEST_F(CommandsTest, create_external)

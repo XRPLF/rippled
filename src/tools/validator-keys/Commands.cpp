@@ -56,7 +56,8 @@ constexpr std::size_t kMaxDocumentBytes = 4 * 1024 * 1024;
 constexpr std::size_t kBlockLineLength = 72;
 constexpr std::string_view kForPublishers =
     "This token's signing key is ed25519: it is for sign_list --token-file; "
-    "xrpld loads secp256k1, dilithium, uov, falcon and shrincs validator tokens only";
+    "xrpld loads secp256k1, dilithium, uov, falcon, shrincs and sphincs validator tokens "
+    "only";
 constexpr std::string_view kDilithiumConfig =
     "This token's signing key is dilithium: xrpld loads it only with\n\n"
     "[validator_key_type]\ndilithium\n\n"
@@ -80,6 +81,13 @@ constexpr std::string_view kShrincsConfig =
     "in xrpld.cfg. Use it only where the QuantumShrincs amendment is enabled: until then "
     "servers refuse a shrincs key. The key signs only on the stateless path, 5,777 bytes for "
     "each proposal and validation, and holds no counter. sign_list --token-file also takes it";
+constexpr std::string_view kSphincsConfig =
+    "This token's signing key is sphincs: xrpld loads it only with\n\n"
+    "[validator_key_type]\nsphincs\n\n"
+    "in xrpld.cfg; the node identity stays secp256k1. Use it only where the QuantumSphincs "
+    "amendment is enabled: until then peers refuse its manifest and a list signed by a "
+    "sphincs key. A sphincs signature takes about half a second, and a validator signs each "
+    "proposal and validation with this key. sign_list --token-file also takes it";
 constexpr std::string_view kUovReference =
     "A server names this key by its reference, in [validators] for a validator or in "
     "[validator_list_keys] for a publisher:";
@@ -202,7 +210,7 @@ public:
 
     // A config block in 72-character lines, under a token's @p signingKey; an
     // ed25519 token is for list signing, since xrpld loads only secp256k1,
-    // dilithium, uov, falcon and shrincs validator tokens.
+    // dilithium, uov, falcon, shrincs and sphincs validator tokens.
     void
     block(
         std::string const& section,
@@ -222,6 +230,7 @@ public:
         bool const uov = tokenKeyType == KeyType::UOV;
         bool const falcon = tokenKeyType == KeyType::Falcon;
         bool const shrincs = tokenKeyType == KeyType::Shrincs;
+        bool const sphincs = tokenKeyType == KeyType::Sphincs;
         if (!file_)
         {
             if (forPublishers)
@@ -241,6 +250,8 @@ public:
                 out_ << kFalconConfig << "\n";
             if (shrincs)
                 out_ << kShrincsConfig << "\n";
+            if (sphincs)
+                out_ << kSphincsConfig << "\n";
             return;
         }
         write(text, "[" + section + "]");
@@ -254,6 +265,8 @@ public:
             out_ << kFalconConfig << "\n";
         if (shrincs)
             out_ << kShrincsConfig << "\n";
+        if (sphincs)
+            out_ << kSphincsConfig << "\n";
     }
 
     // A base64 manifest alone: the file a list publisher names with --manifest-file.
@@ -435,16 +448,16 @@ emitAttestation(SigningKeys const& keys, Context const& ctx)
 }
 
 // The signing key type of a token when --token-key-type is unset: uov under a uov
-// master key, which signs only for a uov signing key, falcon under a falcon master key
-// and shrincs under a shrincs one, so a post-quantum validator keeps its type, and
-// secp256k1 under another.
+// master key, which signs only for a uov signing key, falcon, shrincs or sphincs under
+// a master key of that type, so a post-quantum validator keeps its type, and secp256k1
+// under another.
 KeyType
 defaultTokenKeyType(SigningKeys const& keys)
 {
     if (uovMaster(keys))
         return KeyType::UOV;
     auto const type = publicKeyType(keys.publicKey());
-    if (type == KeyType::Falcon || type == KeyType::Shrincs)
+    if (type == KeyType::Falcon || type == KeyType::Shrincs || type == KeyType::Sphincs)
         return *type;
     return KeyType::Secp256k1;
 }
