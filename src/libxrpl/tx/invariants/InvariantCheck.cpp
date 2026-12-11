@@ -1236,7 +1236,28 @@ isOwnedByPseudoAccount(ReadView const& view, SLE const& pseudo, SLE const& entry
                     return true;
             }
         }
+
+        // A managed vault also holds the assets of its mandate.
+        auto const manager = view.read(keylet::vaultManager(vault->key()));
+        if (!manager)
+            return false;
+        for (auto const& mandate : manager->getFieldArray(sfMandate))
+        {
+            if (isHolding(entry, mandate[sfAsset], pseudoAcctID))
+                return true;
+        }
         return false;
+    }
+
+    if (pseudo.isFieldPresent(sfVaultManagerID))
+    {
+        // A vault manager's pseudo-account holds its first-loss cover in the
+        // vault's asset.
+        auto const manager = view.read(Keylet{ltVAULT_MANAGER, pseudo[sfVaultManagerID]});
+        if (!manager)
+            return false;  // LCOV_EXCL_LINE
+        auto const vault = view.read(keylet::vault((*manager)[sfVaultID]));
+        return vault && isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
     }
 
     if (pseudo.isFieldPresent(sfLoanBrokerID))
@@ -1512,6 +1533,22 @@ NoModifiedUnmodifiableFields::finalize(
                 if (view.rules().enabled(featureLendingProtocolV1_2))
                     bad = bad || kFieldChanged(before, after, sfFlags);
                 break;
+            case ltVAULT_MANAGER:
+                if (view.rules().enabled(featureManagedVault))
+                {
+                    bad = bad || kFieldChanged(before, after, sfVaultID) ||
+                        kFieldChanged(before, after, sfAccount) ||
+                        kFieldChanged(before, after, sfOwnerNode);
+                }
+                break;
+            case ltVAULT_POSITION:
+                if (view.rules().enabled(featureManagedVault))
+                {
+                    bad = bad || kFieldChanged(before, after, sfVaultID) ||
+                        kFieldChanged(before, after, sfAsset) ||
+                        kFieldChanged(before, after, sfOwnerNode);
+                }
+                break;
             case ltLOAN:
                 // Only a LoanTransfer moves a Loan to another LoanBroker.
                 if (tx.getTxnType() != ttLOAN_TRANSFER)
@@ -1711,6 +1748,7 @@ ObjectHasPseudoAccount::visitEntry(bool isDelete, SLE::ConstRef before, SLE::Con
         case ltVAULT:
         case ltLOAN_BROKER:
         case ltPERP_EXCHANGE:
+        case ltVAULT_MANAGER:
             deletedObjSles_.push_back(before);
             break;
         default:

@@ -137,6 +137,9 @@ transResults()
         MAKE_ERROR(tecTRANCHE_IMPAIRED,              "The share class is impaired."),
         MAKE_ERROR(tecINSUFFICIENT_COLLATERAL,       "The loan would be left with too little collateral."),
         MAKE_ERROR(tecSTALE_PRICE,                   "Too few price oracles give a fresh price."),
+        MAKE_ERROR(tecSTALE_MARK,                    "A vault position's mark is older than the vault allows."),
+        MAKE_ERROR(tecDEALING_HALTED,                "Dealing in this vault is halted."),
+        MAKE_ERROR(tecROLE_CONFLICT,                 "One account would hold two roles on this vault."),
 
         MAKE_ERROR(tefALREADY,                     "The exact transaction was already in this ledger."),
         MAKE_ERROR(tefBAD_ADD_AUTH,                "Not authorized to add account."),

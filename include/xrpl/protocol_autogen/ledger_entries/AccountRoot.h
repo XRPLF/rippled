@@ -735,6 +735,30 @@ public:
     {
         return this->sle_->isFieldPresent(sfContractID);
     }
+
+    /**
+     * @brief Get sfVaultManagerID (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT256::type::value_type>
+    getVaultManagerID() const
+    {
+        if (hasVaultManagerID())
+            return this->sle_->at(sfVaultManagerID);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfVaultManagerID is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasVaultManagerID() const
+    {
+        return this->sle_->isFieldPresent(sfVaultManagerID);
+    }
 };
 
 /**
@@ -1134,6 +1158,17 @@ public:
     setContractID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
     {
         object_[sfContractID] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfVaultManagerID (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    AccountRootBuilder&
+    setVaultManagerID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
+    {
+        object_[sfVaultManagerID] = value;
         return *this;
     }
 

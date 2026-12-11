@@ -55,6 +55,8 @@ TEST(VaultTests, BuilderSettersRoundTrip)
     auto const redemptionPeriodValue = canonical_UINT32();
     auto const tranchesValue = canonical_ARRAY();
     auto const trancheAccrualTimeValue = canonical_UINT32();
+    auto const managedPositionCountValue = canonical_UINT32();
+    auto const markHaltUntilValue = canonical_UINT32();
 
     VaultBuilder builder{
         previousTxnIDValue,
@@ -94,6 +96,8 @@ TEST(VaultTests, BuilderSettersRoundTrip)
     builder.setRedemptionPeriod(redemptionPeriodValue);
     builder.setTranches(tranchesValue);
     builder.setTrancheAccrualTime(trancheAccrualTimeValue);
+    builder.setManagedPositionCount(managedPositionCountValue);
+    builder.setMarkHaltUntil(markHaltUntilValue);
 
     builder.setLedgerIndex(index);
     builder.setFlags(0x1u);
@@ -366,6 +370,22 @@ TEST(VaultTests, BuilderSettersRoundTrip)
         EXPECT_TRUE(entry.hasTrancheAccrualTime());
     }
 
+    {
+        auto const& expected = managedPositionCountValue;
+        auto const actualOpt = entry.getManagedPositionCount();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfManagedPositionCount");
+        EXPECT_TRUE(entry.hasManagedPositionCount());
+    }
+
+    {
+        auto const& expected = markHaltUntilValue;
+        auto const actualOpt = entry.getMarkHaltUntil();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfMarkHaltUntil");
+        EXPECT_TRUE(entry.hasMarkHaltUntil());
+    }
+
     EXPECT_TRUE(entry.hasLedgerIndex());
     auto const ledgerIndex = entry.getLedgerIndex();
     ASSERT_TRUE(ledgerIndex.has_value());
@@ -414,6 +434,8 @@ TEST(VaultTests, BuilderFromSleRoundTrip)
     auto const redemptionPeriodValue = canonical_UINT32();
     auto const tranchesValue = canonical_ARRAY();
     auto const trancheAccrualTimeValue = canonical_UINT32();
+    auto const managedPositionCountValue = canonical_UINT32();
+    auto const markHaltUntilValue = canonical_UINT32();
 
     auto sle = std::make_shared<SLE>(Vault::entryType, index);
 
@@ -452,6 +474,8 @@ TEST(VaultTests, BuilderFromSleRoundTrip)
     sle->at(sfRedemptionPeriod) = redemptionPeriodValue;
     sle->setFieldArray(sfTranches, tranchesValue);
     sle->at(sfTrancheAccrualTime) = trancheAccrualTimeValue;
+    sle->at(sfManagedPositionCount) = managedPositionCountValue;
+    sle->at(sfMarkHaltUntil) = markHaltUntilValue;
 
     VaultBuilder builderFromSle{sle};
     EXPECT_TRUE(builderFromSle.validate());
@@ -890,6 +914,32 @@ TEST(VaultTests, BuilderFromSleRoundTrip)
         expectEqualField(expected, *fromBuilderOpt, "sfTrancheAccrualTime");
     }
 
+    {
+        auto const& expected = managedPositionCountValue;
+
+        auto const fromSleOpt = entryFromSle.getManagedPositionCount();
+        auto const fromBuilderOpt = entryFromBuilder.getManagedPositionCount();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfManagedPositionCount");
+        expectEqualField(expected, *fromBuilderOpt, "sfManagedPositionCount");
+    }
+
+    {
+        auto const& expected = markHaltUntilValue;
+
+        auto const fromSleOpt = entryFromSle.getMarkHaltUntil();
+        auto const fromBuilderOpt = entryFromBuilder.getMarkHaltUntil();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfMarkHaltUntil");
+        expectEqualField(expected, *fromBuilderOpt, "sfMarkHaltUntil");
+    }
+
     EXPECT_EQ(entryFromSle.getKey(), index);
     EXPECT_EQ(entryFromBuilder.getKey(), index);
 }
@@ -1012,5 +1062,9 @@ TEST(VaultTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(entry.getTranches().has_value());
     EXPECT_FALSE(entry.hasTrancheAccrualTime());
     EXPECT_FALSE(entry.getTrancheAccrualTime().has_value());
+    EXPECT_FALSE(entry.hasManagedPositionCount());
+    EXPECT_FALSE(entry.getManagedPositionCount().has_value());
+    EXPECT_FALSE(entry.hasMarkHaltUntil());
+    EXPECT_FALSE(entry.getMarkHaltUntil().has_value());
 }
 }
