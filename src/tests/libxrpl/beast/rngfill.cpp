@@ -12,7 +12,7 @@
 namespace beast {
 namespace {
 
-constexpr std::uint64_t kSeed{2024};
+constexpr std::uint64_t kRngFillSeed{2024};
 
 // Returns the bytes rngfill should produce: successive generator values, each
 // copied in native byte order.
@@ -34,11 +34,11 @@ expectedBytes(XorShiftEngine& g)
 
 TEST(RngFill, array_holds_generator_values)
 {
-    XorShiftEngine g{kSeed};
+    XorShiftEngine g{kRngFillSeed};
     std::array<std::uint8_t, 32> bytes{};
     rngfill(bytes, g);
 
-    XorShiftEngine reference{kSeed};
+    XorShiftEngine reference{kRngFillSeed};
     EXPECT_EQ(bytes, expectedBytes<32>(reference));
     // Both generators drew the same number of values.
     EXPECT_EQ(g(), reference());
@@ -46,11 +46,11 @@ TEST(RngFill, array_holds_generator_values)
 
 TEST(RngFill, array_matches_buffer_overload)
 {
-    XorShiftEngine arrayGen{kSeed};
+    XorShiftEngine arrayGen{kRngFillSeed};
     std::array<std::uint8_t, 64> fromArray{};
     rngfill(fromArray, arrayGen);
 
-    XorShiftEngine bufferGen{kSeed};
+    XorShiftEngine bufferGen{kRngFillSeed};
     std::array<std::uint8_t, 64> fromBuffer{};
     rngfill(fromBuffer.data(), fromBuffer.size(), bufferGen);
 
@@ -69,21 +69,21 @@ TEST(RngFill, array_not_aligned_for_result_type)
     static_assert(offsetof(Holder, bytes) % alignof(XorShiftEngine::result_type) != 0);
 
     Holder holder{};
-    XorShiftEngine g{kSeed};
+    XorShiftEngine g{kRngFillSeed};
     rngfill(holder.bytes, g);
 
-    XorShiftEngine reference{kSeed};
+    XorShiftEngine reference{kRngFillSeed};
     EXPECT_EQ(holder.bytes, expectedBytes<24>(reference));
     EXPECT_EQ(holder.pad, 0);
 }
 
 TEST(RngFill, empty_array_draws_nothing)
 {
-    XorShiftEngine g{kSeed};
+    XorShiftEngine g{kRngFillSeed};
     std::array<std::uint8_t, 0> bytes{};
     rngfill(bytes, g);
 
-    XorShiftEngine reference{kSeed};
+    XorShiftEngine reference{kRngFillSeed};
     EXPECT_EQ(g(), reference());
 }
 
