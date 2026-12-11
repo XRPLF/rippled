@@ -68,7 +68,7 @@ using InlineSet =
 std::optional<XRPAmount>
 Batch::calculateBaseFeeImpl(ReadView const& view, STTx const& tx)
 {
-    XRPAmount const maxAmount{std::numeric_limits<XRPAmount::value_type>::max()};
+    XRPAmount const maxAmount{std::numeric_limits<XRPAmount::ValueType>::max()};
 
     // batchBase: view.fees().base for batch processing + default base fee
     XRPAmount const baseFee = Transactor::calculateBaseFee(view, tx);
@@ -294,14 +294,11 @@ Batch::preflight(PreflightContext const& ctx)
         return temINVALID_FLAG;
     }
 
-    if (ctx.tx.isFieldPresent(sfSponsorFlags))
+    if (ctx.tx.isFieldPresent(sfSponsorFlags) && isReserveSponsored(ctx.tx))
     {
-        if (isReserveSponsored(ctx.tx))
-        {
-            JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]:"
-                                << "spfSponsorReserve is not allowed on outer Batch.";
-            return temINVALID_FLAG;
-        }
+        JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]:"
+                            << "spfSponsorReserve is not allowed on outer Batch.";
+        return temINVALID_FLAG;
     }
 
     auto const& rawTxns = ctx.tx.getFieldArray(sfRawTransactions);

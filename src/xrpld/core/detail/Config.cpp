@@ -1119,14 +1119,12 @@ Config::loadFromString(std::string const& fileContents)
         {
             validatorsFile = configDir / kValidatorsFileName;
 
-            if (!validatorsFile.empty())
+            if (!validatorsFile.empty() &&
+                (!std::filesystem::exists(validatorsFile) ||
+                 (!std::filesystem::is_regular_file(validatorsFile) &&
+                  !std::filesystem::is_symlink(validatorsFile))))
             {
-                if (!std::filesystem::exists(validatorsFile) ||
-                    (!std::filesystem::is_regular_file(validatorsFile) &&
-                     !std::filesystem::is_symlink(validatorsFile)))
-                {
-                    validatorsFile.clear();
-                }
+                validatorsFile.clear();
             }
         }
 
@@ -1307,7 +1305,7 @@ setupFeeVote(Section const& section)
     {
         std::uint64_t temp = 0;
         if (set(temp, Keys::kReferenceFee, section) &&
-            temp <= std::numeric_limits<XRPAmount::value_type>::max())
+            temp <= std::numeric_limits<XRPAmount::ValueType>::max())
             setup.referenceFee = temp;
     }
     {

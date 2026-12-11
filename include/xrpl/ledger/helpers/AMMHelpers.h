@@ -4,10 +4,7 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
-#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
-#include <xrpl/ledger/Sandbox.h>
-#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AMMCore.h>
 #include <xrpl/protocol/AccountID.h>
@@ -20,7 +17,6 @@
 #include <xrpl/protocol/Quality.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STAmount.h>
-#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 
@@ -759,55 +755,11 @@ STAmount
 ammAccountHolds(ReadView const& view, AccountID const& ammAccountID, Asset const& asset);
 
 /**
- * Delete trustlines to AMM. If all trustlines are deleted then
- * AMM object and account are deleted. Otherwise tecINCOMPLETE is returned.
- */
-TER
-deleteAMMAccount(Sandbox& view, Asset const& asset, Asset const& asset2, beast::Journal j);
-
-/**
- * Initialize Auction and Voting slots and set the trading/discounted fee.
- * The caller must still insert or update ammSle in the view.
- *
- * @param view The view that gives the parent close time and rules.
- * @param ammSle The AMM ledger entry to initialize.
- * @param account The account that gets the first vote slot and the
- *        auction slot.
- * @param lptAsset The LP token asset of the AMM.
- * @param tfee The trading fee in tenths of a basis point (1000 = 1%).
- */
-void
-initializeFeeAuctionVote(
-    ApplyView const& view,
-    AMMEntryW& ammSle,
-    AccountID const& account,
-    Asset const& lptAsset,
-    std::uint16_t tfee);
-
-/**
  * Return true if the Liquidity Provider is the only AMM provider, false
  * otherwise. Return tecINTERNAL if encountered an unexpected condition,
  * for instance Liquidity Provider has more than one LPToken trustline.
  */
 std::expected<bool, TER>
 isOnlyLiquidityProvider(ReadView const& view, Issue const& ammIssue, AccountID const& lpAccount);
-
-/**
- * Due to rounding, the LPTokenBalance of the last LP might
- * not match the LP's trustline balance. If it's within the tolerance,
- * update LPTokenBalance to match the LP's trustline balance.
- *
- * @param ammSle The AMM ledger entry. Reads and writes go through its view.
- * @param lpTokens The LP token balance of account.
- * @param account The liquidity provider account.
- * @return true on success. Otherwise the error from isOnlyLiquidityProvider,
- *         or tecAMM_INVALID_TOKENS if account is the only liquidity provider
- *         and lpTokens is not within the tolerance of LPTokenBalance.
- */
-std::expected<bool, TER>
-verifyAndAdjustLPTokenBalance(
-    AMMEntryW& ammSle,
-    STAmount const& lpTokens,
-    AccountID const& account);
 
 }  // namespace xrpl

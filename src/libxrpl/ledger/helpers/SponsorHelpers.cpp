@@ -77,7 +77,7 @@ getTxReserveSponsorID(STTx const& tx)
     return {};
 }
 
-std::expected<SLE::pointer, TER>
+std::expected<SLE::Pointer, TER>
 getTxReserveSponsor(ApplyViewContext ctx)
 {
     auto const sponsorID = getTxReserveSponsorID(ctx.tx);
@@ -93,10 +93,10 @@ getTxReserveSponsor(ApplyViewContext ctx)
             return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
         return sle;
     }
-    return SLE::pointer();
+    return SLE::Pointer();
 }
 
-std::expected<SLE::const_pointer, TER>
+std::expected<SLE::ConstPointer, TER>
 getTxReserveSponsor(ReadView const& view, STTx const& tx)
 {
     auto const sponsorID = getTxReserveSponsorID(tx);
@@ -112,10 +112,10 @@ getTxReserveSponsor(ReadView const& view, STTx const& tx)
             return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
         return sle;
     }
-    return SLE::pointer();
+    return SLE::Pointer();
 }
 
-std::expected<SLE::pointer, TER>
+std::expected<SLE::Pointer, TER>
 getEffectiveTxReserveSponsor(ApplyViewContext ctx, SLE::ConstRef accountSle)
 {
     // A reserve sponsor only covers tx.Account's own objects.
@@ -134,7 +134,7 @@ getEffectiveTxReserveSponsor(ApplyViewContext ctx, SLE::ConstRef accountSle)
     }
 
     if (isPseudoAccount(accountSle) || accountSle->getAccountID(sfAccount) != ctx.tx[sfAccount])
-        return SLE::pointer();
+        return SLE::Pointer();
     return getTxReserveSponsor(ctx);
 }
 
@@ -152,7 +152,7 @@ getLedgerEntryReserveSponsorID(SLE::ConstRef sle, SF_ACCOUNT const& field)
     return {};
 }
 
-SLE::pointer
+SLE::Pointer
 getLedgerEntryReserveSponsor(ApplyView& view, SLE::ConstRef sle, SF_ACCOUNT const& field)
 {
     auto const sponsorID = getLedgerEntryReserveSponsorID(sle, field);
@@ -332,29 +332,26 @@ getLedgerEntryOwnerCount(SLE const& sle)
 SF_ACCOUNT const&
 getLedgerEntrySponsorField(SLE const& sle, AccountID const& owner)
 {
-    switch (sle.getType())
+    if (sle.getType() == ltRIPPLE_STATE)
     {
-        case ltRIPPLE_STATE: {
-            if (sle.isFlag(lsfHighReserve))
-            {
-                auto const highAccount = sle.getFieldAmount(sfHighLimit).getIssuer();
-                if (highAccount == owner)
-                    return sfHighSponsor;
-            }
-            if (sle.isFlag(lsfLowReserve))
-            {
-                auto const lowAccount = sle.getFieldAmount(sfLowLimit).getIssuer();
-                if (lowAccount == owner)
-                    return sfLowSponsor;
-            }
-            // LCOV_EXCL_START
-            UNREACHABLE("xrpl::getLedgerEntrySponsorField : unknown owner for RippleState");
-            return sfSponsor;
-            // LCOV_EXCL_STOP
+        if (sle.isFlag(lsfHighReserve))
+        {
+            auto const highAccount = sle.getFieldAmount(sfHighLimit).getIssuer();
+            if (highAccount == owner)
+                return sfHighSponsor;
         }
-        default:
-            return sfSponsor;
+        if (sle.isFlag(lsfLowReserve))
+        {
+            auto const lowAccount = sle.getFieldAmount(sfLowLimit).getIssuer();
+            if (lowAccount == owner)
+                return sfLowSponsor;
+        }
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::getLedgerEntrySponsorField : unknown owner for RippleState");
+        return sfSponsor;
+        // LCOV_EXCL_STOP
     }
+    return sfSponsor;
 }
 
 }  // namespace xrpl

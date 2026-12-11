@@ -177,14 +177,14 @@ AMMDeposit::preclaim(PreclaimContext const& ctx)
 {
     auto const accountID = ctx.tx[sfAccount];
 
-    AMMEntryR const ammSle(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view, ctx.j);
-    if (!ammSle)
+    AMMEntryR const ammEntry(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view, ctx.j);
+    if (!ammEntry)
     {
         JLOG(ctx.j.debug()) << "AMM Deposit: Invalid asset pair.";
         return terNO_AMM;
     }
 
-    auto const expected = ammSle.holds(
+    auto const expected = ammEntry.holds(
         std::nullopt, std::nullopt, FreezeHandling::IgnoreFreeze, AuthHandling::IgnoreAuth);
     if (!expected)
         return expected.error();  // LCOV_EXCL_LINE
@@ -223,7 +223,7 @@ AMMDeposit::preclaim(PreclaimContext const& ctx)
     auto balance = [&](auto const& deposit) -> TER {
         if (isXRP(deposit))
         {
-            auto const lpIssue = ammSle->at(sfLPTokenBalance).get<Issue>();
+            auto const lpIssue = ammEntry->at(sfLPTokenBalance).get<Issue>();
             // Adjust the reserve if LP doesn't have LPToken trustline
             auto const sle =
                 ctx.view.read(keylet::trustLine(accountID, lpIssue.account, lpIssue.currency));
@@ -246,7 +246,7 @@ AMMDeposit::preclaim(PreclaimContext const& ctx)
 
     auto const amount = ctx.tx[~sfAmount];
     auto const amount2 = ctx.tx[~sfAmount2];
-    auto const ammAccountID = ammSle->at(sfAccount);
+    auto const ammAccountID = ammEntry->at(sfAccount);
 
     if (ctx.view.rules().enabled(fixCleanup3_3_0))
     {
@@ -380,7 +380,7 @@ AMMDeposit::preclaim(PreclaimContext const& ctx)
 
     // Check the reserve for LPToken trustline if not LP.
     // We checked above but need to check again if depositing IOU only.
-    if (ammSle.lpHolds(accountID) == beast::kZero)
+    if (ammEntry.lpHolds(accountID) == beast::kZero)
     {
         STAmount const xrpBalance = xrpLiquid(ctx.view, accountID, 1, ctx.j);
         // Insufficient reserve
@@ -408,12 +408,12 @@ AMMDeposit::applyGuts(Sandbox& sb)
     auto const amount2 = ctx_.tx[~sfAmount2];
     auto const ePrice = ctx_.tx[~sfEPrice];
     auto const lpTokensDeposit = ctx_.tx[~sfLPTokenOut];
-    AMMEntryW ammSle(ctx_.tx[sfAsset], ctx_.tx[sfAsset2], sb, j_);
-    if (!ammSle)
+    AMMEntryW ammEntry(ctx_.tx[sfAsset], ctx_.tx[sfAsset2], sb, j_);
+    if (!ammEntry)
         return {tecINTERNAL, false};  // LCOV_EXCL_LINE
-    auto const ammAccountID = ammSle->at(sfAccount);
+    auto const ammAccountID = ammEntry->at(sfAccount);
 
-    auto const expected = ammSle.holds(
+    auto const expected = ammEntry.holds(
         amount ? amount->asset() : std::optional<Asset>{},
         amount2 ? amount2->asset() : std::optional<Asset>{},
         FreezeHandling::ZeroIfFrozen,
@@ -422,7 +422,7 @@ AMMDeposit::applyGuts(Sandbox& sb)
         return {expected.error(), false};  // LCOV_EXCL_LINE
     auto const [amountBalance, amount2Balance, lptAMMBalance] = *expected;
     auto const tfee = (lptAMMBalance == beast::kZero) ? ctx_.tx[~sfTradingFee].value_or(0)
-                                                      : ammSle.tradingFee(accountID_);
+                                                      : ammEntry.tradingFee(accountID_);
 
     auto const subTxType = ctx_.tx.getFlags() & tfDepositSubTx;
 
@@ -523,13 +523,13 @@ AMMDeposit::applyGuts(Sandbox& sb)
                 return {ter, false};                                              // LCOV_EXCL_LINE
             }
         }
-        ammSle->setFieldAmount(sfLPTokenBalance, newLPTokenBalance);
+        ammEntry->setFieldAmount(sfLPTokenBalance, newLPTokenBalance);
         // LP depositing into AMM empty state gets the auction slot
         // and the voting
         if (lptAMMBalance == beast::kZero)
-            initializeFeeAuctionVote(sb, ammSle, accountID_, lptAMMBalance.asset(), tfee);
+            ammEntry.initializeFeeAuctionVote(accountID_, lptAMMBalance.asset(), tfee);
 
-        ammSle.updateInView();
+        ammEntry.updateInView();
     }
 
     return {result, isTesSuccess(result)};
