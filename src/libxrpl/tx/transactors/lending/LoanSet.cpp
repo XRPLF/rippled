@@ -784,8 +784,16 @@ LoanSet::doApply()
         }
     }
 
-    if (auto const ter = requireAuth(view, vaultAsset, brokerOwner, AuthType::StrongAuth))
-        return ter;
+    // Without an origination fee the broker owner's leg of the send below is
+    // zero and moves nothing, so the owner does not have to be able to hold
+    // the asset.
+    // Pre-fixLendingProtocolV1_2: the check runs on every loan.
+    bool const fixLending12Enabled = view.rules().enabled(fixLendingProtocolV1_2);
+    if (originationFee != beast::kZero || !fixLending12Enabled)
+    {
+        if (auto const ter = requireAuth(view, vaultAsset, brokerOwner, AuthType::StrongAuth))
+            return ter;
+    }
 
     if (auto const ter = accountSendMulti(
             view,

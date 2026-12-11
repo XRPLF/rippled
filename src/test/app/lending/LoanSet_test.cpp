@@ -436,12 +436,15 @@ private:
                     Ter{tecNO_AUTH});
                 env.close();
 
-                // Cannot create loan, even without an origination fee
+                // A loan without an origination fee pays the lender nothing, so
+                // the lender does not have to be authorized.
+                // Pre-fixLendingProtocolV1_2: the loan failed with tecNO_AUTH.
+                bool const fixLending12Enabled = features[fixLendingProtocolV1_2];
                 env(set(borrower, broker.brokerID, principalRequest),
                     kCounterparty(lender),
                     Sig(sfCounterpartySignature, lender),
                     Fee(env.current()->fees().base * 5),
-                    Ter{tecNO_AUTH});
+                    Ter{fixLending12Enabled ? TER{tesSUCCESS} : TER{tecNO_AUTH}});
                 env.close();
 
                 // No MPToken for lender - no authorization and no payment
@@ -798,6 +801,129 @@ private:
         // reinstated.
         BEAST_EXPECT(expectedAtPreUpdateScale != wouldBeAtPostUpdateScale);
         BEAST_EXPECT(brokerSle->at(sfDebtTotal) == expectedAtPreUpdateScale);
+    }
+
+    // The broker owner is paid only when the loan carries an origination fee, so
+    // only then does it have to be able to hold the vault asset.
+    void
+    testLoanSetZeroFeeUnauthorizedOwner(FeatureBitset features)
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        bool const fixLending12Enabled = features[fixLendingProtocolV1_2];
+        testcase << "LoanSet: broker owner cannot hold the vault asset"
+                 << (fixLending12Enabled ? "" : " pre-fixLendingProtocolV1_2");
+
+        Account const issuer{"issuer"};
+        Account const lender{"lender"};
+        Account const borrower{"borrower"};
+
+        // MPT. The issuer revokes the broker owner's authorization after the
+        // vault is funded. An origination fee still has to reach the owner, so
+        // only the zero-fee loan changes.
+        {
+            Env env(*this, features);
+            env.fund(XRP(1'000'000), issuer, lender, borrower);
+            env.close();
+
+            MPTTester mptt{env, issuer, kMptInitNoFund};
+            mptt.create({.flags = tfMPTCanTransfer | tfMPTCanLock | tfMPTRequireAuth});
+            env.close();
+            PrettyAsset const asset = mptt.issuanceID();
+            mptt.authorize({.account = lender});
+            mptt.authorize({.account = borrower});
+            env.close();
+            mptt.authorize({.account = issuer, .holder = lender});
+            mptt.authorize({.account = issuer, .holder = borrower});
+            env.close();
+
+            env(pay(issuer, lender, asset(10'000'000)));
+            env.close();
+
+            auto const broker = createVaultAndBroker(env, asset, lender);
+
+            // Pay out and delete the broker owner's MPToken.
+            auto const lenderMPToken = keylet::mptoken(mptt.issuanceID(), lender);
+            auto const sleLender = env.le(lenderMPToken);
+            if (!BEAST_EXPECT(sleLender))
+                return;
+            env(pay(lender, issuer, asset(sleLender->at(sfMPTAmount))));
+            env.close();
+            mptt.authorize({.account = lender, .flags = tfMPTUnauthorize});
+            env.close();
+            BEAST_EXPECT(!env.le(lenderMPToken));
+
+            env(set(borrower, broker.brokerID, asset(1'000).value()),
+                kLoanOriginationFee(asset(1).value()),
+                kCounterparty(lender),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 5),
+                Ter{tecNO_AUTH});
+            env.close();
+
+            auto const sleBrokerBefore = env.le(keylet::loanBroker(broker.brokerID));
+            if (!BEAST_EXPECT(sleBrokerBefore))
+                return;
+            auto const loanKeylet = keylet::loan(
+                broker.brokerID, SeqProxy::rawSequence(sleBrokerBefore->at(sfLoanSequence)));
+
+            env(set(borrower, broker.brokerID, asset(1'000).value()),
+                kCounterparty(lender),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 5),
+                Ter{fixLending12Enabled ? TER{tesSUCCESS} : TER{tecNO_AUTH}});
+            env.close();
+
+            BEAST_EXPECT(static_cast<bool>(env.le(loanKeylet)) == fixLending12Enabled);
+            // The broker owner was paid nothing, so it gained no holding.
+            BEAST_EXPECT(!env.le(lenderMPToken));
+        }
+
+        // IOU. The broker owner closes its trust line. A loan with a fee
+        // re-creates the line through addEmptyHolding, so the zero-fee loan is
+        // the only one the authorization check can block.
+        {
+            Env env(*this, features);
+            env.fund(XRP(1'000'000), issuer, lender, borrower);
+            env(fset(issuer, asfDefaultRipple));
+            env.close();
+
+            PrettyAsset const asset = issuer[iouCurrency_];
+            env(trust(lender, asset(10'000'000)));
+            env(trust(borrower, asset(10'000'000)));
+            env.close();
+            env(pay(issuer, lender, asset(10'000'000)));
+            env.close();
+
+            auto const broker = createVaultAndBroker(env, asset, lender);
+
+            // Pay out and close the broker owner's trust line.
+            auto const lenderLine = keylet::trustLine(lender, asset.raw().get<Issue>());
+            if (!BEAST_EXPECT(env.le(lenderLine)))
+                return;
+            env(pay(lender, issuer, asset(env.balance(lender, asset.raw()).number())));
+            env.close();
+            env(trust(lender, asset(0)));
+            env.close();
+            BEAST_EXPECT(!env.le(lenderLine));
+
+            auto const sleBrokerBefore = env.le(keylet::loanBroker(broker.brokerID));
+            if (!BEAST_EXPECT(sleBrokerBefore))
+                return;
+            auto const loanKeylet = keylet::loan(
+                broker.brokerID, SeqProxy::rawSequence(sleBrokerBefore->at(sfLoanSequence)));
+
+            env(set(borrower, broker.brokerID, asset(1'000).value()),
+                kCounterparty(lender),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 5),
+                Ter{fixLending12Enabled ? TER{tesSUCCESS} : TER{tecNO_LINE}});
+            env.close();
+
+            BEAST_EXPECT(static_cast<bool>(env.le(loanKeylet)) == fixLending12Enabled);
+            BEAST_EXPECT(!env.le(lenderLine));
+        }
     }
 
     // LoanSet in a closed-ended vault — phase gating and maturity bound.
@@ -1460,6 +1586,9 @@ public:
 
         testLoanSetTinyInterestRateShortInterval(all_);
         testLoanSetTinyInterestRateShortInterval(all_ - fixLendingProtocolV1_2);
+
+        testLoanSetZeroFeeUnauthorizedOwner(all_);
+        testLoanSetZeroFeeUnauthorizedOwner(all_ - fixLendingProtocolV1_2);
     }
 };
 

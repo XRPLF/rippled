@@ -1201,14 +1201,26 @@ private:
         env(credentials::deleteCred(broker, broker, issuer, credType));
         env.close();
 
-        // Create a loan, this should fail for tecNO_AUTH
+        // The loan has no origination fee, so nothing reaches the broker owner
+        // here; the service fee is paid later and LoanPay reroutes it to the
+        // broker pseudo-account.
+        // Pre-fixLendingProtocolV1_2: the owner's authorization was checked anyway.
+        bool const fixLending12Enabled = features[fixLendingProtocolV1_2];
+        auto const sleBroker = env.le(keylet::loanBroker(brokerInfo.brokerID));
+        if (!BEAST_EXPECT(sleBroker))
+            return;
+        auto const loanKeylet =
+            keylet::loan(brokerInfo.brokerID, SeqProxy::rawSequence(sleBroker->at(sfLoanSequence)));
+
         env(set(borrower, brokerInfo.brokerID, 10'000),
             Sig(sfCounterpartySignature, broker),
             kLoanServiceFee(mpt(100).value()),
             kPaymentInterval(100),
             Fee(XRP(100)),
-            Ter(tecNO_AUTH));
+            Ter(fixLending12Enabled ? TER{tesSUCCESS} : TER{tecNO_AUTH}));
         env.close();
+
+        BEAST_EXPECT(static_cast<bool>(env.le(loanKeylet)) == fixLending12Enabled);
     }
 
     // LoanSet checks the freeze state of the broker pseudo-account and of the broker owner. A deep
