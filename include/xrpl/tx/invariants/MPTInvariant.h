@@ -11,6 +11,8 @@
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 
+#include <boost/multiprecision/cpp_int.hpp>
+
 #include <array>
 #include <cstdint>
 #include <map>
@@ -153,6 +155,10 @@ public:
  * Checks that OutstandingAmount does not exceed MaximumAmount and that
  * OutstandingAmount after application equals OutstandingAmount before
  * application plus the net holder balance delta.
+ *
+ * From fixLendingProtocolV1_2 the net holder balance delta is compared exactly.
+ * Without the amendment it is taken modulo 2^64, so a delta that is a multiple
+ * of 2^64 counts as no change.
  */
 class ValidMPTBalanceChanges
 {
@@ -160,8 +166,9 @@ class ValidMPTBalanceChanges
     struct MPTData
     {
         std::array<std::int64_t, 2> outstanding{};
-        // sum (MPT after - MPT before)
-        std::int64_t mptAmount{0};
+        // sum (MPT after - MPT before). Each holder is capped at 2^63 - 1, so
+        // the sum of three or more can exceed std::int64_t.
+        boost::multiprecision::int128_t mptAmount{0};
     };
 
     // true if OutstandingAmount > MaximumAmount in after for any MPT
