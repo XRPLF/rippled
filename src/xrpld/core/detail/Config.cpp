@@ -6,6 +6,7 @@
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/core/LexicalCast.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -15,6 +16,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/SystemParameters.h>
+#include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/rdb/DBInit.h>
 #include <xrpl/rdb/DatabaseCon.h>
 
@@ -114,7 +116,7 @@ namespace xrpl {
 
 // clang-format off
 // The configurable node sizes are "tiny", "small", "medium", "large", "huge"
-inline constexpr std::array<std::pair<SizedItem, std::array<int, 5>>, 13>
+inline constexpr std::array<std::pair<SizedItem, std::array<int, kMaxNodeSize + 1>>, 13>
 kSizedItems
 {{
     // FIXME: We should document each of these items, explaining exactly
@@ -250,6 +252,65 @@ getSingleSection(
     return false;
 }
 
+namespace {
+
+/**
+ * Report a config value that its section does not accept.
+ *
+ * @param strSection The section the value came from.
+ * @param strValue The rejected text.
+ * @throws std::runtime_error always, naming the value and the section.
+ */
+[[noreturn]] void
+throwInvalidSectionValue(std::string const& strSection, std::string const& strValue)
+{
+    Throw<std::runtime_error>(
+        std::format("Invalid value '{}' in [{}] section", strValue, strSection));
+}
+
+/**
+ * Parse a config value, naming its section if the text does not parse.
+ *
+ * @param strSection The section the value came from, for the error message.
+ * @param strValue The text to parse.
+ * @return The parsed value.
+ * @throws std::runtime_error if strValue does not parse as T.
+ */
+template <class T>
+T
+parseSectionValue(std::string const& strSection, std::string const& strValue)
+{
+    if (T out{}; beast::lexicalCastChecked(out, strValue))
+        return out;
+
+    throwInvalidSectionValue(strSection, strValue);
+}
+
+/**
+ * Read a single-value section and parse its value.
+ *
+ * @tparam T The type to parse the value as.
+ * @param secSource The parsed config file.
+ * @param strSection The section to read.
+ * @param j Journal for the warning when the section is present but empty.
+ * @return The parsed value, or std::nullopt if the section does not hold
+ *         exactly one line.
+ * @throws std::runtime_error if its line does not parse as T. Propagates the
+ *         error that getSingleSection throws for a repeated section.
+ */
+template <class T>
+std::optional<T>
+parseSingleSection(IniFileSections& secSource, std::string const& strSection, beast::Journal j)
+{
+    std::string strValue;
+    if (!getSingleSection(secSource, strSection, strValue, j))
+        return std::nullopt;
+
+    return parseSectionValue<T>(strSection, strValue);
+}
+
+}  // namespace
+
 //------------------------------------------------------------------------------
 //
 // Config
@@ -362,7 +423,7 @@ Config::setupControl(bool bQuiet, bool bSilent, bool bStandalone)
             nodeSize = std::min<std::size_t>(hc / 2, nodeSize);
     }
 
-    XRPL_ASSERT(nodeSize <= 4, "xrpl::Config::setupControl : node size is set");
+    XRPL_ASSERT(nodeSize <= kMaxNodeSize, "xrpl::Config::setupControl : node size is set");
 }
 
 void
@@ -563,23 +624,23 @@ Config::loadFromString(std::string const& fileContents)
         }
         else
         {
-            networkId = beast::lexicalCastThrow<uint32_t>(strTemp);
+            networkId = parseSectionValue<uint32_t>(Sections::kNetworkId, strTemp);
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kPeerPrivate, strTemp, j_))
-        peerPrivate = beast::lexicalCastThrow<bool>(strTemp);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kPeerPrivate, j_))
+        peerPrivate = *value;
 
-    if (getSingleSection(secConfig, Sections::kPeersMax, strTemp, j_))
+    if (auto const value = parseSingleSection<std::size_t>(secConfig, Sections::kPeersMax, j_))
     {
-        peersMax = beast::lexicalCastThrow<std::size_t>(strTemp);
+        peersMax = *value;
     }
     else
     {
         std::optional<std::size_t> peersInMaxOpt{};
         if (getSingleSection(secConfig, Sections::kPeersInMax, strTemp, j_))
         {
-            peersInMaxOpt = beast::lexicalCastThrow<std::size_t>(strTemp);
+            peersInMaxOpt = parseSectionValue<std::size_t>(Sections::kPeersInMax, strTemp);
             if (*peersInMaxOpt > 1000)
             {
                 Throw<std::runtime_error>(std::format(
@@ -592,7 +653,7 @@ Config::loadFromString(std::string const& fileContents)
         std::optional<std::size_t> peersOutMaxOpt{};
         if (getSingleSection(secConfig, Sections::kPeersOutMax, strTemp, j_))
         {
-            peersOutMaxOpt = beast::lexicalCastThrow<std::size_t>(strTemp);
+            peersOutMaxOpt = parseSectionValue<std::size_t>(Sections::kPeersOutMax, strTemp);
             if (*peersOutMaxOpt < 10 || *peersOutMaxOpt > 1000)
             {
                 Throw<std::runtime_error>(std::format(
@@ -601,7 +662,7 @@ Config::loadFromString(std::string const& fileContents)
             }
         }
 
-        // if one section is configured then the other must be configured too
+        // If one section is configured, the other must be configured too.
         if ((peersInMaxOpt && !peersOutMaxOpt) || (peersOutMaxOpt && !peersInMaxOpt))
         {
             Throw<std::runtime_error>(std::format(
@@ -641,18 +702,19 @@ Config::loadFromString(std::string const& fileContents)
         }
         else
         {
-            nodeSize = std::min<std::size_t>(4, beast::lexicalCastThrow<std::size_t>(strTemp));
+            nodeSize = std::min<std::size_t>(
+                kMaxNodeSize, parseSectionValue<std::size_t>(Sections::kNodeSize, strTemp));
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kSigningSupport, strTemp, j_))
-        signingEnabled_ = beast::lexicalCastThrow<bool>(strTemp);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kSigningSupport, j_))
+        signingEnabled_ = *value;
 
     if (auto const s = getIniFileSection(secConfig, Sections::kDisabledPublicRpcs))
         disabledPublicRpcs_.insert_range(*s);
 
-    if (getSingleSection(secConfig, Sections::kElbSupport, strTemp, j_))
-        elbSupport = beast::lexicalCastThrow<bool>(strTemp);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kElbSupport, j_))
+        elbSupport = *value;
 
     if (getSingleSection(secConfig, Sections::kLocalLoadFeeUpdates, strTemp, j_) &&
         !beast::lexicalCastChecked(localLoadFeeUpdatesEnabled, strTemp))
@@ -664,8 +726,8 @@ Config::loadFromString(std::string const& fileContents)
     getSingleSection(secConfig, Sections::kSslVerifyFile, sslVerifyFile, j_);
     getSingleSection(secConfig, Sections::kSslVerifyDir, sslVerifyDir, j_);
 
-    if (getSingleSection(secConfig, Sections::kSslVerify, strTemp, j_))
-        sslVerify = beast::lexicalCastThrow<bool>(strTemp);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kSslVerify, j_))
+        sslVerify = *value;
 
     if (getSingleSection(secConfig, Sections::kRelayValidations, strTemp, j_))
     {
@@ -717,18 +779,29 @@ Config::loadFromString(std::string const& fileContents)
             Sections::kValidatorToken));
     }
 
-    if (getSingleSection(secConfig, Sections::kNetworkQuorum, strTemp, j_))
-        networkQuorum = beast::lexicalCastThrow<std::size_t>(strTemp);
+    if (auto const value = parseSingleSection<std::size_t>(secConfig, Sections::kNetworkQuorum, j_))
+        networkQuorum = *value;
 
     if (getSingleSection(secConfig, Sections::kMaxSubscriptionsPerConnection, strTemp, j_))
-        maxSubscriptionsPerConnection = beast::lexicalCastThrow<std::size_t>(strTemp);
+    {
+        maxSubscriptionsPerConnection =
+            parseSectionValue<std::size_t>(Sections::kMaxSubscriptionsPerConnection, strTemp);
+    }
 
     fees = setupFeeVote(section(Sections::kVoting));
     /* [fee_default] is documented in the example config files as useful for
      * things like offline transaction signing. Until that's completely
      * deprecated, allow it to override the [voting] section. */
     if (getSingleSection(secConfig, Sections::kFeeDefault, strTemp, j_))
-        fees.referenceFee = beast::lexicalCastThrow<std::uint64_t>(strTemp);
+    {
+        // The unsigned parse rejects a negative fee. An XRPAmount holds a
+        // signed count of drops, so a larger value is rejected too.
+        auto const drops = parseSectionValue<std::uint64_t>(Sections::kFeeDefault, strTemp);
+        if (std::cmp_greater(drops, std::numeric_limits<XRPAmount::value_type>::max()))
+            throwInvalidSectionValue(Sections::kFeeDefault, strTemp);
+
+        fees.referenceFee = unsafeCast<XRPAmount::value_type>(drops);
+    }
 
     if (getSingleSection(secConfig, Sections::kLedgerHistory, strTemp, j_))
     {
@@ -742,7 +815,7 @@ Config::loadFromString(std::string const& fileContents)
         }
         else
         {
-            ledgerHistory = beast::lexicalCastThrow<std::uint32_t>(strTemp);
+            ledgerHistory = parseSectionValue<std::uint32_t>(Sections::kLedgerHistory, strTemp);
         }
     }
 
@@ -758,7 +831,7 @@ Config::loadFromString(std::string const& fileContents)
         }
         else
         {
-            fetchDepth = beast::lexicalCastThrow<std::uint32_t>(strTemp);
+            fetchDepth = parseSectionValue<std::uint32_t>(Sections::kFetchDepth, strTemp);
         }
 
         fetchDepth = std::max<uint32_t>(fetchDepth, 10);
@@ -769,21 +842,21 @@ Config::loadFromString(std::string const& fileContents)
     if (exists(Sections::kValidationSeed) || exists(Sections::kValidatorToken))
         pathSearchMax = 0;
 
-    if (getSingleSection(secConfig, Sections::kPathSearchOld, strTemp, j_))
-        pathSearchOld = beast::lexicalCastThrow<int>(strTemp);
-    if (getSingleSection(secConfig, Sections::kPathSearch, strTemp, j_))
-        pathSearch = beast::lexicalCastThrow<int>(strTemp);
-    if (getSingleSection(secConfig, Sections::kPathSearchFast, strTemp, j_))
-        pathSearchFast = beast::lexicalCastThrow<int>(strTemp);
-    if (getSingleSection(secConfig, Sections::kPathSearchMax, strTemp, j_))
-        pathSearchMax = beast::lexicalCastThrow<int>(strTemp);
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearchOld, j_))
+        pathSearchOld = *value;
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearch, j_))
+        pathSearch = *value;
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearchFast, j_))
+        pathSearchFast = *value;
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPathSearchMax, j_))
+        pathSearchMax = *value;
 
     if (getSingleSection(secConfig, Sections::kDebugLogfile, strTemp, j_))
         debugLogfile_ = strTemp;
 
     if (getSingleSection(secConfig, Sections::kSweepInterval, strTemp, j_))
     {
-        sweepInterval = beast::lexicalCastThrow<std::size_t>(strTemp);
+        sweepInterval = parseSectionValue<int>(Sections::kSweepInterval, strTemp);
 
         if (sweepInterval < 10 || sweepInterval > 600)
         {
@@ -792,9 +865,9 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kWorkers, strTemp, j_))
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kWorkers, j_))
     {
-        workers = beast::lexicalCastThrow<int>(strTemp);
+        workers = *value;
 
         if (workers < 1 || workers > 1024)
         {
@@ -803,9 +876,9 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kIoWorkers, strTemp, j_))
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kIoWorkers, j_))
     {
-        ioWorkers = beast::lexicalCastThrow<int>(strTemp);
+        ioWorkers = *value;
 
         if (ioWorkers < 1 || ioWorkers > 1024)
         {
@@ -814,9 +887,9 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kPrefetchWorkers, strTemp, j_))
+    if (auto const value = parseSingleSection<int>(secConfig, Sections::kPrefetchWorkers, j_))
     {
-        prefetchWorkers = beast::lexicalCastThrow<int>(strTemp);
+        prefetchWorkers = *value;
 
         if (prefetchWorkers < 1 || prefetchWorkers > 1024)
         {
@@ -825,11 +898,11 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kCompression, strTemp, j_))
-        compression = beast::lexicalCastThrow<bool>(strTemp);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kCompression, j_))
+        compression = *value;
 
-    if (getSingleSection(secConfig, Sections::kLedgerReplay, strTemp, j_))
-        ledgerReplay = beast::lexicalCastThrow<bool>(strTemp);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kLedgerReplay, j_))
+        ledgerReplay = *value;
 
     if (exists(Sections::kLedgerBuild))
     {
@@ -929,8 +1002,10 @@ Config::loadFromString(std::string const& fileContents)
 
     if (getSingleSection(secConfig, Sections::kMaxTransactions, strTemp, j_))
     {
-        maxTransactions =
-            std::clamp(beast::lexicalCastThrow<int>(strTemp), kMinJobQueueTx, kMaxJobQueueTx);
+        maxTransactions = std::clamp(
+            parseSectionValue<int>(Sections::kMaxTransactions, strTemp),
+            kMinJobQueueTx,
+            kMaxJobQueueTx);
     }
 
     if (getSingleSection(secConfig, Sections::kServerDomain, strTemp, j_))
@@ -1042,7 +1117,8 @@ Config::loadFromString(std::string const& fileContents)
                 Sections::kAmendmentMajorityTime));
         }
 
-        auto const duration = beast::lexicalCastThrow<std::uint32_t>(match[1].str());
+        auto const duration =
+            parseSectionValue<std::uint32_t>(Sections::kAmendmentMajorityTime, match[1].str());
 
         if (boost::iequals(match[2], "minutes"))
         {
@@ -1070,10 +1146,10 @@ Config::loadFromString(std::string const& fileContents)
         }
     }
 
-    if (getSingleSection(secConfig, Sections::kBetaRpcApi, strTemp, j_))
-        betaRpcApi = beast::lexicalCastThrow<bool>(strTemp);
+    if (auto const value = parseSingleSection<bool>(secConfig, Sections::kBetaRpcApi, j_))
+        betaRpcApi = *value;
 
-    // Do not load trusted validator configuration for standalone mode
+    // Standalone mode does not load the trusted validator configuration.
     if (!runStandalone_)
     {
         // If a file was explicitly specified, then throw if the
@@ -1191,10 +1267,11 @@ Config::loadFromString(std::string const& fileContents)
             if (listThreshold.values().size() == 1)
             {
                 auto const strTemp = listThreshold.values()[0];
-                auto const listThreshold = beast::lexicalCastThrow<std::size_t>(strTemp);
+                auto const listThreshold =
+                    parseSectionValue<std::size_t>(Sections::kValidatorListThreshold, strTemp);
                 if (listThreshold == 0)
                 {
-                    return std::nullopt;  // NOTE: Explicitly ask for computed
+                    return std::nullopt;  // Zero asks for the computed threshold.
                 }
                 if (listThreshold > section(Sections::kValidatorListKeys).values().size())
                 {
@@ -1294,7 +1371,7 @@ Config::getValueFor(SizedItem item, std::optional<std::size_t> node) const
 {
     auto const index = static_cast<std::underlying_type_t<SizedItem>>(item);
     XRPL_ASSERT(index < kSizedItems.size(), "xrpl::Config::getValueFor : valid index input");
-    XRPL_ASSERT(!node || *node <= 4, "xrpl::Config::getValueFor : unset or valid node");
+    XRPL_ASSERT(!node || *node <= kMaxNodeSize, "xrpl::Config::getValueFor : unset or valid node");
     return kSizedItems.at(index).second.at(node.value_or(nodeSize));
 }
 

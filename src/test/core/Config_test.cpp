@@ -21,13 +21,13 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <regex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -908,7 +908,7 @@ value = 2
             BEAST_EXPECT(error == expectedError);
         }
         {
-            // load should throw if [validator_list_threshold] is negative
+            // The load throws if [validator_list_threshold] is negative.
             Config c;
             std::string const toLoad(R"xrpldConfig(
 [validator_list_sites]
@@ -921,17 +921,19 @@ trust-these-validators.gov
 [validator_list_threshold]
 -1
 )xrpldConfig");
-            bool error = false;
+            std::string error;
+            auto const expectedError = std::format(
+                "Invalid value '-1' in [{}] section", Sections::kValidatorListThreshold);
             try
             {
                 c.loadFromString(toLoad);
                 fail();
             }
-            catch (std::bad_cast& e)
+            catch (std::runtime_error const& e)
             {
-                error = true;
+                error = e.what();
             }
-            BEAST_EXPECT(error);
+            BEAST_EXPECT(error == expectedError);
         }
         {
             // load should throw if [validator_list_sites] is configured but
@@ -1831,6 +1833,147 @@ r.ripple.com:51235
     }
 
     void
+    testInvalidValue()
+    {
+        testcase("invalid value names the section");
+
+        constexpr std::uint64_t kMaxDrops = std::numeric_limits<XRPAmount::value_type>::max();
+        constexpr std::uint64_t kWrappedInterval = (std::uint64_t{1} << 32) + 60;
+
+        // A value that does not parse throws std::runtime_error, which names
+        // the section and the text.
+        auto const load = [this](std::string const& section, std::string const& value) {
+            std::string error;
+            try
+            {
+                Config c;
+                c.loadFromString(std::format("[{}]\n{}\n", section, value));
+                fail(std::format("no exception for [{}] {}", section, value));
+            }
+            catch (std::runtime_error const& e)
+            {
+                error = e.what();
+            }
+            BEAST_EXPECT(
+                error == std::format("Invalid value '{}' in [{}] section", value, section));
+        };
+
+        // One site of each shape: a typed read, a typed read followed by a
+        // range check, a read whose named values come first, and a read
+        // whose target type differs from the member. The last three rows
+        // are a negative fee, one more than the largest count of drops that
+        // an XRPAmount holds, and a sweep interval whose low 32 bits are a
+        // valid interval.
+        struct InvalidCase
+        {
+            std::string section;
+            std::string value;
+        };
+        auto const cases = std::to_array<InvalidCase>({
+            {.section = Sections::kPeerPrivate, .value = "maybe"},
+            {.section = Sections::kWorkers, .value = "many"},
+            {.section = Sections::kNetworkId, .value = "abc!"},
+            {.section = Sections::kFeeDefault, .value = "ten"},
+            {.section = Sections::kFeeDefault, .value = "-1"},
+            {.section = Sections::kFeeDefault, .value = std::to_string(kMaxDrops + 1)},
+            {.section = Sections::kSweepInterval, .value = std::to_string(kWrappedInterval)},
+        });
+        for (auto const& [section, value] : cases)
+            load(section, value);
+    }
+
+    void
+    testValidValue()
+    {
+        testcase("valid value is parsed");
+
+        // Each load below sets one section, then checks the member it fills
+        // and the clamp or bound applied to it.
+        auto const load = [](std::string const& text) {
+            Config c;
+            c.loadFromString(text);
+            return c;
+        };
+        auto const single = [&load](std::string const& section, std::string const& value) {
+            return load(std::format("[{}]\n{}\n", section, value));
+        };
+
+        // The peer limits are read only when [peers_max] is absent, and each
+        // one requires the other.
+        {
+            auto const c = load(
+                std::format(
+                    "[{}]\n200\n[{}]\n20\n", Sections::kPeersInMax, Sections::kPeersOutMax));
+            BEAST_EXPECT(c.peersInMax == 200);
+            BEAST_EXPECT(c.peersOutMax == 20);
+        }
+
+        // An absent section keeps the default of its member.
+        BEAST_EXPECT(load("").sslVerify == Config{}.sslVerify);
+
+        // Each of these sections fills one bool member, which is off by
+        // default.
+        struct BoolCase
+        {
+            std::string section;
+            bool Config::* member;
+        };
+        auto const boolCases = std::to_array<BoolCase>({
+            {.section = Sections::kPeerPrivate, .member = &Config::peerPrivate},
+            {.section = Sections::kElbSupport, .member = &Config::elbSupport},
+            {.section = Sections::kCompression, .member = &Config::compression},
+            {.section = Sections::kLedgerReplay, .member = &Config::ledgerReplay},
+            {.section = Sections::kBetaRpcApi, .member = &Config::betaRpcApi},
+        });
+        for (auto const& [section, member] : boolCases)
+            BEAST_EXPECTS(single(section, "1").*member, section);
+
+        // Each of these sections fills one int member, and no default is 7.
+        struct IntCase
+        {
+            std::string section;
+            int Config::* member;
+        };
+        auto const intCases = std::to_array<IntCase>({
+            {.section = Sections::kPathSearchOld, .member = &Config::pathSearchOld},
+            {.section = Sections::kPathSearch, .member = &Config::pathSearch},
+            {.section = Sections::kPathSearchFast, .member = &Config::pathSearchFast},
+            {.section = Sections::kPathSearchMax, .member = &Config::pathSearchMax},
+            {.section = Sections::kWorkers, .member = &Config::workers},
+            {.section = Sections::kIoWorkers, .member = &Config::ioWorkers},
+            {.section = Sections::kPrefetchWorkers, .member = &Config::prefetchWorkers},
+        });
+        for (auto const& [section, member] : intCases)
+            BEAST_EXPECTS(single(section, "7").*member == 7, section);
+
+        BEAST_EXPECT(single(Sections::kPeersMax, "30").peersMax == 30);
+        BEAST_EXPECT(single(Sections::kSigningSupport, "1").canSign());
+        BEAST_EXPECT(!single(Sections::kSslVerify, "0").sslVerify);
+        BEAST_EXPECT(single(Sections::kNetworkQuorum, "5").networkQuorum == 5);
+
+        // The largest count of drops that an XRPAmount holds is accepted.
+        constexpr auto kMaxDrops = std::numeric_limits<XRPAmount::value_type>::max();
+        BEAST_EXPECT(
+            single(Sections::kFeeDefault, std::to_string(kMaxDrops)).fees.referenceFee ==
+            XRPAmount{kMaxDrops});
+
+        BEAST_EXPECT(single(Sections::kNodeSize, "3").nodeSize == 3);
+        BEAST_EXPECT(single(Sections::kNodeSize, "9").nodeSize == kMaxNodeSize);
+        BEAST_EXPECT(
+            single(Sections::kMaxSubscriptionsPerConnection, "500").maxSubscriptionsPerConnection ==
+            500);
+        BEAST_EXPECT(single(Sections::kLedgerHistory, "5000").ledgerHistory == 5000);
+        BEAST_EXPECT(single(Sections::kFetchDepth, "500").fetchDepth == 500);
+        BEAST_EXPECT(single(Sections::kFetchDepth, "5").fetchDepth == 10);
+        BEAST_EXPECT(single(Sections::kSweepInterval, "60").sweepInterval == 60);
+        BEAST_EXPECT(single(Sections::kMaxTransactions, "500").maxTransactions == 500);
+        BEAST_EXPECT(
+            single(Sections::kMaxTransactions, "50").maxTransactions == Config::kMinJobQueueTx);
+        BEAST_EXPECT(
+            single(Sections::kMaxTransactions, "5000").maxTransactions == Config::kMaxJobQueueTx);
+    }
+
+    void
     run() override
     {
         testLegacy();
@@ -1852,6 +1995,8 @@ r.ripple.com:51235
         testSingleSection();
         testDisabledPublicRpcs();
         testToFees();
+        testInvalidValue();
+        testValidValue();
     }
 };
 
