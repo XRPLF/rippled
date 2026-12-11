@@ -10,6 +10,8 @@ When adding a new amendment or transaction type, check its interaction with: inv
 
 New (or deleted) invariant checks must be amendment-gated: they introduce (or remove) a way for a transaction to fail, and an un-gated change risks validators disagreeing on a transaction's result, i.e. a network fork.
 
+A new invariant check must hold when the transaction fails, too. Instead of returning `true` early on a non-`tesSUCCESS` result, verify that only the changes permitted for that result were made, such as the fee and the cleanup kept by `Transactor::processPersistentChanges`.
+
 See [transactors/AGENTS.md](./transactors/AGENTS.md) for conventions on writing the amendment-gated code itself.
 
 A change to transaction/signing behavior that's visible through the public API also needs an `API-CHANGELOG.md` entry — see [../../xrpld/rpc/AGENTS.md](../../xrpld/rpc/AGENTS.md) for the full rule.
