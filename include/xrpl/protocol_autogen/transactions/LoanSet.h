@@ -456,6 +456,33 @@ public:
     {
         return this->tx_->isFieldPresent(sfGracePeriod);
     }
+
+    /**
+     * @brief Get sfCollateralAmount (SoeOptional)
+     * @note This field supports MPT (Multi-Purpose Token) amounts.
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_AMOUNT::type::value_type>
+    getCollateralAmount() const
+    {
+        if (hasCollateralAmount())
+        {
+            return this->tx_->at(sfCollateralAmount);
+        }
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfCollateralAmount is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasCollateralAmount() const
+    {
+        return this->tx_->isFieldPresent(sfCollateralAmount);
+    }
 };
 
 /**
@@ -688,6 +715,18 @@ public:
     setGracePeriod(std::decay_t<typename SF_UINT32::type::value_type> const& value)
     {
         object_[sfGracePeriod] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfCollateralAmount (SoeOptional)
+     * @note This field supports MPT (Multi-Purpose Token) amounts.
+     * @return Reference to this builder for method chaining.
+     */
+    LoanSetBuilder&
+    setCollateralAmount(std::decay_t<typename SF_AMOUNT::type::value_type> const& value)
+    {
+        object_[sfCollateralAmount] = value;
         return *this;
     }
 

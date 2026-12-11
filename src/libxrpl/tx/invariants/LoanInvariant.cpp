@@ -12,6 +12,7 @@
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STTx.h>
@@ -22,6 +23,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
+#include <utility>
 
 namespace xrpl {
 
@@ -30,15 +33,142 @@ ValidLoan::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 {
     // Classify here, but leave the decision about which checks apply to
     // finalize(), which is the only place that can see the Rules.
-    if (isDelete)
+    if (after->getType() == ltLOAN)
     {
-        if (before && before->getType() == ltLOAN)
+        if (isDelete)
+        {
             deletedLoans_.emplace_back(before, after);
+        }
+        else
+        {
+            loans_.emplace_back(before, after);
+        }
     }
-    else if (after && after->getType() == ltLOAN)
+
+    if (after->getType() == ltVAULT || after->getType() == ltLOAN_BROKER)
+        vaultsAndBrokers_.emplace_back(before, isDelete ? nullptr : after);
+}
+
+namespace {
+
+// The sfRecoveryVault and sfRecoveryCover of a Loan, each 0 when absent.
+std::pair<Number, Number>
+recoveryClaims(SLE const& loan)
+{
+    return {loan[~sfRecoveryVault].value_or(Number{}), loan[~sfRecoveryCover].value_or(Number{})};
+}
+
+// Whether a recovery credit matches the fall in its claim: a claim cleared to 0 may fall by more
+// than it credits, and one still owed by at most unit more.
+bool
+creditMatchesClaim(
+    Number const& credit,
+    Number const& fall,
+    Number const& claimAfter,
+    Number const& unit = Number{})
+{
+    if (claimAfter == beast::kZero)
+        return credit >= beast::kZero && credit <= fall;
+    return credit <= fall && fall - credit <= unit;
+}
+
+}  // namespace
+
+/* Invariant 7 is checked on every Loan, 6 on a Loan that was or becomes defaulted, and 9 on a
+ * defaulted Loan a liquidation repays. A Loan whose LoanBroker or Vault is missing passes 6 and 9.
+ */
+bool
+ValidLoan::finalizeCollateral(
+    STTx const& tx,
+    SLE::const_pointer const& before,
+    SLE::const_pointer const& after,
+    ReadView const& view,
+    beast::Journal const& j) const
+{
+    std::optional<STAmount> const collateral = after->at(~sfCollateralAmount);
+    bool const holdsCollateral = collateral && *collateral > beast::kZero;
+
+    if (after->isFieldPresent(sfMarginCallTime) &&
+        (!holdsCollateral || after->at(sfPaymentRemaining) == 0 || after->isFlag(lsfLoanDefault)))
     {
-        loans_.emplace_back(before, after);
+        JLOG(j.fatal()) << "Invariant failed: Loan margin call on a repaid or defaulted Loan or "
+                           "one without collateral";
+        return false;
     }
+
+    if (!before)
+        return true;
+    auto const [vaultClaim, coverClaim] = recoveryClaims(*after);
+
+    if (!before->isFlag(lsfLoanDefault))
+    {
+        if (!after->isFlag(lsfLoanDefault) || !holdsCollateral)
+            return true;
+        auto const broker = view.read(keylet::loanBroker(after->at(sfLoanBrokerID)));
+        auto const vault = broker ? view.read(keylet::vault(broker->at(sfVaultID))) : nullptr;
+        // Collateral in the vault asset may pay both claims at default and stay when the
+        // Borrower cannot receive the surplus.
+        if (vault && collateral->asset() != Asset{vault->at(sfAsset)} &&
+            vaultClaim + coverClaim <= beast::kZero)
+        {
+            JLOG(j.fatal()) << "Invariant failed: defaulted Loan holds collateral without "
+                               "recovery claims";
+            return false;
+        }
+        return true;
+    }
+
+    auto const [vaultClaimBefore, coverClaimBefore] = recoveryClaims(*before);
+    if (vaultClaim > vaultClaimBefore || coverClaim > coverClaimBefore)
+    {
+        JLOG(j.fatal()) << "Invariant failed: Loan recovery claim increased";
+        return false;
+    }
+    if (coverClaim < coverClaimBefore && vaultClaim != beast::kZero)
+    {
+        JLOG(j.fatal()) << "Invariant failed: Loan cover recovery claim fell before the vault's";
+        return false;
+    }
+
+    if (tx.getTxnType() != ttLOAN_PAY || !tx.isFlag(tfLoanLiquidate))
+        return true;
+    auto const change = [&](SLE const& entry, SF_NUMBER const& field) {
+        for (auto const& [was, is] : vaultsAndBrokers_)
+        {
+            if (was && was->key() == entry.key())
+                return Number{entry.at(field)} - Number{was->at(field)};
+        }
+        return Number{};
+    };
+    auto const broker = view.read(keylet::loanBroker(after->at(sfLoanBrokerID)));
+    auto const vault = broker ? view.read(keylet::vault(broker->at(sfVaultID))) : nullptr;
+    if (!vault)
+        return true;
+    // AssetsAvailable and the cover store 16 digits of an IOU, so a credit may fall short of its
+    // claim's fall by one unit of its last digit.
+    Asset const asset = vault->at(sfAsset);
+    Number vaultUnit;
+    Number coverUnit;
+    if (!asset.integral())
+    {
+        vaultUnit = Number{1, STAmount{asset, vault->at(sfAssetsAvailable)}.exponent()};
+        coverUnit = Number{1, STAmount{asset, broker->at(sfCoverAvailable)}.exponent()};
+    }
+    if (!creditMatchesClaim(
+            change(*vault, sfAssetsAvailable),
+            vaultClaimBefore - vaultClaim,
+            vaultClaim,
+            vaultUnit) ||
+        !creditMatchesClaim(
+            change(*broker, sfCoverAvailable),
+            coverClaimBefore - coverClaim,
+            coverClaim,
+            coverUnit))
+    {
+        JLOG(j.fatal()) << "Invariant failed: recovery credit differs from the fall in its claim";
+        return false;
+    }
+    return true;
 }
 
 bool
@@ -61,9 +191,24 @@ ValidLoan::finalize(
     if (!lpV11Enabled)
         loans_.insert(loans_.end(), deletedLoans_.begin(), deletedLoans_.end());
 
+    bool const collateralMove = txType == ttLOAN_PAY &&
+        (tx.isFlag(tfLoanCollateralDeposit) || tx.isFlag(tfLoanCollateralWithdraw));
+    if (collateralMove && std::ranges::any_of(vaultsAndBrokers_, [](auto const& entry) {
+            auto const& [before, after] = entry;
+            return !before || !after || *before != *after;
+        }))
+    {
+        JLOG(j.fatal()) << "Invariant failed: collateral deposit or withdrawal changed a Vault "
+                           "or LoanBroker";
+        return false;
+    }
+
     // Ledger entry validation checks.
     for (auto const& [before, after] : loans_)
     {
+        if (!finalizeCollateral(tx, before, after, view, j))
+            return false;
+
         // A closed-ended vault must not accept a loan whose final scheduled payment falls fewer
         // than kLoanRedemptionBuffer seconds before the vault's RedemptionDate. This mirrors the
         // LoanSet::preclaim gate and only fires on loan creation; once the loan exists, its
@@ -241,9 +386,10 @@ ValidLoan::finalize(
             // Neither balance may grow: a payment never adds to what is owed,
             // since late-payment penalties are charged in the same transaction
             // rather than tracked in TotalValueOutstanding.
-            if (isTesSuccess(result) && txType == ttLOAN_PAY)
+            if (isTesSuccess(result) && txType == ttLOAN_PAY && !collateralMove)
             {
-                if (before && after->at(sfPaymentRemaining) != 0)
+                bool const liquidation = tx.isFlag(tfLoanLiquidate);
+                if (after->at(sfPaymentRemaining) != 0)
                 {
                     if (after->at(sfPrincipalOutstanding) > before->at(sfPrincipalOutstanding))
                     {
@@ -265,7 +411,9 @@ ValidLoan::finalize(
                                            "on a non-full-repayment";
                         return false;
                     }
-                    if (after->at(sfPaymentRemaining) >= before->at(sfPaymentRemaining))
+                    // A liquidation may only reduce principal, making no scheduled payment.
+                    if (!liquidation &&
+                        after->at(sfPaymentRemaining) >= before->at(sfPaymentRemaining))
                     {
                         JLOG(j.fatal()) << "Invariant failed: loan pay must decrease "
                                            "PaymentRemaining on a non-full-repayment";
@@ -275,8 +423,9 @@ ValidLoan::finalize(
                     std::uint32_t const beforeDue = before->at(~sfNextPaymentDueDate).value_or(0);
                     std::uint32_t const afterDue = after->at(~sfNextPaymentDueDate).value_or(0);
                     std::uint32_t const interval = after->at(sfPaymentInterval);
-                    if (afterDue <= beforeDue || interval == 0 ||
-                        (afterDue - beforeDue) % interval != 0)
+                    if (!liquidation &&
+                        (afterDue <= beforeDue || interval == 0 ||
+                         (afterDue - beforeDue) % interval != 0))
                     {
                         JLOG(j.fatal()) << "Invariant failed: loan pay must advance "
                                            "NextPaymentDueDate by a positive multiple of "

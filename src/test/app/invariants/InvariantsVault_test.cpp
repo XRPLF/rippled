@@ -266,6 +266,44 @@ class InvariantsVault_test : public InvariantsBase
             return true;
         };
 
+        // A second vault of a1 in the asset of the vault at keylet, holding a 10 deposit of
+        // holder, and its keylet.
+        std::optional<Keylet> otherVaultKeylet;
+        auto const createOtherVault =
+            [&](Account const& a1, Account const& holder, Env& env, Keylet const& keylet) -> bool {
+            auto const sleVault = env.le(keylet);
+            if (!sleVault)
+                return false;
+            Asset const asset = sleVault->at(sfAsset);
+            Vault const vault{env};
+            auto [tx, other] = vault.create({.owner = a1, .asset = asset});
+            env(tx);
+            env(vault.deposit(
+                {.depositor = holder, .id = other.key, .amount = STAmount{asset, Number{10}}}));
+            otherVaultKeylet = other;
+            return true;
+        };
+
+        // Points the vault at keylet to the shares of the other vault and adds shares to what
+        // holder holds of them, leaving their issuance unmodified.
+        auto const switchShares =
+            [&](ApplyView& view, Keylet const& keylet, AccountID const& holder, int shares) {
+                auto const sleVault = view.peek(keylet);
+                auto const other = otherVaultKeylet ? view.read(*otherVaultKeylet) : nullptr;
+                if (!sleVault || !other)
+                    return false;
+                auto const otherShares = other->at(sfShareMPTID);
+                sleVault->at(sfShareMPTID) = otherShares;
+                view.update(sleVault);
+                auto const token = view.peek(keylet::mptoken(otherShares, holder));
+                if (!token)
+                    return false;
+                std::int64_t const amount = static_cast<std::int64_t>(token->at(sfMPTAmount));
+                token->at(sfMPTAmount) = static_cast<std::uint64_t>(amount + shares);
+                view.update(token);
+                return true;
+            };
+
         auto const createClosedXrpBroker =
             [&](Account const& owner, Env& env) -> std::optional<std::pair<Keylet, Keylet>> {
             PrettyAsset const xrpAsset{xrpIssue(), 1'000'000};
@@ -463,6 +501,39 @@ class InvariantsVault_test : public InvariantsBase
                 Vault const vault{env};
                 auto [tx, _] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                return true;
+            });
+
+        // The only MPTokenIssuance modified holds another vault's shares.
+        doInvariantCheck(
+            {
+                "deleted vault must also delete shares",
+                "deleted Vault without deleting its pseudo-account",
+            },
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const sequence = ac.view().seq();
+                auto const sleVault =
+                    ac.view().peek(keylet::vault(a1.id(), SeqProxy::rawSequence(sequence)));
+                auto const otherVault =
+                    ac.view().read(keylet::vault(a1.id(), SeqProxy::rawSequence(sequence + 1)));
+                if (!sleVault || !otherVault)
+                    return false;
+                auto const otherShares =
+                    ac.view().peek(keylet::mptokenIssuance(otherVault->at(sfShareMPTID)));
+                if (!otherShares)
+                    return false;
+                ac.view().erase(sleVault);
+                ac.view().update(otherShares);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttVAULT_DELETE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            [&](Account const& a1, Account const& a2, Env& env) {
+                Vault const vault{env};
+                auto [tx, _] = vault.create({.owner = a1, .asset = xrpIssue()});
+                env(tx);
+                env(std::get<0>(vault.create({.owner = a1, .asset = xrpIssue()})));
                 return true;
             });
 
@@ -2379,6 +2450,33 @@ class InvariantsVault_test : public InvariantsBase
             precloseXrp,
             TxAccount::A2);
 
+        // The vault names another vault's shares, which the deposit leaves unmodified.
+        doInvariantCheck(
+            {"deposit must change vault shares"},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                return kAdjust(
+                           ac.view(),
+                           keylet,
+                           kArgs(
+                               a2.id(),
+                               10,
+                               [](Adjustments& sample) { sample.accountShares.reset(); })) &&
+                    switchShares(ac.view(), keylet, a2.id(), 10);
+            },
+            XRPAmount{},
+            STTx{ttVAULT_DEPOSIT, [](STObject& tx) { tx[sfAmount] = XRPAmount(10); }},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            [&](Account const& a1, Account const& a2, Env& env) {
+                return precloseXrp(a1, a2, env) &&
+                    createOtherVault(
+                           a1,
+                           a2,
+                           env,
+                           keylet::vault(a1.id(), SeqProxy::rawSequence(env.seq(a1) - 2)));
+            },
+            TxAccount::A2);
+
         doInvariantCheck(
             {
                 "deposit must increase depositor shares",
@@ -2568,6 +2666,33 @@ class InvariantsVault_test : public InvariantsBase
             precloseXrp,
             TxAccount::A2);
 
+        // The vault names another vault's shares, which the withdrawal leaves unmodified.
+        doInvariantCheck(
+            {"withdrawal must change vault shares"},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                return kAdjust(
+                           ac.view(),
+                           keylet,
+                           kArgs(
+                               a2.id(),
+                               -10,
+                               [](Adjustments& sample) { sample.accountShares.reset(); })) &&
+                    switchShares(ac.view(), keylet, a2.id(), -10);
+            },
+            XRPAmount{},
+            STTx{ttVAULT_WITHDRAW, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            [&](Account const& a1, Account const& a2, Env& env) {
+                return precloseXrp(a1, a2, env) &&
+                    createOtherVault(
+                           a1,
+                           a2,
+                           env,
+                           keylet::vault(a1.id(), SeqProxy::rawSequence(env.seq(a1) - 2)));
+            },
+            TxAccount::A2);
+
         doInvariantCheck(
             {
                 "withdrawal must decrease depositor shares",
@@ -2737,6 +2862,65 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
             precloseMpt);
 
+        // A vault with no shares outstanding cannot be clawed back by its owner either.
+        doInvariantCheck(
+            {"clawback may only be performed by the asset issuer"},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                return kAdjust(ac.view(), keylet, kArgs(a2.id(), 0, [&](Adjustments& sample) {
+                                   sample.accountAssets.reset();
+                                   sample.accountShares.reset();
+                               }));
+            },
+            XRPAmount{},
+            STTx{ttVAULT_CLAWBACK, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            [&](Account const& a1, Account const&, Env& env) {
+                Vault const vault{env};
+                auto [tx, _] = vault.create({.owner = a1, .asset = xrpIssue()});
+                env(tx);
+                return true;
+            },
+            TxAccount::A1);
+
+        // Of an empty vault with shares outstanding, only the owner burns shares.
+        {
+            Env env = makeEnv(testableAmendments());
+            Account const owner{"A1"};
+            Account const holder{"A2"};
+            env.fund(XRP(1000), owner, holder);
+            Vault const vault{env};
+            auto [tx, keylet] = vault.create({.owner = owner, .asset = xrpIssue()});
+            env(tx);
+            env(vault.deposit({.depositor = holder, .id = keylet.key, .amount = XRP(10)}));
+            env.close();
+            // Zero the vault's assets in the open ledger, keeping the holder's shares.
+            env.app().getOpenLedger().modify([&](OpenView& view, beast::Journal) {
+                auto const sle = view.read(keylet);
+                if (!sle)
+                    return false;
+                auto const replacement = std::make_shared<SLE>(*sle);
+                replacement->at(sfAssetsTotal) = Number{};
+                replacement->at(sfAssetsAvailable) = Number{};
+                view.rawReplace(replacement);
+                return true;
+            });
+            doInvariantCheck(
+                std::move(env),
+                owner,
+                holder,
+                {"clawback may only be performed by the asset issuer"},
+                [&](Account const&, Account const&, ApplyContext& ac) {
+                    return kAdjust(
+                        ac.view(), keylet, kArgs(holder.id(), 0, [&](Adjustments& sample) {
+                            sample.accountAssets.reset();
+                        }));
+                },
+                XRPAmount{},
+                STTx{ttVAULT_CLAWBACK, [&](STObject& obj) { obj[sfAccount] = holder.id(); }},
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED});
+        }
+
         doInvariantCheck(
             {
                 "clawback must decrease vault balance",
@@ -2759,6 +2943,38 @@ class InvariantsVault_test : public InvariantsBase
                 }},
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             precloseMpt);
+
+        // The vault names another vault's shares, which the clawback leaves unmodified.
+        doInvariantCheck(
+            {"clawback must change vault shares"},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const keylet =
+                    keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq() - 2));
+                return kAdjust(
+                           ac.view(),
+                           keylet,
+                           kArgs(
+                               a4.id(),
+                               -10,
+                               [&](Adjustments& sample) { sample.accountShares.reset(); })) &&
+                    switchShares(ac.view(), keylet, a4.id(), -10);
+            },
+            XRPAmount{},
+            STTx{
+                ttVAULT_CLAWBACK,
+                [&](STObject& tx) {
+                    tx[sfAccount] = a3.id();
+                    tx[sfHolder] = a4.id();
+                }},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            [&](Account const& a1, Account const& a2, Env& env) {
+                return precloseMpt(a1, a2, env) &&
+                    createOtherVault(
+                           a1,
+                           a4,
+                           env,
+                           keylet::vault(a1.id(), SeqProxy::rawSequence(env.seq(a1) - 2)));
+            });
 
         doInvariantCheck(
             {"clawback must change holder shares"},
@@ -2918,6 +3134,15 @@ class InvariantsVault_test : public InvariantsBase
             {"closed-ended vault must have SubscriptionDate and RedemptionDate"},
             [&](Account const& a1, Account const&, ApplyContext& ac) {
                 return insertBareClosedEndedVault(ac, a1, std::nullopt, std::nullopt);
+            },
+            XRPAmount{},
+            STTx{ttVAULT_CREATE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED});
+
+        doInvariantCheck(
+            {"closed-ended vault must have SubscriptionDate and RedemptionDate"},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                return insertBareClosedEndedVault(ac, a1, 1'000'000'000, std::nullopt);
             },
             XRPAmount{},
             STTx{ttVAULT_CREATE, [](STObject&) {}},

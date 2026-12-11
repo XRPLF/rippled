@@ -1179,6 +1179,14 @@ private:
             Ter(withFix ? TER{tecPRECISION_LOSS} : TER{tefEXCEPTION}));
         env.close();
         BEAST_EXPECT(env.ownerCount(borrower) == ownerCount);
+
+        // A fraction of a drop is refused either way; without the fix its STAmount differs.
+        env(set(borrower, broker.brokerID, Number{15, -1}),
+            Sig(sfCounterpartySignature, lender),
+            Fee(env.current()->fees().base * 2),
+            Ter(tecPRECISION_LOSS));
+        env.close();
+        BEAST_EXPECT(env.ownerCount(borrower) == ownerCount);
     }
 
 public:

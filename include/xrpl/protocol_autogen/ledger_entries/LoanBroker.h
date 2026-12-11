@@ -359,6 +359,199 @@ public:
     {
         return this->sle_->isFieldPresent(sfDomainID);
     }
+
+    /**
+     * @brief Get sfCollateralAsset (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_ISSUE::type::value_type>
+    getCollateralAsset() const
+    {
+        if (hasCollateralAsset())
+            return this->sle_->at(sfCollateralAsset);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfCollateralAsset is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasCollateralAsset() const
+    {
+        return this->sle_->isFieldPresent(sfCollateralAsset);
+    }
+
+    /**
+     * @brief Get sfPriceOracles (SoeOptional)
+     * @note This is an untyped field (unknown).
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    std::optional<std::reference_wrapper<STArray const>>
+    getPriceOracles() const
+    {
+        if (this->sle_->isFieldPresent(sfPriceOracles))
+            return this->sle_->getFieldArray(sfPriceOracles);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfPriceOracles is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasPriceOracles() const
+    {
+        return this->sle_->isFieldPresent(sfPriceOracles);
+    }
+
+    /**
+     * @brief Get sfPriceMaxAge (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getPriceMaxAge() const
+    {
+        if (hasPriceMaxAge())
+            return this->sle_->at(sfPriceMaxAge);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfPriceMaxAge is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasPriceMaxAge() const
+    {
+        return this->sle_->isFieldPresent(sfPriceMaxAge);
+    }
+
+    /**
+     * @brief Get sfLTVInitial (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getLTVInitial() const
+    {
+        if (hasLTVInitial())
+            return this->sle_->at(sfLTVInitial);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfLTVInitial is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasLTVInitial() const
+    {
+        return this->sle_->isFieldPresent(sfLTVInitial);
+    }
+
+    /**
+     * @brief Get sfLTVMaintenance (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getLTVMaintenance() const
+    {
+        if (hasLTVMaintenance())
+            return this->sle_->at(sfLTVMaintenance);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfLTVMaintenance is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasLTVMaintenance() const
+    {
+        return this->sle_->isFieldPresent(sfLTVMaintenance);
+    }
+
+    /**
+     * @brief Get sfLTVLiquidation (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getLTVLiquidation() const
+    {
+        if (hasLTVLiquidation())
+            return this->sle_->at(sfLTVLiquidation);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfLTVLiquidation is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasLTVLiquidation() const
+    {
+        return this->sle_->isFieldPresent(sfLTVLiquidation);
+    }
+
+    /**
+     * @brief Get sfMarginCallPeriod (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getMarginCallPeriod() const
+    {
+        if (hasMarginCallPeriod())
+            return this->sle_->at(sfMarginCallPeriod);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfMarginCallPeriod is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasMarginCallPeriod() const
+    {
+        return this->sle_->isFieldPresent(sfMarginCallPeriod);
+    }
+
+    /**
+     * @brief Get sfLiquidationBonus (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getLiquidationBonus() const
+    {
+        if (hasLiquidationBonus())
+            return this->sle_->at(sfLiquidationBonus);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfLiquidationBonus is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasLiquidationBonus() const
+    {
+        return this->sle_->isFieldPresent(sfLiquidationBonus);
+    }
 };
 
 /**
@@ -610,6 +803,94 @@ public:
     setDomainID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
     {
         object_[sfDomainID] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfCollateralAsset (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerBuilder&
+    setCollateralAsset(std::decay_t<typename SF_ISSUE::type::value_type> const& value)
+    {
+        object_[sfCollateralAsset] = STIssue(sfCollateralAsset, value);
+        return *this;
+    }
+
+    /**
+     * @brief Set sfPriceOracles (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerBuilder&
+    setPriceOracles(STArray const& value)
+    {
+        object_.setFieldArray(sfPriceOracles, value);
+        return *this;
+    }
+
+    /**
+     * @brief Set sfPriceMaxAge (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerBuilder&
+    setPriceMaxAge(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfPriceMaxAge] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfLTVInitial (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerBuilder&
+    setLTVInitial(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfLTVInitial] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfLTVMaintenance (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerBuilder&
+    setLTVMaintenance(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfLTVMaintenance] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfLTVLiquidation (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerBuilder&
+    setLTVLiquidation(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfLTVLiquidation] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfMarginCallPeriod (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerBuilder&
+    setMarginCallPeriod(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfMarginCallPeriod] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfLiquidationBonus (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    LoanBrokerBuilder&
+    setLiquidationBonus(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfLiquidationBonus] = value;
         return *this;
     }
 

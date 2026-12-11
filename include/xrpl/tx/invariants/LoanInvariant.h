@@ -44,6 +44,22 @@ namespace xrpl {
  *          `PaymentRemaining` strictly decreases;
  *          `NextPaymentDueDate` advances by N * `PaymentInterval`, N > 0.
  *       `PaymentRemaining == 0` after: pinned by checks 1 and 5b.
+ *       A `tfLoanLiquidate` payment need not decrease `PaymentRemaining` or
+ *       advance `NextPaymentDueDate`, and a `tfLoanCollateralDeposit` or
+ *       `tfLoanCollateralWithdraw` one pays nothing.
+ * 6. A `ttLOAN_MANAGE` that sets `lsfLoanDefault` on a Loan holding
+ *    Oracle-priced collateral leaves `sfRecoveryVault + sfRecoveryCover > 0`.
+ *    On a defaulted Loan neither claim increases, and `sfRecoveryCover` falls
+ *    only once `sfRecoveryVault` is 0.
+ * 7. A Loan with `sfMarginCallTime` holds collateral and is neither repaid nor
+ *    defaulted.
+ * 8. A `tfLoanCollateralDeposit` or `tfLoanCollateralWithdraw` `ttLOAN_PAY`
+ *    changes no `ltVAULT` and no `ltLOAN_BROKER`.
+ * 9. A `tfLoanLiquidate` `ttLOAN_PAY` on a defaulted Loan raises the Vault's
+ *    `sfAssetsAvailable` by the fall in `sfRecoveryVault` and the LoanBroker's
+ *    `sfCoverAvailable` by the fall in `sfRecoveryCover`, each for an IOU by up
+ *    to one unit of its own last digit less; a claim brought to 0 may fall by
+ *    more, the rounding it forgives.
  *
  */
 class ValidLoan
@@ -54,6 +70,20 @@ class ValidLoan
     // Loans removed from the ledger, in the same <before, after> form as loans_.
     // Note that `after` holds the erased entry, so it is not null.
     std::vector<std::pair<SLE::const_pointer, SLE::const_pointer>> deletedLoans_;
+    // Vaults and LoanBrokers the transaction touched, <before, after>; before is
+    // null for a created entry and after for an erased one.
+    std::vector<std::pair<SLE::const_pointer, SLE::const_pointer>> vaultsAndBrokers_;
+
+    /**
+     * Check invariants 6, 7 and 9 on one modified Loan, <before, after>.
+     */
+    [[nodiscard]] bool
+    finalizeCollateral(
+        STTx const& tx,
+        SLE::const_pointer const& before,
+        SLE::const_pointer const& after,
+        ReadView const& view,
+        beast::Journal const& j) const;
 
 public:
     void

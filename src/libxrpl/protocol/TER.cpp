@@ -135,6 +135,8 @@ transResults()
         MAKE_ERROR(tecINVALID_PARAMETERS,            "Contract parameters do not match the expected ABI."),
         MAKE_ERROR(tecTRANCHE_COVERAGE,              "The operation would breach the vault's tranche coverage."),
         MAKE_ERROR(tecTRANCHE_IMPAIRED,              "The share class is impaired."),
+        MAKE_ERROR(tecINSUFFICIENT_COLLATERAL,       "The loan would be left with too little collateral."),
+        MAKE_ERROR(tecSTALE_PRICE,                   "Too few price oracles give a fresh price."),
 
         MAKE_ERROR(tefALREADY,                     "The exact transaction was already in this ledger."),
         MAKE_ERROR(tefBAD_ADD_AUTH,                "Not authorized to add account."),
@@ -264,7 +266,8 @@ transResults()
         MAKE_ERROR(terNO_PQ_KEY,              "The UOV key that the signature references is not in the ledger."),
 
         MAKE_ERROR(tesSUCCESS,                "The transaction was applied. Only final in a validated ledger."),
-    };
+    // The static's thread-safe initialization guard: no source condition.
+    };  // LCOV_EXCL_LINE
     // clang-format on
 
 #undef MAKE_ERROR

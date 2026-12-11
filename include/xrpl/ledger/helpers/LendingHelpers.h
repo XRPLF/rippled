@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -829,6 +830,565 @@ loanMakePayment(
     SLE::ConstRef brokerSle,
     STAmount const& amount,
     LoanPaymentType const paymentType,
+    beast::Journal j);
+
+/**
+ * The price of a LoanBroker's sfCollateralAsset in its Vault's asset, per
+ * Number unit of each (a drop for XRP): the lower and upper middle of the
+ * fresh Oracle quotes, equal when the number of quotes is odd.
+ */
+struct CollateralPrice
+{
+    Number low;
+    Number high;
+};
+
+/**
+ * Price a LoanBroker's sfCollateralAsset in vaultAsset from its sfPriceOracles.
+ *
+ * A quote is an Oracle's PriceData for (collateral currency, vault currency)
+ * carrying an AssetPrice above 0, counted only when the Oracle's sfLastUpdateTime is at
+ * most sfPriceMaxAge seconds before the parent close time.
+ *
+ * @param view Ledger the Oracles are read from.
+ * @param broker LoanBroker carrying sfCollateralAsset.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ * @return {1, 1} without reading any Oracle when the collateral is vaultAsset;
+ *     otherwise the middle of the fresh quotes, or tecSTALE_PRICE when fewer
+ *     than floor(n/2)+1 of the n listed Oracles give one.
+ */
+[[nodiscard]] std::expected<CollateralPrice, TER>
+collateralPrice(ReadView const& view, SLE::ConstRef broker, Asset const& vaultAsset);
+
+/**
+ * The amount that settles a Loan in full now: the full payment's total due
+ * with the close interest rate and the close payment fee both 0, defined for
+ * every sfPaymentRemaining including the last.
+ *
+ * @param view Ledger whose parent close time accrues the interest.
+ * @param loan The Loan.
+ * @param broker The Loan's LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ */
+[[nodiscard]] Number
+loanCollateralDebt(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset);
+
+/**
+ * Loan-to-value as a fraction: debt / (collateral × price).
+ *
+ * @return Number::max(), above every level, when the collateral is worth 0.
+ */
+[[nodiscard]] Number
+loanLTV(Number const& debt, STAmount const& collateral, Number const& price);
+
+/**
+ * The repayment that, seizing repayment × (1 + bonus) of collateral value,
+ * brings the loan-to-value to target: (debt − target·collateralValue) /
+ * (1 − target·(1 + bonus)).
+ *
+ * @param debt The Loan's debt.
+ * @param collateralValue The collateral valued in the Vault's asset.
+ * @param target Loan-to-value to land on, in 1/10 bps.
+ * @param bonus Liquidation bonus, in 1/10 bps.
+ * @return Positive when debt / collateralValue exceeds target.
+ * @note Requires target × (1 + bonus) < 1.
+ */
+[[nodiscard]] Number
+repayToHealth(
+    Number const& debt,
+    Number const& collateralValue,
+    TenthBips32 target,
+    TenthBips32 bonus);
+
+/**
+ * Whether loan-to-value at price is above level.
+ *
+ * @param debt The Loan's debt.
+ * @param collateral The collateral held for the Loan.
+ * @param price Price of one unit of collateral in the Vault's asset.
+ * @param level Loan-to-value level, in 1/10 bps.
+ */
+[[nodiscard]] bool
+loanLTVAbove(
+    Number const& debt,
+    STAmount const& collateral,
+    Number const& price,
+    TenthBips32 level);
+
+/**
+ * Check that the Borrower can post amount of collateral to a LoanBroker's
+ * pseudo-account: transferable, unfrozen, authorized, and held.
+ *
+ * @param view Ledger to check.
+ * @param borrower Account posting the collateral.
+ * @param brokerPseudo The LoanBroker's pseudo-account.
+ * @param amount Collateral to post, in the LoanBroker's sfCollateralAsset.
+ * @param j Journal.
+ * @return tesSUCCESS, or the code of the first check that fails
+ *     (tecINSUFFICIENT_FUNDS when the Borrower holds less than amount).
+ */
+[[nodiscard]] TER
+canPostCollateral(
+    ReadView const& view,
+    AccountID const& borrower,
+    AccountID const& brokerPseudo,
+    STAmount const& amount,
+    beast::Journal j);
+
+/**
+ * Check that a LoanBroker's pseudo-account can return collateral to the
+ * Borrower: transferable, not frozen for the withdrawal, and the Borrower
+ * holds an authorized trust line or MPToken for it.
+ *
+ * @param view Ledger to check.
+ * @param brokerPseudo The LoanBroker's pseudo-account.
+ * @param borrower Account receiving the collateral.
+ * @param collateralAsset The LoanBroker's sfCollateralAsset.
+ */
+[[nodiscard]] TER
+canReturnCollateral(
+    ReadView const& view,
+    AccountID const& brokerPseudo,
+    AccountID const& borrower,
+    Asset const& collateralAsset);
+
+/**
+ * Clear a Loan's open margin call once the Loan is cured: repaid, holding no
+ * collateral, or LTV(priceHigh) at most sfLTVMaintenance with a fresh price. A
+ * stale price leaves the call open.
+ *
+ * @param view Ledger the Oracles are read from.
+ * @param loan The Loan; the caller updates it.
+ * @param broker The Loan's LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ */
+void
+clearMarginCallIfCured(
+    ReadView const& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset);
+
+/**
+ * What an account holds of asset, in its own terms.
+ *
+ * @param view Ledger to read.
+ * @param holder The account, a LoanBroker or Vault pseudo-account.
+ * @param asset The asset held.
+ * @return The XRP balance, MPToken amount or trust line balance; zero when the
+ *     account has no holding.
+ */
+[[nodiscard]] STAmount
+loanLineBalance(ReadView const& view, AccountID const& holder, Asset const& asset);
+
+/**
+ * The sends that take a 16-digit balance of asset to its sum with add rounded
+ * down to 16 digits: the difference rounded down to 16 digits, then the unit
+ * by which a balance stored rounded to nearest falls short of the sum.
+ *
+ * @param asset A non-integral asset.
+ * @param balance The balance before the sends.
+ * @param add What is added, at least zero.
+ * @return The first send and the second, zero when the first lands.
+ */
+[[nodiscard]] std::pair<STAmount, STAmount>
+loanLandingSends(Asset const& asset, Number const& balance, Number const& add);
+
+/**
+ * What loanLineSend moves on holder's holding of amount's asset: an outflow
+ * rounded down to the holding's last digit, so the holding lands exactly; an
+ * inflow what takes the holding to its sum with amount rounded down to 16
+ * digits. XRP and MPT amounts move whole.
+ *
+ * @param view Ledger the holding is read from.
+ * @param holder A LoanBroker or Vault pseudo-account.
+ * @param amount The amount requested, at least zero.
+ * @param toHolder True for an inflow, false for an outflow.
+ * @return At most amount; zero when the holding cannot move by any part of it.
+ */
+[[nodiscard]] Number
+loanLineMoveAmount(
+    ReadView const& view,
+    AccountID const& holder,
+    STAmount const& amount,
+    bool toHolder);
+
+/**
+ * Sends one part of a loanLineSend; returns its result.
+ */
+using LoanLineSender = std::function<TER(STAmount const&)>;
+
+/**
+ * Move the loanLineMoveAmount of amount into or out of a pseudo-account's
+ * holding, through send: every amount that enters or leaves a LoanBroker
+ * pseudo-account's holding of collateral, or of the vault asset where the
+ * cover shares that holding, and the vault credit of a set-off or a recovery,
+ * goes through here.
+ *
+ * @param view Ledger to apply to.
+ * @param holder The pseudo-account.
+ * @param amount The amount requested, at least zero.
+ * @param toHolder True for an inflow, false for an outflow.
+ * @param send Makes one send between holder and the counterparty.
+ * @return What the holding moved, at least zero; the first send failure.
+ */
+[[nodiscard]] std::expected<Number, TER>
+loanLineSend(
+    ApplyView& view,
+    AccountID const& holder,
+    STAmount const& amount,
+    bool toHolder,
+    LoanLineSender const& send);
+
+/**
+ * loanLineSend through accountSend between holder and counterparty, waiving
+ * any transfer fee.
+ */
+[[nodiscard]] std::expected<Number, TER>
+loanLineSend(
+    ApplyView& view,
+    AccountID const& holder,
+    AccountID const& counterparty,
+    STAmount const& amount,
+    bool toHolder,
+    beast::Journal j);
+
+/**
+ * Whether a LoanBroker's cover shares its pseudo-account's line with
+ * collateral: the collateral is the vault asset, and that asset is an IOU.
+ *
+ * @param broker The LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ */
+[[nodiscard]] bool
+loanCoverSharesCollateralLine(SLE::ConstRef broker, Asset const& vaultAsset);
+
+/**
+ * Add delta to a LoanBroker's sfCoverAvailable, rounding the sum down to the
+ * vault asset's precision when loanCoverSharesCollateralLine, so the cover
+ * never moves by more than that line.
+ *
+ * @param broker The LoanBroker; the caller updates it.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ * @param delta The change, negative for an outflow.
+ */
+void
+loanAdjustCover(SLE::Ref broker, Asset const& vaultAsset, Number const& delta);
+
+/**
+ * Move collateral between a Loan's LoanBroker pseudo-account and
+ * counterparty through loanLineSend, and move the Loan's sfCollateralAmount by
+ * what the holding moved, rounded so it records no more than the holding
+ * gained and no less than it lost. Returning all of it sets sfCollateralAmount
+ * to zero and forgives the remainder below the holding's last digit.
+ *
+ * @param view Ledger to apply to.
+ * @param loan The Loan; the caller updates or inserts it.
+ * @param broker The Loan's LoanBroker.
+ * @param counterparty The account the collateral comes from or goes to.
+ * @param amount Collateral requested, in the LoanBroker's sfCollateralAsset.
+ * @param toLoan True to post the collateral, false to return it.
+ * @param j Journal.
+ * @return The accountSend result; tecINTERNAL when returning more than the
+ *     Loan holds.
+ */
+[[nodiscard]] TER
+loanCollateralTransfer(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    AccountID const& counterparty,
+    STAmount const& amount,
+    bool toLoan,
+    beast::Journal j);
+
+/**
+ * What a tfLoanLiquidate LoanPay repays and the most it seizes.
+ */
+struct LoanLiquidation
+{
+    // Vault asset the liquidation applies to the Loan, on the loan scale.
+    Number repay;
+
+    // Collateral repay seizes before its credits are rounded; the liquidation
+    // seizes loanLiquidationSeizure of what it credits, at most this.
+    STAmount seized;
+
+    // The upper middle price of the collateral.
+    Number priceHigh;
+
+    // A payment is past due, so the repayment makes the late payment first.
+    bool pastDue = false;
+};
+
+/**
+ * What settles a Loan in full now.
+ */
+struct LoanSettlement
+{
+    // The Loan's debt, loanCollateralDebt.
+    Number debt;
+
+    // The repayment that settles the Loan: debt, or when a payment is past due,
+    // its late payment plus the debt after it.
+    Number amount;
+
+    // The total due of the past-due late payment; 0 when none is past due.
+    Number lateDue{};
+
+    // A payment is past due.
+    bool pastDue = false;
+};
+
+/**
+ * The repayment that settles a Loan now, making any past-due payment first.
+ *
+ * @param view Ledger whose parent close time accrues the interest.
+ * @param loan The Loan, not repaid.
+ * @param broker The Loan's LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ * @return The settlement.
+ */
+[[nodiscard]] LoanSettlement
+loanSettlement(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset);
+
+/**
+ * Whether a Loan's margin call has expired: the parent close time is at least
+ * sfMarginCallTime + sfMarginCallPeriod and LTV(priceHigh) is still above
+ * sfLTVMaintenance.
+ *
+ * @param view Ledger whose parent close time is checked.
+ * @param loan The Loan.
+ * @param broker The Loan's LoanBroker.
+ * @param debt The Loan's debt.
+ * @param priceHigh The upper middle price of the collateral.
+ */
+[[nodiscard]] bool
+loanMarginCallExpired(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Number const& debt,
+    Number const& priceHigh);
+
+/**
+ * The repayment and largest seizure of a liquidation offering amount, when the Loan
+ * may be liquidated: its LoanBroker prices collateral by Oracle, the price is
+ * fresh, the Loan holds collateral, and LTV(priceHigh) is above
+ * sfLTVLiquidation, its margin call has expired, a payment is past due and
+ * its grace period, or the Loan is defaulted with sfRecoveryVault +
+ * sfRecoveryCover above 0 (a recovery, repaying at most those claims).
+ *
+ * @param view Ledger to read.
+ * @param loan The Loan, not repaid.
+ * @param broker The Loan's LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ * @param amount The liquidator's sfAmount, in vaultAsset.
+ * @param j Journal.
+ * @return The terms; tecNO_PERMISSION when the Loan may not be liquidated,
+ *     tecSTALE_PRICE when the price is stale, tecINSUFFICIENT_PAYMENT when the
+ *     repayment is zero or below a past-due late payment.
+ */
+[[nodiscard]] std::expected<LoanLiquidation, TER>
+loanLiquidationTerms(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset,
+    STAmount const& amount,
+    beast::Journal j);
+
+/**
+ * The collateral a liquidation seizes for credited, the Vault asset it
+ * credits after rounding: credited × (1 + sfLiquidationBonus) / priceHigh
+ * rounded down, at most sfCollateralAmount, and all of it when that value
+ * cannot be represented in the collateral asset.
+ *
+ * @param loan The Loan.
+ * @param broker The Loan's LoanBroker, taking Oracle-priced collateral.
+ * @param priceHigh The upper middle price of the collateral.
+ * @param credited The Vault asset the liquidation credits.
+ */
+[[nodiscard]] STAmount
+loanLiquidationSeizure(
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Number const& priceHigh,
+    Number const& credited);
+
+/**
+ * Apply a liquidation's repayment to a Loan: the late payment first when
+ * pastDue, then the rest of the debt at close terms 0 when repay covers it,
+ * otherwise a reduction of principal.
+ *
+ * @param view Ledger to apply to.
+ * @param loan The Loan; updated.
+ * @param broker The Loan's LoanBroker.
+ * @param vaultAsset Asset of the LoanBroker's Vault.
+ * @param repay The repayment of loanLiquidationTerms.
+ * @param pastDue Whether a payment is past due.
+ * @param j Journal.
+ * @return The parts paid; tecINSUFFICIENT_PAYMENT when repay is below the late
+ *     payment, tecKILLED when the Loan refuses the principal reduction.
+ */
+[[nodiscard]] std::expected<LoanPaymentParts, TER>
+loanMakeLiquidationPayment(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset,
+    Number const& repay,
+    bool pastDue,
+    beast::Journal j);
+
+/**
+ * The claims a defaulted Loan's recovery still repays: sfRecoveryVault plus
+ * sfRecoveryCover, each 0 when absent.
+ */
+[[nodiscard]] Number
+loanRecoveryClaims(SLE::ConstRef loan);
+
+/**
+ * Send all of a Loan's collateral to its Borrower; when canReturnCollateral
+ * refuses, the collateral stays on the Loan.
+ *
+ * @param view Ledger to apply to.
+ * @param loan The Loan; the caller updates or erases it.
+ * @param broker The Loan's LoanBroker.
+ * @param j Journal.
+ * @return tesSUCCESS when the Loan holds none or the Borrower cannot receive
+ *     it; otherwise the accountSend result.
+ */
+[[nodiscard]] TER
+loanReturnCollateral(ApplyView& view, SLE::Ref loan, SLE::ConstRef broker, beast::Journal j);
+
+/**
+ * What a recovery of a defaulted Loan credits, after rounding, and which
+ * claims it clears.
+ */
+struct LoanRecoveryCredits
+{
+    // Credited to the Vault's available assets.
+    STAmount toVault;
+
+    // Credited to the Vault's available assets after toVault is stored: zero,
+    // or on a Vault other than FixedPrecision the amount, at most one unit of
+    // sfAssetsAvailable's last digit, by which toVault falls short of the sum.
+    STAmount toVaultRest;
+
+    // The fall in sfRecoveryVault, which the payer sends the Vault: toVault, or
+    // for an IOU on a Vault other than FixedPrecision toVault and toVaultRest
+    // plus less than one unit of sfAssetsAvailable's last digit.
+    Number vaultClaimFall;
+
+    // Credited to the LoanBroker's sfCoverAvailable.
+    Number toCover;
+
+    // The fall in sfRecoveryCover: toCover, or for an IOU on a Vault other than
+    // FixedPrecision up to one unit of the cover's last digit more.
+    Number coverClaimFall;
+
+    // The repayment reaches sfRecoveryVault, which it clears.
+    bool vaultRepaid = false;
+
+    // The repayment reaches both claims, which it clears.
+    bool coverRepaid = false;
+};
+
+/**
+ * The credits of a recovery repaying repay on a defaulted Loan: the Vault's
+ * share up to sfRecoveryVault first, then the cover's up to sfRecoveryCover.
+ *
+ * @param loan The defaulted Loan.
+ * @param vault The LoanBroker's Vault.
+ * @param broker The Loan's LoanBroker.
+ * @param repay The repayment, in the Vault's asset, at most the two claims.
+ * @param payerExponent The exponent of the last digit of a pseudo-account
+ *     payer's holding, which the Vault's share is rounded down to.
+ * @return The credits loanMakeRecoveryPayment applies.
+ */
+[[nodiscard]] LoanRecoveryCredits
+loanRecoveryCredits(
+    SLE::ConstRef loan,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    Number const& repay,
+    std::optional<int> const& payerExponent = std::nullopt);
+
+/**
+ * What a liquidator pays in a recovery with credits: the loanLineMoveAmount of
+ * the vault claim's fall into the Vault pseudo-account's holding and of the
+ * cover credit into the LoanBroker pseudo-account's.
+ *
+ * @param view Ledger the holdings are read from.
+ * @param vault The LoanBroker's Vault.
+ * @param broker The Loan's LoanBroker.
+ * @param credits The loanRecoveryCredits of the repayment.
+ */
+[[nodiscard]] Number
+loanRecoveryPaid(
+    ReadView const& view,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    LoanRecoveryCredits const& credits);
+
+/**
+ * Settle the collateral a same-asset set-off leaves on a Loan: remaining goes
+ * to sfCoverAvailable when toCover, and otherwise to the Borrower through
+ * loanReturnCollateral, staying on the Loan when the Borrower cannot receive it.
+ *
+ * @param view Ledger to apply to.
+ * @param loan The Loan; the caller updates it.
+ * @param broker The Loan's LoanBroker; the caller updates it.
+ * @param remaining sfCollateralAmount less what the set-off paid from it.
+ * @param toCover Whether remaining goes to sfCoverAvailable.
+ * @param j Journal.
+ * @return tesSUCCESS, or the loanReturnCollateral failure.
+ */
+[[nodiscard]] TER
+loanSettleSetOffRemainder(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::Ref broker,
+    Number const& remaining,
+    bool toCover,
+    beast::Journal j);
+
+/**
+ * Recover a defaulted Loan's claims from payer: the loanRecoveryCredits to
+ * the Vault's available assets and the LoanBroker's sfCoverAvailable; each
+ * claim falls by what it receives, and every send goes through loanLineSend.
+ * A payer that is the LoanBroker pseudo-account pays from the Loan's
+ * collateral, and what of it the Vault cannot take goes to sfCoverAvailable
+ * while sfRecoveryCover is positive. Once both claims are 0, or when that
+ * payer leaves collateral, the remaining collateral goes to the Borrower
+ * through loanSettleSetOffRemainder or loanReturnCollateral.
+ *
+ * @param view Ledger to apply to.
+ * @param loan The defaulted Loan; updated.
+ * @param vault The LoanBroker's Vault; updated.
+ * @param broker The Loan's LoanBroker; updated.
+ * @param payer The liquidator, or the LoanBroker pseudo-account.
+ * @param credits The loanRecoveryCredits of the repayment.
+ * @param j Journal.
+ * @return tesSUCCESS, or the first Vault write or accountSend failure.
+ */
+[[nodiscard]] TER
+loanMakeRecoveryPayment(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::Ref vault,
+    SLE::Ref broker,
+    AccountID const& payer,
+    LoanRecoveryCredits const& credits,
     beast::Journal j);
 
 }  // namespace xrpl

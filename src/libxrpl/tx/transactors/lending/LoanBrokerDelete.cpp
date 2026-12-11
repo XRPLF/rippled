@@ -2,7 +2,9 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -19,6 +21,27 @@
 #include <xrpl/tx/Transactor.h>
 
 namespace xrpl {
+
+namespace {
+
+/* Brings the broker pseudo-account's line for an IOU asset to exactly zero by sending its balance
+ * to the issuer. A send from a holder to the issuer only changes that line's balance. XRP and MPT
+ * amounts are integral and leave no residue.
+ */
+TER
+settleLineResidue(ApplyView& view, SLE::ConstRef broker, Asset const& asset, beast::Journal j)
+{
+    if (asset.integral())
+        return tesSUCCESS;
+    STAmount const residue = loanLineBalance(view, broker->at(sfAccount), asset);
+    if (residue <= beast::kZero)
+        return tesSUCCESS;
+    auto const moved =
+        loanLineSend(view, broker->at(sfAccount), asset.getIssuer(), residue, false, j);
+    return moved ? TER{tesSUCCESS} : moved.error();
+}
+
+}  // namespace
 
 bool
 LoanBrokerDelete::checkExtraFeatures(PreflightContext const& ctx)
@@ -147,30 +170,33 @@ LoanBrokerDelete::doApply()
 
     // Delete the loan broker
     auto const broker = view().peek(keylet::loanBroker(brokerID));
-    if (!broker)
+    if (!broker)               // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const vaultID = broker->at(sfVaultID);
     auto const sleVault = view().read(keylet::vault(vaultID));
-    if (!sleVault)
+    if (!sleVault)             // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const vaultPseudoID = sleVault->at(sfAccount);
     auto const vaultAsset = sleVault->at(sfAsset);
 
     auto const brokerPseudoID = broker->at(sfAccount);
 
+    // The LoanBroker is in both directories from LoanBrokerSet.
+    // LCOV_EXCL_START
     if (!view().dirRemove(
             keylet::ownerDir(accountID_), broker->at(sfOwnerNode), broker->key(), false))
     {
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+        return tefBAD_LEDGER;
     }
     if (!view().dirRemove(
             keylet::ownerDir(vaultPseudoID), broker->at(sfVaultNode), broker->key(), false))
     {
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+        return tefBAD_LEDGER;
     }
+    // LCOV_EXCL_STOP
 
     auto const owner = view().peek(keylet::account(accountID_));
-    if (!owner)
+    if (!owner)                // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     // Pre-fixCleanup3_5_0: the owner count drops after the pseudo-account is erased.
@@ -204,30 +230,57 @@ LoanBrokerDelete::doApply()
             return ter;
     }
 
+    // With no Loan left, a collateral broker's IOU lines hold the dust its collateral moves left
+    // in the line's favour, which for collateral in the vault asset the cover payout leaves on the
+    // vault asset's line. Each is redeemed to the issuer, leaving exactly zero.
+    auto const collateralAsset = broker->at(~sfCollateralAsset);
+    // A holder's send of its positive balance to the issuer cannot fail.
+    if (collateralAsset)
+    {
+        if (auto const ter = settleLineResidue(view(), broker, vaultAsset, j_))  // LCOV_EXCL_LINE
+            return ter;                                                          // LCOV_EXCL_LINE
+    }
+
     if (auto ter = removeEmptyHolding(ctx_.getApplyViewContext(), brokerPseudoID, vaultAsset, j_))
         return ter;
 
+    // LoanBrokerSet gave the pseudo-account a holding of a collateral asset other than the vault's.
+    if (collateralAsset && *collateralAsset != vaultAsset)
+    {
+        Asset const collateral = collateralAsset->value();
+        if (auto const ter = settleLineResidue(view(), broker, collateral, j_))  // LCOV_EXCL_LINE
+            return ter;                                                          // LCOV_EXCL_LINE
+        // The holding exists from LoanBrokerSet and now holds exactly zero.
+        // LCOV_EXCL_START
+        if (auto ter =
+                removeEmptyHolding(ctx_.getApplyViewContext(), brokerPseudoID, collateral, j_))
+            return ter;
+        // LCOV_EXCL_STOP
+    }
+
     auto const brokerPseudoSLE = view().peek(keylet::account(brokerPseudoID));
-    if (!brokerPseudoSLE)
+    if (!brokerPseudoSLE)      // LCOV_EXCL_LINE
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     // Making the payment and removing the empty holding should have deleted any
     // obligations associated with the broker or broker pseudo-account.
+    // LCOV_EXCL_START
     if (*brokerPseudoSLE->at(sfBalance))
     {
         JLOG(j_.warn()) << "LoanBrokerDelete: Pseudo-account has a balance";
-        return tecHAS_OBLIGATIONS;  // LCOV_EXCL_LINE
+        return tecHAS_OBLIGATIONS;
     }
     if (brokerPseudoSLE->at(sfOwnerCount) != 0)
     {
         JLOG(j_.warn()) << "LoanBrokerDelete: Pseudo-account still owns objects";
-        return tecHAS_OBLIGATIONS;  // LCOV_EXCL_LINE
+        return tecHAS_OBLIGATIONS;
     }
     if (auto const directory = keylet::ownerDir(brokerPseudoID); view().read(directory))
     {
         JLOG(j_.warn()) << "LoanBrokerDelete: Pseudo-account has a directory";
-        return tecHAS_OBLIGATIONS;  // LCOV_EXCL_LINE
+        return tecHAS_OBLIGATIONS;
     }
+    // LCOV_EXCL_STOP
 
     view().erase(brokerPseudoSLE);
 

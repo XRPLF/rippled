@@ -2,6 +2,7 @@
 // DO NOT REMOVE
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/Oracle.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/fee.h>
@@ -11,22 +12,35 @@
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/beast/utility/Zero.h>
+#include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/Sandbox.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
+#include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STIssue.h>
 #include <xrpl/protocol/STLedgerEntry.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTakesAsset.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/Units.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -2042,6 +2056,715 @@ public:
         }
     }
 
+    // Builds a bare LoanBroker SLE taking collateralAsset, priced by the listed
+    // (owner, OracleDocumentID) Oracles with the given sfPriceMaxAge.
+    static std::shared_ptr<SLE>
+    makeCollateralBrokerSle(
+        Asset const& collateralAsset,
+        std::vector<std::pair<AccountID, std::uint32_t>> const& oracles,
+        std::uint32_t priceMaxAge)
+    {
+        auto broker = std::make_shared<SLE>(ltLOAN_BROKER, UInt256{1u});
+        broker->setFieldIssue(sfCollateralAsset, STIssue{sfCollateralAsset, collateralAsset});
+        STArray priceOracles{sfPriceOracles};
+        for (auto const& [owner, documentID] : oracles)
+        {
+            auto oracle = STObject::makeInnerObject(sfPriceOracle);
+            oracle[sfOwner] = owner;
+            oracle[sfOracleDocumentID] = documentID;
+            priceOracles.push_back(std::move(oracle));
+        }
+        broker->setFieldArray(sfPriceOracles, priceOracles);
+        (*broker)[sfPriceMaxAge] = priceMaxAge;
+        return broker;
+    }
+
+    // Seconds between the view's parent close time (Unix epoch) and the
+    // Oracle's sfLastUpdateTime.
+    static std::int64_t
+    oracleAge(ReadView const& view, AccountID const& owner, std::uint32_t documentID)
+    {
+        auto const sle = view.read(keylet::oracle(owner, documentID));
+        if (!sle)
+            return -1;
+        return view.parentCloseTime().time_since_epoch().count() + kEpochOffset.count() -
+            static_cast<std::int64_t>(sle->at(sfLastUpdateTime));
+    }
+
+    void
+    testCollateralPriceMedian()
+    {
+        using namespace jtx;
+        using namespace jtx::oracle;
+
+        testcase("collateralPrice: median of fresh quotes");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+        Asset const xrp{xrpIssue()};
+
+        Env env{*this};
+        env.fund(XRP(100'000), gw, owner);
+        env.close(std::chrono::seconds{10'000});
+        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+
+        // XRP/USD at 2.5, 2.0, 2.4 and 2.2, listed out of order; one drop is worth 10^-6 of each.
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> const quotes{
+            {1, 25}, {2, 20}, {3, 24}, {4, 22}};
+        for (auto const& [documentID, price] : quotes)
+        {
+            Oracle const oracle(
+                env,
+                {.owner = owner.id(),
+                 .documentID = documentID,
+                 .series = {{"XRP", "USD", price, 1}},
+                 .fee = baseFee});
+        }
+        env.close();
+
+        auto const three = makeCollateralBrokerSle(xrp, {{owner, 1}, {owner, 2}, {owner, 4}}, 300);
+        auto const priceThree = collateralPrice(*env.current(), three, usd);
+        if (BEAST_EXPECT(priceThree.has_value()))
+        {
+            BEAST_EXPECT(priceThree->low == Number(22, -7));
+            BEAST_EXPECT(priceThree->high == Number(22, -7));
+        }
+
+        auto const four =
+            makeCollateralBrokerSle(xrp, {{owner, 1}, {owner, 2}, {owner, 3}, {owner, 4}}, 300);
+        auto const priceFour = collateralPrice(*env.current(), four, usd);
+        if (BEAST_EXPECT(priceFour.has_value()))
+        {
+            BEAST_EXPECT(priceFour->low == Number(22, -7));
+            BEAST_EXPECT(priceFour->high == Number(24, -7));
+        }
+
+        // EUR/XRP at 3.0 prices one EUR at 3,000,000 drops of an XRP vault.
+        Oracle const eurOracle(
+            env,
+            {.owner = owner.id(),
+             .documentID = 5,
+             .series = {{"EUR", "XRP", 30, 1}},
+             .fee = baseFee});
+        env.close();
+        auto const eurBroker = makeCollateralBrokerSle(Asset{gw["EUR"].issue()}, {{owner, 5}}, 300);
+        auto const priceEur = collateralPrice(*env.current(), eurBroker, xrp);
+        if (BEAST_EXPECT(priceEur.has_value()))
+        {
+            BEAST_EXPECT(priceEur->low == Number(3'000'000));
+            BEAST_EXPECT(priceEur->high == Number(3'000'000));
+        }
+    }
+
+    void
+    testCollateralPriceStale()
+    {
+        using namespace jtx;
+        using namespace jtx::oracle;
+
+        testcase("collateralPrice: stale quotes dropped, majority required");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+        Asset const xrp{xrpIssue()};
+
+        Env env{*this};
+        env.fund(XRP(100'000), gw, owner);
+        env.close(std::chrono::seconds{10'000});
+        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+
+        Oracle oracle1(
+            env,
+            {.owner = owner.id(),
+             .documentID = 1,
+             .series = {{"XRP", "USD", 20, 1}},
+             .fee = baseFee});
+        Oracle oracle2(
+            env,
+            {.owner = owner.id(),
+             .documentID = 2,
+             .series = {{"XRP", "USD", 22, 1}},
+             .fee = baseFee});
+        Oracle const oracle3(
+            env,
+            {.owner = owner.id(),
+             .documentID = 3,
+             .series = {{"XRP", "USD", 25, 1}},
+             .fee = baseFee});
+        env.close();
+        env.close(std::chrono::seconds{200});
+
+        oracle1.set(
+            UpdateArg{
+                .owner = owner.id(),
+                .documentID = 1,
+                .series = {{"XRP", "USD", 20, 1}},
+                .fee = baseFee});
+        env.close();
+
+        std::vector<std::pair<AccountID, std::uint32_t>> const list{
+            {owner, 1}, {owner, 2}, {owner, 3}};
+
+        // sfLastUpdateTime is Unix time; the age is measured against the
+        // parent close time moved to the Unix epoch. Each OracleSet closes a
+        // ledger, so oracles 2 and 3 have different ages.
+        auto const age1 = oracleAge(*env.current(), owner, 1);
+        auto const age2 = oracleAge(*env.current(), owner, 2);
+        auto const age3 = oracleAge(*env.current(), owner, 3);
+        BEAST_EXPECT(age2 >= 200 && age3 >= 200);
+        BEAST_EXPECT(age1 < 100);
+
+        // The oldest age equal to sfPriceMaxAge is fresh: 3 of 3.
+        {
+            auto const broker = makeCollateralBrokerSle(
+                xrp, list, static_cast<std::uint32_t>(std::max(age2, age3)));
+            auto const price = collateralPrice(*env.current(), broker, usd);
+            if (BEAST_EXPECT(price.has_value()))
+            {
+                BEAST_EXPECT(price->low == Number(22, -7));
+                BEAST_EXPECT(price->high == Number(22, -7));
+            }
+        }
+
+        // Both older than sfPriceMaxAge: 1 of 3.
+        {
+            auto const broker = makeCollateralBrokerSle(
+                xrp, list, static_cast<std::uint32_t>(std::min(age2, age3) - 1));
+            auto const price = collateralPrice(*env.current(), broker, usd);
+            if (BEAST_EXPECT(!price.has_value()))
+                BEAST_EXPECT(price.error() == tecSTALE_PRICE);
+        }
+
+        oracle2.set(
+            UpdateArg{
+                .owner = owner.id(),
+                .documentID = 2,
+                .series = {{"XRP", "USD", 22, 1}},
+                .fee = baseFee});
+        env.close();
+
+        // 2 of 3 fresh is a majority: Q = {2.0, 2.2}.
+        {
+            auto const broker = makeCollateralBrokerSle(
+                xrp, list, static_cast<std::uint32_t>(oracleAge(*env.current(), owner, 3) - 1));
+            auto const price = collateralPrice(*env.current(), broker, usd);
+            if (BEAST_EXPECT(price.has_value()))
+            {
+                BEAST_EXPECT(price->low == Number(20, -7));
+                BEAST_EXPECT(price->high == Number(22, -7));
+            }
+        }
+    }
+
+    void
+    testCollateralPriceMissingPair()
+    {
+        using namespace jtx;
+        using namespace jtx::oracle;
+
+        testcase("collateralPrice: pair without AssetPrice dropped");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+        Asset const xrp{xrpIssue()};
+
+        Env env{*this};
+        env.fund(XRP(100'000), gw, owner);
+        env.close(std::chrono::seconds{10'000});
+        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+
+        Oracle const oracle1(
+            env,
+            {.owner = owner.id(),
+             .documentID = 1,
+             .series = {{"XRP", "USD", 20, 1}},
+             .fee = baseFee});
+        Oracle const oracle2(
+            env,
+            {.owner = owner.id(),
+             .documentID = 2,
+             .series = {{"XRP", "USD", 22, 1}},
+             .fee = baseFee});
+        Oracle oracle3(
+            env,
+            {.owner = owner.id(),
+             .documentID = 3,
+             .series = {{"XRP", "USD", 25, 1}},
+             .fee = baseFee});
+        env.close();
+
+        // The last OracleSet of oracle 3 omits XRP/USD.
+        oracle3.set(
+            UpdateArg{
+                .owner = owner.id(),
+                .documentID = 3,
+                .series = {{"XRP", "EUR", 30, 1}},
+                .fee = baseFee});
+        env.close();
+
+        auto const sle3 = env.le(keylet::oracle(owner, 3));
+        if (!BEAST_EXPECT(sle3))
+            return;
+        bool keptWithoutPrice = false;
+        for (auto const& entry : sle3->getFieldArray(sfPriceDataSeries))
+        {
+            if (entry[sfQuoteAsset] == usd.get<Issue>().currency)
+                keptWithoutPrice = !entry.isFieldPresent(sfAssetPrice);
+        }
+        BEAST_EXPECT(keptWithoutPrice);
+
+        auto const broker = makeCollateralBrokerSle(xrp, {{owner, 1}, {owner, 2}, {owner, 3}}, 300);
+        auto const price = collateralPrice(*env.current(), broker, usd);
+        if (BEAST_EXPECT(price.has_value()))
+        {
+            BEAST_EXPECT(price->low == Number(20, -7));
+            BEAST_EXPECT(price->high == Number(22, -7));
+        }
+    }
+
+    void
+    testCollateralPriceZeroQuote()
+    {
+        using namespace jtx;
+        using namespace jtx::oracle;
+
+        testcase("collateralPrice: a quote of 0 dropped");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+        Asset const xrp{xrpIssue()};
+
+        Env env{*this};
+        env.fund(XRP(100'000), gw, owner);
+        env.close(std::chrono::seconds{10'000});
+        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+
+        Oracle const oracle1(
+            env,
+            {.owner = owner.id(),
+             .documentID = 1,
+             .series = {{"XRP", "USD", 20, 1}},
+             .fee = baseFee});
+        Oracle oracle2(
+            env,
+            {.owner = owner.id(),
+             .documentID = 2,
+             .series = {{"XRP", "USD", 22, 1}},
+             .fee = baseFee});
+        Oracle const oracle3(
+            env,
+            {.owner = owner.id(),
+             .documentID = 3,
+             .series = {{"XRP", "USD", 0, 1}},
+             .fee = baseFee});
+        env.close();
+
+        auto const broker = makeCollateralBrokerSle(xrp, {{owner, 1}, {owner, 2}, {owner, 3}}, 300);
+
+        // 2 fresh nonzero quotes of 3: Q = {2.0, 2.2}.
+        {
+            auto const price = collateralPrice(*env.current(), broker, usd);
+            if (BEAST_EXPECT(price.has_value()))
+            {
+                BEAST_EXPECT(price->low == Number(20, -7));
+                BEAST_EXPECT(price->high == Number(22, -7));
+            }
+        }
+
+        oracle2.set(
+            UpdateArg{
+                .owner = owner.id(),
+                .documentID = 2,
+                .series = {{"XRP", "USD", 0, 1}},
+                .fee = baseFee});
+        env.close();
+
+        // 1 nonzero quote of 3 is no majority.
+        {
+            auto const price = collateralPrice(*env.current(), broker, usd);
+            if (BEAST_EXPECT(!price.has_value()))
+                BEAST_EXPECT(price.error() == tecSTALE_PRICE);
+        }
+    }
+
+    void
+    testCollateralPriceSameAsset()
+    {
+        using namespace jtx;
+
+        testcase("collateralPrice: same asset is 1 without an Oracle");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+
+        Env const env{*this};
+
+        // The listed Oracle does not exist and sfPriceMaxAge is 0.
+        auto const broker = makeCollateralBrokerSle(usd, {{owner, 99}}, 0);
+        auto const price = collateralPrice(*env.current(), broker, usd);
+        if (BEAST_EXPECT(price.has_value()))
+        {
+            BEAST_EXPECT(price->low == Number(1));
+            BEAST_EXPECT(price->high == Number(1));
+        }
+
+        // The same broker against another vault asset reads the Oracle.
+        auto const other = collateralPrice(*env.current(), broker, Asset{xrpIssue()});
+        if (BEAST_EXPECT(!other.has_value()))
+            BEAST_EXPECT(other.error() == tecSTALE_PRICE);
+    }
+
+    void
+    testCollateralPriceNoOraclePair()
+    {
+        using namespace jtx;
+
+        testcase("collateralPrice: a LoanBroker or Vault no Oracle can price");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+        Asset const mpt{MPTIssue{makeMptID(1, gw.id())}};
+
+        Env const env{*this};
+
+        // A LoanBroker without sfCollateralAsset.
+        auto const unsecured = std::make_shared<SLE>(ltLOAN_BROKER, UInt256{1u});
+        auto const none = collateralPrice(*env.current(), unsecured, usd);
+        if (BEAST_EXPECT(!none.has_value()))
+            BEAST_EXPECT(none.error() == tecINTERNAL);
+
+        // Oracle pairs name currencies only, so an MPT on either side has no quote.
+        auto const mptCollateral = makeCollateralBrokerSle(mpt, {{owner, 1}}, 300);
+        auto const onIou = collateralPrice(*env.current(), mptCollateral, usd);
+        if (BEAST_EXPECT(!onIou.has_value()))
+            BEAST_EXPECT(onIou.error() == tecINTERNAL);
+
+        auto const iouCollateral = makeCollateralBrokerSle(usd, {{owner, 1}}, 300);
+        auto const onMpt = collateralPrice(*env.current(), iouCollateral, mpt);
+        if (BEAST_EXPECT(!onMpt.has_value()))
+            BEAST_EXPECT(onMpt.error() == tecINTERNAL);
+    }
+
+    void
+    testCollateralPriceSeveralPairs()
+    {
+        using namespace jtx;
+        using namespace jtx::oracle;
+
+        testcase("collateralPrice: the pair among an Oracle's other pairs");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+
+        Env env{*this};
+        env.fund(XRP(100'000), gw, owner);
+        env.close(std::chrono::seconds{10'000});
+        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+
+        // Each pair differs from the others in its base or its quote currency.
+        Oracle const oracle(
+            env,
+            {.owner = owner.id(),
+             .documentID = 1,
+             .series =
+                 {{"XRP", "EUR", 30, 1},
+                  {"XRP", "USD", 20, 1},
+                  {"BTC", "USD", 250, 1},
+                  {"EUR", "USD", 11, 1}},
+             .fee = baseFee});
+        env.close();
+
+        auto const expectPrice = [&](Asset const& collateral, Number const& expected) {
+            auto const broker = makeCollateralBrokerSle(collateral, {{owner, 1}}, 300);
+            auto const price = collateralPrice(*env.current(), broker, usd);
+            if (BEAST_EXPECT(price.has_value()))
+            {
+                BEAST_EXPECT(price->low == expected);
+                BEAST_EXPECT(price->high == expected);
+            }
+        };
+        // 2.0 USD per XRP is 2.0 × 10^-6 USD per drop.
+        expectPrice(Asset{xrpIssue()}, Number(20, -7));
+        expectPrice(Asset{gw["BTC"].issue()}, Number(25));
+        expectPrice(Asset{gw["EUR"].issue()}, Number(11, -1));
+    }
+
+    void
+    testCollateralPriceWithoutScale()
+    {
+        using namespace jtx;
+        using namespace jtx::oracle;
+
+        testcase("collateralPrice: a PriceData without Scale quotes whole units");
+
+        Account const gw{"gateway"};
+        Account const owner{"owner"};
+        Asset const usd{gw["USD"].issue()};
+
+        Env env{*this};
+        env.fund(XRP(100'000), gw, owner);
+        env.close(std::chrono::seconds{10'000});
+        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+
+        Oracle const oracle(
+            env,
+            {.owner = owner.id(),
+             .documentID = 1,
+             .series = {{"XRP", "USD", 3, std::nullopt}},
+             .fee = baseFee});
+        env.close();
+        if (auto const sle = env.le(keylet::oracle(owner, 1)); BEAST_EXPECT(sle))
+        {
+            for (auto const& entry : sle->getFieldArray(sfPriceDataSeries))
+                BEAST_EXPECT(!entry.isFieldPresent(sfScale));
+        }
+
+        // 3 USD per XRP is 3 × 10^-6 USD per drop.
+        auto const broker = makeCollateralBrokerSle(Asset{xrpIssue()}, {{owner, 1}}, 300);
+        auto const price = collateralPrice(*env.current(), broker, usd);
+        if (BEAST_EXPECT(price.has_value()))
+        {
+            BEAST_EXPECT(price->low == Number(3, -6));
+            BEAST_EXPECT(price->high == Number(3, -6));
+        }
+    }
+
+    // Loan terms for a bare ltLOAN SLE built by makeDebtLoanSle.
+    struct DebtLoanTerms
+    {
+        std::uint32_t paymentRemaining{};
+        Number periodicPayment;
+        Number principalOutstanding;
+        Number totalValueOutstanding;
+        std::uint32_t interestRate{};
+        std::uint32_t paymentInterval{};
+        std::uint32_t startDate{};
+        std::uint32_t closeInterestRate = 0;
+        Number closePaymentFee = kNumZero;
+    };
+
+    // Builds a bare ltLOAN SLE at loan scale -2 whose next payment is due one
+    // interval after its start.
+    static std::shared_ptr<SLE>
+    makeDebtLoanSle(DebtLoanTerms const& terms)
+    {
+        auto loan = std::make_shared<SLE>(keylet::loan(UInt256{3u}));
+        loan->at(sfPaymentRemaining) = terms.paymentRemaining;
+        loan->at(sfLoanScale) = -2;
+        loan->at(sfPeriodicPayment) = terms.periodicPayment;
+        loan->at(sfPrincipalOutstanding) = terms.principalOutstanding;
+        loan->at(sfTotalValueOutstanding) = terms.totalValueOutstanding;
+        loan->at(sfInterestRate) = terms.interestRate;
+        loan->at(sfPaymentInterval) = terms.paymentInterval;
+        loan->at(sfStartDate) = terms.startDate;
+        loan->at(sfNextPaymentDueDate) = terms.startDate + terms.paymentInterval;
+        loan->at(sfCloseInterestRate) = terms.closeInterestRate;
+        loan->at(sfClosePaymentFee) = terms.closePaymentFee;
+        return loan;
+    }
+
+    void
+    testCollateralDebtLastPayment()
+    {
+        using namespace jtx;
+
+        testcase("loanCollateralDebt: one payment remaining");
+
+        Account const gw{"gateway"};
+        Asset const usd{gw["USD"].issue()};
+
+        Env env{*this};
+        env.close(std::chrono::hours{24 * 30});
+
+        // Interest 10 % a year over a tenth of a year is a periodic rate of
+        // 1 %, so a last payment of 1010 carries a theoretical principal of
+        // 1000; half the period has elapsed, accruing 5.
+        std::uint32_t const interval = kSecondsInYear / 10;
+        std::uint32_t const now = env.current()->parentCloseTime().time_since_epoch().count();
+        auto const loan = makeDebtLoanSle({
+            .paymentRemaining = 1,
+            .periodicPayment = Number{1'010},
+            .principalOutstanding = Number{1'000},
+            .totalValueOutstanding = Number{1'010},
+            .interestRate = 10'000,
+            .paymentInterval = interval,
+            .startDate = now - (interval / 2),
+        });
+        auto const broker = std::make_shared<SLE>(ltLOAN_BROKER, UInt256{2u});
+
+        BEAST_EXPECT(loanCollateralDebt(*env.current(), loan, broker, usd) == Number{1'005});
+
+        // A full payment by the Borrower is still refused at one payment
+        // remaining.
+        Sandbox sb{env.current().get(), TapNone};
+        sb.insert(loan);
+        auto const payment = loanMakePayment(
+            usd,
+            sb,
+            sb.peek(keylet::loan(UInt256{3u})),
+            broker,
+            STAmount{usd, Number{2'000}},
+            LoanPaymentType::Full,
+            env.journal);
+        if (BEAST_EXPECT(!payment.has_value()))
+            BEAST_EXPECT(payment.error() == tecKILLED);
+    }
+
+    void
+    testLTVZeroCollateral()
+    {
+        using namespace jtx;
+
+        testcase("loanLTV: zero collateral is above every level");
+
+        Account const gw{"gateway"};
+        Asset const usd{gw["USD"].issue()};
+
+        // The highest level a UINT32 tenth-basis-point field can hold.
+        Number const highestLevel =
+            Number{std::numeric_limits<std::uint32_t>::max()} / kTenthBipsPerUnity.value();
+
+        BEAST_EXPECT(loanLTV(Number{600}, STAmount{usd, Number{500}}, Number{2}) == Number(6, -1));
+        BEAST_EXPECT(loanLTV(Number{600}, STAmount{usd, Number{0}}, Number{2}) > highestLevel);
+        BEAST_EXPECT(loanLTV(Number{0}, STAmount{usd, Number{0}}, Number{2}) > highestLevel);
+    }
+
+    void
+    testRepayToHealth()
+    {
+        using namespace jtx;
+
+        testcase("repayToHealth: lands on the target level");
+
+        Account const gw{"gateway"};
+        Asset const usd{gw["USD"].issue()};
+
+        TenthBips32 const target = percentageToTenthBips(60);
+        TenthBips32 const bonus = percentageToTenthBips(5);
+        Number const debt{900};
+        Number const collateralValue{1'200};
+
+        // (900 - 0.6 * 1200) / (1 - 0.6 * 1.05) = 180 / 0.37
+        Number const repay = repayToHealth(debt, collateralValue, target, bonus);
+        BEAST_EXPECT(abs(repay - Number(486'486'486'486'486'486, -15)) < Number(1, -12));
+
+        Number const seized = repay * Number{105, -2};
+        Number const ltvAfter =
+            loanLTV(debt - repay, STAmount{usd, collateralValue - seized}, Number{1});
+        BEAST_EXPECT(abs(ltvAfter - Number(6, -1)) < Number(1, -14));
+    }
+
+    void
+    testFullPaymentCloseTermsZero()
+    {
+        using namespace jtx;
+
+        testcase("loanCollateralDebt: close rate and close fee are 0");
+
+        Account const gw{"gateway"};
+        Asset const usd{gw["USD"].issue()};
+
+        Env env{*this};
+        env.close(std::chrono::hours{24 * 30});
+
+        // Three payments of 100 at no interest, a close rate of 10 % and a
+        // close fee of 7: the full payment is 300 + 30 + 7.
+        std::uint32_t const interval = kSecondsInYear / 10;
+        std::uint32_t const now = env.current()->parentCloseTime().time_since_epoch().count();
+        auto const loan = makeDebtLoanSle({
+            .paymentRemaining = 3,
+            .periodicPayment = Number{100},
+            .principalOutstanding = Number{300},
+            .totalValueOutstanding = Number{300},
+            .interestRate = 0,
+            .paymentInterval = interval,
+            .startDate = now - (interval / 2),
+            .closeInterestRate = percentageToTenthBips(10).value(),
+            .closePaymentFee = Number{7},
+        });
+        auto const broker = std::make_shared<SLE>(ltLOAN_BROKER, UInt256{2u});
+
+        BEAST_EXPECT(loanCollateralDebt(*env.current(), loan, broker, usd) == Number{300});
+
+        auto const pay = [&](Number const& amount) {
+            Sandbox sb{env.current().get(), TapNone};
+            sb.insert(std::make_shared<SLE>(*loan));
+            return loanMakePayment(
+                usd,
+                sb,
+                sb.peek(keylet::loan(UInt256{3u})),
+                broker,
+                STAmount{usd, amount},
+                LoanPaymentType::Full,
+                env.journal);
+        };
+
+        // The full payment by the Borrower still charges both close terms.
+        auto const short336 = pay(Number{336});
+        if (BEAST_EXPECT(!short336.has_value()))
+            BEAST_EXPECT(short336.error() == tecINSUFFICIENT_PAYMENT);
+
+        auto const full = pay(Number{337});
+        if (BEAST_EXPECT(full.has_value()))
+        {
+            BEAST_EXPECT(full->principalPaid == Number{300});
+            BEAST_EXPECT(full->interestPaid == Number{30});
+            BEAST_EXPECT(full->feePaid == Number{7});
+        }
+    }
+
+    void
+    testLiquidationPaymentAfterFinalLatePayment()
+    {
+        using namespace jtx;
+
+        testcase("loanMakeLiquidationPayment: repay above the final late payment");
+
+        Account const gw{"gateway"};
+        Asset const usd{gw["USD"].issue()};
+
+        Env env{*this};
+        env.close(std::chrono::hours{24 * 365});
+
+        // The last payment of 1010 (1000 principal, 10 interest) fell due one
+        // interval ago, with no late interest or fee.
+        std::uint32_t const interval = kSecondsInYear / 10;
+        std::uint32_t const now = env.current()->parentCloseTime().time_since_epoch().count();
+        auto const loan = makeDebtLoanSle({
+            .paymentRemaining = 1,
+            .periodicPayment = Number{1'010},
+            .principalOutstanding = Number{1'000},
+            .totalValueOutstanding = Number{1'010},
+            .interestRate = 10'000,
+            .paymentInterval = interval,
+            .startDate = now - (2 * interval),
+        });
+        auto const broker = std::make_shared<SLE>(ltLOAN_BROKER, UInt256{2u});
+
+        // The late payment repays the Loan, so the 10 left of 1020 pays nothing more.
+        Sandbox sb{env.current().get(), TapNone};
+        sb.insert(loan);
+        auto const loanSle = sb.peek(keylet::loan(UInt256{3u}));
+        auto const parts =
+            loanMakeLiquidationPayment(sb, loanSle, broker, usd, Number{1'020}, true, env.journal);
+        if (BEAST_EXPECT(parts.has_value()))
+        {
+            BEAST_EXPECT(parts->principalPaid == Number{1'000});
+            BEAST_EXPECT(parts->interestPaid == Number{10});
+            BEAST_EXPECT(parts->feePaid == beast::kZero);
+        }
+        BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == 0);
+        BEAST_EXPECT(Number(loanSle->at(sfPrincipalOutstanding)) == beast::kZero);
+        BEAST_EXPECT(Number(loanSle->at(sfTotalValueOutstanding)) == beast::kZero);
+    }
+
     void
     run() override
     {
@@ -2079,6 +2802,20 @@ public:
         testLoanPaymentDeltasDispatcher();
 
         testLoanDefaultFreezeExemptAccounts();
+
+        testCollateralPriceMedian();
+        testCollateralPriceStale();
+        testCollateralPriceMissingPair();
+        testCollateralPriceZeroQuote();
+        testCollateralPriceSameAsset();
+        testCollateralPriceNoOraclePair();
+        testCollateralPriceSeveralPairs();
+        testCollateralPriceWithoutScale();
+        testCollateralDebtLastPayment();
+        testLTVZeroCollateral();
+        testRepayToHealth();
+        testFullPaymentCloseTermsZero();
+        testLiquidationPaymentAfterFinalLatePayment();
     }
 };
 

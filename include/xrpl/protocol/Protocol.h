@@ -245,6 +245,19 @@ static constexpr int kLoanPaymentsPerFeeIncrement = 5;
  * without an amendment
  */
 static constexpr int kLoanMaximumPaymentsPerTransaction = 100;
+
+/**
+ * The maximum sfLiquidationBonus of a loan broker in 1/10 bips.
+ *
+ * Valid values are between 0 and 15% inclusive.
+ */
+constexpr TenthBips32 kMaxLiquidationBonus = percentageToTenthBips(15);
+static_assert(kMaxLiquidationBonus == TenthBips32(15'000u));
+
+/**
+ * The maximum number of entries in a loan broker's sfPriceOracles.
+ */
+constexpr std::size_t kMaxPriceOracles = 5;
 }  // namespace lending
 
 /**

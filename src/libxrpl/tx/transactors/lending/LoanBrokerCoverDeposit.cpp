@@ -155,11 +155,11 @@ LoanBrokerCoverDeposit::doApply()
 
     auto const brokerID = tx[sfLoanBrokerID];
     auto broker = view().peek(keylet::loanBroker(brokerID));
-    if (!broker)
+    if (!broker)             // LCOV_EXCL_LINE
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     auto const vault = view().read(keylet::vault(broker->at(sfVaultID)));
-    if (!vault)
+    if (!vault)              // LCOV_EXCL_LINE
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     auto const vaultAsset = vault->at(sfAsset);
@@ -169,40 +169,56 @@ LoanBrokerCoverDeposit::doApply()
     // value drives both the trustline transfer and the cover increment;
     // see the rationale comment in preclaim.
     bool const fix320Enabled = view().rules().enabled(fixCleanup3_2_0);
-    auto const amount = [&] -> STAmount {
-        if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
-        {
-            // Cover deposit is an inflow to CoverAvailable, so it must floor
-            // the sum, not just the delta.
-            return creditToPosteriorBrokerCoverScale(
-                vault, broker, tx[sfAmount], Number::RoundingMode::Downward);
-        }
-        if (!fix320Enabled)
-            return tx[sfAmount];
-
-        return roundToScale(
+    STAmount amount = tx[sfAmount];
+    if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
+    {
+        // Cover deposit is an inflow to CoverAvailable, so it must floor
+        // the sum, not just the delta.
+        amount = creditToPosteriorBrokerCoverScale(
+            vault, broker, tx[sfAmount], Number::RoundingMode::Downward);
+    }
+    else if (fix320Enabled)
+    {
+        amount = roundToScale(
             tx[sfAmount],
             scale(broker->at(sfCoverAvailable), vaultAsset),
             Number::RoundingMode::Downward);
-    }();
+    }
 
     // We validated zero-or-negative amount in preclaim, if we ended up with one now, fail hard.
+    // LCOV_EXCL_START
     if (amount <= beast::kZero)
     {
-        // LCOV_EXCL_START
         JLOG(j_.error()) << "LoanBrokerCoverDeposit: deposit amount: " << tx[sfAmount]
                          << " is zero or negative";
         return tecINTERNAL;
-        // LCOV_EXCL_STOP
     }
+    // LCOV_EXCL_STOP
 
-    // Transfer assets from depositor to pseudo-account.
-    if (auto ter =
-            accountSend(view(), accountID_, brokerPseudoID, amount, j_, {}, WaiveTransferFee::Yes))
-        return ter;
-
-    // Increase the LoanBroker's CoverAvailable by Amount
-    broker->at(sfCoverAvailable) += amount;
+    // Increase the LoanBroker's CoverAvailable by Amount; on a line shared with collateral by what
+    // loanLineSend moved.
+    Number credit = amount;
+    if (loanCoverSharesCollateralLine(broker, vaultAsset))
+    {
+        if (loanLineMoveAmount(view(), brokerPseudoID, amount, true) <= beast::kZero)
+        {
+            JLOG(j_.warn()) << "LoanBrokerCoverDeposit: deposit amount: " << tx[sfAmount]
+                            << " is below the last digit of the pseudo-account's line";
+            return tecPRECISION_LOSS;
+        }
+        auto const moved = loanLineSend(view(), brokerPseudoID, accountID_, amount, true, j_);
+        if (!moved)
+            return moved.error();
+        credit = *moved;
+    }
+    else
+    {
+        // Transfer assets from depositor to pseudo-account.
+        if (auto ter = accountSend(
+                view(), accountID_, brokerPseudoID, amount, j_, {}, WaiveTransferFee::Yes))
+            return ter;
+    }
+    loanAdjustCover(broker, vaultAsset, credit);
     view().update(broker);
 
     associateAsset(*broker, vaultAsset);
