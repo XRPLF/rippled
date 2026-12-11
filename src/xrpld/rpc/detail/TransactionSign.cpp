@@ -1160,7 +1160,7 @@ accountFieldForRole(SignatureRole role)
     }
     // LCOV_EXCL_START
     UNREACHABLE("xrpl::rpc::detail::accountFieldForRole : unknown SignatureRole");
-    return sfAccount;
+    Throw<std::logic_error>("Unknown SignatureRole.");
     // LCOV_EXCL_STOP
 }
 
