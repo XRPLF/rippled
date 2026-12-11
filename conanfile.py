@@ -137,7 +137,7 @@ class Xrpl(ConanFile):
         self.requires("sqlite3/3.53.0", force=True)
         # Only the xrpld executable uses it, not libxrpl. Keep it private, so
         # libxrpl consumers neither get it nor conflict with their own version.
-        self.requires("xrpl-rpc-spec/0.1.29", visible=False)
+        self.requires("xrpl-rpc-spec/0.1.30", visible=False)
         self.requires("xxhash/0.8.3", transitive_headers=True)
 
     exports_sources = (
