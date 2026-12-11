@@ -1211,6 +1211,97 @@ private:
         env.close();
     }
 
+    // LoanSet checks the freeze state of the broker pseudo-account and of the broker owner. A deep
+    // frozen (IOU) or locked (MPT) account always blocks the loan, and under
+    // fixLendingProtocolV1_2 a regular freeze blocks it too.
+    void
+    testLoanSetFrozenBroker(FeatureBitset features)
+    {
+        using namespace jtx;
+        using namespace loan;
+
+        Account const issuer("issuer");
+        Account const lender("lender");
+        Account const borrower("borrower");
+
+        enum class Freeze { Regular, Deep, MptLock };
+        struct Case
+        {
+            char const* name;
+            Freeze freeze;
+            bool owner;
+        };
+
+        for (auto const& c : {
+                 Case{.name = "pseudo, regular freeze", .freeze = Freeze::Regular, .owner = false},
+                 Case{.name = "pseudo, deep freeze", .freeze = Freeze::Deep, .owner = false},
+                 Case{.name = "pseudo, MPT lock", .freeze = Freeze::MptLock, .owner = false},
+                 Case{.name = "owner, regular freeze", .freeze = Freeze::Regular, .owner = true},
+                 Case{.name = "owner, deep freeze", .freeze = Freeze::Deep, .owner = true},
+                 Case{.name = "owner, MPT lock", .freeze = Freeze::MptLock, .owner = true},
+             })
+        {
+            testcase << "LoanSet frozen broker: " << c.name;
+
+            Env env{*this, features};
+            env.fund(XRP(1'000'000), issuer, lender, borrower);
+            env.close();
+
+            bool const isMpt = c.freeze == Freeze::MptLock;
+            std::optional<MPTTester> mptt;
+            PrettyAsset const asset = [&] -> PrettyAsset {
+                if (isMpt)
+                {
+                    mptt.emplace(env, issuer, kMptInitNoFund);
+                    mptt->create({.flags = tfMPTCanTransfer | tfMPTCanLock});
+                    mptt->authorize({.account = lender});
+                    mptt->authorize({.account = borrower});
+                    return mptt->issuanceID();
+                }
+                auto const iou = issuer["IOU"];
+                env(trust(lender, iou(20'000'000)));
+                env(trust(borrower, iou(20'000'000)));
+                return iou;
+            }();
+            env.close();
+            env(pay(issuer, lender, asset(10'000'000)));
+            env.close();
+
+            auto const brokerInfo = createVaultAndBroker(env, asset, lender);
+            auto const brokerSle = env.le(brokerInfo.brokerKeylet());
+            if (!BEAST_EXPECT(brokerSle))
+                continue;
+            Account const pseudo("pseudo-account", brokerSle->at(sfAccount));
+            Account const& target = c.owner ? lender : pseudo;
+
+            switch (c.freeze)
+            {
+                case Freeze::Regular:
+                    env(trust(issuer, target["IOU"](0), tfSetFreeze));
+                    break;
+                case Freeze::Deep:
+                    env(trust(issuer, target["IOU"](0), tfSetFreeze | tfSetDeepFreeze));
+                    break;
+                case Freeze::MptLock:
+                    if (mptt)
+                        mptt->set({.holder = target, .flags = tfMPTLock});
+                    break;
+            }
+            env.close();
+
+            TER const frozen = isMpt ? TER{tecLOCKED} : TER{tecFROZEN};
+            bool const blocked = c.freeze != Freeze::Regular || features[fixLendingProtocolV1_2];
+            auto const loanKeylet = keylet::loan(brokerInfo.brokerID, SeqProxy::rawSequence(1));
+            env(set(borrower, brokerInfo.brokerID, asset(1'000).value()),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 2),
+                Ter(blocked ? frozen : TER{tesSUCCESS}));
+            env.close();
+
+            BEAST_EXPECT(blocked == !env.le(loanKeylet));
+        }
+    }
+
     void
     runAmendmentIndependent()
     {
@@ -1251,6 +1342,7 @@ public:
             {
                 testLoanPayFrozenBrokerPseudoAccount(features);
                 testLoanPayOverdueFrozenBrokerPseudoAccount(features);
+                testLoanSetFrozenBroker(features);
             }
         }
         for (auto const& features : {fixedPrecision, fixedPrecision - fixLendingProtocolV1_2})
