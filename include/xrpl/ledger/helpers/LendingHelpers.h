@@ -492,8 +492,9 @@ computeManagementFee(
     std::int32_t scale);
 
 // With fixLendingProtocolV1_2 enabled in rules, the interest is evaluated rounding
-// down, so the result is never above the exact value. computeFullPayment rounds
-// it up to the loan scale.
+// down, so the result is never above the exact value for the given inputs.
+// computeFullPayment rounds it up to the loan scale. Its theoretical principal
+// can be just above the exact one, so the payoff can still charge one unit more.
 Number
 computeFullPaymentInterest(
     Rules const& rules,

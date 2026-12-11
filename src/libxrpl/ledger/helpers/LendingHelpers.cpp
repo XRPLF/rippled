@@ -2765,8 +2765,9 @@ computeFullPaymentInterest(
     TenthBips32 closeInterestRate)
 {
     // Round every step down; computeFullPayment rounds the result up. The computed interest is
-    // then never above the exact interest, so an exact whole unit is not charged one unit more.
-    // Operands are non-negative.
+    // then never above the exact interest for these inputs. The theoretical principal is computed
+    // before this guard and can be just above the exact one, so an exact whole unit can still be
+    // charged one unit more. Operands are non-negative.
     NumberRoundModeGuard const mg(detail::chargeStepRounding(rules));
 
     auto const accruedInterest = detail::loanAccruedInterest(
