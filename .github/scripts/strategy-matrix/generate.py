@@ -31,7 +31,6 @@ _BASE_CMAKE_ARGS = [
     "-Dwerr=ON",
     "-Dxrpld=ON",
     "-Dwextra=ON",
-    "-Drust=ON",
 ]
 
 VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
