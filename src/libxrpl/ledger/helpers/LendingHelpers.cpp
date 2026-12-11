@@ -162,7 +162,11 @@ debitToPosteriorBrokerCoverScale(
 }
 
 [[nodiscard]] TER
-checkOptionalBrokerCoverInflow(SLE::ConstRef vault, SLE::ConstRef broker, STAmount const& amount)
+checkOptionalBrokerCoverInflow(
+    Rules const& rules,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    STAmount const& amount)
 {
     XRPL_ASSERT(
         vault && vault->getType() == ltVAULT,
@@ -182,10 +186,19 @@ checkOptionalBrokerCoverInflow(SLE::ConstRef vault, SLE::ConstRef broker, STAmou
     // again as a standalone delta could hide a crossing.
     STAmount const& rounded = amount;
     int const baseScale = getVaultBaseScale(vault);
+    // This runs before the depositor's balance is checked, so CoverAvailable
+    // plus the amount can pass the largest amount an XRP or MPT asset is able
+    // to hold. getPosteriorBrokerCoverScale throws when it converts such a sum
+    // to the asset. The Open limit of an XRP or MPT Vault is below that
+    // maximum, so such an inflow is over the limit.
+    // Pre-fixLendingProtocolV1_2: the exception escaped the transactor and the
+    // framework reported tefEXCEPTION. Kept so ledger replay matches.
+    auto const maybePosteriorScale = computeIfRepresentable(
+        rules, [&] { return detail::getPosteriorBrokerCoverScale(vault, broker, rounded); });
     // Keep this explicit even though the Open-limit capacity check below rejects
     // every coarsening transition too. The protocol defines both conditions
     // independently.
-    if (detail::getPosteriorBrokerCoverScale(vault, broker, rounded) != baseScale)
+    if (!maybePosteriorScale || *maybePosteriorScale != baseScale)
         return tecLIMIT_EXCEEDED;
 
     Number const posterior = [&] {
@@ -892,6 +905,31 @@ computeInterestAndFeeParts(
     return std::make_pair(interest - fee, fee);
 }
 
+namespace {
+
+/* The rounding of a charge to the borrower: late interest, full payment interest, and the
+ * overpayment fee and interest. fixLendingProtocolV1_2 rounds it up, in the vault's favour, so a
+ * rate above 0 charges at least one unit. Otherwise it keeps the rounding it had before.
+ */
+Number::RoundingMode
+chargeRounding(Rules const& rules, Number::RoundingMode before = Number::getround())
+{
+    return rules.enabled(fixLendingProtocolV1_2) ? Number::RoundingMode::Upward : before;
+}
+
+/* The rounding of each step that computes a charge before it is rounded to the loan scale.
+ * fixLendingProtocolV1_2 rounds the steps down, so the computed charge is never above the exact
+ * one and rounding it up gives the exact charge rounded up. Rounding the steps up would lift an
+ * exact whole unit just above it, and charge one unit more.
+ */
+Number::RoundingMode
+chargeStepRounding(Rules const& rules, Number::RoundingMode before = Number::getround())
+{
+    return rules.enabled(fixLendingProtocolV1_2) ? Number::RoundingMode::Downward : before;
+}
+
+}  // namespace
+
 /* Rounds a raw (unrounded) interest amount to the loan's scale, then splits
  * the rounded amount into net interest (to the vault) and management fee (to
  * the broker).
@@ -1159,9 +1197,12 @@ doPayment(ExtendedPaymentComponents const& payment, SLE::Ref loan)
  * the result before committing changes to the actual ledger.
  *
  * Without fixLendingProtocolV1_2 the function preserves accumulated rounding errors
- * across the re-amortization. With it, TotalValueOutstanding is reset to the
- * scheduled value of the new PeriodicPayment (the principal for a
- * zero-interest loan), never above the old value nor below the principal.
+ * across the re-amortization. With it, TotalValueOutstanding keeps the rounding
+ * the old value held over the old payments, and ManagementFeeOutstanding falls
+ * by the management share of the drop in gross interest, both in the vault's
+ * favour. The value is the principal for a zero-interest loan, and never above
+ * the old value nor below the principal. An overpayment that would leave no
+ * principal is ignored.
  */
 std::expected<std::pair<LoanPaymentParts, LoanProperties>, TER>
 tryOverpayment(
@@ -1252,9 +1293,15 @@ tryOverpayment(
             Number::RoundingMode::Upward),
         kNumZero,
         roundedOldState.principalOutstanding);
-    bool const scheduledValueEnabled = rules.enabled(fixLendingProtocolV1_2);
+    // A payment is still due, so the loan keeps principal for it.
+    if (rules.enabled(fixLendingProtocolV1_2) && principalOutstanding <= beast::kZero)
+    {
+        JLOG(j.debug()) << "Principal overpayment would leave no principal with a payment "
+                           "due. Ignore the overpayment";
+        return std::unexpected(tesSUCCESS);
+    }
     auto const [totalValueOutstanding, managementFeeOutstanding] = [&] {
-        if (!scheduledValueEnabled)
+        if (!rules.enabled(fixLendingProtocolV1_2))
         {
             auto const value = std::clamp(
                 roundToAsset(
@@ -1275,23 +1322,52 @@ tryOverpayment(
         if (periodicRate == 0)
             return std::make_pair(principalOutstanding, kNumZero);
 
+        // The new payments plus the rounding the old value holds over the old payments, rounded up.
+        // The old payments round down, since they are subtracted.
+        Number const carriedValue = [&] {
+            Number const newPayments = [&] {
+                NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
+                return newLoanProperties.periodicPayment * paymentRemaining;
+            }();
+            Number const oldPayments = [&] {
+                NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+                return periodicPayment * paymentRemaining;
+            }();
+            NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
+            return roundToAsset(
+                asset,
+                newPayments + std::max(kNumZero, roundedOldState.valueOutstanding - oldPayments),
+                loanScale,
+                Number::RoundingMode::Upward);
+        }();
         // Cap at the old value; floor at the principal so interest stays non-negative.
         auto const value = std::max(
-            std::min(
-                scheduledValue(
-                    asset,
-                    newLoanProperties.periodicPayment,
-                    periodicRate,
-                    paymentRemaining,
-                    loanScale),
-                roundedOldState.valueOutstanding),
-            principalOutstanding);
+            std::min(carriedValue, roundedOldState.valueOutstanding), principalOutstanding);
+
+        // The fee falls by the management share of the drop in theoretical gross interest, rounded
+        // up. The old gross rounds up and the new one down, so the drop is not understated.
+        Number const feeCut = [&] {
+            Number const oldGross = [&] {
+                NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
+                return (periodicPayment * paymentRemaining) - theoreticalState.principalOutstanding;
+            }();
+            Number const newGross = [&] {
+                NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+                return (newLoanProperties.periodicPayment * paymentRemaining) -
+                    newTheoreticalPrincipal;
+            }();
+            NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
+            return roundToAsset(
+                asset,
+                tenthBipsOfValue(oldGross - newGross, managementFeeRate),
+                loanScale,
+                Number::RoundingMode::Upward);
+        }();
         // Floor at the old fee less the drop in gross interest, so the vault's net interest never
         // rises; cap at the old fee and at the gross interest.
         auto const managementFee = std::clamp(
             std::max(
-                computeManagementFee(
-                    rules, asset, value - principalOutstanding, managementFeeRate, loanScale),
+                roundedOldState.managementFeeDue - feeCut,
                 value - principalOutstanding - roundedOldState.interestDue),
             kNumZero,
             std::min(roundedOldState.managementFeeDue, value - principalOutstanding));
@@ -1577,18 +1653,37 @@ computeLatePayment(
         return std::unexpected(tecTOO_SOON);
 
     // Calculate the penalty interest based on how long the payment is overdue.
-    auto const latePaymentInterest = loanLatePaymentInterest(
-        loan->at(sfPrincipalOutstanding),
-        principalRepaid,
-        TenthBips32{loan->at(sfLateInterestRate)},
-        view.parentCloseTime(),
-        nextDueDate,
-        loan->at(sfPaymentInterval));
+    Number::RoundingMode const rounding = chargeRounding(view.rules());
+    auto const latePaymentInterest = [&] {
+        NumberRoundModeGuard const mg(chargeStepRounding(view.rules()));
+        return loanLatePaymentInterest(
+            loan->at(sfPrincipalOutstanding),
+            principalRepaid,
+            TenthBips32{loan->at(sfLateInterestRate)},
+            view.parentCloseTime(),
+            nextDueDate,
+            loan->at(sfPaymentInterval));
+    }();
 
     // Round the late interest and split it between the vault (net interest)
     // and the broker (management fee portion).
-    auto const [roundedLateInterest, roundedLateManagementFee] = roundAndSplitInterest(
-        view.rules(), asset, latePaymentInterest, managementFeeRate, loanScale);
+    //
+    // Late interest grows with the time overdue and has no upper limit, so
+    // rounding it to the asset throws once it is past the largest amount the
+    // asset is able to hold. Pre-fixLendingProtocolV1_2 that is tefEXCEPTION.
+    auto const lateInterestParts = computeIfRepresentable(view.rules(), [&] {
+        return roundAndSplitInterest(
+            view.rules(), asset, latePaymentInterest, managementFeeRate, loanScale, rounding);
+    });
+    if (!lateInterestParts)
+    {
+        // The payment is a valid amount of the asset, so it is below the late
+        // interest and cannot cover the amount due.
+        JLOG(j.warn()) << "Late loan payment amount is insufficient. Late interest "
+                       << latePaymentInterest << " does not fit the asset, paid: " << amount;
+        return std::unexpected(tecINSUFFICIENT_PAYMENT);
+    }
+    auto const [roundedLateInterest, roundedLateManagementFee] = *lateInterestParts;
 
     XRPL_ASSERT(roundedLateInterest >= 0, "xrpl::detail::computeLatePayment : valid late interest");
     XRPL_ASSERT_PARTS(
@@ -1696,14 +1791,14 @@ computeFullPayment(
         TenthBips32{loan->at(sfCloseInterestRate)});
 
     // Split the full payment interest into net interest (to vault) and management fee (to broker),
-    // applying proper rounding.
+    // rounding it as computeFullPaymentInterest does, down without fixLendingProtocolV1_2.
     auto const [roundedFullInterest, roundedFullManagementFee] = roundAndSplitInterest(
         view.rules(),
         asset,
         fullPaymentInterest,
         managementFeeRate,
         loanScale,
-        Number::RoundingMode::Downward);
+        chargeRounding(view.rules(), Number::RoundingMode::Downward));
 
     LoanState const loanState = constructLoanState(loan);
     Number const principalOutstanding = loanState.principalOutstanding;
@@ -1786,8 +1881,9 @@ namespace {
  *
  * The value part brings TotalValueOutstanding down to the scheduled value with
  * one payment fewer, but never by more than the rounded periodic payment. The
- * principal part comes from the theoretical state rounded up, the management
- * fee part from the theoretical state rounded down, and interest is the rest.
+ * principal part comes from the theoretical state rounded up, and interest is
+ * the rest. The management fee left after the payment is the theoretical one,
+ * rounded up while that leaves room for principal, else down.
  */
 PaymentComponents
 computeScheduledPaymentComponents(
@@ -1833,8 +1929,17 @@ computeScheduledPaymentComponents(
         rules, periodicPayment, periodicRate, paymentRemaining - 1, managementFeeRate);
     Number const targetPrincipal =
         roundToAsset(asset, target.principalOutstanding, scale, Number::RoundingMode::Upward);
-    Number const targetManagementFee =
-        roundToAsset(asset, target.managementFeeDue, scale, Number::RoundingMode::Downward);
+    // The management fee left after the payment rounds up, so the broker is not paid early, but
+    // only while it stays below the value left: a fee that fills the value left would push the
+    // last unit of principal into this payment and leave a loan with no principal and an
+    // instalment still due.
+    Number const targetManagementFee = [&] {
+        Number const feeUp =
+            roundToAsset(asset, target.managementFeeDue, scale, Number::RoundingMode::Upward);
+        if (feeUp < current.valueOutstanding - value)
+            return feeUp;
+        return roundToAsset(asset, target.managementFeeDue, scale, Number::RoundingMode::Downward);
+    }();
 
     Number const managementFee = std::max(
         kNumZero,
@@ -1854,6 +1959,11 @@ computeScheduledPaymentComponents(
         value - principal - managementFee <= current.interestDue,
         "xrpl::detail::computeScheduledPaymentComponents",
         "interest part not greater than outstanding");
+    // A non-final instalment leaves some principal for the final one.
+    XRPL_ASSERT_PARTS(
+        principal < current.principalOutstanding,
+        "xrpl::detail::computeScheduledPaymentComponents",
+        "principal left after a non-final instalment");
 
     return PaymentComponents{
         .trackedValueDelta = value,
@@ -2172,11 +2282,19 @@ computeOverpaymentComponents(
         "xrpl::detail::computeOverpaymentComponents : valid overpayment "
         "amount");
 
+    // The fee and the penalty interest are charges: computed at chargeStepRounding and rounded at
+    // chargeRounding.
+    Number::RoundingMode const rounding = chargeRounding(rules);
+    auto const charge = [&](TenthBips32 rate) {
+        NumberRoundModeGuard const mg(chargeStepRounding(rules));
+        return tenthBipsOfValue(overpayment, rate);
+    };
+
     // First, deduct the fixed overpayment fee from the total amount.
     // This reduces the effective payment that will be applied to the loan.
     // Equation (22) from XLS-66 spec, Section A-2 Equation Glossary
     Number const overpaymentFee =
-        roundToAsset(asset, tenthBipsOfValue(overpayment, overpaymentFeeRate), loanScale);
+        roundToAsset(asset, charge(overpaymentFeeRate), loanScale, rounding);
 
     // Calculate the penalty interest on the effective payment amount.
     // This interest doesn't follow the normal amortization schedule - it's
@@ -2184,11 +2302,7 @@ computeOverpaymentComponents(
     // Equation (20) and (21) from XLS-66 spec, Section A-2 Equation Glossary
     auto const [roundedOverpaymentInterest, roundedOverpaymentManagementFee] =
         roundAndSplitInterest(
-            rules,
-            asset,
-            tenthBipsOfValue(overpayment, overpaymentInterestRate),
-            managementFeeRate,
-            loanScale);
+            rules, asset, charge(overpaymentInterestRate), managementFeeRate, loanScale, rounding);
 
     auto const result = detail::ExtendedPaymentComponents{
         // Build the payment components, after fees and penalty
@@ -2663,11 +2777,11 @@ computeFullPaymentInterest(
     std::uint32_t startDate,
     TenthBips32 closeInterestRate)
 {
-    // fixLendingProtocolV1_2: round every step down. ToNearest can lift an intermediate onto a grid
-    // point that the final floor keeps. Operands are non-negative.
-    std::optional<NumberRoundModeGuard> guard;
-    if (rules.enabled(fixLendingProtocolV1_2))
-        guard.emplace(Number::RoundingMode::Downward);
+    // Round every step down; computeFullPayment rounds the result up. The computed interest is
+    // then never above the exact interest for these inputs. The theoretical principal is computed
+    // before this guard and can be just above the exact one, so an exact whole unit can still be
+    // charged one unit more. Operands are non-negative.
+    NumberRoundModeGuard const mg(detail::chargeStepRounding(rules));
 
     auto const accruedInterest = detail::loanAccruedInterest(
         theoreticalPrincipalOutstanding,
@@ -2838,17 +2952,26 @@ scheduledValueRounding(Number const& periodicRate)
     return periodicRate == 0 ? Number::RoundingMode::ToNearest : Number::RoundingMode::Upward;
 }
 
-// The scheduled value before rounding to the loan scale. Converting to
-// STAmount already rounds an IOU to 16 significant digits and an XRP or MPT
-// amount to a whole unit.
+// A new loan's value before rounding to the loan scale. Converting to STAmount
+// already rounds an IOU to 16 significant digits and an XRP or MPT amount to a
+// whole unit.
+//
+// fixLendingProtocolV1_2: A zero-interest loan is worth its exact principal.
+// Previously, recomputing the value from the 19-digit rounded periodic payment
+// could introduce a 1-unit rounding error, causing asset overflow, tecINTERNAL
+// in checkLoanGuards, or negative interest. Legacy path kept for ledger replay.
 STAmount
-unroundedScheduledValue(
+unroundedOriginationValue(
+    Rules const& rules,
     Asset const& asset,
+    Number const& principal,
     Number const& periodicPayment,
     Number const& periodicRate,
     std::uint32_t paymentsRemaining)
 {
     NumberRoundModeGuard const mg(scheduledValueRounding(periodicRate));
+    if (periodicRate == beast::kZero && rules.enabled(fixLendingProtocolV1_2))
+        return STAmount{asset, principal};
     // Equation (30) from XLS-66 spec, Section A-2 Equation Glossary
     return STAmount{asset, periodicPayment * paymentsRemaining};
 }
@@ -2863,11 +2986,11 @@ scheduledValue(
     std::uint32_t paymentsRemaining,
     std::int32_t loanScale)
 {
-    return roundToAsset(
-        asset,
-        unroundedScheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining),
-        loanScale,
-        scheduledValueRounding(periodicRate));
+    // The guard must cover the product: Number rounds it to 19 digits in the
+    // current mode.
+    NumberRoundModeGuard const mg(scheduledValueRounding(periodicRate));
+    // Equation (30) from XLS-66 spec, Section A-2 Equation Glossary
+    return roundToAsset(asset, periodicPayment * paymentsRemaining, loanScale);
 }
 
 /*
@@ -2922,34 +3045,32 @@ computeLoanProperties(
     auto const periodicPayment =
         detail::loanPeriodicPayment(rules, principalOutstanding, periodicRate, paymentsRemaining);
 
-    auto const loanScale = [&] {
-        // Use STAmount's internal rounding instead of roundToAsset, because
-        // we're going to use this result to determine the scale for all the
-        // other rounding.
-        STAmount const amount =
-            unroundedScheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining);
+    // Use STAmount's internal rounding instead of roundToAsset, because
+    // we're going to use this result to determine the scale for all the
+    // other rounding.
+    STAmount const unroundedValue = unroundedOriginationValue(
+        rules, asset, principalOutstanding, periodicPayment, periodicRate, paymentsRemaining);
 
-        // Base the loan scale on the total value, since that's going to be
-        // the biggest number involved (barring unusual parameters for late,
-        // full, or over payments)
-        auto const loanScale = std::max(minimumScale, amount.exponent());
-        XRPL_ASSERT_PARTS(
-            (amount.integral() && loanScale == 0) ||
-                (!amount.integral() && loanScale >= static_cast<Number>(amount).exponent()),
-            "xrpl::computeLoanProperties",
-            "loanScale value fits expectations");
-        return loanScale;
-    }();
-
-    // We may need to truncate the total value because of the minimum scale
-    auto const totalValueOutstanding =
-        scheduledValue(asset, periodicPayment, periodicRate, paymentsRemaining, loanScale);
+    // Base the loan scale on the total value, since that's going to be
+    // the biggest number involved (barring unusual parameters for late,
+    // full, or over payments)
+    auto const loanScale = std::max(minimumScale, unroundedValue.exponent());
+    XRPL_ASSERT_PARTS(
+        (unroundedValue.integral() && loanScale == 0) ||
+            (!unroundedValue.integral() &&
+             loanScale >= static_cast<Number>(unroundedValue).exponent()),
+        "xrpl::computeLoanProperties",
+        "loanScale value fits expectations");
 
     // Since we just figured out the loan scale, we haven't been able to
     // validate that the principal fits in it, so to allow this function to
     // succeed, round it here, and let the caller do the validation.
     auto const roundedPrincipalOutstanding =
         roundToAsset(asset, principalOutstanding, loanScale, Number::RoundingMode::ToNearest);
+
+    // We may need to truncate the total value because of the minimum scale
+    auto const totalValueOutstanding =
+        roundToAsset(asset, unroundedValue, loanScale, scheduledValueRounding(periodicRate));
 
     // Equation (31) from XLS-66 spec, Section A-2 Equation Glossary
     auto const totalInterestOutstanding = totalValueOutstanding - roundedPrincipalOutstanding;
@@ -2959,19 +3080,14 @@ computeLoanProperties(
     // Compute the principal part of the first payment. This is needed
     // because the principal part may be rounded down to zero, which
     // would prevent the principal from ever being paid down.
-    auto const firstPaymentPrincipal = [&] {
-        // Compute the parts for the first payment. Ensure that the
-        // principal payment will actually change the principal.
-        auto const startingState = computeTheoreticalLoanState(
-            rules, periodicPayment, periodicRate, paymentsRemaining, managementFeeRate);
-
-        auto const firstPaymentState = computeTheoreticalLoanState(
-            rules, periodicPayment, periodicRate, paymentsRemaining - 1, managementFeeRate);
-
-        // The unrounded principal part needs to be large enough to affect
-        // the principal. What to do if not is left to the caller
-        return startingState.principalOutstanding - firstPaymentState.principalOutstanding;
-    }();
+    // It is the theoretical principal before the first payment less the one
+    // after it. The unrounded principal part needs to be large enough to
+    // affect the principal. What to do if not is left to the caller
+    auto const firstPaymentPrincipal =
+        detail::loanPrincipalFromPeriodicPayment(
+            rules, periodicPayment, periodicRate, paymentsRemaining) -
+        detail::loanPrincipalFromPeriodicPayment(
+            rules, periodicPayment, periodicRate, paymentsRemaining - 1);
 
     return LoanProperties{
         .periodicPayment = periodicPayment,

@@ -639,6 +639,12 @@ LoanPay::doApply()
     }
     else
     {
+        // Late interest has no upper limit, so it can take AssetsTotal past
+        // the largest amount the asset is able to hold.
+        // Pre-fixLendingProtocolV1_2 that throws later, as tefEXCEPTION.
+        if (view.rules().enabled(fixLendingProtocolV1_2) &&
+            !isRepresentable(asset, *vaultSle->at(sfAssetsTotal) + assetsTotalDelta))
+            return tecLIMIT_EXCEEDED;
         vaultSle->at(sfAssetsAvailable) += totalPaidToVaultRounded;
         vaultSle->at(sfAssetsTotal) += assetsTotalDelta;
     }

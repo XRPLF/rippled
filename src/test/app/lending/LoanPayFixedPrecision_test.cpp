@@ -23,6 +23,7 @@
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
@@ -2629,8 +2630,8 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
     // - With fixLendingProtocolV1_2 the 800 still owed after the payment is charged for one
     //   interval and the 200 it repays for every overdue second; the next late payment charges
     //   the 800 from there:
-    //   1,000 x 100,000 / 31,536,000 + 200 x 150,020 / 31,536,000 = 4.1223998, so 4.122400 of an
-    //   IOU, 4 of an MPT or XRP.
+    //   1,000 x 100,000 / 31,536,000 + 200 x 150,020 / 31,536,000 = 4.1223998, rounded up: 4.122400
+    //   of an IOU, 5 of an MPT or XRP.
     // - Without it the whole 1,000 is charged for every overdue second:
     //   1,000 x 250,020 / 31,536,000 = 7.9280822, so 7.928082 of an IOU, 8 of an MPT or XRP.
     //
@@ -2659,7 +2660,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             });
         Number const lateInterest = [&] {
             if (fix)
-                return kind == AssetKind::Iou ? Number(4'122'400, -6) : Number{4};
+                return kind == AssetKind::Iou ? Number(4'122'400, -6) : Number{5};
             return kind == AssetKind::Iou ? Number(7'928'082, -6) : Number{8};
         }();
 
@@ -3486,6 +3487,340 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         log << "new PeriodicPayment " << newResult.periodicPayment << std::endl;
     }
 
+    // The amount to pay a loan when a repro's amount is short of the instalment now due: the
+    // instalment, or the whole value left at the last one. Counts the amounts raised.
+    Number
+    atLeastInstalment(
+        test::jtx::Env& env,
+        test::jtx::PrettyAsset const& asset,
+        Keylet const& loanKeylet,
+        std::int64_t amount,
+        std::size_t& raised)
+    {
+        auto const loan = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loan))
+            return Number{amount};
+        Number const instalment = loan->at(sfPaymentRemaining) == 1
+            ? Number{loan->at(sfTotalValueOutstanding)}
+            : roundToAsset(
+                  asset.raw(),
+                  loan->at(sfPeriodicPayment),
+                  loan->at(sfLoanScale),
+                  Number::RoundingMode::Upward);
+        if (Number{amount} >= instalment)
+            return Number{amount};
+        ++raised;
+        return instalment;
+    }
+
+    // The repro LoanPayOverpaymentRoundsDown (FN-465). A loan of 10,000 at 20% in 24 payments
+    // 30 days apart, with no fees, on a vault at Scale 0. 22 payments each pay the next
+    // instalment plus a small amount chosen so the instalment after it rounds down; the last 2
+    // pay the rest. Resetting the value to the new schedule on each overpayment dropped the
+    // rounding the old schedule still owed the vault, so the loan was paid off for 12,124.
+    // Exact amortization with the same prepayments costs 12,141.135. The overpayment now keeps
+    // that rounding, so 11 of the amounts fall short of the instalment due and pay it instead,
+    // and the loan costs 12,161. (Three of the overpayments are ignored: the rounding kept
+    // would make the value more than the new rounded payments.)
+    void
+    testOverpaymentKeepsRounding()
+    {
+        testcase("Overpayments keep the rounding the schedule owes the vault");
+        using namespace test::jtx;
+        using namespace loan;
+
+        Env env{*this, features()};
+        Number const trustLimit{1, 31};
+        auto const accounts = setupIou(
+            env,
+            {
+                .depositorTrust = trustLimit,
+                .ownerTrust = trustLimit,
+                .depositorFunds = Number{2, 15},
+            });
+        auto const& [issuer, owner, depositor, asset] = accounts;
+
+        auto const fixture = setupLendingVault(
+            env,
+            owner,
+            depositor,
+            asset,
+            Number{1, 15},
+            std::chrono::hours{20 * 365 * 24},
+            /* scale */ 0);
+        expectFixedPrecisionVault(env, fixture);
+
+        Keylet const loanKeylet = nextLoanKeylet(env, fixture);
+        env(set(depositor, fixture.brokerKeylet.key, Number{10'000}, tfLoanOverpayment),
+            kInterestRate(TenthBips32(20'000)),
+            kPaymentTotal(24),
+            kPaymentInterval(2'592'000),
+            kGracePeriod(60),
+            Sig(sfCounterpartySignature, owner),
+            Fee(env.current()->fees().base * 2));
+        env.close();
+        Number const before = env.balance(depositor, asset).value();
+
+        // The repro's amounts. Where one is now short of the instalment due, the borrower pays
+        // the instalment instead: the rounding the repro's amounts left out is now owed.
+        std::vector<std::int64_t> const amounts{
+            542, 521, 505, 521, 504, 504, 531, 502, 525, 500, 533, 497,
+            527, 529, 515, 493, 517, 504, 499, 475, 508, 470, 451, 451,
+        };
+        std::size_t raised = 0;
+        for (std::size_t i = 0; i < amounts.size(); ++i)
+        {
+            auto const flags = i < 22 ? tfLoanOverpayment : 0u;
+            env(
+                pay(depositor,
+                    loanKeylet.key,
+                    asset(atLeastInstalment(env, asset, loanKeylet, amounts[i], raised)),
+                    flags));
+            env.close();
+        }
+        BEAST_EXPECT(raised == 11);
+        auto const loanSle = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loanSle))
+            return;
+        BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == 0);
+        BEAST_EXPECT(loanSle->at(sfPrincipalOutstanding) == Number{0});
+        Number const paid = before - Number{env.balance(depositor, asset).value()};
+        BEAST_EXPECTS(paid >= Number{12'141}, "paid " + to_string(paid));
+        BEAST_EXPECT(paid == Number{12'161});
+    }
+
+    // The repro LoanPayManagementFeeAboveRate (FN-464). A loan of 10,000 at 20% in 360 payments
+    // 30 days apart, under a broker with a ManagementFeeRate of 10%, on a vault at Scale 0. In
+    // one ledger 91 payments pay it off; each pays one instalment or more, and 73 of them add a
+    // small overpayment. When the fee left after an instalment rounded down, the instalments
+    // paid the broker ahead of the schedule, and each overpayment recomputed the fee from the
+    // new gross interest without giving that back: the broker got 4,873 of the 48,493 paid as
+    // interest and fee, more than 10%. Now the fee left after an instalment rounds up, an
+    // overpayment cuts the fee by its share of the drop in gross interest, and its penalty
+    // interest rounds up. Where an amount is short of the instalment due, the borrower pays the
+    // instalment instead, and then pays what is left. The broker gets 4,863 of 48,830.
+    void
+    testManagementFeeWithinRate()
+    {
+        testcase("The management fee stays within its rate after overpayments");
+        using namespace test::jtx;
+        using namespace loan;
+
+        Env env{*this, features()};
+        Number const trustLimit{1, 31};
+        auto const accounts = setupIou(
+            env,
+            {
+                .depositorTrust = trustLimit,
+                .ownerTrust = trustLimit,
+                .depositorFunds = Number{2, 15},
+            });
+        auto const& [issuer, owner, depositor, asset] = accounts;
+
+        auto const fixture = setupLendingVault(
+            env,
+            owner,
+            depositor,
+            asset,
+            Number{1, 15},
+            std::chrono::seconds{946'000'000},
+            /* scale */ 0,
+            /* coverRateMinimum */ TenthBips32(0),
+            /* coverRateLiquidation */ TenthBips32(0),
+            /* managementFeeRate */ TenthBips16(10'000));
+        expectFixedPrecisionVault(env, fixture);
+        Number const vaultBefore = snapshotVault(env, fixture.vaultKeylet, asset).available;
+        Number const ownerBefore = env.balance(owner, asset).value();
+
+        Keylet const loanKeylet = nextLoanKeylet(env, fixture);
+        env(set(depositor, fixture.brokerKeylet.key, Number{10'000}, tfLoanOverpayment),
+            kInterestRate(TenthBips32(20'000)),
+            kLateInterestRate(TenthBips32(10'607)),
+            kCloseInterestRate(TenthBips32(44'036)),
+            kOverpaymentInterestRate(TenthBips32(18'235)),
+            kPaymentTotal(360),
+            kPaymentInterval(2'592'000),
+            kGracePeriod(60),
+            Sig(sfCounterpartySignature, owner),
+            Fee(env.current()->fees().base * 2));
+
+        // In the same ledger, the repro's 91 payments pay the loan off. Each pays one instalment
+        // or more, and 73 of them add a small overpayment. A fee of 1 XRP covers the open
+        // ledger's escalation.
+        std::vector<std::int64_t> const amounts{
+            1'165, 166, 171, 166,   166, 165, 10'165, 165,    10'163, 162, 163,    162, 163,
+            163,   163, 164, 163,   162, 162, 163,    164,    163,    163, 164,    163, 163,
+            164,   163, 163, 163,   164, 163, 163,    10'161, 168,    166, 166,    168, 166,
+            168,   168, 168, 161,   167, 162, 1'160,  162,    161,    164, 10'160, 158, 157,
+            159,   163, 159, 176,   176, 176, 162,    155,    162,    161, 174,    174, 173,
+            159,   154, 154, 1'152, 150, 149, 151,    149,    149,    149, 149,    149, 149,
+            149,   149, 151, 149,   149, 150, 1'148,  133,    133,    133, 133,    133, 134,
+        };
+        std::size_t raised = 0;
+        for (std::size_t i = 0; i < amounts.size(); ++i)
+        {
+            if (env.le(loanKeylet)->at(sfPaymentRemaining) == 0)
+                break;
+            bool const overpay =
+                i != 9 && i != 42 && i != 59 && i != 70 && (i < 72 || i > 79) && i < 85;
+            env(pay(depositor,
+                    loanKeylet.key,
+                    asset(atLeastInstalment(env, asset, loanKeylet, amounts[i], raised)),
+                    overpay ? tfLoanOverpayment : std::uint32_t{0}),
+                Fee(XRP(1)));
+        }
+        // Each payment leaves one instalment fewer, so the loop ends unless a payment fails.
+        while (env.le(loanKeylet)->at(sfPaymentRemaining) > 0)
+        {
+            env(pay(depositor,
+                    loanKeylet.key,
+                    asset(atLeastInstalment(env, asset, loanKeylet, 0, raised))),
+                Fee(XRP(1)));
+            if (!BEAST_EXPECT(env.ter() == tesSUCCESS))
+                return;
+        }
+        env.close();
+        BEAST_EXPECT(raised == 35);
+
+        Number const interest =
+            snapshotVault(env, fixture.vaultKeylet, asset).available - vaultBefore;
+        Number const fee = env.balance(owner, asset).value() - ownerBefore;
+        BEAST_EXPECTS(
+            fee * Number{10} <= interest + fee,
+            "fee " + to_string(fee) + ", interest " + to_string(interest));
+        BEAST_EXPECT(fee == Number{4'863});
+        BEAST_EXPECT(interest == Number{43'967});
+    }
+
+    // A late LoanPay rounds the late interest to the vault asset before it compares the amount due
+    // with the payment. Late interest above the largest XRP amount, 10^17 drops, cannot be built.
+    // No payment can cover it, so the payment is insufficient.
+    void
+    testLateInterestAboveXrpRange()
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        runWithAndWithoutFix(
+            *this,
+            "LoanPay late interest above the largest XRP amount",
+            features(),
+            tecINSUFFICIENT_PAYMENT,
+            [this](FeatureBitset const& amendments, TER expected) {
+                // Arrange: an XRP vault with 5 * 10^15 drops, all of it lent in one loan that is
+                // 25 years late. Its late interest is about 1.25 * 10^17 drops.
+                Env env(*this, amendments);
+                Account const owner{"owner"};
+                Account const depositor{"depositor"};
+                env.fund(XRP(5'100'000'000LL), owner, depositor);
+                env.close();
+                PrettyAsset const asset{xrpIssue()};
+                Number const principal{5'000'000'000'000'000LL};
+                auto const fixture = setupLendingVault(
+                    env, owner, depositor, asset, principal, std::chrono::seconds{946'000'000});
+                Keylet const loanKeylet = openLoan(
+                    env,
+                    fixture,
+                    principal,
+                    1,
+                    {.lateInterestRate = TenthBips32{percentageToTenthBips(100)}});
+                std::uint32_t const dueDate = env.le(loanKeylet)->at(sfNextPaymentDueDate);
+                std::chrono::seconds const twentyFiveYears{25 * 365 * 24 * 60 * 60};
+                env.close(NetClock::time_point{NetClock::duration{dueDate}} + twentyFiveYears);
+
+                // Act and Assert
+                env(pay(depositor, loanKeylet.key, asset(principal).value(), tfLoanLatePayment),
+                    Ter(expected));
+            });
+    }
+
+    // AssetsTotal counts what is lent out on top of the cash the vault holds. Here the borrower
+    // pays the late interest of the second loan partly with the XRP it borrowed in the third, so
+    // the payment would take AssetsTotal above the largest XRP amount, 10^17 drops, while the
+    // vault holds less than that. A FixedPrecision vault refuses it whatever the amendments, so
+    // only Legacy and CashBasis vaults have a run without the fix.
+    void
+    testLatePaymentTakesAssetsTotalAboveXrpRange()
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        for (VKind const kind : {VKind::Legacy, VKind::CashBasis, VKind::Fixed})
+        {
+            auto const runScenario = [&](FeatureBitset const& amendments, TER expected) {
+                // Arrange: an XRP vault with 9 * 10^15 drops, all of it lent to the depositor in
+                // three loans with a LateInterestRate of 100%.
+                Env env(*this, amendments);
+                Account const owner{"owner"};
+                Account const depositor{"depositor"};
+                env.fund(XRP(1'000'000), owner);
+                env.fund(XRP(99'900'000'000LL), depositor);
+                env.close();
+                PrettyAsset const asset{xrpIssue()};
+                auto const [vaultKeylet, brokerKeylet] = vaultAndBroker(
+                    env,
+                    kind,
+                    owner,
+                    depositor,
+                    asset,
+                    Number{9'000'000'000'000'000LL},
+                    std::nullopt,
+                    TenthBips16(0),
+                    std::chrono::seconds{946'000'000});
+                LendingFixture const fixture{
+                    .vault = Vault{env},
+                    .vaultKeylet = vaultKeylet,
+                    .brokerKeylet = brokerKeylet,
+                    .redemptionDate = {},
+                    .owner = owner,
+                    .depositor = depositor,
+                };
+                OpenLoanParams const terms{
+                    .lateInterestRate = TenthBips32{percentageToTenthBips(100)},
+                };
+                Keylet const firstLoan =
+                    openLoan(env, fixture, Number{100'000'000'000'000LL}, 1, terms);
+                Keylet const secondLoan =
+                    openLoan(env, fixture, Number{4'400'000'000'000'000LL}, 1, terms);
+                openLoan(env, fixture, Number{4'500'000'000'000'000LL}, 1, terms);
+
+                // The loans are 20.5 years late. The first is paid with its late interest, about
+                // 2.15 * 10^15 drops in all. AssetsTotal is then about 1.1 * 10^16 drops.
+                std::uint32_t const dueDate = env.le(firstLoan)->at(sfNextPaymentDueDate);
+                std::chrono::seconds const late{646'488'000};
+                env.close(NetClock::time_point{NetClock::duration{dueDate}} + late);
+                env(
+                    pay(depositor,
+                        firstLoan.key,
+                        asset(Number{3'000'000'000'000'000LL}).value(),
+                        tfLoanLatePayment));
+                env.close();
+
+                // Act and Assert: the second loan is due about 9.46 * 10^16 drops, which the
+                // depositor holds. About 9.02 * 10^16 drops of it is late interest, which would
+                // take AssetsTotal to about 1.01 * 10^17 drops.
+                env(pay(depositor,
+                        secondLoan.key,
+                        asset(Number{95'000'000'000'000'000LL}).value(),
+                        tfLoanLatePayment),
+                    Ter(expected));
+            };
+
+            std::string const name =
+                kindName(kind) + " vault: LoanPay takes AssetsTotal above the largest XRP amount";
+            if (kind == VKind::Fixed)
+            {
+                testcase(name);
+                runScenario(conserveFeatures(kind), tecLIMIT_EXCEEDED);
+            }
+            else
+            {
+                runWithAndWithoutFix(
+                    *this, name, conserveFeatures(kind), tecLIMIT_EXCEEDED, runScenario);
+            }
+        }
+    }
+
 public:
     enum class VKind { Legacy, CashBasis, Fixed };
 
@@ -3540,7 +3875,8 @@ public:
         PrettyAsset const& asset,
         Number const& deposit,
         std::optional<std::uint8_t> scale,
-        TenthBips16 managementFeeRate = TenthBips16(0))
+        TenthBips16 managementFeeRate = TenthBips16(0),
+        std::chrono::seconds investmentWindow = std::chrono::seconds{100'000'000})
     {
         using namespace test::jtx;
         if (kind == VKind::Legacy)
@@ -3575,7 +3911,7 @@ public:
             depositor,
             asset,
             deposit,
-            std::chrono::seconds{100'000'000},
+            investmentWindow,
             scale,
             TenthBips32(0),
             TenthBips32(0),
@@ -4819,6 +5155,10 @@ public:
         testFactorInterestDueNotRaised(ExtraInterest::Late);
         testFactorInterestDueNotRaised(ExtraInterest::Overpayment);
         testFactorUnchangedWithoutFix();
+        testOverpaymentKeepsRounding();
+        testManagementFeeWithinRate();
+        testLateInterestAboveXrpRange();
+        testLatePaymentTakesAssetsTotalAboveXrpRange();
     }
 };
 

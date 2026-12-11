@@ -75,8 +75,10 @@ struct VaultBalanceChange
  * @param j Journal for logging the fatal (tefBAD_LEDGER) case.
  *
  * @return tesSUCCESS; tecLIMIT_EXCEEDED if LossUnrealized would exceed
- *         AssetsDeployed; tefBAD_LEDGER if AssetsAvailable, AssetsDeployed,
- *         LossUnrealized or YieldUnrealized would become negative.
+ *         AssetsDeployed, or if AssetsTotal would pass the largest amount the
+ *         asset is able to hold, in which case the Vault is left unchanged;
+ *         tefBAD_LEDGER if AssetsAvailable, AssetsDeployed, LossUnrealized or
+ *         YieldUnrealized would become negative.
  */
 [[nodiscard]] TER
 adjustVaultBalances(SLE::Ref vault, VaultBalanceChange const& change, beast::Journal j);
@@ -235,7 +237,8 @@ getVaultOpenLimit(SLE::ConstRef vault);
  * Legacy and CashBasis Vaults always succeed. FixedPrecision Vaults must
  * remain at their base scale after applying the rounded amount, and the
  * posterior capacity (AssetsTotal + YieldUnrealized + rounded amount) must
- * stay within the Open zone.
+ * stay within the Open zone. An inflow that takes AssetsTotal past the largest
+ * amount the asset is able to hold is rejected with tecLIMIT_EXCEEDED.
  *
  * The amount is rounded toward zero at the posterior live exponent.
  */

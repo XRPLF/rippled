@@ -2620,23 +2620,37 @@ protected:
                 auto const periodicRate = interval * Number(12, -2) / kSecondsInYear;
                 BEAST_EXPECT(
                     periodicRate == Number(2283105022831050228ULL, -24, Number::Normalized{}));
+                // fixLendingProtocolV1_2 rounds every step of the full payment interest up, so
+                // the accrued interest of a few seconds is at least one unit.
+                bool const roundsUp = env.current()->rules().enabled(fixLendingProtocolV1_2);
+                Number::RoundingMode const payoffRounding =
+                    roundsUp ? Number::RoundingMode::Upward : Number::getround();
+                // Only with the fix: without it the amounts round at the ambient mode.
+                std::optional<NumberRoundModeGuard> roundingGuard;
+                if (roundsUp)
+                    roundingGuard.emplace(Number::RoundingMode::Upward);
                 STAmount const principalOutstanding{broker.asset, state.principalOutstanding};
                 STAmount const accruedInterest{
                     broker.asset, state.principalOutstanding * periodicRate * loanAge / interval};
-                BEAST_EXPECT(accruedInterest == broker.asset(Number(1141552511415525, -19)));
+                BEAST_EXPECT(
+                    accruedInterest ==
+                    broker.asset(Number(1141552511415525 + (roundsUp ? 1 : 0), -19)));
                 STAmount const prepaymentPenalty{
                     broker.asset, state.principalOutstanding * Number(36, -3)};
                 BEAST_EXPECT(prepaymentPenalty == broker.asset(36));
                 STAmount const closePaymentFee = broker.asset(4);
                 auto const payoffAmount = roundToScale(
                     principalOutstanding + accruedInterest + prepaymentPenalty + closePaymentFee,
-                    state.loanScale);
+                    state.loanScale,
+                    payoffRounding);
                 BEAST_EXPECT(
                     payoffAmount ==
                     roundToAsset(
                         broker.asset,
                         broker.asset(Number(1040000114155251, -12)).number(),
-                        state.loanScale));
+                        state.loanScale,
+                        payoffRounding));
+                roundingGuard.reset();
 
                 // The terms of this loan actually make the early payoff
                 // more expensive than just making payments
