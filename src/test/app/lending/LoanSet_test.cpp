@@ -436,13 +436,15 @@ private:
                     Ter{tecNO_AUTH});
                 env.close();
 
-                // Post-fixCleanup3_5_0 a loan without an origination fee pays
-                // the lender nothing, so its authorization is not checked
+                // A loan without an origination fee pays the lender nothing, so
+                // the lender does not have to be authorized.
+                // Pre-fixLendingProtocolV1_2: the loan failed with tecNO_AUTH.
+                bool const fixLending12Enabled = features[fixLendingProtocolV1_2];
                 env(set(borrower, broker.brokerID, principalRequest),
                     kCounterparty(lender),
                     Sig(sfCounterpartySignature, lender),
                     Fee(env.current()->fees().base * 5),
-                    Ter{features[fixCleanup3_5_0] ? TER{tesSUCCESS} : TER{tecNO_AUTH}});
+                    Ter{fixLending12Enabled ? TER{tesSUCCESS} : TER{tecNO_AUTH}});
                 env.close();
 
                 // No MPToken for lender - no authorization and no payment
