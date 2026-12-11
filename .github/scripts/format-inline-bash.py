@@ -255,11 +255,14 @@ def shfmt_batch(snippets: list[str]) -> dict[str, tuple[bool, str]]:
             text=True,
         )
         output = res.stdout + res.stderr
-        # shfmt emits parse errors as "<path>:<line>:<col>: <message>".
+        # shfmt emits parse errors as "<path>:<line>:<col>: <message>". The hook
+        # may print the path relative to REPO, so match on the unique
+        # "<tmpdir name>/<file name>" suffix, which both forms share.
+        tails = {path: f"{path.parent.name}/{path.name}" for path in paths}
         errors = {
-            path: "\n".join(line for line in output.splitlines() if str(path) in line)
-            for path in paths
-            if re.search(re.escape(str(path)) + r":\d+:\d+:\s", output)
+            path: "\n".join(line for line in output.splitlines() if tail in line)
+            for path, tail in tails.items()
+            if re.search(re.escape(tail) + r":\d+:\d+:\s", output)
         }
         # A non-zero exit that is neither a parse error nor pre-commit's "I had
         # to modify files" signal means the hook itself failed to run (missing
@@ -423,14 +426,18 @@ def gather_files(argv: list[str]) -> list[Path]:
                 if "external" not in p.relative_to(REPO).parts
             ),
         ]
+    # A set drops repeated arguments (such as `a.md ./a.md`), which would
+    # otherwise be formatted twice.
     return sorted(
-        p
-        for p in candidates
-        if p.exists()
-        and (
-            (p.suffix in (".yml", ".yaml") and ".github" in p.parts)
-            or p.suffix == ".md"
-        )
+        {
+            p
+            for p in candidates
+            if p.exists()
+            and (
+                (p.suffix in (".yml", ".yaml") and ".github" in p.parts)
+                or p.suffix == ".md"
+            )
+        }
     )
 
 
