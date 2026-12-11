@@ -14,6 +14,13 @@
 
 namespace xrpl {
 
+/**
+ * Selects the seed of a `validation_create` request.
+ *
+ * @param params The parameters of the request.
+ * @return The seed that `secret` names, a random seed when the request has no
+ *         `secret`, or nullopt when `secret` is not a seed.
+ */
 static std::optional<Seed>
 validationSeed(json::Value const& params)
 {

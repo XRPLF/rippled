@@ -83,6 +83,12 @@ class Transaction;
 class ValidatorKeys;
 class CanonicalTXSet;
 
+/**
+ * Tells if a request is a status request.
+ *
+ * @param request The request.
+ * @return True for a GET of `/` with an empty body and HTTP 1.1 or later.
+ */
 static bool
 isStatusRequest(HttpRequestType const& request)
 {
@@ -90,6 +96,14 @@ isStatusRequest(HttpRequestType const& request)
         request.method() == boost::beast::http::verb::get;
 }
 
+/**
+ * Builds a response with the body `Invalid protocol.` and the header
+ * `Connection: close`.
+ *
+ * @param request The request. It gives the HTTP version of the response.
+ * @param status The status of the response.
+ * @return A handoff that holds the response.
+ */
 static Handoff
 statusRequestResponse(HttpRequestType const& request, boost::beast::http::status status)
 {
@@ -108,6 +122,15 @@ statusRequestResponse(HttpRequestType const& request, boost::beast::http::status
 }
 
 // VFALCO TODO Rewrite to use boost::beast::http::fields
+/**
+ * Checks the HTTP basic authentication of a request against a port.
+ *
+ * @param port The port. It gives the user and the password.
+ * @param h The headers of the request, with the names in lower case.
+ * @return True when the port has no user or no password, or when the
+ *         `authorization` header is `Basic` with the user and the password of
+ *         the port. False otherwise.
+ */
 static bool
 authorized(Port const& port, std::map<std::string, std::string> const& h)
 {
@@ -273,12 +296,25 @@ ServerHandler::onHandoff(
     return {};
 }
 
+/**
+ * Makes the output function of a session.
+ *
+ * @param session The session. The function keeps a reference to it.
+ * @return A function that writes its text to the session.
+ */
 static inline json::Output
 makeOutput(Session& session)
 {
     return [&](std::string_view b) { session.write(b.data(), b.size()); };
 }
 
+/**
+ * Copies HTTP header fields into a map.
+ *
+ * @param h The header fields.
+ * @return The value of each field by its name in lower case. When a name occurs
+ *         more than one time, the last value stays.
+ */
 static std::map<std::string, std::string>
 buildMap(boost::beast::http::fields const& h)
 {
@@ -429,6 +465,17 @@ ServerHandler::onStopped(Server&)
 
 //------------------------------------------------------------------------------
 
+/**
+ * Logs the time that a request took. The severity is `error` from 10 seconds,
+ * `warning` from 1 second and `debug` below that.
+ *
+ * @tparam T The duration type.
+ * @param request The request, which the message includes.
+ * @param duration The time that the request took.
+ * @param journal The journal to write to.
+ *
+ * @note The function has external linkage, although only this file uses it.
+ */
 template <class T>
 void
 logDuration(json::Value const& request, T const& duration, beast::Journal& journal)
@@ -620,6 +667,13 @@ ServerHandler::processSession(
     }
 }
 
+/**
+ * Builds the error object of a JSON-RPC rejection.
+ *
+ * @param code The JSON-RPC error code.
+ * @param message The reason of the rejection.
+ * @return An object with one member `error`, which has `code` and `message`.
+ */
 static json::Value
 makeJsonError(json::Int code, json::Value&& message)
 {
@@ -1145,6 +1199,15 @@ ServerHandler::Setup::makeContexts()
     }
 }
 
+/**
+ * Makes a port from a parsed port section. Writes the reason to `log` and
+ * throws std::exception when the section has no `ip`, no `port` or no
+ * `protocol`.
+ *
+ * @param parsed The parsed section.
+ * @param log The stream for the error messages.
+ * @return The port, with no SSL context.
+ */
 static Port
 toPort(ParsedPort const& parsed, std::ostream& log)
 {
@@ -1191,6 +1254,22 @@ toPort(ParsedPort const& parsed, std::ostream& log)
     return p;
 }
 
+/**
+ * Makes the ports that the `[server]` section names. Each port starts from the
+ * values of `[server]`, and the gRPC port is skipped. On a stand-alone server
+ * the `peer` protocol is removed from each port, and a port that has no other
+ * protocol is removed.
+ *
+ * Writes the reason to `log` and throws std::exception when `[server]` or a
+ * section that it names is absent, when a port is not complete, when a value
+ * of `[server]` or of a port section is not valid, or when more than one port
+ * has `peer` on a server that is not stand-alone. Writes a warning when no port
+ * has `peer` on such a server.
+ *
+ * @param config The configuration.
+ * @param log The stream for the error messages and the warnings.
+ * @return The ports.
+ */
 static std::vector<Port>
 parsePorts(Config const& config, std::ostream& log)
 {
@@ -1263,7 +1342,13 @@ parsePorts(Config const& config, std::ostream& log)
     return result;
 }
 
-// Fill out the client portion of the Setup
+/**
+ * Fills the client part of a setup from its first port with `http` or `https`.
+ * Changes nothing when there is no such port. A port with an unspecified
+ * address gives the loopback address.
+ *
+ * @param setup The setup, with its ports filled.
+ */
 static void
 setupClient(ServerHandler::Setup& setup)
 {
@@ -1292,7 +1377,12 @@ setupClient(ServerHandler::Setup& setup)
     setup.client.adminPassword = iter->adminPassword;
 }
 
-// Fill out the overlay portion of the Setup
+/**
+ * Fills the overlay part of a setup from its first port with `peer`. Without
+ * such a port the overlay endpoint is a default endpoint.
+ *
+ * @param setup The setup, with its ports filled.
+ */
 static void
 setupOverlay(ServerHandler::Setup& setup)
 {
