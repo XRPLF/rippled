@@ -393,6 +393,14 @@ permissionedDomain(UInt256 const& domainID) noexcept;
 Keylet
 manifest(PublicKey const& pk) noexcept;
 
+/**
+ * The PublishedKey entry of a UOV public key.
+ *
+ * @param keyID The key id: the AccountID of the key form.
+ * @return The keylet of the entry.
+ */
+[[nodiscard]] Keylet
+publishedKey(AccountID const& keyID) noexcept;
 }  // namespace keylet
 
 // Everything below is deprecated and should be removed in favor of keylets:

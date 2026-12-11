@@ -1,11 +1,15 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/JTx.h>
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>  // IWYU pragma: keep
 #include <test/jtx/envconfig.h>
 #include <test/jtx/mpt.h>
+#include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
+#include <test/jtx/publickeyset.h>
+#include <test/jtx/regkey.h>
 #include <test/jtx/seq.h>
 
 #include <xrpld/core/Config.h>
@@ -408,6 +412,47 @@ public:
     }
 
     void
+    testReferenceWithoutSignatureChecks()
+    {
+        testcase("UOV reference with signature checks off");
+        using namespace jtx;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        // No cache holds the expansion of this key, so the reference is
+        // verified only against the PublishedKey entry of the open ledger.
+        auto const key = randomUOVValidatorKey();
+        env.fund(XRP(10'000), alice, bob);
+        env.close();
+        env(regkey(bob, Account{"regular", key.keyID}));
+        env(publicKeySet::set(alice, key.keyForm),
+            publicKeySet::KeySig(key),
+            publicKeySet::setFee(env));
+        env.close();
+
+        // Signed by reference to `key`, with the secret of another key.
+        auto const seq = env.seq(bob);
+        JTx const jt = env.jt(noop(bob), publicKeySet::Sig(key).signedWith(uovVectorKey(0)));
+        json::Value params;
+        params[jss::tx_blob] = strHex(jt.stx->getSerializer().slice());
+
+        // With signature checks off, no good verdict is forced for a
+        // transaction that signs with a UOV reference: the signature is
+        // verified, and it does not verify.
+        env.app().checkSigs(false);
+        auto const jrr = env.rpc("json", "submit", to_string(params))[jss::result];
+        env.app().checkSigs(true);
+        BEAST_EXPECTS(jrr[jss::error] == "invalidTransaction", jrr.toStyledString());
+        BEAST_EXPECTS(
+            jrr[jss::error_exception] == "fails local checks: Invalid signature.",
+            jrr.toStyledString());
+
+        env.close();
+        BEAST_EXPECTS(env.seq(bob) == seq, std::to_string(env.seq(bob)));
+    }
+
+    void
     run() override
     {
         testFailHardValidation();
@@ -416,6 +461,7 @@ public:
         testBadBlob();
         testSubmitResultFields();
         testBuildPathInvalidAsset();
+        testReferenceWithoutSignatureChecks();
     }
 };
 

@@ -8,7 +8,10 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
@@ -23,8 +26,10 @@
 #include <cstdint>
 #include <exception>
 #include <expected>
+#include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -87,7 +92,12 @@ checkManifestAuthority(STTx const& tx, std::uint32_t networkID)
 }  // namespace
 
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint32_t networkID)
+checkValidity(
+    HashRouter& router,
+    STTx const& tx,
+    Rules const& rules,
+    std::uint32_t networkID,
+    ReadView const* keyLedger)
 {
     auto const id = tx.getTransactionID();
     auto const flags = router.getFlags(id);
@@ -103,11 +113,12 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint3
     }
 
     // A canonical SetManifest envelope cannot verify before OnChainManifests is
-    // enabled: it has no account signature. Its ID can verify once the
+    // enabled: it has no account signature. Nor can one whose manifest holds a
+    // uov key form before QuantumUOV is enabled. Its ID can verify once the
     // amendment is enabled, so the verdict is not cached, in the same way as
     // the era-scoped slots below. Any other SetManifest takes the ordinary path.
     if (isSetManifestBeforeActivation(tx, rules, networkID))
-        return {Validity::SigBad, "OnChainManifests is not enabled."};
+        return {Validity::SigBad, "An amendment this SetManifest needs is not enabled."};
 
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix
@@ -129,27 +140,60 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint3
     auto const sigbadFlag = oldPrefixSig ? kSfSigbadOldPrefix : kSfSigbad;
     auto const siggoodFlag = oldPrefixSig ? kSfSiggoodOldPrefix : kSfSiggood;
 
+    // Without QuantumUOV a UOV account reference is a key of unknown type, so a
+    // verdict on a transaction that signs with one holds only for the QuantumUOV
+    // value it was reached under. Without QuantumUOV no verdict on such a
+    // transaction is read or kept: every kept verdict on it was reached with
+    // QuantumUOV. Whether a transaction signs with a reference is fixed by its ID.
+    if (!rules.enabled(featureQuantumUOV) && !tx.keyReferences().empty())
+        return {Validity::SigBad, "Transaction signs with a UOV reference before QuantumUOV."};
+
     if (any(flags & sigbadFlag))
     {
         // Signature is known bad
         return {Validity::SigBad, "Transaction has bad signature."};
     }
 
+    // A signature by a UOV account reference is verified with the key of its
+    // key id: a cached expansion, else the entry of `keyLedger`. A good
+    // verdict is kept only when every signature was verified; a reference
+    // with neither is left to Transactor::checkSign at apply. A bad verdict
+    // is kept: a key id binds its key.
     if (!any(flags & siggoodFlag))
     {
+        STTx::KeyLookup lookup;
+        if (keyLedger != nullptr)
+        {
+            lookup = [keyLedger](AccountID const& keyID) {
+                return keyLedger->read(keylet::publishedKey(keyID));
+            };
+        }
+
         // A SetManifest with empty SigningPubKey and TxnSignature claims the
         // manifest's own signatures as its authority, so the account
         // signature check does not apply to it.
-        auto const sigVerify =
-            rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx)
-            ? checkManifestAuthority(tx, networkID)
-            : tx.checkSign(rules);
-        if (!sigVerify)
+        bool verified = false;
+        if (rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx))
         {
-            router.setFlags(id, sigbadFlag);
-            return {Validity::SigBad, sigVerify.error()};
+            if (auto const authority = checkManifestAuthority(tx, networkID); !authority)
+            {
+                router.setFlags(id, sigbadFlag);
+                return {Validity::SigBad, authority.error()};
+            }
+            verified = true;
         }
-        router.setFlags(id, siggoodFlag);
+        else
+        {
+            auto const check = tx.checkSign(rules, lookup);
+            if (!check)
+            {
+                router.setFlags(id, sigbadFlag);
+                return {Validity::SigBad, check.error()};
+            }
+            verified = *check == STTx::SignatureCheck::Verified;
+        }
+        if (verified)
+            router.setFlags(id, siggoodFlag);
     }
 
     // Signature is now known good
@@ -176,6 +220,15 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint3
     }
     router.setFlags(id, kSfLocalgood);
     return {Validity::Valid, ""};
+}
+
+bool
+sigBadIsFinal(STTx const& tx, Rules const& rules)
+{
+    if (!rules.enabled(fixCleanup3_4_0) &&
+        (tx.isFieldPresent(sfSponsorSignature) || tx.isFieldPresent(sfCounterpartySignature)))
+        return false;
+    return rules.enabled(featureQuantumUOV) || tx.keyReferences().empty();
 }
 
 void

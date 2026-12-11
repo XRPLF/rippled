@@ -15,6 +15,7 @@
 #include <xrpl/protocol/STBase.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/UOVKey.h>
 
 #include <cstddef>
 #include <exception>
@@ -120,6 +121,7 @@ STValidation::isValid() const noexcept
 
         // Log that the signature was never checked, so an operator does not
         // read this as a bad key. The log is guarded because it can throw too.
+        // LCOV_EXCL_START reached only when an allocation fails
         auto const reportUncheckable = [this](char const* reason) noexcept {
             try
             {
@@ -132,18 +134,41 @@ STValidation::isValid() const noexcept
                 // Nothing can be reported when reporting is what failed.
             }
         };
+        // LCOV_EXCL_STOP
 
         // The signing hash re-serializes the fields, which can fail. This
         // function is noexcept, so report the validation as invalid instead of
         // throwing. valid_ stays unset, so a later call checks again.
         try
         {
-            valid_ = verifyDigest(
-                getSignerPublic(),
-                getSigningHash(),
-                makeSlice(getFieldVL(sfSignature)),
-                (getFlags() & kVfFullyCanonicalSig) != 0u);
+            if (signingKeyForm_)
+            {
+                // A uov key signs the 32 byte signing hash.
+                auto const hash = getSigningHash();
+                auto const verdict = uov::verifyManifestKey(
+                    uov::validatorReferenceKeyHash(getSignerPublic().slice()),
+                    *signingKeyForm_,
+                    Slice(hash.data(), hash.size()),
+                    makeSlice(getFieldVL(sfSignature)));
+                // LCOV_EXCL_START reached only when an allocation fails
+                if (verdict == uov::Verdict::Unchecked)
+                {
+                    reportUncheckable("the uov key could not be expanded");
+                    return false;
+                }
+                // LCOV_EXCL_STOP
+                valid_ = verdict == uov::Verdict::Valid;
+            }
+            else
+            {
+                valid_ = verifyDigest(
+                    getSignerPublic(),
+                    getSigningHash(),
+                    makeSlice(getFieldVL(sfSignature)),
+                    (getFlags() & kVfFullyCanonicalSig) != 0u);
+            }
         }
+        // LCOV_EXCL_START reached only when an allocation fails
         catch (std::exception const& e)
         {
             reportUncheckable(e.what());
@@ -154,6 +179,7 @@ STValidation::isValid() const noexcept
             reportUncheckable("unknown exception");
             return false;
         }
+        // LCOV_EXCL_STOP
     }
 
     return valid_.value();

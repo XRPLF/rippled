@@ -2,11 +2,13 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>  // IWYU pragma: keep
 #include <test/jtx/credentials.h>
 #include <test/jtx/deposit.h>
+#include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
 #include <test/jtx/paychan.h>
@@ -14,6 +16,7 @@
 #include <test/jtx/ticket.h>
 #include <test/jtx/txflags.h>
 
+#include <xrpld/core/Config.h>
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/Role.h>
 #include <xrpld/rpc/handlers/Handlers.h>
@@ -46,11 +49,14 @@
 #include <xrpl/resource/Consumer.h>
 #include <xrpl/resource/Fees.h>
 
+#include <tests/libxrpl/helpers/UOVVectors.h>
+
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -2263,6 +2269,417 @@ struct PayChan_test : public beast::unit_test::Suite
     }
 
     void
+    testAuthVerifyRPCRefusesUOV()
+    {
+        testcase("PayChan Channel_Auth and Channel_Verify RPC refuse a UOV key");
+        using namespace jtx;
+        Env env{*this};
+        std::string const chan = to_string(UInt256{7});
+
+        json::Value args{json::ValueType::Object};
+        args[jss::amount] = "1000";
+        args[jss::channel_id] = chan;
+        args[jss::key_type] = "uov";
+        args[jss::seed] = std::string(kWalletVector.familySeed);
+        forAllApiVersions([&, this](unsigned apiVersion) {
+            args[jss::api_version] = apiVersion;
+            auto const rs =
+                env.rpc("json", "channel_authorize", args.toStyledString())[jss::result];
+            BEAST_EXPECTS(
+                rs[jss::error] == (apiVersion < 2u ? "invalidParams" : "badKeyType"),
+                to_string(rs));
+            BEAST_EXPECT(!rs.isMember(jss::signature));
+        });
+
+        // The account reference of that seed's key in hex and as a Base58
+        // AccountPublic token, and its validator reference.
+        std::string const sig(270, 'A');
+        for (std::string_view const reference : {
+                 kWalletVector.accountReference,
+                 kWalletVector.accountReferenceBase58,
+                 kWalletVector.validatorReference,
+             })
+        {
+            std::string const pk{reference};
+            // The command line parser refuses it, and so does the handler.
+            auto const parsed = env.rpc("channel_verify", pk, chan, "1000", sig);
+            BEAST_EXPECTS(parsed[jss::error] == "publicMalformed", to_string(parsed));
+
+            json::Value request{json::ValueType::Object};
+            request[jss::public_key] = pk;
+            request[jss::channel_id] = chan;
+            request[jss::amount] = "1000";
+            request[jss::signature] = sig;
+            auto const rs =
+                env.rpc("json", "channel_verify", request.toStyledString())[jss::result];
+            BEAST_EXPECTS(rs[jss::error] == "publicMalformed", to_string(rs));
+        }
+    }
+
+    void
+    testUOVPublicKey(FeatureBitset features)
+    {
+        using namespace jtx;
+        using namespace std::literals::chrono_literals;
+
+        testcase << "UOV key forms are refused as a channel PublicKey "
+                 << (features[featureQuantumUOV] ? "with" : "without") << " QuantumUOV";
+
+        Env env{*this, features};
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        env.fund(XRP(10'000), alice, bob);
+        env.close();
+
+        // The account reference, the validator reference and the key form of one key.
+        auto const& keyForm = jtx::uovVectorKey(0).keyForm;
+        BEAST_EXPECTS(keyForm.size() == 46'593, std::to_string(keyForm.size()));
+        auto const forms = {
+            std::string{"F16CC356BC0F87F99450C66C29043BC4EC314B4CDD"},
+            std::string{"F2F10881923F92FF762D348289F532EEA5EA4E74CA885EFE128E40040BDC100DA7"},
+            strHex(keyForm),
+        };
+
+        auto jv = create(alice, bob, XRP(1000), 100s, alice.pk());
+        for (auto const& form : forms)
+        {
+            jv[sfPublicKey] = form;
+            env(jv, Ter(temMALFORMED));
+        }
+
+        auto const chan = channel(alice, bob, env.seq(alice));
+        env(create(alice, bob, XRP(1000), 100s, alice.pk()));
+        env.close();
+
+        auto const authAmt = XRP(100);
+        auto const sig = signClaimAuth(alice.pk(), alice.sk(), chan, authAmt);
+        jv = claim(bob, chan, authAmt.value(), authAmt.value(), Slice(sig), alice.pk());
+        for (auto const& form : forms)
+        {
+            jv[sfPublicKey] = form;
+            env(jv, Ter(temMALFORMED));
+        }
+        env.close();
+        BEAST_EXPECTS(
+            channelBalance(*env.current(), chan) == XRP(0),
+            to_string(channelBalance(*env.current(), chan)));
+    }
+
+    void
+    testChannelVerifyMalformed()
+    {
+        testcase("channel_verify malformed requests");
+        using namespace jtx;
+        Env env{*this};
+        Account const alice{"alice"};
+
+        // A request that passes every check up to the signature check
+        json::Value good{json::ValueType::Object};
+        good[jss::public_key] = strHex(alice.pk().slice());
+        good[jss::channel_id] = to_string(UInt256{7});
+        good[jss::amount] = "1000";
+        good[jss::signature] = "DEADBEEF";
+
+        auto const channelVerify = [&env](json::Value const& args) {
+            return env.rpc("json", "channel_verify", args.toStyledString())[jss::result];
+        };
+        auto const expectError =
+            [this](json::Value const& rs, char const* error, ErrorCodeI code, char const* message) {
+                BEAST_EXPECTS(rs[jss::error] == error, to_string(rs));
+                BEAST_EXPECTS(rs[jss::error_code] == code, to_string(rs));
+                BEAST_EXPECTS(rs[jss::error_message] == message, to_string(rs));
+                BEAST_EXPECTS(!rs.isMember(jss::signature_verified), to_string(rs));
+            };
+
+        // Each of the four fields missing
+        struct MissingField
+        {
+            char const* field;
+            char const* message;
+        };
+        for (auto const& [field, message] : {
+                 MissingField{jss::public_key.cStr(), "Missing field 'public_key'."},
+                 MissingField{jss::channel_id.cStr(), "Missing field 'channel_id'."},
+                 MissingField{jss::amount.cStr(), "Missing field 'amount'."},
+                 MissingField{jss::signature.cStr(), "Missing field 'signature'."},
+             })
+        {
+            json::Value args = good;
+            args.removeMember(field);
+            expectError(channelVerify(args), "invalidParams", RpcInvalidParams, message);
+        }
+
+        {
+            // 33 bytes of hex whose first byte names no key type
+            json::Value args = good;
+            args[jss::public_key] =
+                "050000000000000000000000000000000000000000000000000000000000000000";
+            expectError(
+                channelVerify(args),
+                "publicMalformed",
+                RpcPublicMalformed,
+                "Public key is malformed.");
+        }
+        {
+            // channel_id is a string that is not hex
+            json::Value args = good;
+            args[jss::channel_id] = "zz";
+            expectError(
+                channelVerify(args),
+                "channelMalformed",
+                RpcChannelMalformed,
+                "Payment channel is malformed.");
+        }
+        {
+            // amount is a number, then a string that is not a number
+            json::Value args = good;
+            args[jss::amount] = 1000;
+            expectError(
+                channelVerify(args),
+                "channelAmtMalformed",
+                RpcChannelAmtMalformed,
+                "Payment channel amount is malformed.");
+            args[jss::amount] = "x";
+            expectError(
+                channelVerify(args),
+                "channelAmtMalformed",
+                RpcChannelAmtMalformed,
+                "Payment channel amount is malformed.");
+        }
+        {
+            // signature is a number, then not hex, then empty
+            json::Value args = good;
+            args[jss::signature] = 7;
+            expectError(
+                channelVerify(args), "invalidParams", RpcInvalidParams, "Invalid parameters.");
+            args[jss::signature] = "zz";
+            expectError(
+                channelVerify(args), "invalidParams", RpcInvalidParams, "Invalid parameters.");
+            args[jss::signature] = "";
+            expectError(
+                channelVerify(args), "invalidParams", RpcInvalidParams, "Invalid parameters.");
+        }
+    }
+
+    void
+    testChannelClaimPreflightEdges()
+    {
+        using namespace jtx;
+        using namespace std::literals::chrono_literals;
+
+        // PaymentChannelClaim reads fixCleanup3_2_0 for a Channel of zero
+        for (bool const withFix : {false, true})
+        {
+            testcase << "PaymentChannelClaim preflight edges " << (withFix ? "with" : "without")
+                     << " fixCleanup3_2_0";
+
+            Env env{
+                *this,
+                withFix ? testableAmendments() : testableAmendments() - fixCleanup3_2_0,
+            };
+            Account const alice{"alice"};
+            Account const bob{"bob"};
+            env.fund(XRP(10'000), alice, bob);
+            env.close();
+
+            auto const chan = channel(alice, bob, env.seq(alice));
+            env(create(alice, bob, XRP(1'000), 100s, alice.pk()));
+            env.close();
+
+            if (withFix)
+            {
+                // A Channel of zero is malformed with the fix. Without the fix the claim
+                // reads the ledger at a zero key, which a build with assertions refuses, so
+                // that state has no case here.
+                auto const aliceSeq = env.seq(alice);
+                STAmount const preAlice = env.balance(alice);
+
+                env(claim(alice, UInt256{}), Ter(temMALFORMED));
+                env.close();
+
+                BEAST_EXPECTS(env.seq(alice) == aliceSeq, std::to_string(env.seq(alice)));
+                env.require(Balance(alice, preAlice));
+            }
+
+            auto const aliceSeq = env.seq(alice);
+            auto const bobSeq = env.seq(bob);
+            STAmount const preAlice = env.balance(alice);
+            STAmount const preBob = env.balance(bob);
+
+            // tfClose and tfRenew together
+            env(claim(alice, chan), Txflags(tfClose | tfRenew), Ter(temMALFORMED));
+
+            // A Signature and a PublicKey without a Balance
+            auto const authAmt = XRP(100);
+            auto const sig = signClaimAuth(alice.pk(), alice.sk(), chan, authAmt);
+            env(claim(bob, chan, std::nullopt, authAmt.value(), Slice(sig), alice.pk()),
+                Ter(temMALFORMED));
+            env.close();
+
+            // Neither reached the ledger
+            BEAST_EXPECTS(env.seq(alice) == aliceSeq, std::to_string(env.seq(alice)));
+            BEAST_EXPECTS(env.seq(bob) == bobSeq, std::to_string(env.seq(bob)));
+            env.require(Balance(alice, preAlice));
+            env.require(Balance(bob, preBob));
+            BEAST_EXPECTS(
+                channelBalance(*env.current(), chan) == XRP(0),
+                channelBalance(*env.current(), chan).getText());
+            BEAST_EXPECTS(
+                channelAmount(*env.current(), chan) == XRP(1'000),
+                channelAmount(*env.current(), chan).getText());
+        }
+    }
+
+    void
+    testChannelCreateAmountEdges()
+    {
+        testcase("PaymentChannelCreate amount of zero");
+        using namespace jtx;
+        using namespace std::literals::chrono_literals;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        env.fund(XRP(10'000), alice, bob);
+        env.close();
+
+        auto const aliceSeq = env.seq(alice);
+
+        // An amount of zero
+        env(create(alice, bob, XRP(0), 100s, alice.pk()), Ter(temBAD_AMOUNT));
+        env.close();
+
+        // No channel was made
+        BEAST_EXPECTS(env.seq(alice) == aliceSeq, std::to_string(env.seq(alice)));
+        BEAST_EXPECTS(env.ownerCount(alice) == 0, std::to_string(env.ownerCount(alice)));
+        env.require(Balance(alice, XRP(10'000)));
+    }
+
+    void
+    testChannelAuthorizeEdges()
+    {
+        testcase("channel_authorize refuses a caller that is not an admin");
+        using namespace jtx;
+
+        Env env{*this};
+        std::string const chan = to_string(UInt256{7});
+
+        {
+            // The server does not sign for others, so the caller is refused
+            // before the request is read.
+            auto& app = env.app();
+            BEAST_EXPECT(!app.config().canSign());
+
+            resource::Charge loadType = resource::kFeeReferenceRpc;
+            resource::Consumer c;
+            rpc::JsonContext context{
+                {
+                    .j = env.journal,
+                    .app = app,
+                    .loadType = loadType,
+                    .netOps = app.getOPs(),
+                    .ledgerMaster = app.getLedgerMaster(),
+                    .consumer = c,
+                    .role = Role::USER,
+                    .coro = {},
+                    .infoSub = {},
+                    .apiVersion = rpc::kApiVersionIfUnspecified,
+                },
+                {},
+                // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
+                {},
+            };
+            json::Value params;
+            params[jss::channel_id] = chan;
+            params[jss::amount] = "1000";
+            params[jss::secret] = "alice";
+            context.params = std::move(params);
+
+            json::Value result;
+            Gate g;
+            app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
+                context.coro = coro;
+                result = doChannelAuthorize(context);
+                g.signal();
+            });
+
+            using namespace std::chrono_literals;
+            BEAST_EXPECT(g.waitFor(5s));
+            BEAST_EXPECTS(result[jss::error] == "notSupported", to_string(result));
+            BEAST_EXPECTS(result[jss::error_code] == RpcNotSupported, to_string(result));
+            BEAST_EXPECTS(
+                result[jss::error_message] == "Signing is not supported by this server.",
+                to_string(result));
+            BEAST_EXPECTS(!result.isMember(jss::signature), to_string(result));
+            // The load type is set only after the caller is accepted
+            BEAST_EXPECTS(context.loadType == resource::kFeeReferenceRpc, context.loadType.label());
+        }
+    }
+
+    void
+    testChannelAuthorizeSigningSupport()
+    {
+        testcase("channel_authorize signs for a caller that is not an admin");
+        using namespace jtx;
+
+        // The server signs for others.
+        Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                    cfg->loadFromString("[signing_support]\ntrue");
+                    return cfg;
+                })};
+        auto& app = env.app();
+        BEAST_EXPECT(app.config().canSign());
+        Account const alice{"alice"};
+        std::string const chan = to_string(UInt256{7});
+
+        resource::Charge loadType = resource::kFeeReferenceRpc;
+        resource::Consumer c;
+        rpc::JsonContext context{
+            {
+                .j = env.journal,
+                .app = app,
+                .loadType = loadType,
+                .netOps = app.getOPs(),
+                .ledgerMaster = app.getLedgerMaster(),
+                .consumer = c,
+                .role = Role::USER,
+                .coro = {},
+                .infoSub = {},
+                .apiVersion = rpc::kApiVersionIfUnspecified,
+            },
+            {},
+            // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
+            {},
+        };
+        json::Value params;
+        params[jss::channel_id] = chan;
+        params[jss::amount] = "1000";
+        params[jss::secret] = alice.name();
+        context.params = std::move(params);
+
+        json::Value result;
+        Gate g;
+        app.getJobQueue().postCoro(JtClient, "RPC-Client", [&](auto const& coro) {
+            context.coro = coro;
+            result = doChannelAuthorize(context);
+            g.signal();
+        });
+
+        using namespace std::chrono_literals;
+        BEAST_EXPECT(g.waitFor(5s));
+        BEAST_EXPECTS(!result.isMember(jss::error), to_string(result));
+        if (!BEAST_EXPECTS(result.isMember(jss::signature), to_string(result)))
+            return;
+        // The accepted caller pays the charge of a signing request.
+        BEAST_EXPECTS(context.loadType == resource::kFeeHeavyBurdenRpc, context.loadType.label());
+
+        // The signature is the one of alice for this channel and amount.
+        auto const verified = env.rpc(
+            "channel_verify", strHex(alice.pk()), chan, "1000", result[jss::signature].asString());
+        BEAST_EXPECTS(verified[jss::result][jss::signature_verified].asBool(), to_string(verified));
+    }
+
+    void
     testWithFeats(FeatureBitset features)
     {
         testSimple(features);
@@ -2302,6 +2719,15 @@ public:
         testWithFeats(all);
         testDepositAuthCreds();
         testMetaAndOwnership(all - fixIncludeKeyletFields);
+        testAuthVerifyRPCRefusesUOV();
+        // The suite's `all` also removes fixCleanup3_2_0, which the key check does not read.
+        testUOVPublicKey(testableAmendments());
+        testUOVPublicKey(testableAmendments() - featureQuantumUOV);
+        testChannelVerifyMalformed();
+        testChannelClaimPreflightEdges();
+        testChannelCreateAmountEdges();
+        testChannelAuthorizeEdges();
+        testChannelAuthorizeSigningSupport();
     }
 };
 

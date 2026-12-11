@@ -337,13 +337,11 @@ parseMessageContent(MessageHeader const& header, Buffers const& buffers)
 
 /**
  * Whether a message's header alone shows it is to be dropped unparsed: only the cluster may send
- * its type and its sender is not in it, or its payload is larger than its type can carry, or, for
- * a TMManifests, than this node is configured to accept.
+ * its type and its sender is not in it, or its payload is larger than its type can carry.
  *
  * @tparam T The protobuf message type the header names.
  * @param header The message's header.
- * @param handler The handler, which says whether the sender is in the cluster and how large a
- *        TMManifests may be.
+ * @param handler The handler, which says whether the sender is in the cluster.
  * @return Why it is to be dropped, or nothing if it is to be parsed.
  */
 template <class T, class Handler>
@@ -362,13 +360,6 @@ rejectFromHeader(MessageHeader const& header, Handler const& handler)
     if (size > Limits::kMaxPayloadBytes)
         return MessageRejection::Oversized;
 
-    // A TMManifests is also held to this node's configured count of manifests per message, which a
-    // relay configured with larger counts may exceed.
-    if constexpr (std::is_same_v<T, protocol::TMManifests>)
-    {
-        if (size > handler.maxManifestsMessageSize())
-            return MessageRejection::OverConfiguredSize;
-    }
     return std::nullopt;
 }
 

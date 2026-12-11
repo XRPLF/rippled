@@ -9,6 +9,7 @@
 #include <xrpld/app/ledger/LedgerReplayer.h>
 #include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/SHAMapStore.h>
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/app/misc/ValidatorList.h>
@@ -44,10 +45,12 @@
 #include <xrpl/ledger/View.h>
 #include <xrpl/nodestore/Database.h>
 #include <xrpl/protocol/BuildInfo.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/digest.h>
@@ -156,6 +159,7 @@ LedgerMaster::LedgerMaster(
     , ledgerHistory_(collector, app)
     // A queued transaction is also held, so allow as many as the queue takes from one account.
     , heldTransactions_(setupTxQ(app_.config()).maximumTxnPerAccount)
+    , uovEnabled_(Rules(app_.config().features).enabled(featureQuantumUOV))
     , standalone_(app_.config().standalone())
     , fetchDepth_(app_.getSHAMapStore().clampFetchDepth(app_.config().fetchDepth))
     , ledgerHistorySize_(app_.config().ledgerHistory)
@@ -313,6 +317,7 @@ LedgerMaster::setValidLedger(std::shared_ptr<Ledger const> const& l)
     }
 
     validLedger_.set(l);
+    uovEnabled_.store(l->rules().enabled(featureQuantumUOV));
     validLedgerSign_ = signTime.time_since_epoch().count();
     XRPL_ASSERT(
         validLedgerSeq_ || !app_.getMaxDisallowedLedger() ||
@@ -973,6 +978,38 @@ LedgerMaster::checkAccept(UInt256 const& hash, std::uint32_t seq)
         checkAccept(ledger);
 }
 
+void
+LedgerMaster::readManifestsBelowQuorum(std::shared_ptr<Ledger const> const& ledger)
+{
+    using namespace std::chrono_literals;
+
+    std::scoped_lock const ml(mutex_);
+
+    if (getValidatedLedgerAge() < 1min || !ledger->rules().enabled(featureOnChainManifests) ||
+        ledger->header().hash == manifestsReadFrom_)
+        return;
+
+    manifestsReadFrom_ = ledger->header().hash;
+
+    // mutex_ is held, and the signature checks of the manifests are slow.
+    auto const posted = app_.getJobQueue().addJob(JtManifest, "ReadManifests", [this, ledger] {
+        auto const accepted =
+            applyLedgerManifests(
+                app_.getValidatorManifests(), *ledger, app_.getValidators().getTrustedMasterKeys())
+                .accepted;
+        if (accepted > 0)
+        {
+            JLOG(journal_.info()) << "Read " << accepted << " manifests from ledger "
+                                  << ledger->header().seq << " " << ledger->header().hash
+                                  << ", which is not validated";
+        }
+    });
+
+    // The job queue stops. A later call reads this ledger.
+    if (!posted)
+        manifestsReadFrom_ = UInt256{};
+}
+
 /**
  * Determines how many validations are needed to fully validate a ledger
  *
@@ -1006,6 +1043,7 @@ LedgerMaster::checkAccept(std::shared_ptr<Ledger const> const& ledger)
     if (tvc < minVal)  // nothing we can do
     {
         JLOG(journal_.trace()) << "Only " << tvc << " validations for " << ledger->header().hash;
+        readManifestsBelowQuorum(ledger);
         return;
     }
 
@@ -1631,6 +1669,12 @@ LedgerMaster::getValidatedRules()
         return ledger->rules();
 
     return Rules(app_.config().features);
+}
+
+bool
+LedgerMaster::isUovEnabled() const
+{
+    return uovEnabled_.load();
 }
 
 // This is the last ledger we published to clients and can lag the validated

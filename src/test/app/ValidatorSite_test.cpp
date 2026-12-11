@@ -4,17 +4,27 @@
 #include <test/unit_test/FileDirGuard.h>
 #include <test/unit_test/SuiteJournal.h>
 
+#include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/app/misc/ValidatorSite.h>
+#include <xrpld/overlay/Overlay.h>
 
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/server/Handoff.h>
 
 #include <boost/algorithm/string/join.hpp>
+#include <boost/asio/buffer.hpp>
+#include <boost/beast/core/error.hpp>
+#include <boost/beast/http/parser.hpp>
+#include <boost/beast/http/string_body.hpp>
 #include <boost/range/adaptor/transformed.hpp>
 
 #include <date/date.h>
@@ -376,6 +386,343 @@ private:
                 {missingPath, "Problem retrieving from file://" + missingPath},
             });
         }
+    }
+
+    void
+    testUovPublisherSite(detail::DirGuard const& good)
+    {
+        testcase("A uov publisher's list, fetched and served by its reference");
+        using namespace jtx;
+        using namespace std::chrono_literals;
+
+        Env env{*this, [&] {
+                    auto p = test::jtx::envconfig();
+                    p->legacy("database_path", good.subdir().string());
+                    return p;
+                }()};
+        auto& trustedKeys = env.app().getValidators();
+        env.timeKeeper().set(env.timeKeeper().now() + 30s);
+
+        test::StreamSink sink;
+        beast::Journal const journal{sink};
+
+        std::vector<Validator> const list{
+            TrustedPublisherServer::randomValidator(),
+            TrustedPublisherServer::randomValidator(),
+        };
+        auto const server = makeTrustedPublisherServer(
+            env.app().getIOContext(),
+            list,
+            env.timeKeeper().now() + 3600s,
+            {},
+            false,
+            1,
+            true,
+            1,
+            KeyType::UOV);
+        auto const reference = strHex(server->publisherPublic());
+        BEAST_EXPECTS(reference.size() == 66, std::to_string(reference.size()));
+        BEAST_EXPECT(trustedKeys.load({}, {}, {reference}));
+
+        // The status of a ValidatorSite that fetched `uri` once.
+        auto const fetch = [&](std::string const& uri) {
+            auto sites = std::make_unique<ValidatorSite>(env.app(), journal, 60s);
+            sites->load({uri});
+            sites->start();
+            sites->join();
+            return sites->getJson()[jss::validator_sites][0u];
+        };
+
+        std::stringstream uri;
+        uri << "http://" << server->localEndpoint() << "/validators";
+        auto const fetched = fetch(uri.str());
+        BEAST_EXPECTS(
+            fetched[jss::last_refresh_status] == "accepted",
+            to_string(fetched) + "\n" + sink.messages().str());
+        for (auto const& val : list)
+            BEAST_EXPECT(trustedKeys.listed(val.masterPublic));
+        BEAST_EXPECT(std::filesystem::exists(good.subdir() / ("cache." + reference)));
+
+        // The peer port's /vl/<reference> serves the list this server holds for the publisher.
+        HttpRequestType request;
+        request.version(11);
+        request.method(boost::beast::http::verb::get);
+        request.target("/vl/" + reference);
+        auto const handoff = env.app().getOverlay().onHandoff(
+            nullptr, std::move(request), boost::asio::ip::tcp::endpoint{});
+        if (!BEAST_EXPECT(handoff.response))
+            return;
+        std::string response;
+        for (auto const& buffer : handoff.response->data())
+            response.append(static_cast<char const*>(buffer.data()), buffer.size());
+        boost::beast::http::response_parser<boost::beast::http::string_body> parser;
+        parser.eager(true);
+        boost::beast::error_code ec;
+        parser.put(boost::asio::buffer(response), ec);
+        BEAST_EXPECTS(!ec && parser.is_done(), ec.message());
+        BEAST_EXPECTS(
+            parser.get().result() == boost::beast::http::status::ok,
+            std::to_string(parser.get().result_int()));
+        json::Value served;
+        BEAST_EXPECT(json::Reader().parse(parser.get().body(), served));
+        BEAST_EXPECTS(served[jss::public_key] == reference, to_string(served[jss::public_key]));
+        BEAST_EXPECT(served[jss::manifest].isString() && served[jss::blob].isString());
+    }
+
+    // The path of a guard's file, in the form a file URL takes after "file://".
+    static std::string
+    urlPath(detail::FileDirGuard const& guard)
+    {
+        auto absPath = absolute(guard.file()).string();
+        if (absPath.front() != '/')
+            absPath.insert(absPath.begin(), '/');
+        return absPath;
+    }
+
+    // The status of a new ValidatorSite that fetched `uri` once.
+    static json::Value
+    fetchOnce(jtx::Env& env, beast::Journal const& journal, std::string const& uri)
+    {
+        auto sites = std::make_unique<ValidatorSite>(env.app(), journal, std::chrono::seconds{60});
+        sites->load({uri});
+        sites->start();
+        sites->join();
+        return sites->getJson()[jss::validator_sites][0u];
+    }
+
+    void
+    testSiteBodyShapes()
+    {
+        testcase("Site bodies with a missing field or a refresh interval");
+        using namespace jtx;
+
+        Env env{*this};
+        test::StreamSink sink{beast::Severity::Trace};
+        beast::Journal const journal{sink};
+
+        // A list of a publisher this server does not trust: the body has every field, and
+        // its list is untrusted.
+        json::Value good;
+        if (!BEAST_EXPECT(json::Reader().parse(std::string{detail::realValidatorContents()}, good)))
+            return;
+
+        struct Shape
+        {
+            std::string name;
+            json::Value body;
+            std::string status;
+            std::string message;
+            int refreshMinutes;
+        };
+        std::vector<Shape> shapes;
+
+        // Bodies the site refuses for their fields. The refresh interval stays at 5 minutes.
+        {
+            json::Value notObject(json::ValueType::Array);
+            notObject.append(1);
+            shapes.push_back({"not_object", notObject, "invalid", "missing fields", 5});
+
+            auto noManifest = good;
+            noManifest.removeMember(jss::manifest);
+            shapes.push_back({"no_manifest", noManifest, "invalid", "missing fields", 5});
+
+            auto manifestNumber = good;
+            manifestNumber[jss::manifest] = 7;
+            shapes.push_back({"manifest_number", manifestNumber, "invalid", "missing fields", 5});
+
+            auto noVersion = good;
+            noVersion.removeMember(jss::version);
+            shapes.push_back({"no_version", noVersion, "invalid", "missing fields", 5});
+
+            auto versionText = good;
+            versionText[jss::version] = "1";
+            shapes.push_back({"version_text", versionText, "invalid", "missing fields", 5});
+        }
+        // Bodies the site reads to the end. A refresh interval is held between 1 minute and
+        // 24 hours, and one that is not a number is not used.
+        {
+            auto refreshZero = good;
+            refreshZero[jss::refresh_interval] = 0;
+            shapes.push_back({"refresh_zero", refreshZero, "untrusted", "", 1});
+
+            auto refreshLong = good;
+            refreshLong[jss::refresh_interval] = 25 * 60;
+            shapes.push_back({"refresh_25_hours", refreshLong, "untrusted", "", 24 * 60});
+
+            auto refreshText = good;
+            refreshText[jss::refresh_interval] = "10";
+            shapes.push_back({"refresh_text", refreshText, "untrusted", "", 5});
+        }
+
+        for (auto const& shape : shapes)
+        {
+            detail::FileDirGuard const file(
+                *this, "test_val", shape.name + ".txt", to_string(shape.body));
+            auto const status = fetchOnce(env, journal, "file://" + urlPath(file));
+            auto const context = shape.name + ": " + to_string(status);
+
+            BEAST_EXPECTS(status[jss::last_refresh_status] == shape.status, context);
+            if (shape.message.empty())
+            {
+                BEAST_EXPECTS(!status.isMember(jss::last_refresh_message), context);
+            }
+            else
+            {
+                BEAST_EXPECTS(status[jss::last_refresh_message] == shape.message, context);
+            }
+            BEAST_EXPECTS(status[jss::refresh_interval_min] == shape.refreshMinutes, context);
+        }
+    }
+
+    void
+    testSiteDispositions()
+    {
+        testcase("The refresh status of lists that are not new or not trusted");
+        using namespace jtx;
+        using namespace std::chrono_literals;
+
+        Env env{*this};
+        auto& trustedKeys = env.app().getValidators();
+        env.timeKeeper().set(env.timeKeeper().now() + 30s);
+
+        test::StreamSink sink{beast::Severity::Trace};
+        beast::Journal const journal{sink};
+
+        std::vector<Validator> const list{
+            TrustedPublisherServer::randomValidator(),
+            TrustedPublisherServer::randomValidator(),
+        };
+        // The publisher serves its current list, sequence 1, and a future list, sequence 2.
+        NetClock::time_point const expires = env.timeKeeper().now() + 3600s;
+        NetClock::time_point const effective2 = expires - 30s;
+        NetClock::time_point const expires2 = effective2 + 3600s;
+        auto const server = makeTrustedPublisherServer(
+            env.app().getIOContext(), list, expires, {{effective2, expires2}});
+        auto const publisher = strHex(server->publisherPublic());
+        BEAST_EXPECT(trustedKeys.load({}, {}, {publisher}));
+
+        std::stringstream uri;
+        uri << "http://" << server->localEndpoint() << "/validators2";
+
+        auto status = fetchOnce(env, journal, uri.str());
+        BEAST_EXPECTS(
+            status[jss::last_refresh_status] == "accepted",
+            to_string(status) + "\n" + sink.messages().str());
+        for (auto const& val : list)
+            BEAST_EXPECT(trustedKeys.listed(val.masterPublic));
+
+        // The same two lists again: the current one is the same sequence and the future
+        // one is a known sequence. The status is the better of the two.
+        status = fetchOnce(env, journal, uri.str());
+        BEAST_EXPECTS(status[jss::last_refresh_status] == "same_sequence", to_string(status));
+
+        // What the server holds for the publisher, in both forms: the current list alone,
+        // and the current list with the future one.
+        auto const currentOnly = trustedKeys.getAvailable(publisher, 1);
+        auto const both = trustedKeys.getAvailable(publisher, 2);
+        BEAST_EXPECT(currentOnly && both);
+        if (!currentOnly || !both)
+            return;
+        if (!BEAST_EXPECTS(
+                (*both)[jss::blobs_v2].size() == 2, std::to_string((*both)[jss::blobs_v2].size())))
+            return;
+
+        {
+            // A body with the future list alone.
+            json::Value futureOnly = *both;
+            json::Value blobs(json::ValueType::Array);
+            blobs.append((*both)[jss::blobs_v2][1u]);
+            futureOnly[jss::blobs_v2] = blobs;
+            detail::FileDirGuard const file(
+                *this, "test_val", "future_only.txt", to_string(futureOnly));
+            status = fetchOnce(env, journal, "file://" + urlPath(file));
+            BEAST_EXPECTS(status[jss::last_refresh_status] == "known_sequence", to_string(status));
+        }
+        {
+            // A round after the future list's start makes it the current list. The list
+            // with sequence 1 is then stale.
+            trustedKeys.updateTrusted(
+                {},
+                effective2 + 1s,
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                false);
+            detail::FileDirGuard const file(
+                *this, "test_val", "sequence_1.txt", to_string(*currentOnly));
+            status = fetchOnce(env, journal, "file://" + urlPath(file));
+            BEAST_EXPECTS(status[jss::last_refresh_status] == "stale", to_string(status));
+            for (auto const& val : list)
+                BEAST_EXPECT(trustedKeys.listed(val.masterPublic));
+        }
+        {
+            // A list of a publisher that is not configured.
+            std::vector<Validator> const otherList{TrustedPublisherServer::randomValidator()};
+            auto const other =
+                makeTrustedPublisherServer(env.app().getIOContext(), otherList, expires, {});
+            std::stringstream otherUri;
+            otherUri << "http://" << other->localEndpoint() << "/validators";
+            status = fetchOnce(env, journal, otherUri.str());
+            BEAST_EXPECTS(status[jss::last_refresh_status] == "untrusted", to_string(status));
+            BEAST_EXPECT(!trustedKeys.listed(otherList.front().masterPublic));
+        }
+    }
+
+    void
+    testUovPublisherSiteWithoutQuantumUOV()
+    {
+        testcase("A uov publisher's list fetched without QuantumUOV is applied");
+        using namespace jtx;
+        using namespace std::chrono_literals;
+
+        Env env{*this, envconfig(), testableAmendments() - featureQuantumUOV};
+        auto& trustedKeys = env.app().getValidators();
+        env.timeKeeper().set(env.timeKeeper().now() + 30s);
+
+        test::StreamSink sink{beast::Severity::Trace};
+        beast::Journal const journal{sink};
+
+        std::vector<Validator> const list{
+            TrustedPublisherServer::randomValidator(),
+            TrustedPublisherServer::randomValidator(),
+        };
+        auto const server = makeTrustedPublisherServer(
+            env.app().getIOContext(),
+            list,
+            env.timeKeeper().now() + 3600s,
+            {},
+            false,
+            1,
+            true,
+            1,
+            KeyType::UOV);
+        auto const reference = strHex(server->publisherPublic());
+        BEAST_EXPECT(trustedKeys.load({}, {}, {reference}));
+
+        std::stringstream uri;
+        uri << "http://" << server->localEndpoint() << "/validators";
+        auto const status = fetchOnce(env, journal, uri.str());
+        BEAST_EXPECTS(
+            status[jss::last_refresh_status] == "accepted",
+            to_string(status) + "\n" + sink.messages().str());
+        BEAST_EXPECTS(!status.isMember(jss::last_refresh_message), to_string(status));
+        for (auto const& val : list)
+        {
+            BEAST_EXPECT(trustedKeys.listed(val.masterPublic));
+            BEAST_EXPECT(!trustedKeys.trusted(val.masterPublic));
+        }
+        BEAST_EXPECT(trustedKeys.getAvailable(reference));
+
+        // The next round decides trust.
+        trustedKeys.updateTrusted(
+            {},
+            env.timeKeeper().now(),
+            env.app().getOPs(),
+            env.app().getOverlay(),
+            env.app().getHashRouter(),
+            true);
+        for (auto const& val : list)
+            BEAST_EXPECT(trustedKeys.trusted(val.masterPublic));
     }
 
 public:
@@ -851,6 +1198,11 @@ public:
                     },
                 });
         }
+        testUovPublisherSite(good);
+        testSiteBodyShapes();
+        testSiteDispositions();
+        testUovPublisherSiteWithoutQuantumUOV();
+
         using namespace std::filesystem;
         for (auto const& file : directory_iterator(good.subdir()))
         {

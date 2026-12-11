@@ -2,6 +2,8 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/TestHelpers.h>
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>  // IWYU pragma: keep
@@ -14,10 +16,12 @@
 #include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/proposal.h>
+#include <test/jtx/publickeyset.h>
 #include <test/jtx/seq.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/ticket.h>
 #include <test/overlay/CapturePeer.h>
+#include <test/overlay/ValidatorTrust.h>
 #include <test/unit_test/SuiteJournal.h>
 
 #include <xrpld/app/consensus/RCLValidations.h>
@@ -63,6 +67,7 @@
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/STValidation.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -118,22 +123,6 @@ class SetManifest_test : public beast::unit_test::Suite
         });
     }
 
-    // The configuration of a server in network mode. Such a server validates
-    // a ledger only with a quorum of validations. It trusts `validator` and
-    // keeps its databases in `databases`. It is private and has one local
-    // address to start from, so it connects to no peer and looks up no name.
-    static std::unique_ptr<Config>
-    makeNetworkConfig(TempDir const& databases, PublicKey const& validator)
-    {
-        auto config = makeConfig();
-        config->setupControl(true, true, false);
-        config->legacy("database_path", databases.path());
-        config->section(Sections::kValidators).append(toBase58(TokenType::NodePublic, validator));
-        config->peerPrivate = true;
-        config->ips = {"127.0.0.1 51235"};
-        return config;
-    }
-
     // Submits a manifest through the submit RPC.
     //
     // The transaction is unsigned -- authority comes from the manifest's own
@@ -178,13 +167,31 @@ class SetManifest_test : public beast::unit_test::Suite
         return sequence ? std::to_string(*sequence) : std::string{"no sequence"};
     }
 
+    // The number of times that `text` holds `part`.
+    static std::size_t
+    occurrences(std::string const& text, std::string const& part)
+    {
+        std::size_t found = 0;
+        for (auto at = text.find(part); at != std::string::npos;
+             at = text.find(part, at + part.size()))
+            ++found;
+        return found;
+    }
+
+    // More than the metadata of a SetManifest whose manifest has two uov
+    // keys. That of a publication has 1,172 bytes, that of a rotation 2,035
+    // and that of a revocation 1,388.
+    static constexpr std::size_t kUovMetadataBytes = 2'500;
+
     // Checks the metadata of the transaction of `result` in the last closed
     // ledger: it names MasterSignature, a field of each Manifest entry that
-    // the transaction touched, and it is small.
+    // the transaction touched, it holds no key form, and it is smaller than
+    // `maxBytes`.
     void
     expectMetadataWithMasterSignature(
         jtx::Env& env,
         json::Value const& result,
+        std::size_t maxBytes = 2'000,
         std::source_location const location = std::source_location::current())
     {
         UInt256 id;
@@ -201,9 +208,18 @@ class SetManifest_test : public beast::unit_test::Suite
         }
         auto const text = to_string(meta->getJson(JsonOptions::Values::None));
         expect(text.contains("\"MasterSignature\""), text, location.file_name(), location.line());
+        for (std::string const name : {"MasterKeyForm", "SigningKeyForm"})
+        {
+            expect(
+                !text.contains('"' + name + '"'),
+                name + " in metadata",
+                location.file_name(),
+                location.line());
+        }
         Serializer s;
         meta->add(s);
-        expect(s.size() < 2'000, std::to_string(s.size()), location.file_name(), location.line());
+        expect(
+            s.size() < maxBytes, std::to_string(s.size()), location.file_name(), location.line());
     }
 
     // The manifest object that `tx` carries.
@@ -540,6 +556,13 @@ class SetManifest_test : public beast::unit_test::Suite
             return;
         if (!BEAST_EXPECT(byEphemeral))
             return;
+
+        // Only a uov key has a key form field.
+        for (auto const& copy : {byMaster, byEphemeral})
+        {
+            BEAST_EXPECT(!copy->isFieldPresent(sfMasterKeyForm));
+            BEAST_EXPECT(!copy->isFieldPresent(sfSigningKeyForm));
+        }
 
         BEAST_EXPECTS(
             byMaster->getAccountID(sfAccount) == master.id(),
@@ -1944,6 +1967,54 @@ class SetManifest_test : public beast::unit_test::Suite
             env.close();
             BEAST_EXPECT(!env.le(keylet::manifest(other.pk())));
         }
+
+        // The manifest `serialized` with another master key field. Its
+        // signatures no longer verify.
+        auto const withMasterKey = [](std::string const& serialized, Slice const& key) {
+            SerialIter sit{makeSlice(serialized)};
+            STObject st{sit, sfGeneric};
+            st[sfPublicKey] = key;
+            Serializer s;
+            st.add(s);
+            return std::string(static_cast<char const*>(s.data()), s.size());
+        };
+
+        // A master key field of 33 bytes whose first byte names no key type:
+        // no account follows from it, so the envelope has no canonical shape.
+        {
+            std::array<std::uint8_t, 33> const noTypeKey{
+                0x99, 0x30, 0xE7, 0xFC, 0x9D, 0x56, 0xBB, 0x25, 0xD6, 0x89, 0x3B,
+                0xA3, 0xF3, 0x17, 0xAE, 0x5B, 0xCF, 0x33, 0xB3, 0x29, 0x1B, 0xD6,
+                0x3D, 0xB3, 0x26, 0x54, 0xA3, 0x13, 0x22, 0x2F, 0x7F, 0xD0, 0x20,
+            };
+            auto const tx = envelope(env, withMasterKey(good, makeSlice(noTypeKey)), master.id());
+            expectMalformed(tx, "non-canonical envelope", "master key of no type");
+
+            auto const [validity, reason] =
+                checkValidity(env.app().getHashRouter(), *tx, env.current()->rules(), networkID);
+            BEAST_EXPECTS(validity == Validity::SigBad, reason);
+            BEAST_EXPECTS(reason == "Manifest-authorized envelope is not canonical", reason);
+        }
+
+        // A master key field that holds a uov validator reference in place of
+        // the key form: a reference is no manifest key, so no account follows
+        // from it and the envelope has no canonical shape.
+        {
+            auto const reference =
+                strUnHex("F26BB522B78F04B7E2DBEFE83145400073D10DD4231360F2DE0B7713B332CE9CE4");
+            BEAST_EXPECT(reference);
+            if (!reference)
+                return;
+            PublicKey const referenceKey{makeSlice(*reference)};
+            Account const secp{"secp", KeyType::Secp256k1};
+            expectMalformed(
+                envelope(
+                    env,
+                    withMasterKey(makeManifest(master, secp, 1), makeSlice(*reference)),
+                    calcAccountID(referenceKey)),
+                "non-canonical envelope",
+                "uov reference as master key");
+        }
     }
 
     void
@@ -2190,7 +2261,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // on, so ingress refuses the canonical transaction and names the
         // state of the server.
         TempDir const databases;
-        Env env{*this, makeNetworkConfig(databases, validator.pk()), features};
+        Env env{*this, networkModeConfig(databases, validator.pk()), features};
         BEAST_EXPECT(!env.app().getLedgerMaster().getValidatedLedger());
 
         auto const tx = canonicalTx(env, makeManifest(master, eph1, 1));
@@ -2640,6 +2711,18 @@ class SetManifest_test : public beast::unit_test::Suite
             auto blob = good;
             blob[blob.size() - 1] ^= 0xFF;
             auto const result = submit(env, blob);
+            BEAST_EXPECTS(result[jss::error] == "invalidParams", result.toStyledString());
+            BEAST_EXPECTS(
+                result[jss::error_message].asString().starts_with("The manifest does not"),
+                result.toStyledString());
+        }
+
+        // A uov master key with a secp256k1 signing key: the signatures check out, and no
+        // manifest may carry that pair of keys.
+        if (features[featureQuantumUOV])
+        {
+            auto const result =
+                submit(env, uovMasterManifest(uovKey(1), randomKeyPair(KeyType::Secp256k1), 1));
             BEAST_EXPECTS(result[jss::error] == "invalidParams", result.toStyledString());
             BEAST_EXPECTS(
                 result[jss::error_message].asString().starts_with("The manifest does not"),
@@ -3615,7 +3698,8 @@ class SetManifest_test : public beast::unit_test::Suite
         }
 
         // A Manifest entry whose fields make no manifest: the sequence 1 is
-        // not that of a revocation, and the entry has no sfSigningPubKey.
+        // not that of a revocation, and the entry has no sfSigningPubKey. It
+        // has its own cache, for the same reason.
         auto const partial = manifestCopy(
             keylet::manifest(master.pk()),
             master,
@@ -3625,15 +3709,17 @@ class SetManifest_test : public beast::unit_test::Suite
         ManifestLedgerReader const partialReader = [&](Keylet const&) {
             return std::shared_ptr<SLE const>{partial};
         };
-        expectNotApplied(partialReader, "entry without a manifest");
-        // Another ledger sequence, so that the key is read again.
-        BEAST_EXPECT(!cache.applyLedgerSigningKey(partialReader, 6, ephemeral.pk()));
-
-        BEAST_EXPECT(!cache.getSequence(master.pk()));
         {
-            auto const resolved = cache.getMasterKey(ephemeral.pk());
+            ManifestCache unparsed;
+            auto const accepted = unparsed.applyLedger(partialReader, masterKeys).accepted;
+            BEAST_EXPECTS(accepted == 0, "entry without a manifest: " + std::to_string(accepted));
+            BEAST_EXPECT(!unparsed.applyLedgerSigningKey(partialReader, 5, ephemeral.pk()));
+            BEAST_EXPECT(!unparsed.getSequence(master.pk()));
+            auto const resolved = unparsed.getMasterKey(ephemeral.pk());
             BEAST_EXPECTS(resolved == ephemeral.pk(), toBase58(TokenType::NodePublic, resolved));
         }
+
+        BEAST_EXPECT(!cache.getSequence(master.pk()));
 
         // The entry of the closed ledger is applied one time. The second read
         // finds the sequence that the cache already holds.
@@ -3706,8 +3792,9 @@ class SetManifest_test : public beast::unit_test::Suite
         expectEngineResult(submit(env, makeManifest(master, ephemeral, 1)), "tesSUCCESS");
         env.close();
 
-        // No transaction can store an entry under another key. A ledger that
-        // peers supply and that is not validated can hold one.
+        // No transaction stores, under one master key, the manifest of another
+        // master key. A ledger that peers supply and that is not validated can
+        // hold one.
         ManifestCache cache;
         ManifestLedgerReader const reader = [&](Keylet const&) {
             return env.closed()->read(keylet::manifest(master.pk()));
@@ -3724,6 +3811,30 @@ class SetManifest_test : public beast::unit_test::Suite
         {
             auto const accepted =
                 cache.applyLedger(reader, HashSet<PublicKey>{master.pk()}).accepted;
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+        }
+
+        // The same rule for a uov master, which the ledger stores under its
+        // reference.
+        auto const& uovMaster = uovKey(0);
+        auto const& uovOther = uovKey(1);
+        jtx::fundMasterAccount(env, uovMaster.reference, "uov master");
+        expectEngineResult(submit(env, uovMasterManifest(uovMaster, uovKey(2), 1)), "tesSUCCESS");
+        env.close();
+
+        ManifestLedgerReader const uovReader = [&](Keylet const&) {
+            return env.closed()->read(keylet::manifest(uovMaster.reference));
+        };
+        {
+            auto const accepted =
+                cache.applyLedger(uovReader, HashSet<PublicKey>{uovOther.reference}).accepted;
+            BEAST_EXPECTS(accepted == 0, std::to_string(accepted));
+        }
+        BEAST_EXPECT(!cache.getSequence(uovMaster.reference));
+        BEAST_EXPECT(!cache.getSequence(uovOther.reference));
+        {
+            auto const accepted =
+                cache.applyLedger(uovReader, HashSet<PublicKey>{uovMaster.reference}).accepted;
             BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
         }
     }
@@ -3798,7 +3909,7 @@ class SetManifest_test : public beast::unit_test::Suite
         // The server gets no validation from the validator that it trusts,
         // so it validates no ledger.
         TempDir const databases;
-        Env env{*this, makeNetworkConfig(databases, validator.pk()), features};
+        Env env{*this, networkModeConfig(databases, validator.pk()), features};
 
         // The last closed ledger holds the signing copy of a manifest.
         auto const ledger = nextLedgerWith(
@@ -5371,6 +5482,718 @@ class SetManifest_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testUOVSubmission(FeatureBitset features)
+    {
+        testcase("uov keys stored by their references");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        auto const& master = uovKey(0);
+        auto const& signing = uovKey(1);
+        auto const manifest = uovMasterManifest(master, signing, 1);
+
+        // The account of the reference pays. Until a payment creates it, the
+        // envelope cannot apply.
+        jtx::Account const unfunded{"uov master", calcAccountID(master.reference)};
+        auto const unfundedTer = applyDirect(env, envelope(env, manifest, unfunded.id()));
+        BEAST_EXPECTS(unfundedTer == terNO_ACCOUNT, transToken(unfundedTer));
+
+        auto const account = jtx::fundMasterAccount(env, master.reference, "uov master");
+        auto const balance = [&] { return env.le(account)->getFieldAmount(sfBalance).xrp(); };
+        auto const before = balance();
+
+        // The fee follows the size of the manifest, which holds both key forms: with the
+        // reference fee of 10 drops, 10 * (100 + 10 * 93,474) drops.
+        BEAST_EXPECTS(manifest.size() == 93'474, std::to_string(manifest.size()));
+
+        auto const result = submit(env, manifest);
+        expectEngineResult(result, "tesSUCCESS");
+        env.close();
+        BEAST_EXPECTS(before - balance() == XRPAmount{9'348'400}, to_string(before - balance()));
+        // The key forms are in no node of the metadata.
+        expectMetadataWithMasterSignature(env, result, kUovMetadataBytes);
+
+        // Both copies are keyed by the 33 byte references and name the keys
+        // by them. sfMasterKeyForm and sfSigningKeyForm of each copy hold the
+        // key forms, so either copy gives the manifest both keys signed.
+        auto const byMaster = env.le(keylet::manifest(master.reference));
+        auto const bySigning = env.le(keylet::manifest(signing.reference));
+        if (!BEAST_EXPECT(byMaster && bySigning))
+            return;
+        for (auto const& copy : {byMaster, bySigning})
+        {
+            BEAST_EXPECT(makeSlice(copy->getFieldVL(sfPublicKey)) == master.reference.slice());
+            BEAST_EXPECT(makeSlice(copy->getFieldVL(sfSigningPubKey)) == signing.reference.slice());
+            BEAST_EXPECT(copy->at(~sfMasterKeyForm) == makeSlice(master.keyForm));
+            BEAST_EXPECT(copy->at(~sfSigningKeyForm) == makeSlice(signing.keyForm));
+        }
+        BEAST_EXPECTS(
+            byMaster->getFieldH256(sfManifestID) == keylet::manifest(signing.reference).key,
+            to_string(byMaster->getFieldH256(sfManifestID)));
+        BEAST_EXPECTS(
+            bySigning->getFieldH256(sfManifestID) == keylet::manifest(master.reference).key,
+            to_string(bySigning->getFieldH256(sfManifestID)));
+        BEAST_EXPECTS(
+            env.le(account)->getFieldH256(sfManifestID) == keylet::manifest(master.reference).key,
+            to_string(env.le(account)->getFieldH256(sfManifestID)));
+
+        ManifestLedgerReader const closedReader = [&](Keylet const& k) {
+            return env.closed()->read(k);
+        };
+
+        // A cache that holds no manifest reads the master copy. The manifest
+        // that the fields of the copy make has the submitted bytes, and the
+        // cache accepts it only when its signatures verify.
+        {
+            ManifestCache cache;
+            auto const accepted = cache.applyLedger(closedReader, {master.reference}).accepted;
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+            auto const held = cache.getRawManifest(master.reference);
+            BEAST_EXPECT(held && held->second == manifest);
+            BEAST_EXPECT(cache.getSigningKey(master.reference) == signing.reference);
+        }
+
+        // The signing copy gives the same manifest.
+        {
+            ManifestCache cache;
+            auto const resolved =
+                cache.applyLedgerSigningKey(closedReader, env.closed()->seq(), signing.reference);
+            BEAST_EXPECT(resolved == master.reference);
+            auto const held = cache.getRawManifest(master.reference);
+            BEAST_EXPECT(held && held->second == manifest);
+        }
+
+        // The transition step: a classical master key over a uov signing key.
+        // Only the signing key has a key form field.
+        auto const classical = randomKeyPair(KeyType::Ed25519);
+        auto const& next = uovKey(2);
+        std::ignore = jtx::fundMasterAccount(env, classical.first, "classical master");
+        auto const transition = uovValidatorManifest(classical, next, 1);
+        expectEngineResult(submit(env, transition), "tesSUCCESS");
+        env.close();
+        auto const byClassical = env.le(keylet::manifest(classical.first));
+        auto const byNext = env.le(keylet::manifest(next.reference));
+        if (!BEAST_EXPECT(byClassical && byNext))
+            return;
+        for (auto const& copy : {byClassical, byNext})
+        {
+            BEAST_EXPECT(makeSlice(copy->getFieldVL(sfPublicKey)) == classical.first.slice());
+            BEAST_EXPECT(makeSlice(copy->getFieldVL(sfSigningPubKey)) == next.reference.slice());
+            BEAST_EXPECT(!copy->isFieldPresent(sfMasterKeyForm));
+            BEAST_EXPECT(copy->at(~sfSigningKeyForm) == makeSlice(next.keyForm));
+        }
+        {
+            ManifestCache cache;
+            auto const accepted = cache.applyLedger(closedReader, {classical.first}).accepted;
+            BEAST_EXPECTS(accepted == 1, std::to_string(accepted));
+            auto const held = cache.getRawManifest(classical.first);
+            BEAST_EXPECT(held && held->second == transition);
+            BEAST_EXPECT(cache.getSigningKey(classical.first) == next.reference);
+        }
+
+        // A uov master key over a classical signing key protects nothing.
+        auto const& other = uovKey(3);
+        auto const otherAccount =
+            jtx::fundMasterAccount(env, other.reference, "uov over classical");
+        auto const overClassical = uovMasterManifest(other, randomKeyPair(KeyType::Secp256k1), 1);
+        auto const [ter, logText] =
+            applyDirectLog(env, envelope(env, overClassical, otherAccount.id()));
+        BEAST_EXPECTS(ter == temMALFORMED, transToken(ter));
+        BEAST_EXPECTS(logText.contains("manifest keys not accepted under these rules"), logText);
+    }
+
+    void
+    testUOVRotation(FeatureBitset features)
+    {
+        testcase("uov rotation and revocation");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        auto const& master = uovKey(0);
+        auto const& first = uovKey(1);
+        auto const& second = uovKey(2);
+        auto const account = jtx::fundMasterAccount(env, master.reference, "uov master");
+
+        expectEngineResult(submit(env, uovMasterManifest(master, first, 1)), "tesSUCCESS");
+        env.close();
+
+        // A rotation erases the copy at the old signing reference. Its
+        // metadata names four key forms and holds none.
+        auto const rotation = submit(env, uovMasterManifest(master, second, 2));
+        expectEngineResult(rotation, "tesSUCCESS");
+        env.close();
+        expectMetadataWithMasterSignature(env, rotation, kUovMetadataBytes);
+        BEAST_EXPECT(!env.le(keylet::manifest(first.reference)));
+        BEAST_EXPECT(env.le(keylet::manifest(second.reference)));
+        auto const byMaster = env.le(keylet::manifest(master.reference));
+        if (!BEAST_EXPECT(byMaster))
+            return;
+        BEAST_EXPECTS(
+            byMaster->getFieldU32(sfSequence) == 2,
+            std::to_string(byMaster->getFieldU32(sfSequence)));
+
+        // A revocation keeps only the master copy, with no signing key.
+        auto const revocation = submit(env, uovMasterRevocation(master));
+        expectEngineResult(revocation, "tesSUCCESS");
+        env.close();
+        expectMetadataWithMasterSignature(env, revocation, kUovMetadataBytes);
+        BEAST_EXPECT(!env.le(keylet::manifest(second.reference)));
+        auto const revoked = env.le(keylet::manifest(master.reference));
+        if (!BEAST_EXPECT(revoked))
+            return;
+        BEAST_EXPECT(revoked->at(~sfMasterKeyForm) == makeSlice(master.keyForm));
+        BEAST_EXPECT(!revoked->isFieldPresent(sfSigningKeyForm));
+        BEAST_EXPECTS(
+            revoked->getFieldU32(sfSequence) == std::numeric_limits<std::uint32_t>::max(),
+            std::to_string(revoked->getFieldU32(sfSequence)));
+        BEAST_EXPECT(!revoked->isFieldPresent(sfSigningPubKey));
+        BEAST_EXPECT(!revoked->isFieldPresent(sfManifestID));
+
+        // A manifest after the revocation is refused with no fee, and the revocation stays.
+        auto const before = env.balance(account);
+        expectEngineResult(submit(env, uovMasterManifest(master, first, 3)), "tefREVOKED_MANIFEST");
+        env.close();
+        env.require(Balance(account, before));
+        auto const kept = env.le(keylet::manifest(master.reference));
+        if (!BEAST_EXPECT(kept))
+            return;
+        BEAST_EXPECTS(
+            kept->getFieldU32(sfSequence) == 0xFFFFFFFF,
+            std::to_string(kept->getFieldU32(sfSequence)));
+    }
+
+    void
+    testUOVKeyInUse(FeatureBitset features)
+    {
+        testcase("uov references already in use");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        auto const& first = uovKey(0);
+        auto const& second = uovKey(1);
+        auto const& signing = uovKey(2);
+        auto const firstAccount = jtx::fundMasterAccount(env, first.reference, "first");
+        auto const secondAccount = jtx::fundMasterAccount(env, second.reference, "second");
+
+        expectEngineResult(submit(env, uovMasterManifest(first, signing, 1)), "tesSUCCESS");
+        env.close();
+
+        // Another master key names the same signing reference: no fee and no entry.
+        {
+            auto const before = env.balance(secondAccount);
+            expectEngineResult(
+                submit(env, uovMasterManifest(second, signing, 1)), "tefMANIFEST_KEY_IN_USE");
+            env.close();
+            env.require(Balance(secondAccount, before));
+            BEAST_EXPECT(!env.le(keylet::manifest(second.reference)));
+        }
+
+        // A newer manifest of the same master key keeps its signing reference: no fee, and
+        // the master copy stays.
+        {
+            auto const before = env.balance(firstAccount);
+            expectEngineResult(
+                submit(env, uovMasterManifest(first, signing, 2)), "tefMANIFEST_KEY_IN_USE");
+            env.close();
+            env.require(Balance(firstAccount, before));
+            auto const kept = env.le(keylet::manifest(first.reference));
+            if (!BEAST_EXPECT(kept))
+                return;
+            BEAST_EXPECTS(
+                kept->getFieldU32(sfSequence) == 1, std::to_string(kept->getFieldU32(sfSequence)));
+        }
+
+        // A master reference already held as another account's signing key.
+        auto const classical = randomKeyPair(KeyType::Ed25519);
+        auto const& claimed = uovKey(3);
+        std::ignore = jtx::fundMasterAccount(env, classical.first, "classical");
+        auto const claimedAccount = jtx::fundMasterAccount(env, claimed.reference, "claimed");
+        expectEngineResult(submit(env, uovValidatorManifest(classical, claimed, 1)), "tesSUCCESS");
+        env.close();
+        auto const before = env.balance(claimedAccount);
+        expectEngineResult(
+            submit(env, uovMasterManifest(claimed, uovKey(4), 1)), "tefMANIFEST_KEY_IN_USE");
+        env.close();
+        env.require(Balance(claimedAccount, before));
+        // The entry at the claimed reference is still the signing copy of the other master
+        // key, and the refused signing key has no entry.
+        auto const kept = env.le(keylet::manifest(claimed.reference));
+        if (!BEAST_EXPECT(kept))
+            return;
+        BEAST_EXPECTS(
+            makeSlice(kept->getFieldVL(sfPublicKey)) == classical.first.slice(),
+            strHex(kept->getFieldVL(sfPublicKey)));
+        BEAST_EXPECT(!env.le(keylet::manifest(uovKey(4).reference)));
+    }
+
+    void
+    testUOVLedgerOutranksGossip(FeatureBitset features)
+    {
+        testcase("An older uov manifest from a peer does not replace the ledger's manifest");
+        using namespace jtx;
+
+        Env env{*this, makeConfig(), features};
+
+        auto const& master = uovKey(0);
+        auto const account = jtx::fundMasterAccount(env, master.reference, "uov master");
+        expectEngineResult(submit(env, uovMasterManifest(master, uovKey(2), 2)), "tesSUCCESS");
+        env.close();
+
+        auto const receive = [](ManifestCache& cache,
+                                ManifestLedgerReader const& reader,
+                                std::string const& manifest) {
+            auto parsed = deserializeManifest(manifest);
+            if (!parsed)
+                Throw<std::runtime_error>("receive: the manifest does not parse");
+            return cache.applyGossip(
+                reader, std::move(*parsed), ManifestRateLimitCapPolicy::Uncapped);
+        };
+
+        // The ledger holds sequence 2 and the peer sends sequence 1. The
+        // cache takes the manifest that the fields and the key forms of the
+        // entry make.
+        {
+            ManifestCache cache;
+            auto const disposition = receive(
+                cache,
+                [&](Keylet const& k) { return env.closed()->read(k); },
+                uovMasterManifest(master, uovKey(1), 1));
+            BEAST_EXPECTS(disposition == ManifestDisposition::Stale, to_string(disposition));
+            BEAST_EXPECTS(
+                cache.getSequence(master.reference) == 2u,
+                sequenceText(cache.getSequence(master.reference)));
+            BEAST_EXPECT(cache.getSigningKey(master.reference) == uovKey(2).reference);
+        }
+
+        // An entry that no SetManifest writes: a uov master key over a
+        // secp256k1 signing key, with a higher sequence than the peer sends.
+        // The entry is not applied, and the manifest of the peer is.
+        {
+            std::shared_ptr<SLE const> const entry = manifestLedgerEntry(
+                keylet::manifest(master.reference),
+                account.id(),
+                uovMasterManifest(master, randomKeyPair(KeyType::Secp256k1), 7));
+            ManifestCache cache;
+            auto const disposition = receive(
+                cache,
+                [&](Keylet const&) { return entry; },
+                uovMasterManifest(master, uovKey(1), 5));
+            BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+            BEAST_EXPECTS(
+                cache.getSequence(master.reference) == 5u,
+                sequenceText(cache.getSequence(master.reference)));
+        }
+    }
+
+    void
+    testUOVLedgerReadOfHeldKey(FeatureBitset features)
+    {
+        testcase("Round start reads the ledger for an untrusted uov master key in the cache");
+        using namespace jtx;
+        using namespace std::chrono_literals;
+
+        Env env{*this, makeConfig(), features};
+
+        auto const& master = uovKey(0);
+        auto const account = jtx::fundMasterAccount(env, master.reference, "uov master");
+        expectEngineResult(submit(env, uovMasterManifest(master, uovKey(2), 2)), "tesSUCCESS");
+        env.close();
+
+        auto const hold = [](ManifestCache& cache, std::string const& manifest) {
+            auto parsed = deserializeManifest(manifest);
+            if (!parsed)
+                Throw<std::runtime_error>("hold: the manifest does not parse");
+            return cache.applyManifest(std::move(*parsed), ManifestRateLimitCapPolicy::Capped);
+        };
+        auto const older = uovMasterManifest(master, uovKey(1), 1);
+
+        // A cache whose probation tier has room for kProbationMultiplier
+        // untrusted keys holds sequence 1 of the key, and the ledger holds
+        // sequence 2. No caller gives the key.
+        {
+            TestStopwatch clock;
+            ManifestCache cache{beast::Journal{beast::Journal::getNullSink()}, 1, clock};
+            auto const held = hold(cache, older);
+            BEAST_EXPECTS(held == ManifestDisposition::AcceptedProbation, to_string(held));
+            clock.advance(10min);
+
+            std::size_t reads = 0;
+            ManifestLedgerReader const reader = [&](Keylet const& k) {
+                ++reads;
+                return env.closed()->read(k);
+            };
+
+            // The entry of the key is read one time, and its manifest is
+            // applied.
+            auto const found = cache.applyLedger(reader, {});
+            BEAST_EXPECTS(found.accepted == 1, std::to_string(found.accepted));
+            BEAST_EXPECTS(reads == 1, std::to_string(reads));
+            BEAST_EXPECTS(
+                cache.getSequence(master.reference) == 2u,
+                sequenceText(cache.getSequence(master.reference)));
+
+            // The next round reads the entry again and expands no key: the
+            // cache holds the sequence of the entry.
+            auto const before = uov::detail::expansionCount();
+            auto const again = cache.applyLedger(reader, {});
+            BEAST_EXPECTS(again.accepted == 0, std::to_string(again.accepted));
+            BEAST_EXPECTS(reads == 2, std::to_string(reads));
+            auto const expansions = uov::detail::expansionCount() - before;
+            BEAST_EXPECTS(expansions == 0, std::to_string(expansions));
+
+            // The key keeps its place in the probation tier: the tier takes
+            // the manifests of kProbationMultiplier - 1 more untrusted keys,
+            // and the manifest of the next key is refused.
+            for (std::size_t n = 0; n < kProbationMultiplier; ++n)
+            {
+                auto const next = hold(
+                    cache, uovValidatorManifest(randomKeyPair(KeyType::Ed25519), uovKey(3 + n), 1));
+                auto const expected = n + 1 < kProbationMultiplier
+                    ? ManifestDisposition::AcceptedProbation
+                    : ManifestDisposition::UntrustedCapacity;
+                BEAST_EXPECTS(next == expected, to_string(next) + ", key " + std::to_string(n));
+            }
+        }
+
+        // The ledger holds an entry with sequence 3 whose master signature
+        // does not verify. The cache verifies it in the first round only.
+        {
+            std::shared_ptr<SLE const> const forged = manifestLedgerEntry(
+                keylet::manifest(master.reference),
+                account.id(),
+                forgeMasterSignature(uovMasterManifest(master, uovKey(2), 3)));
+            ManifestLedgerReader const reader = [&](Keylet const&) { return forged; };
+
+            TestStopwatch clock;
+            test::StreamSink sink{beast::Severity::Warning};
+            ManifestCache cache{beast::Journal{sink}, kMaxUntrustedCount, clock};
+            auto const held = hold(cache, older);
+            BEAST_EXPECTS(held == ManifestDisposition::AcceptedProbation, to_string(held));
+            clock.advance(10min);
+
+            for (int round = 0; round < 2; ++round)
+            {
+                auto const found = cache.applyLedger(reader, {});
+                BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            }
+            auto const text = sink.messages().str();
+            BEAST_EXPECTS(occurrences(text, "Manifest: Invalid") == 1, text);
+            BEAST_EXPECTS(
+                cache.getSequence(master.reference) == 1u,
+                sequenceText(cache.getSequence(master.reference)));
+        }
+
+        // An untrusted master key updates its uov manifest one time in 10
+        // minutes. Before that time, the manifest of the ledger is refused
+        // and not verified.
+        {
+            TestStopwatch clock;
+            test::StreamSink sink{beast::Severity::Debug};
+            ManifestCache cache{beast::Journal{sink}, kMaxUntrustedCount, clock};
+            auto const held = hold(cache, older);
+            BEAST_EXPECTS(held == ManifestDisposition::AcceptedProbation, to_string(held));
+
+            auto const before = uov::detail::expansionCount();
+            auto const found =
+                cache.applyLedger([&](Keylet const& k) { return env.closed()->read(k); }, {});
+            BEAST_EXPECTS(found.accepted == 0, std::to_string(found.accepted));
+            auto const text = sink.messages().str();
+            BEAST_EXPECTS(occurrences(text, "Manifest: UntrustedRate") == 1, text);
+            auto const expansions = uov::detail::expansionCount() - before;
+            BEAST_EXPECTS(expansions == 0, std::to_string(expansions));
+            BEAST_EXPECTS(
+                cache.getSequence(master.reference) == 1u,
+                sequenceText(cache.getSequence(master.reference)));
+        }
+    }
+
+    void
+    testUOVAccountDelete(FeatureBitset features)
+    {
+        using namespace jtx;
+
+        // A uov master key signs no transaction, so no AccountDelete of its
+        // account applies. The account here is that of a classical master
+        // key over a uov signing key, which the account also publishes for
+        // its own transactions.
+        Account const master{"master", KeyType::Ed25519};
+        Account const dest{"dest"};
+        auto const& signing = uovKey(1);
+        auto const manifest = uovValidatorManifest({master.pk(), master.sk()}, signing, 1);
+        auto const publish = [&](Env& env) {
+            env.fund(XRP(10'000), master, dest);
+            env.close();
+            env(publicKeySet::set(master, signing.keyForm),
+                publicKeySet::KeySig(signing),
+                publicKeySet::setFee(env));
+            env.close();
+            expectEngineResult(submit(env, manifest), "tesSUCCESS");
+            env.close();
+            BEAST_EXPECTS(env.ownerCount(master) == 3, std::to_string(env.ownerCount(master)));
+        };
+
+        {
+            testcase("Account delete: the entries of a uov key go with the account");
+            Env env{*this, makeConfig(), features};
+            publish(env);
+
+            incLgrSeqForAccDel(env, master);
+            env(acctdelete(master, dest), Fee(drops(env.current()->fees().increment)));
+            auto const id = env.tx()->getTransactionID();
+            env.close();
+
+            BEAST_EXPECT(!env.le(keylet::account(master.id())));
+            BEAST_EXPECT(!env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECT(!env.le(keylet::manifest(signing.reference)));
+            BEAST_EXPECT(!env.le(keylet::publishedKey(signing.keyID)));
+
+            // The metadata names the deleted entries and holds no key form.
+            auto const meta = env.closed()->txRead(id).second;
+            if (!BEAST_EXPECT(meta))
+                return;
+            auto const text = to_string(meta->getJson(JsonOptions::Values::None));
+            BEAST_EXPECTS(occurrences(text, "\"LedgerEntryType\":\"Manifest\"") == 2, text);
+            BEAST_EXPECTS(occurrences(text, "\"LedgerEntryType\":\"PublishedKey\"") == 1, text);
+            for (std::string const name : {"SigningKeyForm", "PublicKeyData"})
+                BEAST_EXPECTS(!text.contains('"' + name + '"'), name + " in metadata");
+            Serializer bytes;
+            meta->add(bytes);
+            BEAST_EXPECTS(bytes.size() < 2'000, std::to_string(bytes.size()));
+        }
+
+        {
+            testcase("Account delete: a revocation keeps the account and its published key");
+            Env env{*this, makeConfig(), features};
+            publish(env);
+
+            expectEngineResult(
+                submit(env, makeManifest(master, dest, std::numeric_limits<std::uint32_t>::max())),
+                "tesSUCCESS");
+            env.close();
+
+            incLgrSeqForAccDel(env, master);
+            env(acctdelete(master, dest),
+                Fee(drops(env.current()->fees().increment)),
+                Ter(tecHAS_OBLIGATIONS));
+            env.close();
+
+            BEAST_EXPECT(env.le(keylet::account(master.id())));
+            BEAST_EXPECT(env.le(keylet::manifest(master.pk())));
+            BEAST_EXPECT(!env.le(keylet::manifest(signing.reference)));
+            BEAST_EXPECT(env.le(keylet::publishedKey(signing.keyID)));
+            BEAST_EXPECTS(env.ownerCount(master) == 2, std::to_string(env.ownerCount(master)));
+        }
+    }
+
+    void
+    testUOVPublishCannotPay(FeatureBitset features)
+    {
+        testcase("A held uov manifest of a validator that cannot pay is not verified");
+        using namespace jtx;
+
+        // With a base fee of 200 drops, the Fee of a manifest with two uov key forms is more
+        // than half of the reserve that creates the account.
+        Env env{*this, makeConfig(200), features};
+
+        auto const& master = uovKey(0);
+        auto const first = uovMasterManifest(master, uovKey(1), 1);
+        auto const firstTx = canonicalTx(env, first);
+        if (!BEAST_EXPECT(firstTx))
+            return;
+        auto const fee = (*firstTx)[sfFee].xrp();
+
+        // The account gets one drop less than two Fees, so it cannot pay for a second
+        // manifest. Its key is a uov key, which signs no transaction that could spend more.
+        Account const account{"uov master", calcAccountID(master.reference)};
+        env(pay(env.master, account, drops(2 * fee.drops() - 1)));
+        env.close();
+
+        if (!env.app().getValidators().load(std::nullopt, {strHex(master.reference)}, {}))
+        {
+            fail("the validator key does not load");
+            return;
+        }
+        expectEngineResult(submit(env, first), "tesSUCCESS");
+        env.close();
+        env.require(Balance(account, drops(fee.drops() - 1)));
+
+        auto newer = deserializeManifest(uovMasterManifest(master, uovKey(2), 2));
+        if (!BEAST_EXPECT(newer))
+            return;
+        auto const disposition = env.app().getValidatorManifests().applyManifest(
+            std::move(*newer), ManifestRateLimitCapPolicy::Uncapped);
+        BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+
+        // Each round finds the held manifest and the balance that cannot pay for it.
+        auto const before = uov::detail::expansionCount();
+        for (int i = 0; i < 3; ++i)
+        {
+            env.close();
+            env.app().getJobQueue().rendezvous();
+        }
+        auto const expansions = uov::detail::expansionCount() - before;
+        BEAST_EXPECTS(expansions == 0, std::to_string(expansions));
+        if (auto const sle = env.le(keylet::manifest(master.reference)); BEAST_EXPECT(sle))
+        {
+            BEAST_EXPECTS(
+                sle->getFieldU32(sfSequence) == 1, std::to_string(sle->getFieldU32(sfSequence)));
+        }
+    }
+
+    void
+    testUOVAmendments(FeatureBitset features)
+    {
+        testcase("uov keys need QuantumUOV and OnChainManifests");
+        using namespace jtx;
+
+        auto const& master = uovKey(0);
+        auto const& signing = uovKey(1);
+        auto const manifest = uovMasterManifest(master, signing, 1);
+
+        // OnChainManifests without QuantumUOV: a uov key form is a key of
+        // unknown type. The verdict is not kept, so the same transaction ID
+        // verifies once QuantumUOV is enabled.
+        {
+            Env env{*this, makeConfig(), features - featureQuantumUOV};
+            auto const account = jtx::fundMasterAccount(env, master.reference, "uov master");
+            auto const tx = envelope(env, manifest, account.id());
+            auto& router = env.app().getHashRouter();
+            auto const networkID = env.app().getNetworkIDService().getNetworkID();
+
+            // The submit RPC refuses the manifest by its keys and expands none of them.
+            {
+                auto const before = uov::detail::expansionCount();
+                auto const error = submit(env, manifest)[jss::error].asString();
+                BEAST_EXPECTS(error == "invalidParams", error);
+                auto const expansions = uov::detail::expansionCount() - before;
+                BEAST_EXPECTS(expansions == 0, std::to_string(expansions));
+            }
+
+            BEAST_EXPECT(isSetManifestBeforeActivation(*tx, env.current()->rules(), networkID));
+            auto const [offValidity, offReason] =
+                checkValidity(router, *tx, env.current()->rules(), networkID);
+            BEAST_EXPECTS(offValidity == Validity::SigBad, offReason);
+            auto const disabledTer = applyDirect(env, tx);
+            BEAST_EXPECTS(disabledTer == temDISABLED, transToken(disabledTer));
+
+            // The amendment is tested before the envelope: a uov manifest in an envelope
+            // that is not canonical gets the code of the amendment.
+            {
+                auto const ter =
+                    applyDirect(env, envelope(env, manifest, account.id(), [](STObject& obj) {
+                                    obj.setFieldU32(sfSourceTag, 1);
+                                }));
+                BEAST_EXPECTS(ter == temDISABLED, transToken(ter));
+            }
+
+            std::string reason;
+            auto transaction = std::make_shared<Transaction>(tx, reason, env.app());
+            env.app().getOPs().processTransaction(
+                transaction, false, true, NetworkOPs::FailHard::No);
+            BEAST_EXPECT(!any(router.getFlags(tx->getTransactionID()) & HashRouterFlags::BAD));
+
+            env.enableFeature(featureQuantumUOV);
+            env.close();
+
+            BEAST_EXPECT(!isSetManifestBeforeActivation(*tx, env.current()->rules(), networkID));
+            auto const [onValidity, onReason] =
+                checkValidity(router, *tx, env.current()->rules(), networkID);
+            BEAST_EXPECTS(onValidity == Validity::Valid, onReason);
+            expectEngineResult(submit(env, tx), "tesSUCCESS");
+            env.close();
+            BEAST_EXPECT(env.le(keylet::manifest(signing.reference)));
+        }
+
+        // QuantumUOV without OnChainManifests: no manifest is stored.
+        {
+            Env env{*this, makeConfig(), features - featureOnChainManifests};
+            auto const account = jtx::fundMasterAccount(env, master.reference, "uov master");
+            auto const error = submit(env, manifest)[jss::error].asString();
+            BEAST_EXPECTS(error == "notEnabled", error);
+            auto const ter = applyDirect(env, envelope(env, manifest, account.id()));
+            BEAST_EXPECTS(ter == temDISABLED, transToken(ter));
+            BEAST_EXPECT(!env.le(keylet::manifest(master.reference)));
+        }
+
+        // OnChainManifests without QuantumUOV, by the keys of the manifest:
+        // only a uov key form makes a manifest wait for QuantumUOV.
+        {
+            Env env{*this, makeConfig(), features - featureQuantumUOV};
+            auto& router = env.app().getHashRouter();
+            auto const networkID = env.app().getNetworkIDService().getNetworkID();
+
+            // Classical keys: the manifest is stored.
+            Account const classicalMaster{"classical master", KeyType::Ed25519};
+            Account const ephemeral{"ephemeral", KeyType::Ed25519};
+            env.fund(XRP(1000), classicalMaster);
+            env.close();
+            auto const classicalTx =
+                envelope(env, makeManifest(classicalMaster, ephemeral, 1), classicalMaster.id());
+            BEAST_EXPECT(
+                !isSetManifestBeforeActivation(*classicalTx, env.current()->rules(), networkID));
+            {
+                auto const [validity, reason] =
+                    checkValidity(router, *classicalTx, env.current()->rules(), networkID);
+                BEAST_EXPECTS(validity == Validity::Valid, reason);
+            }
+            expectEngineResult(submit(env, classicalTx), "tesSUCCESS");
+            env.close();
+            auto const stored = env.le(keylet::manifest(classicalMaster.pk()));
+            if (!BEAST_EXPECT(stored))
+                return;
+            BEAST_EXPECTS(
+                stored->getFieldU32(sfSequence) == 1,
+                std::to_string(stored->getFieldU32(sfSequence)));
+
+            // A classical master key over a uov signing key: refused, and the
+            // verdict is not kept.
+            auto const uovSigned = randomKeyPair(KeyType::Ed25519);
+            auto const uovSignedAccount =
+                jtx::fundMasterAccount(env, uovSigned.first, "master of a uov key");
+            auto const uovTx =
+                envelope(env, uovValidatorManifest(uovSigned, signing, 1), uovSignedAccount.id());
+            BEAST_EXPECT(isSetManifestBeforeActivation(*uovTx, env.current()->rules(), networkID));
+            {
+                auto const [validity, reason] =
+                    checkValidity(router, *uovTx, env.current()->rules(), networkID);
+                BEAST_EXPECTS(validity == Validity::SigBad, reason);
+                BEAST_EXPECTS(
+                    reason == "An amendment this SetManifest needs is not enabled.", reason);
+            }
+            {
+                auto const ter = applyDirect(env, uovTx);
+                BEAST_EXPECTS(ter == temDISABLED, transToken(ter));
+            }
+
+            std::string reason;
+            auto transaction = std::make_shared<Transaction>(uovTx, reason, env.app());
+            env.app().getOPs().processTransaction(
+                transaction, false, true, NetworkOPs::FailHard::No);
+            BEAST_EXPECTS(
+                transaction->getStatus() == TransStatus::INVALID,
+                jtx::enumText(transaction->getStatus()));
+            BEAST_EXPECT(!any(router.getFlags(uovTx->getTransactionID()) & HashRouterFlags::BAD));
+            BEAST_EXPECT(!env.le(keylet::manifest(uovSigned.first)));
+            BEAST_EXPECT(!env.le(keylet::manifest(signing.reference)));
+
+            // A revocation of a classical master key names no signing key.
+            auto const revocation = envelope(
+                env,
+                makeManifest(classicalMaster, ephemeral, std::numeric_limits<std::uint32_t>::max()),
+                classicalMaster.id());
+            BEAST_EXPECT(
+                !isSetManifestBeforeActivation(*revocation, env.current()->rules(), networkID));
+            {
+                auto const ter = applyDirect(env, revocation);
+                BEAST_EXPECTS(ter == tesSUCCESS, transToken(ter));
+            }
+        }
+    }
+
 public:
     void
     run() override
@@ -5440,6 +6263,14 @@ public:
         testGossipOverNoLedgerManifest(all);
         testGossipCacheNewerAfterRead(all);
         testLedgerCacheNewerAfterSequenceTest(all);
+        testUOVSubmission(all);
+        testUOVRotation(all);
+        testUOVKeyInUse(all);
+        testUOVLedgerOutranksGossip(all);
+        testUOVLedgerReadOfHeldKey(all);
+        testUOVAccountDelete(all);
+        testUOVPublishCannotPay(all);
+        testUOVAmendments(all);
     }
 };
 

@@ -268,10 +268,10 @@ handleNewValidation(
         ls.active())
     {
         auto const id = [&masterKey, &signingKey] {
-            auto ret = toBase58(TokenType::NodePublic, signingKey);
+            auto ret = toNodePublicText(signingKey);
 
             if (masterKey && masterKey != signingKey)
-                ret += ":" + toBase58(TokenType::NodePublic, *masterKey);
+                ret += ":" + toNodePublicText(*masterKey);
 
             return ret;
         }();

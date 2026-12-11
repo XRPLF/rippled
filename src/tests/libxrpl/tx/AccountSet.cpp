@@ -249,6 +249,59 @@ TEST(AccountSet, set_no_freeze)
     EXPECT_TRUE(env.getAccountRoot(alice).isFlag(lsfNoFreeze));
 }
 
+TEST(AccountSet, no_freeze_by_regular_key_with_master_disabled)
+{
+    TxTest env;
+    Account const alice("alice");
+    Account const eric("eric");
+
+    env.createAccount(alice, XRP(10000));
+    env.close();
+
+    EXPECT_EQ(
+        env.submit(transactions::SetRegularKeyBuilder{alice}.setRegularKey(eric), alice).ter,
+        tesSUCCESS);
+    EXPECT_EQ(
+        env.submit(transactions::AccountSetBuilder{alice}.setSetFlag(asfDisableMaster), alice).ter,
+        tesSUCCESS);
+    env.close();
+    EXPECT_TRUE(env.getAccountRoot(alice).isFlag(lsfDisableMaster));
+
+    // With the master key disabled, the regular key may set NoFreeze.
+    EXPECT_EQ(
+        env.submit(transactions::AccountSetBuilder{alice}.setSetFlag(asfNoFreeze), eric).ter,
+        tesSUCCESS);
+    env.close();
+    EXPECT_TRUE(env.getAccountRoot(alice).isFlag(lsfNoFreeze));
+}
+
+TEST(AccountSet, disable_master_when_disabled)
+{
+    TxTest env;
+    Account const alice("alice");
+    Account const eric("eric");
+
+    env.createAccount(alice, XRP(10000));
+    env.close();
+
+    EXPECT_EQ(
+        env.submit(transactions::SetRegularKeyBuilder{alice}.setRegularKey(eric), alice).ter,
+        tesSUCCESS);
+    EXPECT_EQ(
+        env.submit(transactions::AccountSetBuilder{alice}.setSetFlag(asfDisableMaster), alice).ter,
+        tesSUCCESS);
+    env.close();
+    EXPECT_TRUE(env.getAccountRoot(alice).isFlag(lsfDisableMaster));
+
+    // The flag is set already, so the transaction of the regular key does
+    // not need the master key and changes nothing.
+    EXPECT_EQ(
+        env.submit(transactions::AccountSetBuilder{alice}.setSetFlag(asfDisableMaster), eric).ter,
+        tesSUCCESS);
+    env.close();
+    EXPECT_TRUE(env.getAccountRoot(alice).isFlag(lsfDisableMaster));
+}
+
 TEST(AccountSet, domain)
 {
     TxTest env;
@@ -808,6 +861,193 @@ TEST(AccountSet, gateway)
         EXPECT_EQ(env.getBalance(alice.id(), usd), usd.amount(10) - amountWithRate);
         EXPECT_EQ(env.getBalance(bob.id(), usd), amount);
     }
+}
+
+TEST(AccountSet, legacy_tf_flags)
+{
+    TxTest env;
+    Account const alice("alice");
+
+    env.createAccount(alice, XRP(10000));
+    env.close();
+
+    EXPECT_EQ(env.getAccountRoot(alice).getFlags(), 0u);
+
+    struct TestCase
+    {
+        std::uint32_t txFlag;
+        std::uint32_t accountFlags;
+    };
+
+    // Each transaction flag sets or clears one account flag, and alice
+    // starts with none: {flag to send, expected account flags after it}
+    std::vector<TestCase> const testData = {
+        {.txFlag = tfRequireDestTag, .accountFlags = lsfRequireDestTag},
+        {.txFlag = tfOptionalDestTag, .accountFlags = 0},
+        {.txFlag = tfRequireAuth, .accountFlags = lsfRequireAuth},
+        {.txFlag = tfOptionalAuth, .accountFlags = 0},
+        {.txFlag = tfDisallowXRP, .accountFlags = lsfDisallowXRP},
+        {.txFlag = tfAllowXRP, .accountFlags = 0},
+    };
+
+    for (auto const& t : testData)
+    {
+        SCOPED_TRACE(t.txFlag);
+
+        EXPECT_EQ(
+            env.submit(transactions::AccountSetBuilder{alice}.setFlags(t.txFlag), alice).ter,
+            tesSUCCESS);
+        env.close();
+
+        EXPECT_EQ(env.getAccountRoot(alice).getFlags(), t.accountFlags);
+    }
+}
+
+TEST(AccountSet, repeat_set_and_clear)
+{
+    TxTest env;
+    Account const alice("alice");
+    Account const bob("bob");
+
+    env.createAccount(alice, XRP(10000));
+    env.close();
+
+    EXPECT_EQ(env.getAccountRoot(alice).getFlags(), 0u);
+
+    struct TestCase
+    {
+        std::uint32_t flag;
+        std::uint32_t accountFlags;
+    };
+
+    // {flag to set and clear, expected account flags while it is set}
+    std::vector<TestCase> const testData = {
+        {.flag = asfRequireAuth, .accountFlags = lsfRequireAuth},
+        {.flag = asfRequireDest, .accountFlags = lsfRequireDestTag},
+        {.flag = asfDisallowXRP, .accountFlags = lsfDisallowXRP},
+    };
+
+    // Setting a flag that is already set, and clearing one that is already
+    // clear, succeeds and leaves the account flags as they were.
+    for (auto const& t : testData)
+    {
+        SCOPED_TRACE(t.flag);
+
+        for (int i = 0; i < 2; ++i)
+        {
+            EXPECT_EQ(
+                env.submit(transactions::AccountSetBuilder{alice}.setSetFlag(t.flag), alice).ter,
+                tesSUCCESS);
+            env.close();
+            EXPECT_EQ(env.getAccountRoot(alice).getFlags(), t.accountFlags);
+        }
+
+        for (int i = 0; i < 2; ++i)
+        {
+            EXPECT_EQ(
+                env.submit(transactions::AccountSetBuilder{alice}.setClearFlag(t.flag), alice).ter,
+                tesSUCCESS);
+            env.close();
+            EXPECT_EQ(env.getAccountRoot(alice).getFlags(), 0u);
+        }
+    }
+
+    // asfAccountTxnID is a field, not a flag: the same holds for its presence
+    for (int i = 0; i < 2; ++i)
+    {
+        EXPECT_EQ(
+            env.submit(transactions::AccountSetBuilder{alice}.setSetFlag(asfAccountTxnID), alice)
+                .ter,
+            tesSUCCESS);
+        env.close();
+        EXPECT_TRUE(env.getAccountRoot(alice).hasAccountTxnID());
+    }
+
+    for (int i = 0; i < 2; ++i)
+    {
+        EXPECT_EQ(
+            env.submit(transactions::AccountSetBuilder{alice}.setClearFlag(asfAccountTxnID), alice)
+                .ter,
+            tesSUCCESS);
+        env.close();
+        EXPECT_FALSE(env.getAccountRoot(alice).hasAccountTxnID());
+    }
+    EXPECT_EQ(env.getAccountRoot(alice).getFlags(), 0u);
+
+    // Clearing asfDisableMaster when the master key is not disabled succeeds
+    EXPECT_EQ(
+        env.submit(transactions::AccountSetBuilder{alice}.setClearFlag(asfDisableMaster), alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+    EXPECT_EQ(env.getAccountRoot(alice).getFlags(), 0u);
+
+    // alice has no regular key and no signer list, so she cannot disable
+    // her master key
+    EXPECT_FALSE(env.getAccountRoot(alice).hasRegularKey());
+    EXPECT_EQ(
+        env.submit(transactions::AccountSetBuilder{alice}.setSetFlag(asfDisableMaster), alice).ter,
+        tecNO_ALTERNATIVE_KEY);
+    env.close();
+    EXPECT_EQ(env.getAccountRoot(alice).getFlags(), 0u);
+
+    // Give alice a regular key (bob doesn't need to be funded)
+    EXPECT_EQ(
+        env.submit(transactions::SetRegularKeyBuilder{alice}.setRegularKey(bob), alice).ter,
+        tesSUCCESS);
+    env.close();
+
+    // Disabling the master key signed with the regular key fails. Only
+    // lsfPasswordSpent stays: alice's first SetRegularKey, signed with her
+    // master key, has a base fee of zero and sets that flag.
+    EXPECT_EQ(
+        env.submit(transactions::AccountSetBuilder{alice}.setSetFlag(asfDisableMaster), bob).ter,
+        tecNEED_MASTER_KEY);
+    env.close();
+    EXPECT_EQ(env.getAccountRoot(alice).getFlags(), lsfPasswordSpent);
+}
+
+TEST(AccountSet, nftoken_minter_fields)
+{
+    TxTest env;
+    Account const alice("alice");
+    Account const bob("bob");
+
+    env.createAccount(alice, XRP(10000));
+    env.close();
+
+    // Setting asfAuthorizedNFTokenMinter without the NFTokenMinter field
+    // is malformed
+    {
+        auto const result = env.submit(
+            transactions::AccountSetBuilder{alice}.setSetFlag(asfAuthorizedNFTokenMinter), alice);
+        EXPECT_EQ(result.ter, temMALFORMED);
+        EXPECT_FALSE(result.applied);
+    }
+
+    // Clearing asfAuthorizedNFTokenMinter with the NFTokenMinter field is
+    // malformed
+    {
+        auto const result = env.submit(
+            transactions::AccountSetBuilder{alice}
+                .setClearFlag(asfAuthorizedNFTokenMinter)
+                .setNFTokenMinter(bob.id()),
+            alice);
+        EXPECT_EQ(result.ter, temMALFORMED);
+        EXPECT_FALSE(result.applied);
+    }
+    EXPECT_FALSE(env.getAccountRoot(alice).hasNFTokenMinter());
+
+    // Clearing asfAuthorizedNFTokenMinter when alice has no minter succeeds
+    // and leaves her without one
+    EXPECT_EQ(
+        env.submit(
+               transactions::AccountSetBuilder{alice}.setClearFlag(asfAuthorizedNFTokenMinter),
+               alice)
+            .ter,
+        tesSUCCESS);
+    env.close();
+    EXPECT_FALSE(env.getAccountRoot(alice).hasNFTokenMinter());
 }
 
 }  // namespace xrpl::test

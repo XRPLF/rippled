@@ -2328,6 +2328,83 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     })",
     },
 
+    // manifest
+    // --------------------------------------------------------------
+    {
+        "manifest: a uov validator reference in hex.",
+        __LINE__,
+        {
+            "manifest",
+            "F22222222222222222222222222222222222222222222222222222222222222222",
+        },
+        RPCCallTestData::Exception::NoException,
+        R"({
+    "method" : "manifest",
+    "params" : [
+      {
+         "api_version" : %API_VER%,
+         "public_key" : "F22222222222222222222222222222222222222222222222222222222222222222"
+      }
+    ]
+    })",
+    },
+    {
+        "manifest: a uov account reference is not a validator key.",
+        __LINE__,
+        {
+            "manifest",
+            "F11111111111111111111111111111111111111111",
+        },
+        RPCCallTestData::Exception::NoException,
+        R"({
+    "method" : "manifest",
+    "params" : [
+      {
+         "error" : "publicMalformed",
+         "error_code" : 60,
+         "error_message" : "Public key is malformed."
+      }
+    ]
+    })",
+    },
+    {
+        "manifest: too few arguments.",
+        __LINE__,
+        {
+            "manifest",
+        },
+        RPCCallTestData::Exception::NoException,
+        R"({
+    "method" : "manifest",
+    "params" : [
+      {
+         "error" : "badSyntax",
+         "error_code" : 1,
+         "error_message" : "Syntax error."
+      }
+    ]
+    })",
+    },
+    {
+        "manifest: too many arguments.",
+        __LINE__,
+        {
+            "manifest",
+            "F22222222222222222222222222222222222222222222222222222222222222222",
+            "extra",
+        },
+        RPCCallTestData::Exception::NoException,
+        R"({
+    "method" : "manifest",
+    "params" : [
+      {
+         "error" : "badSyntax",
+         "error_code" : 1,
+         "error_message" : "Syntax error."
+      }
+    ]
+    })",
+    },
     // channel_verify
     // --------------------------------------------------------------
     {
@@ -2449,6 +2526,50 @@ static RPCCallTestData const kRpcCallTestArray[] = {
         {
             "channel_verify",
             "021D93E21C44160A1B3B66DA1F37B86BE39FFEA3FC4B95FAA2063F82EE823599F",
+            "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+            "2000",
+            "DEADBEEF",
+        },
+        RPCCallTestData::Exception::NoException,
+        R"({
+    "method" : "channel_verify",
+    "params" : [
+      {
+         "error" : "publicMalformed",
+         "error_code" : 60,
+         "error_message" : "Public key is malformed."
+      }
+    ]
+    })",
+    },
+    {
+        "channel_verify: a uov account reference is not a channel key.",
+        __LINE__,
+        {
+            "channel_verify",
+            "F11111111111111111111111111111111111111111",
+            "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+            "2000",
+            "DEADBEEF",
+        },
+        RPCCallTestData::Exception::NoException,
+        R"({
+    "method" : "channel_verify",
+    "params" : [
+      {
+         "error" : "publicMalformed",
+         "error_code" : 60,
+         "error_message" : "Public key is malformed."
+      }
+    ]
+    })",
+    },
+    {
+        "channel_verify: a uov validator reference is not a channel key.",
+        __LINE__,
+        {
+            "channel_verify",
+            "F22222222222222222222222222222222222222222222222222222222222222222",
             "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
             "2000",
             "DEADBEEF",

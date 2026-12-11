@@ -1082,6 +1082,19 @@ TRANSACTION(ttTRANSACTION_PROPOSAL_CANCEL, 94, TransactionProposalCancel,
     {sfProposalID, SoeRequired},
 }))
 
+/** This transaction publishes a UOV public key in the ledger, or deletes one
+    that the account published. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/account/PublicKeySet.h>
+#endif
+TRANSACTION(ttPUBLIC_KEY_SET, 96, PublicKeySet,
+    ({.amendment = featureQuantumUOV}),
+    ({
+    {sfKeyForm, SoeOptional},
+    {sfKeyID, SoeOptional},
+    {sfKeySignature, SoeOptional},
+}))
+
 /** This transaction publishes a validator manifest in the ledger. It carries
     no account signature: its authority is the manifest's own master and
     ephemeral signatures. */

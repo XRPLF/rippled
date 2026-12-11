@@ -44,6 +44,7 @@ suggestWords:
   - synch->sync
 words:
   - abempty
+  - aesni
   - AMMID
   - AMMMPT
   - AMMMPToken
@@ -253,6 +254,7 @@ words:
   - protobuf
   - protos
   - ptrs
+  - publickeyset
   - pushd
   - pyenv
   - pyparsing
@@ -383,6 +385,7 @@ words:
   - wsrch
   - wthread
   - xahau
+  - xahaud
   - xchain
   - xcrun
   - ximinez

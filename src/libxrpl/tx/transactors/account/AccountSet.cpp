@@ -142,7 +142,7 @@ AccountSet::preflight(PreflightContext const& ctx)
 
     if (auto const mk = tx[~sfMessageKey]; mk && !mk->empty())
     {
-        if (!publicKeyType(*mk))
+        if (!publicKeyType(*mk, ctx.rules))
         {
             JLOG(j.trace()) << "Invalid message key specified.";
             return telBAD_PUBLIC_KEY;
@@ -230,8 +230,10 @@ TER
 AccountSet::doApply()
 {
     auto const sle = view().peek(keylet::account(accountID_));
+    // LCOV_EXCL_START checkSeqProxy returned terNO_ACCOUNT for a missing account
     if (!sle)
-        return tefINTERNAL;  // LCOV_EXCL_LINE
+        return tefINTERNAL;
+    // LCOV_EXCL_STOP
 
     std::uint32_t const uFlagsIn = sle->getFieldU32(sfFlags);
     std::uint32_t uFlagsOut = uFlagsIn;
@@ -249,18 +251,7 @@ AccountSet::doApply()
     bool const bClearDisallowXRP{tx.isFlag(tfAllowXRP) || (uClearFlag == asfDisallowXRP)};
 
     bool const sigWithMaster{
-        [&tx, &acct = accountID_] {
-            auto const spk = tx.getSigningPubKey();
-
-            if (publicKeyType(makeSlice(spk)))
-            {
-                PublicKey const signingPubKey(makeSlice(spk));
-
-                if (calcAccountID(signingPubKey) == acct)
-                    return true;
-            }
-            return false;
-        }(),
+        signingKeyAccountID(makeSlice(tx.getSigningPubKey()), view().rules()) == accountID_,
     };
 
     //

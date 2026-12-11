@@ -81,7 +81,7 @@ PaymentChannelClaim::preflight(PreflightContext const& ctx)
             return temBAD_AMOUNT;
 
         Keylet const k(ltPAYCHAN, ctx.tx[sfChannel]);
-        if (!publicKeyType(ctx.tx[sfPublicKey]))
+        if (!publicKeyType(ctx.tx[sfPublicKey], ctx.rules))
             return temMALFORMED;
 
         if (ctx.rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(ctx.tx[sfPublicKey]))

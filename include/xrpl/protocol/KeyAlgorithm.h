@@ -1,6 +1,7 @@
 #pragma once
 
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/protocol/Feature.h>  // IWYU pragma: keep
 #include <xrpl/protocol/KeyType.h>
 
 #include <algorithm>
@@ -132,6 +133,7 @@ struct KeyAlgorithm
      * keys have no header byte: the size alone then identifies the key.
      */
     std::span<std::uint8_t const> headers;
+
     /**
      * The size of the largest signature.
      */

@@ -151,7 +151,11 @@ checkManifestIngressFee(ServiceRegistry& registry, STTx const& tx, Rules const& 
 }
 
 IngressValidity
-checkIngressValidity(ServiceRegistry& registry, STTx const& tx, Rules const& rules)
+checkIngressValidity(
+    ServiceRegistry& registry,
+    STTx const& tx,
+    Rules const& rules,
+    std::shared_ptr<ReadView const> const& keyLedger)
 {
     auto [fee, feeReason] = checkManifestIngressFee(registry, tx, rules);
     if (fee == ManifestIngressFee::NoTrustedFee)
@@ -176,16 +180,30 @@ checkIngressValidity(ServiceRegistry& registry, STTx const& tx, Rules const& rul
     {
         return {
             .validity = Validity::SigBad,
-            .reason = "OnChainManifests is not enabled.",
+            .reason = "An amendment this SetManifest needs is not enabled.",
             .refusal = IngressRefusal::BeforeActivation,
         };
     }
 
-    auto [validity, reason] = checkValidity(registry.getHashRouter(), tx, rules, networkID);
+    auto [validity, reason] =
+        checkValidity(registry.getHashRouter(), tx, rules, networkID, keyLedger.get());
+    auto refusal = IngressRefusal::Invalid;
+    if (validity == Validity::Valid)
+    {
+        refusal = IngressRefusal::None;
+    }
+    // The peer or the client can hold a ledger with QuantumUOV, and the same
+    // transaction ID can verify on this server once it is enabled.
+    else if (
+        validity == Validity::SigBad && !rules.enabled(featureQuantumUOV) &&
+        !tx.keyReferences().empty())
+    {
+        refusal = IngressRefusal::BeforeActivation;
+    }
     return {
         .validity = validity,
         .reason = std::move(reason),
-        .refusal = validity == Validity::Valid ? IngressRefusal::None : IngressRefusal::Invalid,
+        .refusal = refusal,
     };
 }
 

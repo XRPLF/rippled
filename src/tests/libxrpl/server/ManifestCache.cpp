@@ -310,7 +310,7 @@ TEST_F(ManifestCacheTiers, live_update_throttled_relays_on_validation)
     promote(v);
     v.rotate();
     auto m = v.manifest(1);
-    auto const serialized = m.serialized;
+    auto const serialized = *m.serialized;
 
     auto const seq = cache_.sequence();
     EXPECT_EQ(cache_.applyManifest(std::move(m), kCapped), ManifestDisposition::UntrustedThrottled);
@@ -380,7 +380,7 @@ TEST_F(ManifestCacheTiers, promotion_starts_relay_interval)
     clock_.advance(kUntrustedUpdateMinInterval - std::chrono::seconds{1});
     v.rotate();
     auto m = v.manifest(1);
-    auto const serialized = m.serialized;
+    auto const serialized = *m.serialized;
     EXPECT_EQ(cache_.applyManifest(std::move(m), kCapped), ManifestDisposition::UntrustedThrottled);
     EXPECT_FALSE(cache_.noteKeyUse(v.signing.first).has_value());
 
@@ -507,7 +507,7 @@ TEST_F(ManifestCacheTiers, note_key_use_promotes_probation_key)
 {
     Validator const v;
     auto m = v.manifest(0);
-    auto const serialized = m.serialized;
+    auto const serialized = *m.serialized;
     ASSERT_EQ(cache_.applyManifest(std::move(m), kCapped), ManifestDisposition::AcceptedProbation);
 
     auto const seq = cache_.sequence();

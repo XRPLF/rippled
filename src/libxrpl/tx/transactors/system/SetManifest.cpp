@@ -29,6 +29,7 @@
 #include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/tx/Transactor.h>
@@ -50,13 +51,6 @@ hasManifestAuthorityMarkers(STTx const& tx) noexcept
     // Slice, so no read throws and none allocates.
     return tx.getTxnType() == ttMANIFEST_SET && tx[sfSigningPubKey].empty() &&
         tx.isFieldPresent(sfTxnSignature) && tx[sfTxnSignature].empty();
-}
-
-bool
-isSetManifestBeforeActivation(STTx const& tx, Rules const& rules, std::uint32_t networkID) noexcept
-{
-    return !rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx) &&
-        hasCanonicalSetManifestShape(tx, networkID);
 }
 
 namespace {
@@ -110,23 +104,61 @@ struct ManifestKeys
     std::optional<PublicKey> signingKey;
 };
 
-// The keys and the sequence of the sfManifest object of a transaction.
-// preflight must have parsed `manifest`: a key of an unknown type is a
-// logic error here.
+// Whether the master key or the signing key of `manifest` is a uov key form.
+bool
+holdsUovKeyForm(STObject const& manifest)
+{
+    auto const isForm = [&manifest](SF_VL const& field) {
+        auto const key = manifest[~field];
+        return key && uov::isKeyForm(*key);
+    };
+    return isForm(sfPublicKey) || isForm(sfSigningPubKey);
+}
+
+// The keys and the sequence of the sfManifest object of a transaction. A uov
+// key is given as its 33 byte validator reference. preflight must have parsed
+// `manifest`: a key of an unknown type throws here.
 ManifestKeys
 manifestKeys(STObject const& manifest)
 {
     ManifestKeys keys{
         .sequence = manifest.getFieldU32(sfSequence),
-        .masterKey = PublicKey{makeSlice(manifest.getFieldVL(sfPublicKey))},
+        .masterKey = manifestFieldKey(manifest[sfPublicKey]).value(),
         .signingKey = std::nullopt,
     };  // LCOV_EXCL_LINE the arc not taken is a cleanup of masterKey that gcc turns off first
-    if (manifest.isFieldPresent(sfSigningPubKey))
-        keys.signingKey.emplace(makeSlice(manifest.getFieldVL(sfSigningPubKey)));
+    if (auto const signingKey = manifest[~sfSigningPubKey])
+        keys.signingKey = manifestFieldKey(*signingKey).value();
     return keys;
 }
 
 }  // namespace
+
+bool
+isSetManifestBeforeActivation(STTx const& tx, Rules const& rules, std::uint32_t networkID) noexcept
+{
+    bool const onChainManifestsEnabled = rules.enabled(featureOnChainManifests);
+    bool const quantumUovEnabled = rules.enabled(featureQuantumUOV);
+    if (onChainManifestsEnabled && quantumUovEnabled)
+        return false;
+
+    if (!hasManifestAuthorityMarkers(tx) || !hasCanonicalSetManifestShape(tx, networkID))
+        return false;
+
+    if (!onChainManifestsEnabled)
+        return true;
+
+    // A uov key form is a key of unknown type until QuantumUOV is enabled.
+    try
+    {
+        return holdsUovKeyForm(manifestObject(tx));
+    }
+    // LCOV_EXCL_START not reachable: the call above read the same sfManifest
+    catch (std::exception const&)
+    {
+        return false;
+    }
+    // LCOV_EXCL_STOP
+}
 
 bool
 hasCanonicalSetManifestShape(STTx const& tx, std::uint32_t networkID) noexcept
@@ -134,13 +166,13 @@ hasCanonicalSetManifestShape(STTx const& tx, std::uint32_t networkID) noexcept
     try
     {
         auto const& manifest = manifestObject(tx);
-        auto const masterKey = manifest.getFieldVL(sfPublicKey);
-        if (!publicKeyType(makeSlice(masterKey)))
+        auto const masterKey = manifestFieldKey(manifest[sfPublicKey]);
+        if (!masterKey)
             return false;
 
         auto const canonical = canonicalSetManifest(
             manifest,
-            calcAccountID(PublicKey(makeSlice(masterKey))),
+            calcAccountID(*masterKey),
             tx[sfSequence],
             canonicalNetworkID(networkID),
             tx[sfFee].xrp());
@@ -187,6 +219,13 @@ canonicalSetManifestFee(XRPAmount base, STObject const& manifest)
     return fee;
 }
 
+bool
+SetManifest::checkExtraFeatures(PreflightContext const& ctx)
+{
+    // A uov key form is a key of unknown type without QuantumUOV.
+    return ctx.rules.enabled(featureQuantumUOV) || !holdsUovKeyForm(manifestObject(ctx.tx));
+}
+
 NotTEC
 SetManifest::preflight(PreflightContext const& ctx)
 {
@@ -207,13 +246,25 @@ SetManifest::preflight(PreflightContext const& ctx)
         return temMALFORMED;
     }
 
-    // sfManifest must match the manifest template. checkValidity() verifies
-    // its signatures, and the shape check derived sfAccount from its master
-    // key. Whether the master key is already revoked depends on ledger state,
-    // so preclaim checks it.
-    if (!deserializeManifest(manifestObject(tx), j))
+    auto const& manifestObj = manifestObject(tx);
+
+    // sfManifest must match the manifest template, within the bound of a
+    // manifest from a peer under these rules. checkValidity() verifies its
+    // signatures, and the shape check derived sfAccount from its master key.
+    // Whether the master key is already revoked depends on ledger state, so
+    // preclaim checks it.
+    auto const manifest = deserializeManifest(manifestObj, ctx.rules, j);
+    if (!manifest)
     {
         JLOG(j.debug()) << "SetManifest: invalid manifest (deserializeManifest failed).";
+        return temMALFORMED;
+    }
+
+    // The key types a manifest from a peer may have under these rules: a uov
+    // master key needs a uov signing key.
+    if (!validatorKeysEnabled(*manifest, ctx.rules))
+    {
+        JLOG(j.debug()) << "SetManifest: manifest keys not accepted under these rules.";
         return temMALFORMED;
     }
 
@@ -389,6 +440,9 @@ SetManifest::doApply()
     // A manifest is stored twice so it can be found from either key:
     //   keylet::manifest(masterKey)  -> obj1, sfManifestID -> obj2
     //   keylet::manifest(signingKey) -> obj2, sfManifestID -> obj1
+    // A uov key is named by its 33 byte validator reference, so its keylet is
+    // that of the reference; sfMasterKeyForm and sfSigningKeyForm of each copy
+    // keep the key forms.
     // A revoked manifest has no signing key, so it exists only as obj1 with no
     // sfManifestID. Both copies are erased and rewritten on every update so
     // they can never drift apart.
@@ -437,15 +491,25 @@ SetManifest::doApply()
         return tefBAD_LEDGER;
     }
 
+    // The key form of a uov key of the manifest; nullopt for another key.
+    auto const keyForm = [&obj](SF_VL const& field) -> std::optional<Slice> {
+        auto const key = obj[~field];
+        return key && uov::isKeyForm(*key) ? key : std::nullopt;
+    };
+
     // Each copy holds the fields of the signed manifest, so any node can
-    // rebuild and verify it (ManifestCache::applyLedger). Returns false when
-    // the owner directory has no room for the copy.
+    // rebuild and verify it (ManifestCache::applyLedger). sfPublicKey and
+    // sfSigningPubKey name a uov key by its 33 byte reference, and the key
+    // form, which the signatures cover, is in its own field. Returns false
+    // when the owner directory has no room for the copy.
     auto const write = [&](Keylet const& kl, std::optional<UInt256> const& other) {
         auto const sleManifest = std::make_shared<SLE>(kl);
         sleManifest->at(sfAccount) = accountID_;
         sleManifest->at(sfPublicKey) = manifest.masterKey.slice();
         if (manifest.signingKey)
             sleManifest->at(sfSigningPubKey) = manifest.signingKey->slice();
+        sleManifest->at(~sfMasterKeyForm) = keyForm(sfPublicKey);
+        sleManifest->at(~sfSigningKeyForm) = keyForm(sfSigningPubKey);
         sleManifest->at(sfSequence) = manifest.sequence;
         sleManifest->at(~sfDomain) = obj.at(~sfDomain);
         sleManifest->at(sfMasterSignature) = obj.at(sfMasterSignature);
@@ -660,7 +724,7 @@ makeSetManifestTx(
     std::uint32_t sequence,
     XRPAmount base)
 {
-    SerialIter manifestIter{makeSlice(manifest.serialized)};
+    SerialIter manifestIter{makeSlice(*manifest.serialized)};
     STObject const manifestObj{manifestIter, sfManifest};
 
     auto const fee = canonicalSetManifestFee(base, manifestObj);

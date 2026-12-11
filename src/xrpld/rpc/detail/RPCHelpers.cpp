@@ -473,8 +473,8 @@ keypairForSignature(json::Value const& params, json::Value& error, unsigned int 
         return {};
     }
 
-    if (keyType != KeyType::Secp256k1 && keyType != KeyType::Ed25519)
-        logicError("keypairForSignature: invalid key type");
+    if (keyType != KeyType::Secp256k1 && keyType != KeyType::Ed25519 && keyType != KeyType::UOV)
+        logicError("keypairForSignature: invalid key type");  // LCOV_EXCL_LINE no other KeyType
 
     return generateKeyPair(*keyType, *seed);
 }

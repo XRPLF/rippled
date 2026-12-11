@@ -2,6 +2,7 @@
 
 #include <test/jtx/Env.h>
 
+#include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/overlay/Message.h>
 #include <xrpld/overlay/Peer.h>
@@ -9,9 +10,13 @@
 #include <xrpld/overlay/detail/PeerImp.h>
 #include <xrpld/overlay/detail/ProtocolVersion.h>
 
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/make_SSLContext.h>
 #include <xrpl/beast/net/IPEndpoint.h>
+#include <xrpl/core/HashRouter.h>
+#include <xrpl/core/Job.h>
+#include <xrpl/core/JobQueue.h>
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -23,11 +28,17 @@
 #include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/address_v4.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/ssl/context.hpp>
 #include <boost/beast/core/tcp_stream.hpp>
 #include <boost/beast/ssl/ssl_stream.hpp>
 
+#include <xrpl.pb.h>
+
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -270,6 +281,133 @@ makeCapturePeer(
 
     overlay.addActive(peer);
     return peer;
+}
+
+/**
+ * Render charges as text, for the reason of a failed comparison.
+ *
+ * @param charges  The charges, as `CapturePeer::charges()` returns them.
+ * @return The charges in order, each as its label and cost.
+ */
+inline std::string
+chargesText(std::vector<resource::Charge> const& charges)
+{
+    std::string result;
+    for (auto const& charge : charges)
+        result += charge.toString() + "; ";
+    return result;
+}
+
+/**
+ * Test whether the HashRouter already holds a suppression key, which shows
+ * that a handler reached its suppression step. The call adds the key.
+ *
+ * @param env  The environment owning the HashRouter.
+ * @param key  The suppression key.
+ * @return true when the HashRouter held `key` before the call.
+ */
+inline bool
+suppressed(jtx::Env& env, UInt256 const& key)
+{
+    return !env.app().getHashRouter().addSuppressionPeer(key, 9999);
+}
+
+/**
+ * Count the messages relayed to a peer for a validator key, once the jobs
+ * that a received message queued are done.
+ *
+ * @param env        The environment owning the job queue.
+ * @param peer       The peer that the messages were sent to.
+ * @param validator  The validator key of the relayed messages.
+ * @return The number of messages sent to `peer` for `validator`.
+ */
+inline std::size_t
+relayCount(jtx::Env& env, CapturePeer const& peer, PublicKey const& validator)
+{
+    env.app().getJobQueue().rendezvous();
+    return static_cast<std::size_t>(std::ranges::count_if(
+        peer.sent(), [&validator](auto const& m) { return m->getValidatorKey() == validator; }));
+}
+
+/**
+ * Tell a peer that its ledger is 200 ledgers past the validated ledger. More
+ * than 128 ledgers makes the peer diverged. The validated ledger must be less
+ * than 2 minutes old, or the peer's ledger is not compared.
+ *
+ * @param env   The environment owning the ledger master.
+ * @param peer  The peer to make diverged.
+ */
+inline void
+divergePeer(jtx::Env& env, CapturePeer& peer)
+{
+    auto const status = std::make_shared<protocol::TMStatusChange>();
+    status->set_ledgerseq(env.app().getLedgerMaster().getValidLedgerIndex() + 200);
+    peer.onMessage(status);
+}
+
+/**
+ * Keeps the one job thread of a standalone `Env` busy. Each job that is added
+ * after the constructor returns waits in the queue until `release()`.
+ */
+class JobQueueHold
+{
+public:
+    /**
+     * @param env  The environment owning the job queue. Its config must be
+     *             standalone, which gives the queue one thread.
+     */
+    explicit JobQueueHold(jtx::Env& env)
+    {
+        auto const started = std::make_shared<std::promise<void>>();
+        auto const running = started->get_future();
+        env.app().getJobQueue().addJob(
+            JtClient, "HoldQueue", [started, wait = release_.get_future().share()] {
+                started->set_value();
+                wait.wait();
+            });
+        running.wait();
+    }
+
+    JobQueueHold(JobQueueHold const&) = delete;
+    JobQueueHold&
+    operator=(JobQueueHold const&) = delete;
+
+    ~JobQueueHold()
+    {
+        release();
+    }
+
+    /**
+     * Lets the job thread go on to the jobs that wait. A second call does
+     * nothing.
+     */
+    void
+    release()
+    {
+        if (!released_)
+            release_.set_value();
+        released_ = true;
+    }
+
+private:
+    std::promise<void> release_;
+    bool released_ = false;
+};
+
+/**
+ * Wait for the handlers that a peer gave to its strand, such as the one of
+ * `PeerImp::onMessage(TMSquelch)`. The one I/O thread runs handlers in the
+ * order they were given, so a handler given here runs after them.
+ *
+ * @param env  The environment owning the I/O context. Its config must come
+ *             from `jtx::singleThreadIo`.
+ */
+inline void
+flushIo(jtx::Env& env)
+{
+    std::promise<void> done;
+    boost::asio::post(env.app().getIOContext(), [&done] { done.set_value(); });
+    done.get_future().wait();
 }
 
 }  // namespace xrpl::test

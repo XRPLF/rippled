@@ -65,6 +65,8 @@ public:
         testSigningPrefixes();
         testRoleSignatureBinding();
         testRoleMultiSignatureBinding();
+        testObjectTerminator();
+        testSignerWithoutAccount();
     }
 
     // Rules with no amendments enabled, and rules with only fixCleanup3_4_0
@@ -1814,6 +1816,57 @@ public:
             }
             BEAST_EXPECT(matches(errorMsg.c_str(), "Invalid transaction type 60000"));
         }
+    }
+
+    void
+    testObjectTerminator()
+    {
+        testcase("Object terminator after the fields");
+
+        STTx const tx = makeFixedTx();
+        Serializer raw;
+        tx.add(raw);
+        // The field ID of the object terminator, ObjectEndMarker.
+        raw.add8(0xE1);
+
+        std::string errorMsg;
+        try
+        {
+            SerialIter sit(raw.slice());
+            STTx const parsed(sit);
+        }
+        catch (std::exception const& err)
+        {
+            errorMsg = err.what();
+        }
+        BEAST_EXPECTS(errorMsg == "Illegal end-of-object marker in top-level object", errorMsg);
+    }
+
+    void
+    testSignerWithoutAccount()
+    {
+        testcase("Signer without Account");
+
+        RulesFixture const r;
+
+        // A multi-signed transaction that code assembles, with a Signer that
+        // has no field. No parse gives it: a parse applies the format of a
+        // Signer, which requires Account.
+        auto const keypair = generateKeyPair(KeyType::Secp256k1, generateSeed("masterpassphrase"));
+        STTx const tx(ttACCOUNT_SET, [&keypair](auto& obj) {
+            obj.setAccountID(sfAccount, calcAccountID(keypair.first));
+            obj.setFieldAmount(sfFee, STAmount(10ull));
+            obj.setFieldU32(sfSequence, 1);
+            obj.setFieldVL(sfSigningPubKey, Slice{});
+            STArray signers(sfSigners);
+            signers.pushBack(STObject(sfSigner));
+            obj.setFieldArray(sfSigners, signers);
+        });
+
+        auto const ret = tx.checkSign(r.fixed);
+        BEAST_EXPECT(!ret);
+        if (!ret)
+            BEAST_EXPECTS(ret.error() == "Internal signature check failure.", ret.error());
     }
 };
 

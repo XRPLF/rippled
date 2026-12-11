@@ -21,17 +21,14 @@ SetRegularKey::calculateBaseFee(ReadView const& view, STTx const& tx)
     auto const id = tx.getAccountID(sfAccount);
     auto const spk = tx.getSigningPubKey();
 
-    if (publicKeyType(makeSlice(spk)))
+    if (signingKeyAccountID(makeSlice(spk), view.rules()) == id)
     {
-        if (calcAccountID(PublicKey(makeSlice(spk))) == id)
-        {
-            auto const sle = view.read(keylet::account(id));
+        auto const sle = view.read(keylet::account(id));
 
-            if (sle && !sle->isFlag(lsfPasswordSpent))
-            {
-                // flag is armed and they signed with the right account
-                return XRPAmount{0};
-            }
+        if (sle && !sle->isFlag(lsfPasswordSpent))
+        {
+            // flag is armed and they signed with the right account
+            return XRPAmount{0};
         }
     }
 

@@ -27,6 +27,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
+#include <xrpl/tx/transactors/account/PublicKeySet.h>
 #include <xrpl/tx/transactors/account/SignerListSet.h>
 #include <xrpl/tx/transactors/delegate/DelegateSet.h>
 #include <xrpl/tx/transactors/did/DIDDelete.h>
@@ -189,6 +190,18 @@ removeDelegateFromLedger(
 }
 
 TER
+removePublishedKeyFromLedger(
+    ServiceRegistry&,
+    ApplyView& view,
+    AccountID const&,
+    UInt256 const&,
+    SLE::Ref sleDel,
+    beast::Journal j)
+{
+    return PublicKeySet::deleteEntry(view, sleDel, j);
+}
+
+TER
 removeManifestFromLedger(
     ServiceRegistry&,
     ApplyView& view,
@@ -236,6 +249,8 @@ nonObligationDeleter(LedgerEntryType t)
             return removeCredentialFromLedger;
         case ltDELEGATE:
             return removeDelegateFromLedger;
+        case ltPUBLISHED_KEY:
+            return removePublishedKeyFromLedger;
         case ltMANIFEST:
             return removeManifestFromLedger;
         default:

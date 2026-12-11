@@ -1,13 +1,17 @@
 #include <xrpl/protocol/KeyAlgorithm.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/beast/hash/uhash.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 
@@ -18,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -28,8 +33,9 @@ using namespace xrpl;
 namespace {
 
 /**
- * The rule that publicKeyType() had before the table: 33 bytes, and a first
- * byte of 0xED (Ed25519) or of 0x02 or 0x03 (secp256k1).
+ * The rule that publicKeyType() had before the table for a key that is not 21
+ * bytes: 33 bytes, and a first byte of 0xED (Ed25519), of 0x02 or 0x03
+ * (secp256k1), or of 0xF2 (the validator reference of a uov key).
  */
 std::optional<KeyType>
 typeBeforeTable(Slice const& slice)
@@ -40,8 +46,45 @@ typeBeforeTable(Slice const& slice)
             return KeyType::Ed25519;
         if (slice[0] == 0x02 || slice[0] == 0x03)
             return KeyType::Secp256k1;
+        if (slice[0] == 0xF2)
+            return KeyType::UOV;
     }
     return std::nullopt;
+}
+
+/**
+ * A uov key made from a family seed, in the forms the uov row uses.
+ */
+struct UOVKey
+{
+    // The key form, which uov::verify() takes.
+    Blob keyForm;
+    // The validator reference of the key form, which the uov row matches.
+    PublicKey reference;
+    // The 32 byte seed that signs.
+    SecretKey secret;
+};
+
+/**
+ * Make the uov key of a family seed.
+ *
+ * @param seed The family seed.
+ * @return The key form, its validator reference and its secret seed.
+ */
+UOVKey
+uovKey(Seed const& seed)
+{
+    auto const secret = uov::seedFromFamilySeed(seed);
+    Slice const secretSlice{secret.data(), secret.size()};
+    auto keyForm = uov::publicKeyFromSeed(uov::ParameterSet::UovIp, secretSlice);
+    if (!keyForm)
+        Throw<std::runtime_error>("uov::publicKeyFromSeed failed");
+    PublicKey const reference{makeSlice(uov::makeValidatorReference(makeSlice(*keyForm)))};
+    return {
+        .keyForm = std::move(*keyForm),
+        .reference = reference,
+        .secret = SecretKey{secretSlice},
+    };
 }
 
 constexpr auto kEveryRole = KeyRole::Account | KeyRole::ValidatorMaster |
@@ -141,6 +184,12 @@ TEST(KeyAlgorithm, row_data)
         EXPECT_EQ(target.toString(), expected.toString());
     }
 
+    auto const* const uov = keyAlgorithm(KeyType::UOV);
+    ASSERT_NE(uov, nullptr);
+    EXPECT_EQ(uov->publicKeySize, 33u);
+    EXPECT_EQ(uov->maxSignatureSize, 135u);
+    EXPECT_EQ(uov->amendment, &featureQuantumUOV);
+
     EXPECT_EQ(keyAlgorithm(static_cast<KeyType>(99)), nullptr);
 }
 
@@ -152,6 +201,7 @@ TEST(KeyAlgorithm, key_type_names)
     }
     EXPECT_STREQ(to_string(KeyType::Secp256k1), "secp256k1");
     EXPECT_STREQ(to_string(KeyType::Ed25519), "ed25519");
+    EXPECT_STREQ(to_string(KeyType::UOV), "uov");
     EXPECT_FALSE(keyTypeFromString(""));
     EXPECT_FALSE(keyTypeFromString("Secp256k1"));
     EXPECT_FALSE(keyTypeFromString("ed25519 "));
@@ -163,6 +213,8 @@ TEST(KeyAlgorithm, enabled_sets)
     auto const always = EnabledAlgorithms::alwaysEnabled();
     auto const compiled = EnabledAlgorithms::compiled();
     auto const fromRules = EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{}}};
+    auto const fromUovRules =
+        EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantumUOV}}};
 
     for (auto const& row : kKeyAlgorithms)
     {
@@ -170,7 +222,21 @@ TEST(KeyAlgorithm, enabled_sets)
         EXPECT_EQ(always.contains(row), row.amendment == nullptr);
         EXPECT_TRUE(compiled.contains(row));
         EXPECT_EQ(fromRules.contains(row), row.amendment == nullptr);
+        EXPECT_EQ(
+            fromUovRules.contains(row),
+            row.amendment == nullptr || row.amendment == &featureQuantumUOV);
     }
+
+    // featureQuantumUOV enables the uov row.
+    auto const* const uov = keyAlgorithm(KeyType::UOV);
+    ASSERT_NE(uov, nullptr);
+    EXPECT_FALSE(always.contains(*uov));
+    EXPECT_FALSE(fromRules.contains(*uov));
+    EXPECT_TRUE(fromUovRules.contains(*uov));
+    EXPECT_EQ(maxSignatureSize(fromRules), 72u);
+    EXPECT_EQ(maxPublicKeySize(fromRules), 33u);
+    EXPECT_EQ(maxSignatureSize(fromUovRules), 135u);
+    EXPECT_EQ(maxPublicKeySize(fromUovRules), 33u);
 
     EXPECT_FALSE(EnabledAlgorithms{}.contains(kKeyAlgorithms[0]));
 
@@ -182,7 +248,7 @@ TEST(KeyAlgorithm, enabled_sets)
 
     static_assert(maxSignatureSize(EnabledAlgorithms::alwaysEnabled()) == 72);
     static_assert(maxPublicKeySize(EnabledAlgorithms::alwaysEnabled()) == 33);
-    EXPECT_EQ(maxSignatureSize(compiled), 72u);
+    EXPECT_EQ(maxSignatureSize(compiled), 135u);
     EXPECT_EQ(maxPublicKeySize(compiled), 33u);
 }
 
@@ -231,6 +297,30 @@ TEST(KeyAlgorithm, gate_checks_role_and_set)
     EXPECT_TRUE(isKeyAllowed(secp256k1, KeyRole::ValidatorSigning, compiled));
     EXPECT_FALSE(isKeyAllowed(ed25519, KeyRole::ValidatorSigning, compiled));
     EXPECT_FALSE(isKeyAllowed(makeSlice(unknown), kEveryRole, compiled));
+
+    // A uov validator reference is a validator master key, a validator signing
+    // key and a publisher key, in a set that has its row.
+    std::array<std::uint8_t, 33> const uovBytes{0xF2};
+    auto const uov = makeSlice(uovBytes);
+    auto const withUov =
+        EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{featureQuantumUOV}}};
+    auto const withoutAmendments =
+        EnabledAlgorithms{Rules{std::unordered_set<UInt256, beast::Uhash<>>{}}};
+    for (auto const role :
+         {KeyRole::ValidatorMaster, KeyRole::ValidatorSigning, KeyRole::PublisherKey})
+    {
+        EXPECT_EQ(keyAlgorithmFor(uov, role, compiled), keyAlgorithm(KeyType::UOV));
+        EXPECT_EQ(keyAlgorithmFor(uov, role, withUov), keyAlgorithm(KeyType::UOV));
+        EXPECT_EQ(keyAlgorithmFor(uov, role, withoutAmendments), nullptr);
+        EXPECT_EQ(keyAlgorithmFor(uov, role, EnabledAlgorithms::alwaysEnabled()), nullptr);
+    }
+    for (auto const role : {KeyRole::Account, KeyRole::NodeIdentity})
+        EXPECT_EQ(keyAlgorithmFor(uov, role, compiled), nullptr);
+    EXPECT_EQ(keyAlgorithmFor(uov, KeyRole::Account | KeyRole::NodeIdentity, compiled), nullptr);
+
+    // The 21 byte account reference of a uov key matches no row.
+    std::array<std::uint8_t, 21> const accountReference{0xF1};
+    EXPECT_EQ(keyAlgorithmFor(makeSlice(accountReference), kEveryRole, compiled), nullptr);
 }
 
 TEST(KeyAlgorithm, base58_round_trip_per_row)
@@ -239,6 +329,16 @@ TEST(KeyAlgorithm, base58_round_trip_per_row)
     for (auto const& row : kKeyAlgorithms)
     {
         SCOPED_TRACE(to_string(row.type));
+        if (row.type == KeyType::UOV)
+        {
+            // A uov validator reference has no Base58 form.
+            auto const pk = uovKey(seed).reference;
+            for (auto const type : {TokenType::NodePublic, TokenType::AccountPublic})
+                EXPECT_FALSE(
+                    parseBase58<PublicKey>(type, encodeBase58Token(type, pk.data(), pk.size())));
+            continue;
+        }
+
         auto const pk = generateKeyPair(row.type, seed).first;
         for (auto const type : {TokenType::NodePublic, TokenType::AccountPublic})
         {
@@ -261,6 +361,21 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
     {
         SCOPED_TRACE(to_string(row.type));
         auto const& operations = *row.operations;
+
+        // A row that verifies a digest also signs one.
+        EXPECT_TRUE(operations.verifyDigest == nullptr || operations.signDigest != nullptr);
+        ASSERT_NE(operations.signMessage, nullptr);
+
+        // The uov row verifies nothing and derives no key: see
+        // uov_row_signs_and_verifies_nothing.
+        if (row.type == KeyType::UOV)
+        {
+            EXPECT_EQ(operations.verifyMessage, nullptr);
+            EXPECT_EQ(operations.verifyDigest, nullptr);
+            EXPECT_EQ(operations.derivePublic, nullptr);
+            continue;
+        }
+
         auto const [pk, sk] = generateKeyPair(row.type, seed);
         auto const otherPk = generateKeyPair(row.type, otherSeed).first;
 
@@ -295,9 +410,63 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
         }
     }
 
-    // secp256k1 signs a digest; Ed25519 signs only a message.
+    // secp256k1 and uov sign a digest; Ed25519 signs only a message.
     EXPECT_NE(keyAlgorithm(KeyType::Secp256k1)->operations->signDigest, nullptr);
     EXPECT_EQ(keyAlgorithm(KeyType::Ed25519)->operations->signDigest, nullptr);
+    EXPECT_NE(keyAlgorithm(KeyType::UOV)->operations->signDigest, nullptr);
+}
+
+TEST(KeyAlgorithm, uov_row_signs_and_verifies_nothing)
+{
+    auto const key = uovKey(generateSeed("masterpassphrase"));
+    auto const otherKey = uovKey(generateSeed("another passphrase"));
+    auto const& pk = key.reference;
+    std::string const text = "key algorithm table";
+    auto const message = makeSlice(text);
+    auto const digest = sha512Half(message);
+    Slice const digestSlice{digest.data(), digest.size()};
+
+    auto const* const row = keyAlgorithmOf(pk);
+    ASSERT_NE(row, nullptr);
+    EXPECT_EQ(row->type, KeyType::UOV);
+    EXPECT_EQ(pk.size(), row->publicKeySize);
+    auto const& operations = *row->operations;
+    ASSERT_NE(operations.signDigest, nullptr);
+
+    // uov::verify() with the key form accepts each signature the row makes. A
+    // uov signature carries a random salt, so two signatures of one message
+    // are not the same bytes.
+    for (auto const& sig :
+         {operations.signMessage(pk, key.secret, message), sign(pk, key.secret, message)})
+    {
+        EXPECT_EQ(sig.size(), row->maxSignatureSize);
+        EXPECT_EQ(sig.size(), row->maxSignatureSize);
+        EXPECT_EQ(uov::verify(makeSlice(key.keyForm), message, sig), uov::Verdict::Valid);
+        EXPECT_EQ(uov::verify(makeSlice(otherKey.keyForm), message, sig), uov::Verdict::Invalid);
+
+        // The reference verifies no signature.
+        EXPECT_FALSE(verify(pk, message, sig));
+
+        auto changed = sig;
+        changed.data()[changed.size() / 2] ^= 0x01;
+        EXPECT_EQ(uov::verify(makeSlice(key.keyForm), message, changed), uov::Verdict::Invalid);
+    }
+
+    for (auto const& sig :
+         {operations.signDigest(key.secret, digest), signDigest(pk, key.secret, digest)})
+    {
+        EXPECT_EQ(sig.size(), row->maxSignatureSize);
+        EXPECT_EQ(uov::verify(makeSlice(key.keyForm), digestSlice, sig), uov::Verdict::Valid);
+        EXPECT_EQ(
+            uov::verify(makeSlice(otherKey.keyForm), digestSlice, sig), uov::Verdict::Invalid);
+
+        // The reference verifies no signature.
+        EXPECT_FALSE(verifyDigest(pk, digest, sig));
+
+        auto changed = sig;
+        changed.data()[changed.size() / 2] ^= 0x01;
+        EXPECT_EQ(uov::verify(makeSlice(key.keyForm), digestSlice, changed), uov::Verdict::Invalid);
+    }
 }
 
 TEST(KeyAlgorithm, public_key_holds_a_key_of_each_row)

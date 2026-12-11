@@ -57,6 +57,21 @@
 namespace xrpl::test::jtx {
 
 /**
+ * The text of an enumerator of an enum that has no `to_string`, for the
+ * reason of an assertion.
+ *
+ * @param e  The enumerator.
+ * @return The number of the enumerator, in decimal.
+ */
+template <class E>
+    requires std::is_enum_v<E>
+std::string
+enumText(E e)
+{
+    return std::to_string(std::to_underlying(e));
+}
+
+/**
  * Generic helper class for helper classes that set a field on a JTx.
  *
  * Not every helper will be able to use this because of conversions and other

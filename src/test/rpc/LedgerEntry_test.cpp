@@ -3,6 +3,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/Oracle.h>
 #include <test/jtx/TestHelpers.h>
+#include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/credentials.h>
 #include <test/jtx/delegate.h>
@@ -16,6 +17,7 @@
 #include <test/jtx/pay.h>
 #include <test/jtx/permissioned_domains.h>
 #include <test/jtx/proposal.h>
+#include <test/jtx/publickeyset.h>
 #include <test/jtx/sponsor.h>
 #include <test/jtx/ticket.h>
 #include <test/jtx/token.h>
@@ -52,6 +54,7 @@
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 
@@ -2508,6 +2511,59 @@ class LedgerEntry_test : public beast::unit_test::Suite
     }
 
     void
+    testPublishedKey()
+    {
+        testcase("PublishedKey");
+        using namespace test::jtx;
+
+        Env env{*this};
+        Account const alice{"alice"};
+        env.fund(XRP(10'000), alice);
+        env.close();
+
+        auto const key = uovVectorKey(1);
+        env(publicKeySet::set(alice, key.keyForm),
+            publicKeySet::KeySig(key),
+            publicKeySet::setFee(env));
+        env.close();
+
+        auto const request = [&env](std::string const& value) {
+            json::Value params;
+            params[jss::published_key] = value;
+            params[jss::ledger_index] = jss::validated;
+            return env.rpc("json", "ledger_entry", json::to_string(params))[jss::result];
+        };
+
+        // The key id as an address and as hex, and the account reference.
+        for (auto const& value : {
+                 toBase58(key.keyID),
+                 std::string("41EF5307956C374A7F5F65ACE840BB520DB772F9"),
+                 std::string("F141EF5307956C374A7F5F65ACE840BB520DB772F9"),
+             })
+        {
+            auto const result = request(value);
+            BEAST_EXPECTS(
+                result[jss::node][sfOwner.jsonName] == alice.human(), result.toStyledString());
+        }
+
+        // A 33-byte validator reference names no account key.
+        auto const result = request(strHex(uov::makeValidatorReference(makeSlice(key.keyForm))));
+        BEAST_EXPECTS(result[jss::error] == "malformedRequest", result.toStyledString());
+
+        // 21 bytes of hex have the length of an account reference. The first
+        // byte 0x00 is not the prefix of one, so the value names no key.
+        json::Value jvParams;
+        jvParams[jss::published_key] = "0041EF5307956C374A7F5F65ACE840BB520DB772F9";
+        jvParams[jss::ledger_index] = jss::validated;
+        auto const jrr = env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+        checkErrorValue(
+            jrr,
+            "malformedRequest",
+            RpcInvalidParams,
+            "Invalid field 'published_key', not key id or account reference.");
+    }
+
+    void
     testDID()
     {
         testcase("DID");
@@ -3295,6 +3351,7 @@ public:
         testTicket();
         testTransactionProposal();
         testManifest();
+        testPublishedKey();
         testDID();
         testInvalidOracleLedgerEntry();
         testOracleLedgerEntry();

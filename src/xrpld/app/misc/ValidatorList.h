@@ -493,6 +493,17 @@ public:
      * @param seenValidators Set of NodeIDs of validators that have signed
      * recently received validations
      *
+     * @param closeTime close time of the ledger the round builds on
+     *
+     * @param ops network operations, told when the lists block or unblock the UNL
+     *
+     * @param overlay overlay that relays a pending list when it becomes current
+     *
+     * @param hashRouter router that suppresses a relayed list
+     *
+     * @param uovMastersTrusted whether a uov master key that a list or the configuration
+     * names is trusted: LedgerMaster::uovMastersTrusted()
+     *
      * @return TrustedKeyChanges instance with newly trusted or untrusted
      * node identities.
      *
@@ -506,7 +517,8 @@ public:
         NetClock::time_point closeTime,
         NetworkOPs& ops,
         Overlay& overlay,
-        HashRouter& hashRouter);
+        HashRouter& hashRouter,
+        bool uovMastersTrusted);
 
     /**
      * Get quorum value for current trusted key set

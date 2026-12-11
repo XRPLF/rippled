@@ -19,6 +19,7 @@
 #include <xrpl/tx/invariants/NFTInvariant.h>
 #include <xrpl/tx/invariants/PermissionedDEXInvariant.h>
 #include <xrpl/tx/invariants/PermissionedDomainInvariant.h>
+#include <xrpl/tx/invariants/PublishedKeyInvariant.h>
 #include <xrpl/tx/invariants/SponsorshipInvariant.h>
 #include <xrpl/tx/invariants/VaultInvariant.h>
 
@@ -488,7 +489,8 @@ using InvariantChecks = std::tuple<
     ValidTransactionProposal,
     ValidManifestEntry,
     SponsorshipOwnerCountsMatch,
-    SponsorshipAccountCountMatchesField>;
+    SponsorshipAccountCountMatchesField,
+    ValidPublishedKey>;
 
 /**
  * @brief get a tuple of all invariant checks

@@ -7,6 +7,7 @@
 #include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/regkey.h>
+#include <test/jtx/seq.h>
 #include <test/jtx/sig.h>
 #include <test/jtx/tags.h>
 #include <test/jtx/ter.h>
@@ -119,6 +120,10 @@ public:
         env(pay(bob, alice, bob["USD"](1)));
         ar = env.le(alice);
         BEAST_EXPECT(ar->isFieldPresent(sfFlags) && !ar->isFlag(lsfPasswordSpent));
+
+        // An account that is not in the ledger has no flag to read.
+        Account const carol("carol");
+        env(regkey(carol, bob), Sig(carol), Seq(1), Fee(0), Ter(terNO_ACCOUNT));
     }
 
     void

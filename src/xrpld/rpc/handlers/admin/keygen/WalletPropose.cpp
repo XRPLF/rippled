@@ -3,6 +3,8 @@
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/detail/RPCHelpers.h>
 
+#include <xrpl/basics/Blob.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
@@ -12,6 +14,7 @@
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 
@@ -124,7 +127,20 @@ walletPropose(json::Value const& params)
     if (!keyType)
         keyType = KeyType::Secp256k1;
 
-    auto const publicKey = generateKeyPair(*keyType, *seed).first;
+    // The key form of a uov key is made once: PublicKeySet publishes it, and the
+    // public key is its account reference.
+    std::optional<Blob> keyForm;
+    if (*keyType == KeyType::UOV)
+    {
+        auto const secretKey = generateSecretKey(KeyType::UOV, *seed);
+        keyForm = uov::publicKeyFromSeed(
+            uov::ParameterSet::UovIp, Slice{secretKey.data(), secretKey.size()});
+        if (!keyForm)
+            return rpcError(RpcInternal);  // LCOV_EXCL_LINE pqov failure
+    }
+    auto const publicKey = keyForm
+        ? PublicKey{makeSlice(uov::makeAccountReference(uov::calcKeyID(makeSlice(*keyForm))))}
+        : generateKeyPair(*keyType, *seed).first;
 
     json::Value obj(json::ValueType::Object);
 
@@ -136,9 +152,18 @@ walletPropose(json::Value const& params)
     obj[jss::master_seed_hex] = seedHex;
     obj[jss::master_key] = seed1751;
     obj[jss::account_id] = toBase58(calcAccountID(publicKey));
-    obj[jss::public_key] = toBase58(TokenType::AccountPublic, publicKey);
     obj[jss::key_type] = to_string(*keyType);
     obj[jss::public_key_hex] = strHex(publicKey);
+    if (keyForm)
+    {
+        // A uov key has no Base58 form.
+        obj[jss::public_key] = strHex(publicKey);
+        obj[jss::key_form] = strHex(*keyForm);
+    }
+    else
+    {
+        obj[jss::public_key] = toBase58(TokenType::AccountPublic, publicKey);
+    }
 
     // If a passphrase was specified, and it was hashed and used as a seed
     // run a quick entropy check and add an appropriate warning, because

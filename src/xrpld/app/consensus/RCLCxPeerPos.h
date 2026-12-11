@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -7,12 +8,15 @@
 #include <xrpl/consensus/ConsensusProposal.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/UintTypes.h>
 
 #include <boost/container/static_vector.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace xrpl {
@@ -38,18 +42,24 @@ public:
      * @param signature Signature provided with the proposal
      * @param suppress Unique id used for hash router suppression
      * @param proposal The consensus proposal
+     * @param keyForm The uov key form that a validator reference in
+     *        `publicKey` names; null for every other key
      */
 
     RCLCxPeerPos(
         PublicKey const& publicKey,
         Slice const& signature,
         UInt256 const& suppress,
-        Proposal const& proposal);  // trivially copyable
+        Proposal const& proposal,  // trivially copyable
+        uov::SharedKeyForm keyForm = {});
 
     /**
      * Verify the signing hash of the proposal
+     *
+     * @return Whether the signature is valid, or uov::Verdict::Unchecked when
+     *         the uov signing key could not be expanded.
      */
-    bool
+    [[nodiscard]] uov::Verdict
     checkSign() const;
 
     /**
@@ -99,9 +109,13 @@ public:
 
 private:
     PublicKey publicKey_;
+    // Shared by the copies of this position, so the key form is not copied with it.
+    uov::SharedKeyForm keyForm_;
     UInt256 suppression_;
     Proposal proposal_;
-    boost::container::static_vector<std::uint8_t, 72> signature_;
+    // A uov signature, the longest: a secp256k1 signature takes at most 72 bytes.
+    boost::container::static_vector<std::uint8_t, maxSignatureSize(EnabledAlgorithms::compiled())>
+        signature_;
 
     template <class Hasher>
     void

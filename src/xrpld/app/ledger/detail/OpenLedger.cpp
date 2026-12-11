@@ -7,7 +7,6 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
-#include <xrpl/core/HashRouter.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/OpenView.h>
@@ -19,6 +18,7 @@
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/server/NetworkOPs.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/tx/apply.h>
 
@@ -139,7 +139,7 @@ OpenLedger::accept(
         }
         // LCOV_EXCL_STOP
 
-        if (auto const toSkip = app.getHashRouter().shouldRelay(txId))
+        if (auto const toSkip = app.getOPs().shouldRelay(*tx, next->seq()))
         {
             JLOG(j_.debug()) << "Relaying recovered tx " << txId;
             protocol::TMTransaction msg;

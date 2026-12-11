@@ -141,7 +141,7 @@ preflightCheckSigningKeys(
 
     if (!signingPubKey.empty())
     {
-        if (!publicKeyType(makeSlice(signingPubKey)))
+        if (!isSigningKey(makeSlice(signingPubKey), rules))
         {
             JLOG(j.debug()) << "preflightCheckSigningKeys: invalid signing key";
             return temBAD_SIGNATURE;
@@ -1032,6 +1032,58 @@ Transactor::apply()
     return doApply();
 }
 
+namespace {
+
+// Test that the PublishedKey entry of each UOV account reference of a
+// transaction exists in the view it is applied to, then take the verdict on
+// its signatures.
+//
+// A good verdict that checkValidity kept for the transaction ID stands: a
+// key id binds its key, so only the existence of the entry differs between
+// the ledger that screened the transaction and this view. With no kept
+// verdict the signatures are verified against this view.
+[[nodiscard]] NotTEC
+checkKeyReferences(PreclaimContext const& ctx)
+{
+    auto const& rules = ctx.view.rules();
+    if (!rules.enabled(featureQuantumUOV))
+        return tesSUCCESS;
+
+    auto const references = ctx.tx.keyReferences();
+    if (references.empty())
+        return tesSUCCESS;
+
+    auto const ownKeyID = ctx.tx.publishedKeyID();
+    for (auto const& keyID : references)
+    {
+        if (keyID != ownKeyID && !ctx.view.exists(keylet::publishedKey(keyID)))
+        {
+            JLOG(ctx.j.trace()) << "checkSign: no PublishedKey entry for " << toBase58(keyID);
+            return terNO_PUBLISHED_KEY;
+        }
+    }
+
+    // A simulation carries no signatures.
+    if ((ctx.flags & TapDryRun) != 0u)
+        return tesSUCCESS;
+
+    auto const [validity, reason] = checkValidity(
+        ctx.registry.get().getHashRouter(),
+        ctx.tx,
+        rules,
+        ctx.registry.get().getNetworkIDService().getNetworkID(),
+        &ctx.view);
+    if (validity == Validity::SigBad)
+    {
+        JLOG(ctx.j.trace()) << "checkSign: " << reason;
+        return temINVALID;
+    }
+
+    return tesSUCCESS;
+}
+
+}  // namespace
+
 NotTEC
 Transactor::checkSign(
     ReadView const& view,
@@ -1101,14 +1153,15 @@ Transactor::checkSign(
     // Check Single Sign
     XRPL_ASSERT(!pkSigner.empty(), "xrpl::Transactor::checkSign : non-empty signer");
 
-    if (!publicKeyType(makeSlice(pkSigner)))
+    auto const idSignerOpt = signingKeyAccountID(makeSlice(pkSigner), view.rules());
+    if (!idSignerOpt)
     {
         JLOG(j.trace()) << "checkSign: signing public key type is unknown";
         return tefBAD_AUTH;  // FIXME: should be better error!
     }
 
     // Look up the account.
-    auto const idSigner = calcAccountID(PublicKey(makeSlice(pkSigner)));
+    auto const idSigner = *idSignerOpt;
     auto const sleAccount = view.read(keylet::account(idAccount));
     if (!sleAccount)
     {
@@ -1128,6 +1181,13 @@ Transactor::checkSign(
 NotTEC
 Transactor::checkSign(PreclaimContext const& ctx)
 {
+    // The signatures of a batch inner transaction are not checked.
+    if (!ctx.parentBatchId)
+    {
+        if (auto const ret = checkKeyReferences(ctx); !isTesSuccess(ret))
+            return ret;
+    }
+
     return checkSign(ctx.view, ctx.flags, ctx.parentBatchId, ctx.tx.getInitiator(), ctx.tx, ctx.j);
 }
 
@@ -1244,18 +1304,18 @@ Transactor::checkMultiSign(
 
         // spk being non-empty in non-simulate is checked in
         // STTx::checkMultiSign
-        if (!spk.empty() && !publicKeyType(makeSlice(spk)))
-        {
-            JLOG(j.trace()) << "checkMultiSign: signing public key type is unknown";
-            return tefBAD_SIGNATURE;
-        }
-
         XRPL_ASSERT(
             (flags & TapDryRun) || !spk.empty(),
             "xrpl::Transactor::checkMultiSign : non-empty signer or "
             "simulation");
-        AccountID const signingAcctIDFromPubKey =
-            spk.empty() ? txSignerAcctID : calcAccountID(PublicKey(makeSlice(spk)));
+        auto const fromPubKey =
+            spk.empty() ? txSignerAcctID : signingKeyAccountID(makeSlice(spk), view.rules());
+        if (!fromPubKey)
+        {
+            JLOG(j.trace()) << "checkMultiSign: signing public key type is unknown";
+            return tefBAD_SIGNATURE;
+        }
+        AccountID const signingAcctIDFromPubKey = *fromPubKey;
 
         // Verify that the signingAcctID and the signingAcctIDFromPubKey
         // belong together.  Here are the rules:

@@ -478,6 +478,12 @@ transactionPreProcessImpl(
     PublicKey const& pk = keyPair->first;
     SecretKey const& sk = keyPair->second;
 
+    if (publicKeyType(pk) == KeyType::UOV && !rules.enabled(featureQuantumUOV))
+    {
+        return rpc::makeError(
+            RpcNotEnabled, "key_type uov needs the QuantumUOV amendment, which is not enabled.");
+    }
+
     bool const verify = !(params.isMember(jss::offline) && params[jss::offline].asBool());
 
     auto const signatureTarget = [&params] -> std::optional<std::reference_wrapper<SField const>> {
@@ -752,13 +758,20 @@ transactionConstructImpl(
 
             // Check the signature if that's called for.
             auto const sttxNew = std::make_shared<STTx const>(sit);
-            if (!app.checkSigs())
+            // No verdict is forced for a transaction that signs with a UOV
+            // reference: preclaim takes a kept verdict in place of a verify,
+            // so a good one comes only from a verify.
+            if (!app.checkSigs() && sttxNew->keyReferences().empty())
             {
                 forceValidity(
                     app.getHashRouter(), sttxNew->getTransactionID(), Validity::SigGoodOnly);
             }
             if (checkValidity(
-                    app.getHashRouter(), *sttxNew, rules, app.getNetworkIDService().getNetworkID())
+                    app.getHashRouter(),
+                    *sttxNew,
+                    rules,
+                    app.getNetworkIDService().getNetworkID(),
+                    app.getOpenLedger().current().get())
                     .first != Validity::Valid)
             {
                 ret.first = rpc::makeError(RpcInternal, "Invalid signature.");

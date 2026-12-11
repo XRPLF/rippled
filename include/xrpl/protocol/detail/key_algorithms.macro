@@ -55,3 +55,14 @@ KEY_ALGORITHM(
     KeyRole::Account | KeyRole::ValidatorMaster | KeyRole::PublisherKey,
     nullptr,
     32)
+
+KEY_ALGORITHM(
+    UOV,
+    4,
+    "uov",
+    33,
+    (0xF2),
+    135,
+    KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::PublisherKey,
+    &featureQuantumUOV,
+    32)

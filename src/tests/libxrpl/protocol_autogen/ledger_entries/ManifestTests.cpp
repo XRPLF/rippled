@@ -23,6 +23,8 @@ TEST(ManifestTests, BuilderSettersRoundTrip)
     auto const accountValue = canonical_ACCOUNT();
     auto const publicKeyValue = canonical_VL();
     auto const signingPubKeyValue = canonical_VL();
+    auto const masterKeyFormValue = canonical_VL();
+    auto const signingKeyFormValue = canonical_VL();
     auto const sequenceValue = canonical_UINT32();
     auto const domainValue = canonical_VL();
     auto const masterSignatureValue = canonical_VL();
@@ -43,6 +45,8 @@ TEST(ManifestTests, BuilderSettersRoundTrip)
     };
 
     builder.setSigningPubKey(signingPubKeyValue);
+    builder.setMasterKeyForm(masterKeyFormValue);
+    builder.setSigningKeyForm(signingKeyFormValue);
     builder.setDomain(domainValue);
     builder.setSignature(signatureValue);
     builder.setManifestID(manifestIDValue);
@@ -107,6 +111,22 @@ TEST(ManifestTests, BuilderSettersRoundTrip)
     }
 
     {
+        auto const& expected = masterKeyFormValue;
+        auto const actualOpt = entry.getMasterKeyForm();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfMasterKeyForm");
+        EXPECT_TRUE(entry.hasMasterKeyForm());
+    }
+
+    {
+        auto const& expected = signingKeyFormValue;
+        auto const actualOpt = entry.getSigningKeyForm();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfSigningKeyForm");
+        EXPECT_TRUE(entry.hasSigningKeyForm());
+    }
+
+    {
         auto const& expected = domainValue;
         auto const actualOpt = entry.getDomain();
         ASSERT_TRUE(actualOpt.has_value());
@@ -146,6 +166,8 @@ TEST(ManifestTests, BuilderFromSleRoundTrip)
     auto const accountValue = canonical_ACCOUNT();
     auto const publicKeyValue = canonical_VL();
     auto const signingPubKeyValue = canonical_VL();
+    auto const masterKeyFormValue = canonical_VL();
+    auto const signingKeyFormValue = canonical_VL();
     auto const sequenceValue = canonical_UINT32();
     auto const domainValue = canonical_VL();
     auto const masterSignatureValue = canonical_VL();
@@ -160,6 +182,8 @@ TEST(ManifestTests, BuilderFromSleRoundTrip)
     sle->at(sfAccount) = accountValue;
     sle->at(sfPublicKey) = publicKeyValue;
     sle->at(sfSigningPubKey) = signingPubKeyValue;
+    sle->at(sfMasterKeyForm) = masterKeyFormValue;
+    sle->at(sfSigningKeyForm) = signingKeyFormValue;
     sle->at(sfSequence) = sequenceValue;
     sle->at(sfDomain) = domainValue;
     sle->at(sfMasterSignature) = masterSignatureValue;
@@ -259,6 +283,32 @@ TEST(ManifestTests, BuilderFromSleRoundTrip)
 
         expectEqualField(expected, *fromSleOpt, "sfSigningPubKey");
         expectEqualField(expected, *fromBuilderOpt, "sfSigningPubKey");
+    }
+
+    {
+        auto const& expected = masterKeyFormValue;
+
+        auto const fromSleOpt = entryFromSle.getMasterKeyForm();
+        auto const fromBuilderOpt = entryFromBuilder.getMasterKeyForm();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfMasterKeyForm");
+        expectEqualField(expected, *fromBuilderOpt, "sfMasterKeyForm");
+    }
+
+    {
+        auto const& expected = signingKeyFormValue;
+
+        auto const fromSleOpt = entryFromSle.getSigningKeyForm();
+        auto const fromBuilderOpt = entryFromBuilder.getSigningKeyForm();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfSigningKeyForm");
+        expectEqualField(expected, *fromBuilderOpt, "sfSigningKeyForm");
     }
 
     {
@@ -368,6 +418,10 @@ TEST(ManifestTests, OptionalFieldsReturnNullopt)
     // Verify optional fields are not present
     EXPECT_FALSE(entry.hasSigningPubKey());
     EXPECT_FALSE(entry.getSigningPubKey().has_value());
+    EXPECT_FALSE(entry.hasMasterKeyForm());
+    EXPECT_FALSE(entry.getMasterKeyForm().has_value());
+    EXPECT_FALSE(entry.hasSigningKeyForm());
+    EXPECT_FALSE(entry.getSigningKeyForm().has_value());
     EXPECT_FALSE(entry.hasDomain());
     EXPECT_FALSE(entry.getDomain().has_value());
     EXPECT_FALSE(entry.hasSignature());

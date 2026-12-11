@@ -7,6 +7,7 @@
 #include <xrpl/beast/net/IPEndpoint.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STBlob.h>
@@ -41,6 +42,12 @@ namespace xrpl {
  *
  * The size of a key, and its first byte when the row has header bytes,
  * select its row of key_algorithms.macro; no two rows accept one key.
+ *
+ * A uov public key has 46,591 bytes, and a PublicKey never holds it. It
+ * holds one of the two references to the key's 46,593-byte key form (see
+ * UOVKey.h): a 21 byte account reference, 0xF1 followed by the key id,
+ * which has no row, or a 33 byte validator reference, 0xF2 followed by the
+ * key hash.
  */
 class PublicKey
 {
@@ -162,11 +169,39 @@ struct STExchange<STBlob, PublicKey>
 
 //------------------------------------------------------------------------------
 
-inline std::string
-toBase58(TokenType type, PublicKey const& pk)
-{
-    return encodeBase58Token(type, pk.data(), pk.size());
-}
+/**
+ * The Base58 token form of a secp256k1 or Ed25519 key.
+ *
+ * A uov reference has no Base58 form: passing one is a contract violation.
+ * toNodePublicText gives the text of a node or validator key of any type.
+ *
+ * @param type The token type of the text.
+ * @param pk The key; not a uov reference.
+ * @return The Base58 text.
+ */
+std::string
+toBase58(TokenType type, PublicKey const& pk);
+
+/**
+ * The text of a node or validator key: its Base58 NodePublic form, or the
+ * hex of a uov reference, which has no Base58 form.
+ *
+ * @param pk The key.
+ * @return The text.
+ */
+[[nodiscard]] std::string
+toNodePublicText(PublicKey const& pk);
+
+/**
+ * Parse the text of a node or validator key, as toNodePublicText writes it.
+ *
+ * @param s A Base58 NodePublic key, or the 66 hex characters of a uov
+ *        validator reference.
+ * @return The key, or nullopt when `s` is neither. The Base58 form of a uov
+ *         reference is refused.
+ */
+[[nodiscard]] std::optional<PublicKey>
+parseNodePublicText(std::string const& s);
 
 template <>
 std::optional<PublicKey>
@@ -174,6 +209,15 @@ parseBase58(TokenType type, std::string const& s);
 
 /**
  * Returns the type of public key.
+ *
+ * The type is read from the length first, then from the first byte: 33
+ * bytes with 0x02 or 0x03 is secp256k1, with 0xED Ed25519, with 0xF2 a uov
+ * validator reference; 21 bytes with 0xF1 is a uov account reference. The 46,593-byte uov key form
+ * is not a PublicKey; uov::keyFormParameterSet reads its type.
+ *
+ * Reads no amendment: the result is KeyType::UOV for a reference whether
+ * QuantumUOV is enabled or not. A caller that takes a key from outside uses
+ * publicKeyType(slice, rules), isSigningKey or isKeyAllowed.
  *
  * @return std::nullopt If the public key does not
  *         represent a known type.
@@ -188,6 +232,58 @@ publicKeyType(PublicKey const& publicKey)
     return publicKeyType(publicKey.slice());
 }
 /** @} */
+
+class Rules;
+
+/**
+ * Returns the type of a public key that signs for an account under the rules
+ * of a ledger.
+ *
+ * @param slice The bytes of a public key.
+ * @param rules The rules of the ledger.
+ * @return std::nullopt if the public key does not represent a known type, if
+ *         its type signs for no account, or if its type needs an amendment
+ *         that `rules` does not enable. A uov reference gives std::nullopt
+ *         under any rules: it is resolved and verified with the functions of
+ *         UOVKey.h, not as a PublicKey, each behind its own
+ *         featureQuantumUOV check.
+ */
+[[nodiscard]] std::optional<KeyType>
+publicKeyType(Slice const& slice, Rules const& rules);
+
+/**
+ * Whether a key may sign a transaction: a secp256k1 or ed25519 key, or, while
+ * QuantumUOV is enabled, an account reference.
+ *
+ * @param key The signing key: SigningPubKey of a transaction or of a signer.
+ * @param rules The rules of the ledger that the transaction applies to.
+ * @return true when signingKeyAccountID(key, rules) names an account.
+ */
+[[nodiscard]] bool
+isSigningKey(Slice const& key, Rules const& rules);
+
+/**
+ * The account that a transaction's signing key names: the account of a
+ * secp256k1 or ed25519 key, or, while QuantumUOV is enabled, the key id of an
+ * account reference. Any other key, a validator reference among them, names
+ * none. Transaction signature checks and signer resolution both use this rule.
+ *
+ * @param key The signing key: SigningPubKey of a transaction or of a signer.
+ * @param rules The rules of the ledger that the transaction applies to.
+ * @return The account, or std::nullopt when `key` names none.
+ */
+[[nodiscard]] std::optional<AccountID>
+signingKeyAccountID(Slice const& key, Rules const& rules);
+
+/**
+ * The key that names a uov key form: its 33 byte validator reference
+ * (uov::makeValidatorReference).
+ *
+ * @param keyForm A uov key form (uov::isKeyForm).
+ * @return The validator reference of `keyForm`, as a key.
+ */
+[[nodiscard]] PublicKey
+validatorReferenceKey(Slice const& keyForm);
 
 /**
  * Returns true if the Ed25519 key encoding is one of the known invalid
@@ -224,7 +320,9 @@ verifyDigest(
  * @param m The message that was signed.
  * @param sig The signature.
  * @return `true` if `sig` is a signature of `m` by the key. `false` if the
- *         algorithm of the key cannot verify a message.
+ *         algorithm of the key cannot verify a message. A uov reference
+ *         verifies nothing: uov::verify verifies with the key form the
+ *         reference resolves to.
  */
 [[nodiscard]] bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;
@@ -237,6 +335,10 @@ calcNodeID(PublicKey const&);
 
 // VFALCO This belongs in AccountID.h but
 //        is here because of header issues
+/**
+ * Calculate the AccountID of a public key: RIPEMD-160 of SHA-256 of its
+ * bytes, or, for a uov account reference, the key id that it carries.
+ */
 AccountID
 calcAccountID(PublicKey const& pk);
 
@@ -325,8 +427,9 @@ getOrThrow(json::Value const& v, xrpl::SField const& field)
 {
     using namespace xrpl;
     std::string const b58 = getOrThrow<std::string>(v, field);
-    if (auto pubKeyBlob = strUnHex(b58);
-        pubKeyBlob.has_value() && publicKeyType(makeSlice(*pubKeyBlob)))
+    // A classical key only: no caller takes a uov reference.
+    if (auto pubKeyBlob = strUnHex(b58); pubKeyBlob.has_value() &&
+        isKeyAllowed(makeSlice(*pubKeyBlob), KeyRole::Account, EnabledAlgorithms::alwaysEnabled()))
     {
         return PublicKey{makeSlice(*pubKeyBlob)};
     }

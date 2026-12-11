@@ -4,11 +4,13 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/tx/applySteps.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -49,6 +51,16 @@ enum class Validity {
  * @param tx The transaction to check
  * @param rules The rules to check it under
  * @param networkID This server's network ID
+ * @param keyLedger The ledger that resolves the UOV account references
+ *     the transaction signs with: the open ledger for submit and for the
+ *     server's own processing, the last validated ledger for a transaction
+ *     from a peer, the applied view for Transactor::checkSign. Without it
+ *     (preflight2) a reference is verified only when the expansion of its
+ *     key is cached; the reference of a publishing PublicKeySet to its own key
+ *     is always verified, from the KeyForm field. A good verdict is kept
+ *     only when every signature was verified. A signature that was not
+ *     verified does not make the verdict bad; Transactor::checkSign returns
+ *     terNO_PUBLISHED_KEY for a reference with no entry in the applied view.
  *
  * @return A `Validity` enum representing how valid the
  *     `STTx` is and, if not `Valid`, a reason string.
@@ -62,7 +74,28 @@ enum class Validity {
  * @see Validity
  */
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint32_t networkID);
+checkValidity(
+    HashRouter& router,
+    STTx const& tx,
+    Rules const& rules,
+    std::uint32_t networkID,
+    ReadView const* keyLedger = nullptr);
+
+/**
+ * Whether a SigBad verdict on `tx` under `rules` holds under every later
+ * rules, so that a caller may mark the transaction BAD in the HashRouter.
+ *
+ * It does not for a transaction with a role signature before fixCleanup3_4_0,
+ * whose signing prefix changes with that amendment, nor for a transaction that
+ * signs with a UOV reference before QuantumUOV, which may verify once
+ * QuantumUOV is enabled.
+ *
+ * @param tx The transaction checkValidity refused.
+ * @param rules The rules checkValidity was called with.
+ * @return true when the transaction may be marked BAD.
+ */
+[[nodiscard]] bool
+sigBadIsFinal(STTx const& tx, Rules const& rules);
 
 /**
  * Sets the validity of a given transaction in the cache.

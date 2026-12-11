@@ -1,7 +1,12 @@
+#include <test/jtx/TestHelpers.h>
+#include <test/jtx/UOVValidatorKey.h>
+
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
@@ -10,13 +15,123 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/jss.h>
 
 #include <cstddef>
+#include <memory>
+#include <string>
 
 namespace xrpl::test {
 
 class RCLCxPeerPos_test : public beast::unit_test::Suite
 {
+    void
+    testUovProposalSignature()
+    {
+        testcase("uov proposal signature verification");
+
+        auto const& signing = jtx::uovKey(0);
+        auto const keyForm = jtx::sharedKeyForm(signing.keyForm);
+
+        auto const closeTime = NetClock::time_point{NetClock::duration{123'456}};
+        RCLCxPeerPos::Proposal const proposal{
+            uint256{42}, 5, uint256{100}, closeTime, closeTime, calcNodeID(signing.reference)};
+
+        auto const sig = signDigest(signing.reference, signing.seed, proposal.signingHash());
+        BEAST_EXPECTS(sig.size() == 135, std::to_string(sig.size()));
+        Slice const sigSlice{sig.data(), sig.size()};
+        uint256 const suppression = proposalUniqueId(
+            proposal.position(),
+            proposal.prevLedger(),
+            proposal.proposeSeq(),
+            proposal.closeTime(),
+            signing.reference.slice(),
+            sigSlice);
+
+        // The reference verifies with the key form it resolved to.
+        auto const withForm =
+            RCLCxPeerPos{signing.reference, sigSlice, suppression, proposal, keyForm}.checkSign();
+        BEAST_EXPECTS(withForm == uov::Verdict::Valid, jtx::enumText(withForm));
+
+        // Without a key form, or with another key's, it does not.
+        auto const withoutForm =
+            RCLCxPeerPos{signing.reference, sigSlice, suppression, proposal}.checkSign();
+        BEAST_EXPECTS(withoutForm == uov::Verdict::Invalid, jtx::enumText(withoutForm));
+        auto const other = jtx::sharedKeyForm(jtx::uovKey(1).keyForm);
+        auto const withOtherForm =
+            RCLCxPeerPos{signing.reference, sigSlice, suppression, proposal, other}.checkSign();
+        BEAST_EXPECTS(withOtherForm == uov::Verdict::Invalid, jtx::enumText(withOtherForm));
+
+        // A changed signature does not verify.
+        auto tampered = Blob(sig.data(), sig.data() + sig.size());
+        tampered[10] ^= 0xFF;
+        auto const withChangedSignature =
+            RCLCxPeerPos{signing.reference, makeSlice(tampered), suppression, proposal, keyForm}
+                .checkSign();
+        BEAST_EXPECTS(
+            withChangedSignature == uov::Verdict::Invalid, jtx::enumText(withChangedSignature));
+    }
+
+    void
+    testClassicalProposalSignature()
+    {
+        testcase("Classical proposal signature verification");
+
+        auto const [publicKey, secretKey] = randomKeyPair(KeyType::Secp256k1);
+
+        auto const closeTime = NetClock::time_point{NetClock::duration{123'456}};
+        RCLCxPeerPos::Proposal const proposal{
+            uint256{42}, 5, uint256{100}, closeTime, closeTime, calcNodeID(publicKey)};
+
+        auto const sig = signDigest(publicKey, secretKey, proposal.signingHash());
+        Slice const sigSlice{sig.data(), sig.size()};
+        uint256 const suppression{7};
+
+        // A position with no key form verifies with its public key.
+        auto const withKey = RCLCxPeerPos{publicKey, sigSlice, suppression, proposal}.checkSign();
+        BEAST_EXPECTS(withKey == uov::Verdict::Valid, jtx::enumText(withKey));
+
+        // A changed signature does not verify.
+        auto tampered = Blob(sig.data(), sig.data() + sig.size());
+        tampered.back() ^= 0x01;
+        auto const withChangedSignature =
+            RCLCxPeerPos{publicKey, makeSlice(tampered), suppression, proposal}.checkSign();
+        BEAST_EXPECTS(
+            withChangedSignature == uov::Verdict::Invalid, jtx::enumText(withChangedSignature));
+
+        // 73 bytes that are no signature are kept and do not verify.
+        Blob const notASignature(73, 0x01);
+        RCLCxPeerPos const longer{publicKey, makeSlice(notASignature), suppression, proposal};
+        BEAST_EXPECTS(longer.signature().size() == 73, std::to_string(longer.signature().size()));
+        BEAST_EXPECTS(
+            longer.checkSign() == uov::Verdict::Invalid, jtx::enumText(longer.checkSign()));
+    }
+
+    void
+    testPeerIdText()
+    {
+        testcase("Peer id text of a UOV validator reference");
+
+        auto const reference =
+            strUnHex("F2F10881923F92FF762D348289F532EEA5EA4E74CA885EFE128E40040BDC100DA7");
+        if (!BEAST_EXPECT(reference))
+            return;
+        PublicKey const publicKey{makeSlice(*reference)};
+
+        auto const closeTime = NetClock::time_point{NetClock::duration{123'456}};
+        RCLCxPeerPos::Proposal const proposal{
+            uint256{42}, 5, uint256{100}, closeTime, closeTime, calcNodeID(publicKey)};
+
+        // The signature is not read: any bytes of a valid size do.
+        Blob const signature(135, 0x01);
+        RCLCxPeerPos const position{publicKey, makeSlice(signature), uint256{7}, proposal};
+
+        // A UOV reference is shown as hex, not as a base58 node public key.
+        auto const peerID = position.getJson()[jss::peer_id].asString();
+        BEAST_EXPECTS(
+            peerID == "F2F10881923F92FF762D348289F532EEA5EA4E74CA885EFE128E40040BDC100DA7", peerID);
+    }
+
     void
     testSigningVector()
     {
@@ -52,14 +167,17 @@ class RCLCxPeerPos_test : public beast::unit_test::Suite
             hex);
 
         UInt256 const suppression{1};
-        BEAST_EXPECT((RCLCxPeerPos{pk, sig, suppression, proposal}.checkSign()));
+        BEAST_EXPECT(
+            (RCLCxPeerPos{pk, sig, suppression, proposal}.checkSign()) == uov::Verdict::Valid);
 
         // A changed byte anywhere in the signature fails the check.
         for (std::size_t i = 0; i < sig.size(); ++i)
         {
             Buffer changed{sig.data(), sig.size()};
             changed.data()[i] ^= 1;
-            BEAST_EXPECT(!(RCLCxPeerPos{pk, changed, suppression, proposal}.checkSign()));
+            BEAST_EXPECT(
+                (RCLCxPeerPos{pk, changed, suppression, proposal}.checkSign()) ==
+                uov::Verdict::Invalid);
         }
     }
 
@@ -67,6 +185,9 @@ public:
     void
     run() override
     {
+        testUovProposalSignature();
+        testClassicalProposalSignature();
+        testPeerIdText();
         testSigningVector();
     }
 };

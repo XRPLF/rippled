@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/UOVKey.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 
@@ -149,6 +150,9 @@ AccountID
 calcAccountID(PublicKey const& pk)
 {
     static_assert(AccountID::kBytes == sizeof(RipeshaHasher::result_type));
+
+    if (uov::isAccountReference(pk.slice()))
+        return uov::accountReferenceKeyID(pk.slice());
 
     RipeshaHasher rsh;
     rsh(pk.data(), pk.size());

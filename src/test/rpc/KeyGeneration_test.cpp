@@ -3,14 +3,21 @@
 #include <xrpld/rpc/detail/RPCHelpers.h>
 #include <xrpld/rpc/handlers/admin/keygen/WalletPropose.h>
 
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/json_writer.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
+
+#include <tests/libxrpl/helpers/UOVVectors.h>
 
 #include <optional>
 #include <string>
@@ -60,6 +67,24 @@ static KeyStrings const kED25519Strings = {
     .publicKey = "aKEQmgLMyZPMruJFejUuedp169LgW6DbJt1rej1DJ5hWUMH4pHJ7",
     .publicKeyHex = "ED54C3F5BEDA8BD588B203D23A27398FAD9D20F88A974007D6994659CD7273FE1D",
     .secretKeyHex = "77AAED2698D56D6676323629160F4EEF21CFD9EE3D0745CC78FA291461F98278",
+    .passphrase = common::gPassphrase,
+    .passphraseWarning =
+        "This wallet was generated using a user-supplied "
+        "passphrase that has low entropy and is vulnerable "
+        "to brute-force attacks.",
+};
+
+// A uov key has no Base58 form: its public key is the account reference in
+// hex. Values from pqov fac2ec1 (harness gen_uov_vectors) for the 32 byte seed
+// SHA-512-half of gMasterSeedHex, which is secretKeyHex.
+static KeyStrings const kUOVStrings = {
+    .accountId = "rH8jjCiBBEQ3ud1ZM1gQRHgscKZWqKWmi7",
+    .masterKey = common::gMasterKey,
+    .masterSeed = common::gMasterSeed,
+    .masterSeedHex = common::gMasterSeedHex,
+    .publicKey = test::kWalletVector.accountReference.data(),
+    .publicKeyHex = test::kWalletVector.accountReference.data(),
+    .secretKeyHex = test::kWalletVector.seed.data(),
     .passphrase = common::gPassphrase,
     .passphraseWarning =
         "This wallet was generated using a user-supplied "
@@ -729,6 +754,37 @@ public:
     }
 
     void
+    testUOV()
+    {
+        testcase("uov key form and keypairForSignature");
+
+        json::Value params;
+        params[jss::key_type] = "uov";
+        params[jss::seed] = kUOVStrings.masterSeed;
+        auto const wallet = walletPropose(params);
+        auto const keyForm = strUnHex(wallet[jss::key_form].asString());
+        if (!BEAST_EXPECTS(keyForm, to_string(wallet)))
+            return;
+        BEAST_EXPECTS(keyForm->size() == 46'593, std::to_string(keyForm->size()));
+        Sha256Hasher h;
+        h(keyForm->data(), keyForm->size());
+        auto const keyFormHash = strHex(static_cast<Sha256Hasher::result_type>(h));
+        BEAST_EXPECTS(
+            keyFormHash == "7FFB8C1AF5F2D34332670FC0823B34E7861839B794C8C131847E21FB9583B50A",
+            keyFormHash);
+
+        json::Value error;
+        auto const keyPair = keypairForSignature(params, error);
+        BEAST_EXPECT(!containsError(error));
+        BEAST_EXPECT(keyPair);
+        if (!keyPair)
+            return;
+        BEAST_EXPECTS(strHex(keyPair->first) == kUOVStrings.publicKeyHex, strHex(keyPair->first));
+        auto const secretHex = strHex(Slice(keyPair->second.data(), keyPair->second.size()));
+        BEAST_EXPECTS(secretHex == kUOVStrings.secretKeyHex, secretHex);
+    }
+
+    void
     testXrplLibEd25519()
     {
         testcase("XrplLib encoded Ed25519 keys");
@@ -817,13 +873,69 @@ public:
     }
 
     void
+    testXrplLibSeed()
+    {
+        testcase("wallet_propose with an XrplLib encoded Ed25519 seed");
+
+        // A seed in the XrplLib encoding makes an Ed25519 wallet, as a
+        // passphrase or as a seed, and gets no passphrase warning.
+        auto const propose = [](json::StaticString const& field,
+                                char const* seed,
+                                std::optional<std::string> const& keyType) {
+            json::Value params;
+            params[field] = seed;
+            if (keyType)
+                params[jss::key_type] = *keyType;
+            return walletPropose(params);
+        };
+
+        struct Wallet
+        {
+            json::StaticString field;
+            char const* seed;
+            char const* accountId;
+        };
+        Wallet const wallets[] = {
+            {.field = jss::passphrase,
+             .seed = "sEdVWZmeUDgQdMEFKTK9kYVX71FKB7o",
+             .accountId = "r34XnDB2zS11NZ1wKJzpU1mjWExGVugTaQ"},
+            {.field = jss::seed,
+             .seed = "sEd7zJoVnqg1FxB9EuaHC1AB5UPfHWz",
+             .accountId = "rDw51qRrBEeMw7Na1Nh79LN7HYZDo7nZFE"},
+        };
+
+        for (auto const& wallet : wallets)
+        {
+            {
+                auto const result = propose(wallet.field, wallet.seed, std::nullopt);
+                BEAST_EXPECTS(!containsError(result), to_string(result));
+                expectEquals(result[jss::key_type], "ed25519");
+                expectEquals(result[jss::account_id], wallet.accountId);
+                BEAST_EXPECTS(!result.isMember(jss::warning), to_string(result));
+            }
+
+            // The seed is for an Ed25519 wallet, so a request for another
+            // key type is refused.
+            for (std::string const keyType : {"secp256k1", "uov"})
+            {
+                auto const result = propose(wallet.field, wallet.seed, keyType);
+                BEAST_EXPECTS(result[jss::error] == "badSeed", to_string(result));
+                BEAST_EXPECTS(result[jss::error_code] == RpcBadSeed, to_string(result));
+                BEAST_EXPECTS(!result.isMember(jss::account_id), to_string(result));
+            }
+        }
+    }
+
+    void
     run() override
     {
         testKeyType(std::nullopt, kSecP256K1Strings);
         testKeyType(std::string("secp256k1"), kSecP256K1Strings);
         testKeyType(std::string("ed25519"), kED25519Strings);
         testKeyType(std::string("secp256k1"), kStrongBrainStrings);
+        testKeyType(std::string("uov"), kUOVStrings);
         testBadInput();
+        testUOV();
 
         testKeypairForSignature(std::nullopt, kSecP256K1Strings);
         testKeypairForSignature(std::string("secp256k1"), kSecP256K1Strings);
@@ -831,6 +943,7 @@ public:
         testKeypairForSignature(std::string("secp256k1"), kStrongBrainStrings);
 
         testXrplLibEd25519();
+        testXrplLibSeed();
 
         testKeypairForSignatureErrors();
     }

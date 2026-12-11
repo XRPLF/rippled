@@ -11,6 +11,7 @@
 #include <xrpl/tx/apply.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -218,8 +219,11 @@ enum class IngressRefusal {
      */
     NoTrustedFee,
     /**
-     * A canonical SetManifest envelope while OnChainManifests is not enabled.
-     * The same transaction ID can verify once the amendment is enabled.
+     * A canonical SetManifest envelope while OnChainManifests is not enabled,
+     * or while QuantumUOV is not enabled and its manifest holds a uov key
+     * form. Also a transaction that signs with a UOV reference while
+     * QuantumUOV is not enabled. The same transaction ID can verify once the
+     * amendment is enabled.
      */
     BeforeActivation,
 };
@@ -247,6 +251,8 @@ struct IngressValidity
  * @param tx The transaction received
  * @param rules The rules for both checks, so they agree on whether
  *     OnChainManifests is enabled
+ * @param keyLedger The ledger that checkValidity() reads PublishedKey entries
+ *     from, or null
  *
  * @return the validity, the reason for a refusal, and its cause
  *
@@ -255,6 +261,10 @@ struct IngressValidity
  * May be called concurrently
  */
 [[nodiscard]] IngressValidity
-checkIngressValidity(ServiceRegistry& registry, STTx const& tx, Rules const& rules);
+checkIngressValidity(
+    ServiceRegistry& registry,
+    STTx const& tx,
+    Rules const& rules,
+    std::shared_ptr<ReadView const> const& keyLedger = nullptr);
 
 }  // namespace xrpl

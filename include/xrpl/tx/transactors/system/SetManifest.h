@@ -35,7 +35,8 @@ hasManifestAuthorityMarkers(STTx const& tx) noexcept;
 
 /**
  * Return whether `tx` is a canonical SetManifest envelope checked under rules
- * without OnChainManifests.
+ * without an amendment it needs: OnChainManifests, or QuantumUOV when its
+ * manifest holds a uov key form.
  *
  * Such an envelope cannot verify, but the same transaction ID can verify once
  * the amendment is enabled. A bad verdict for it must not be cached against its
@@ -47,8 +48,9 @@ hasManifestAuthorityMarkers(STTx const& tx) noexcept;
  * @param rules The rules the transaction is checked under.
  * @param networkID This server's network ID.
  *
- * @return true if `rules` does not enable OnChainManifests and `tx` has the
- *     manifest authority markers and the canonical SetManifest shape.
+ * @return true if `tx` has the manifest authority markers and the canonical
+ *     SetManifest shape, and `rules` does not enable OnChainManifests, or does
+ *     not enable QuantumUOV and the manifest holds a uov key form.
  */
 [[nodiscard]] bool
 isSetManifestBeforeActivation(STTx const& tx, Rules const& rules, std::uint32_t networkID) noexcept;
@@ -57,7 +59,8 @@ isSetManifestBeforeActivation(STTx const& tx, Rules const& rules, std::uint32_t 
  * Return whether every outer byte has the canonical SetManifest shape.
  *
  * Account is derived from the manifest's master key and NetworkID from
- * `networkID`, this server's network. The Fee and the Sequence are mirrored
+ * `networkID`, this server's network. The account of a uov master key is that
+ * of its 33 byte validator reference. The Fee and the Sequence are mirrored
  * from the candidate. SetManifest::checkFee tests the Fee and
  * Transactor::checkSeqProxy tests the Sequence against the applying view.
  *
@@ -148,7 +151,9 @@ makeSetManifestTx(
  * manifest's own master and ephemeral signatures, which checkValidity()
  * verifies. The manifest is stored twice, under keylet::manifest of the
  * master key and of the ephemeral key, and the master key's account holds
- * sfManifestID.
+ * sfManifestID. A uov key is named in both keylets by its 33 byte validator
+ * reference, and each entry holds its key form in sfMasterKeyForm or
+ * sfSigningKeyForm.
  */
 class SetManifest : public Transactor
 {
@@ -166,6 +171,9 @@ public:
     // Hides Transactor::checkFee; applySteps dispatches this as T::checkFee.
     static TER
     checkFee(PreclaimContext const& ctx, XRPAmount baseFee);
+
+    static bool
+    checkExtraFeatures(PreflightContext const& ctx);
 
     static NotTEC
     preflight(PreflightContext const& ctx);

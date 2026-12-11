@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/clock/abstract_clock.h>
+#include <xrpl/core/HashRouter.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
@@ -17,6 +18,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -141,6 +143,31 @@ public:
      */
     virtual void
     processTransactionSet(CanonicalTXSet const& set) = 0;
+
+    /**
+     * Whether to relay `tx` now.
+     *
+     * Joins the HashRouter relay time of the transaction ID with the relay
+     * limit of a PublicKeySet that publishes a key: at most one such transaction
+     * per account is relayed in each open ledger, alone or as an inner
+     * transaction of a Batch. Every peer relays a published key form before
+     * the fee is charged.
+     *
+     * Records the relay time and the accounts together, or neither.
+     *
+     * @param tx The transaction about to be relayed.
+     * @param ledgerSeq The sequence of the open ledger it is relayed in.
+     * @return The peers to skip, or std::nullopt when `tx` is not relayed
+     *         now: the HashRouter relayed it recently, or it is or carries a
+     *         publishing PublicKeySet of an account that already had one relayed
+     *         in that ledger, or it carries two of one account.
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently.
+     */
+    [[nodiscard]] virtual std::optional<std::set<HashRouter::PeerShortID>>
+    shouldRelay(STTx const& tx, std::uint32_t ledgerSeq) = 0;
 
     //--------------------------------------------------------------------------
     //

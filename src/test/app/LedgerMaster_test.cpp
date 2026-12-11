@@ -1,29 +1,66 @@
 #include <test/jtx/Account.h>
+#include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
+#include <test/jtx/manifest.h>
 #include <test/jtx/noop.h>
+#include <test/overlay/ValidatorTrust.h>
 
+#include <xrpld/app/consensus/RCLValidations.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
+#include <xrpld/app/main/Application.h>
+#include <xrpld/app/main/CollectorManager.h>
 #include <xrpld/app/misc/SHAMapStore.h>
+#include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/ToString.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/JobQueue.h>
+#include <xrpl/ledger/AmendmentTable.h>
+#include <xrpl/ledger/Ledger.h>
+#include <xrpl/nodestore/NodeObject.h>
+#include <xrpl/protocol/BuildInfo.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/STValidation.h>
+#include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/jss.h>
+#include <xrpl/protocol/tokens.h>
+#include <xrpl/rdb/RelationalDatabase.h>
+#include <xrpl/server/LoadFeeTrack.h>
+#include <xrpl/server/Manifest.h>
+#include <xrpl/server/NetworkOPs.h>
 
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <ostream>
 #include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace xrpl::test {
@@ -313,6 +350,702 @@ class LedgerMaster_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testUnsupportedAmendmentWarning()
+    {
+        testcase("An unsupported amendment that is enabled blocks the server");
+
+        using namespace test::jtx;
+
+        // The Error lines of the block go to a string, not to the test output.
+        std::string logs;
+        Env env{*this, envconfig(), std::make_unique<CaptureLogs>(&logs), beast::Severity::Error};
+        auto& ops = env.app().getOPs();
+        auto& table = env.app().getAmendmentTable();
+
+        env.close();
+        env.app().getJobQueue().rendezvous();
+        BEAST_EXPECT(!table.hasUnsupportedEnabled());
+        BEAST_EXPECT(!ops.isAmendmentBlocked());
+
+        // An amendment the server has no code for is enabled. The server is blocked when
+        // the next ledger is validated, not before.
+        UInt256 const unsupported(
+            "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF");
+        BEAST_EXPECT(!table.isSupported(unsupported));
+        BEAST_EXPECT(table.enable(unsupported));
+        BEAST_EXPECT(table.hasUnsupportedEnabled());
+        BEAST_EXPECT(!ops.isAmendmentBlocked());
+
+        env.close();
+        env.app().getJobQueue().rendezvous();
+        BEAST_EXPECT(ops.isAmendmentBlocked());
+        BEAST_EXPECT(ops.isBlocked());
+        BEAST_EXPECT(!ops.isAmendmentWarned());
+    }
+
+    void
+    testUovMastersTrusted()
+    {
+        testcase("A uov master key is trusted with QuantumUOV or with no validated ledger");
+
+        using namespace test::jtx;
+
+        // The validated ledger has no QuantumUOV.
+        {
+            Env env{*this, testableAmendments() - featureQuantumUOV};
+            env.close();
+            BEAST_EXPECT(!env.app().getLedgerMaster().uovMastersTrusted());
+
+            // A server that holds no validated ledger does not know the state.
+            LedgerMaster const noLedger{
+                env.app(), stopwatch(), env.app().getCollectorManager().collector(), env.journal};
+            BEAST_EXPECT(noLedger.uovMastersTrusted());
+        }
+
+        // The validated ledger has QuantumUOV.
+        {
+            Env env{*this, testableAmendments()};
+            env.close();
+            BEAST_EXPECT(env.app().getLedgerMaster().uovMastersTrusted());
+        }
+    }
+
+    void
+    testReadManifestsBelowQuorum()
+    {
+        testcase("Manifests are read from a ledger that is not validated");
+
+        using namespace test::jtx;
+        using namespace std::chrono_literals;
+
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Ed25519};
+
+        // Trust the validator after the closes, so no close reads its manifest.
+        auto const trust = [](Env& env, PublicKey const& masterKey) {
+            auto& validators = env.app().getValidators();
+            if (!validators.load(std::nullopt, {toNodePublicText(masterKey)}, {}))
+                Throw<std::runtime_error>("trust: the validator key does not load");
+            std::ignore = validators.updateTrusted(
+                {},
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                true);
+        };
+
+        // The ledger holds the manifest of a trusted validator.
+        {
+            Env env{*this, makeNetworkConfig(21337)};
+            env.fund(XRP(1000), master);
+            env.close();
+            {
+                auto const result =
+                    submitManifest(env, makeManifest(master, ephemeral, 1))[jss::engine_result]
+                        .asString();
+                BEAST_EXPECTS(result == "tesSUCCESS", result);
+            }
+            env.close();
+            trust(env, master.pk());
+
+            auto& ledgerMaster = env.app().getLedgerMaster();
+            auto& manifests = env.app().getValidatorManifests();
+            auto const ledger = ledgerMaster.getClosedLedger();
+            auto const read = [&] {
+                ledgerMaster.readManifestsBelowQuorum(ledger);
+                env.app().getJobQueue().rendezvous();
+                return manifests.getSequence(master.pk());
+            };
+            BEAST_EXPECT(!manifests.getSequence(master.pk()));
+
+            // The validated ledger is 59 seconds old: no read.
+            auto const age = ledgerMaster.getValidatedLedgerAge();
+            if (!BEAST_EXPECTS(age < 59s, std::to_string(age.count())))
+                return;
+            env.timeKeeper().set(env.timeKeeper().now() + (59s - age));
+            BEAST_EXPECT(!read());
+
+            // It is 60 seconds old: the manifest is read.
+            env.timeKeeper().set(env.timeKeeper().now() + 1s);
+            {
+                auto const sequence = read();
+                BEAST_EXPECTS(
+                    sequence == 1u,
+                    sequence ? std::to_string(*sequence) : std::string{"no sequence"});
+            }
+        }
+
+        // Close a ledger that holds the manifest of the validator and make the validated ledger
+        // 60 seconds old.
+        auto const storeManifest = [&, this](Env& env) {
+            env.fund(XRP(1000), master);
+            env.close();
+            auto const result =
+                submitManifest(env, makeManifest(master, ephemeral, 1))[jss::engine_result]
+                    .asString();
+            BEAST_EXPECTS(result == "tesSUCCESS", result);
+            env.close();
+            env.timeKeeper().set(env.timeKeeper().now() + 60s);
+        };
+
+        // A ledger is read once: a validator that is trusted after the read is not read from
+        // the same ledger.
+        {
+            Env env{*this, makeNetworkConfig(21337)};
+            storeManifest(env);
+
+            auto& ledgerMaster = env.app().getLedgerMaster();
+            auto& manifests = env.app().getValidatorManifests();
+            auto const ledger = ledgerMaster.getClosedLedger();
+            ledgerMaster.readManifestsBelowQuorum(ledger);
+            env.app().getJobQueue().rendezvous();
+            BEAST_EXPECT(!manifests.getSequence(master.pk()));
+
+            trust(env, master.pk());
+            ledgerMaster.readManifestsBelowQuorum(ledger);
+            env.app().getJobQueue().rendezvous();
+            BEAST_EXPECT(!manifests.getSequence(master.pk()));
+        }
+
+        // A stopped job queue takes no job: nothing is read.
+        {
+            Env env{*this, makeNetworkConfig(21337)};
+            storeManifest(env);
+            trust(env, master.pk());
+
+            auto& ledgerMaster = env.app().getLedgerMaster();
+            env.app().getJobQueue().stop();
+            ledgerMaster.readManifestsBelowQuorum(ledgerMaster.getClosedLedger());
+            BEAST_EXPECT(!env.app().getValidatorManifests().getSequence(master.pk()));
+        }
+
+        // A ledger without OnChainManifests is not read.
+        {
+            Env env{
+                *this, makeNetworkConfig(21337), testableAmendments() - featureOnChainManifests};
+            env.close();
+            trust(env, master.pk());
+
+            auto& ledgerMaster = env.app().getLedgerMaster();
+            env.timeKeeper().set(env.timeKeeper().now() + 60s);
+            ledgerMaster.readManifestsBelowQuorum(ledgerMaster.getClosedLedger());
+            env.app().getJobQueue().rendezvous();
+            BEAST_EXPECT(!env.app().getValidatorManifests().getSequence(master.pk()));
+        }
+    }
+
+    void
+    testQuorumSignTime()
+    {
+        testcase("A ledger that a quorum validates takes the sign time of its validations");
+
+        using namespace test::jtx;
+        using namespace std::chrono_literals;
+
+        Account const validator{"validator", KeyType::Secp256k1};
+        TempDir const databases;
+        Env env{*this, networkModeConfig(databases, validator.pk())};
+        auto& ledgerMaster = env.app().getLedgerMaster();
+        BEAST_EXPECT(!ledgerMaster.getValidatedLedger());
+
+        // The validator of the config is trusted, and its one validation is the quorum.
+        std::ignore = env.app().getValidators().updateTrusted(
+            {},
+            env.timeKeeper().now(),
+            env.app().getOPs(),
+            env.app().getOverlay(),
+            env.app().getHashRouter(),
+            true);
+        BEAST_EXPECTS(
+            env.app().getValidators().quorum() == 1,
+            std::to_string(env.app().getValidators().quorum()));
+
+        // The ledger closed 30 seconds ago, and its validation was signed 10 seconds ago.
+        auto const ledger = ledgerMaster.getClosedLedger();
+        env.timeKeeper().set(env.timeKeeper().now() + 30s);
+        auto val = std::make_shared<STValidation>(
+            env.timeKeeper().now() - 10s,
+            validator.pk(),
+            validator.sk(),
+            calcNodeID(validator.pk()),
+            [&](STValidation& v) {
+                v.setFieldH256(sfLedgerHash, ledger->header().hash);
+                v.setFieldU32(sfLedgerSequence, ledger->header().seq);
+                v.setFlag(kVfFullValidation);
+            });
+        // The constructor trusts the validation, and a validation from a peer is not trusted
+        // until the handler finds its key trusted.
+        val->setUntrusted();
+        handleNewValidation(env.app(), val, "test", env.journal);
+
+        BEAST_EXPECT(ledgerMaster.getValidatedLedger() == ledger);
+        auto const age = ledgerMaster.getValidatedLedgerAge();
+        BEAST_EXPECTS(age == 10s, std::to_string(age.count()));
+    }
+
+    void
+    testUnsupportedAmendmentMajority()
+    {
+        testcase("An unsupported amendment with a majority warns the server");
+
+        using namespace test::jtx;
+
+        // The Error line of the warning goes to a string, which has it when the server is
+        // gone.
+        std::string logs;
+        {
+            Env env{
+                *this, envconfig(), std::make_unique<CaptureLogs>(&logs), beast::Severity::Error};
+            auto& ops = env.app().getOPs();
+            auto& ledgerMaster = env.app().getLedgerMaster();
+
+            // The amendment table reads the first validated ledger after each flag ledger:
+            // ledger 257 is the first after ledger 256.
+            while (env.closed()->header().seq < 256)
+                env.close();
+            BEAST_EXPECT(!ops.isAmendmentWarned());
+
+            // A closed ledger that follows the last closed ledger. Its Amendments entry names
+            // a majority for an amendment that the server has no code for. No transaction of
+            // this server wrote that; a ledger that peers supply can hold it.
+            UInt256 const unsupported(
+                "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF");
+            auto next = std::make_shared<Ledger>(
+                *ledgerMaster.getClosedLedger(), env.app().getTimeKeeper().closeTime());
+            {
+                auto const held = next->read(keylet::amendments());
+                auto sle = held ? std::make_shared<SLE>(*held)
+                                : std::make_shared<SLE>(keylet::amendments());
+                STArray majorities{sfMajorities};
+                majorities.push_back(STObject::makeInnerObject(sfMajority));
+                majorities.back()[sfAmendment] = unsupported;
+                majorities.back()[sfCloseTime] =
+                    next->header().parentCloseTime.time_since_epoch().count();
+                sle->setFieldArray(sfMajorities, majorities);
+                if (held)
+                {
+                    next->rawReplace(sle);
+                }
+                else
+                {
+                    next->rawInsert(sle);
+                }
+            }
+            next->updateSkipList();
+            next->stateMap().flushDirty(NodeObjectType::AccountNode);
+            next->txMap().flushDirty(NodeObjectType::TransactionNode);
+            next->unshare();
+            if (!BEAST_EXPECT(next->setAccepted(
+                    next->header().closeTime, next->header().closeTimeResolution, true)))
+                return;
+
+            ledgerMaster.checkAccept(next);
+            BEAST_EXPECT(ledgerMaster.getValidatedLedger() == next);
+            BEAST_EXPECT(ops.isAmendmentWarned());
+            BEAST_EXPECT(!ops.isAmendmentBlocked());
+        }
+        BEAST_EXPECTS(logs.contains("unsupported amendments reached majority"), logs);
+    }
+
+    // Trust the validators of `masterKeys`, with no ledger close.
+    static void
+    trustValidators(jtx::Env& env, std::vector<PublicKey> const& masterKeys)
+    {
+        std::vector<std::string> configKeys;
+        configKeys.reserve(masterKeys.size());
+        for (auto const& key : masterKeys)
+            configKeys.push_back(toNodePublicText(key));
+        auto& validators = env.app().getValidators();
+        if (!validators.load(std::nullopt, configKeys, {}))
+            Throw<std::runtime_error>("trustValidators: a validator key does not load");
+        std::ignore = validators.updateTrusted(
+            {},
+            env.timeKeeper().now(),
+            env.app().getOPs(),
+            env.app().getOverlay(),
+            env.app().getHashRouter(),
+            true);
+    }
+
+    // A full validation of `ledger` that `validator` signs now, marked untrusted as one
+    // from a peer is. `fields` sets the fields that a test adds.
+    template <class F>
+    static std::shared_ptr<STValidation>
+    makeValidation(jtx::Env& env, jtx::Account const& validator, Ledger const& ledger, F&& fields)
+    {
+        auto val = std::make_shared<STValidation>(
+            env.timeKeeper().now(),
+            validator.pk(),
+            validator.sk(),
+            calcNodeID(validator.pk()),
+            [&](STValidation& v) {
+                v.setFieldH256(sfLedgerHash, ledger.header().hash);
+                v.setFieldU32(sfLedgerSequence, ledger.header().seq);
+                v.setFlag(kVfFullValidation);
+                fields(v);
+            });
+        val->setUntrusted();
+        return val;
+    }
+
+    // Close `next`, a ledger built on another ledger, `delay` later than its resolution
+    // gives.
+    static void
+    closeLedger(std::shared_ptr<Ledger> const& next, NetClock::duration delay = {})
+    {
+        next->updateSkipList();
+        next->stateMap().flushDirty(NodeObjectType::AccountNode);
+        next->txMap().flushDirty(NodeObjectType::TransactionNode);
+        next->unshare();
+        if (!next->setAccepted(
+                next->header().closeTime + delay, next->header().closeTimeResolution, true))
+            Throw<std::runtime_error>("closeLedger: the ledger is not accepted");
+    }
+
+    // Close `next`, a ledger built on the validated ledger, and have the server accept it as
+    // a quorum of validations does. A server in standalone mode needs no validation. The
+    // clock is set to the close time of the ledger, as a close of the server does.
+    static std::shared_ptr<Ledger const>
+    accept(jtx::Env& env, std::shared_ptr<Ledger> const& next, NetClock::duration delay = {})
+    {
+        closeLedger(next, delay);
+        env.app().getLedgerMaster().checkAccept(next);
+        // The job that publishes the ledger ends before the next ledger is accepted.
+        env.app().getJobQueue().rendezvous();
+        env.timeKeeper().set(next->header().closeTime);
+        return next;
+    }
+
+    // Accept ledgers with no transaction on `ledger`, the validated ledger, up to the
+    // ledger of sequence `seq`.
+    static std::shared_ptr<Ledger const>
+    acceptUpTo(jtx::Env& env, std::shared_ptr<Ledger const> ledger, LedgerIndex seq)
+    {
+        while (ledger->header().seq < seq)
+        {
+            ledger = accept(
+                env, std::make_shared<Ledger>(*ledger, env.app().getTimeKeeper().closeTime()));
+        }
+        return ledger;
+    }
+
+    // The number of times `text` is in `logs`.
+    static std::size_t
+    countOf(std::string const& logs, std::string_view text)
+    {
+        std::size_t count = 0;
+        for (auto at = logs.find(text); at != std::string::npos; at = logs.find(text, at + 1))
+            ++count;
+        return count;
+    }
+
+    static constexpr std::string_view kUpgradeWarning = "Check for upgrade";
+
+    // What a trusted validator sends for ledger 255, the ledger before the first flag
+    // ledger.
+    enum class Sends {
+        Nothing,        // no validation
+        NoVersion,      // a validation without ServerVersion
+        OtherSoftware,  // a ServerVersion that is not one of xrpld
+        SameVersion,    // the ServerVersion of this server
+        NewerVersion,   // a ServerVersion of xrpld above the one of this server
+    };
+
+    // Whether a server that trusts two validators logs the upgrade warning when it accepts
+    // flag ledger 256, given what each validator sends for ledger 255.
+    bool
+    upgradeWarningLogged(Sends first, Sends second)
+    {
+        using namespace test::jtx;
+
+        // The Error line of the warning goes to a string, which has it when the server is
+        // gone.
+        std::string logs;
+        {
+            Env env{
+                *this, envconfig(), std::make_unique<CaptureLogs>(&logs), beast::Severity::Error};
+            std::array<std::pair<Account, Sends>, 2> const validators{{
+                {Account{"first", KeyType::Secp256k1}, first},
+                {Account{"second", KeyType::Secp256k1}, second},
+            }};
+
+            while (env.closed()->header().seq < 255)
+                env.close();
+            trustValidators(env, {validators[0].first.pk(), validators[1].first.pk()});
+
+            auto const closed = env.app().getLedgerMaster().getClosedLedger();
+            for (auto const& [validator, sends] : validators)
+            {
+                if (sends == Sends::Nothing)
+                    continue;
+                handleNewValidation(
+                    env.app(),
+                    makeValidation(
+                        env,
+                        validator,
+                        *closed,
+                        [sends](STValidation& v) {
+                            if (sends == Sends::OtherSoftware)
+                                v.setFieldU64(sfServerVersion, 0);
+                            else if (sends == Sends::SameVersion)
+                                v.setFieldU64(sfServerVersion, build_info::getEncodedVersion());
+                            else if (sends == Sends::NewerVersion)
+                                v.setFieldU64(sfServerVersion, build_info::getEncodedVersion() + 1);
+                        }),
+                    "test",
+                    env.journal);
+            }
+
+            auto const flag = acceptUpTo(env, closed, 256);
+            BEAST_EXPECT(env.app().getLedgerMaster().getValidatedLedger() == flag);
+        }
+        return logs.contains(kUpgradeWarning);
+    }
+
+    void
+    testUpgradeWarningConditions()
+    {
+        testcase("The upgrade warning needs most validators on a newer version");
+
+        // No validation of the ledger before the flag ledger.
+        BEAST_EXPECT(!upgradeWarningLogged(Sends::Nothing, Sends::Nothing));
+        // One of two validators sent a validation: fewer than 90% of them.
+        BEAST_EXPECT(!upgradeWarningLogged(Sends::NewerVersion, Sends::Nothing));
+        // One of two xrpld versions is newer: fewer than 60% of them.
+        BEAST_EXPECT(!upgradeWarningLogged(Sends::NewerVersion, Sends::SameVersion));
+        // No validation has a version of xrpld.
+        BEAST_EXPECT(!upgradeWarningLogged(Sends::NoVersion, Sends::OtherSoftware));
+        // Both validators sent a validation, and the one xrpld version is newer.
+        BEAST_EXPECT(upgradeWarningLogged(Sends::NewerVersion, Sends::OtherSoftware));
+        // Both validators sent a newer version.
+        BEAST_EXPECT(upgradeWarningLogged(Sends::NewerVersion, Sends::NewerVersion));
+    }
+
+    void
+    testUpgradeWarningOnceAWeek()
+    {
+        testcase("The upgrade warning is logged again after a week");
+
+        using namespace test::jtx;
+
+        Account const validator{"validator", KeyType::Secp256k1};
+
+        // The Error line of the warning goes to a string, which has it when the server is
+        // gone.
+        std::string logs;
+        {
+            Env env{
+                *this, envconfig(), std::make_unique<CaptureLogs>(&logs), beast::Severity::Error};
+            while (env.closed()->header().seq < 255)
+                env.close();
+            trustValidators(env, {validator.pk()});
+
+            // The one trusted validator sends a newer version and twice the base load fee
+            // for ledger 255.
+            auto const& feeTrack = env.app().getFeeTrack();
+            auto const loadFee = 2 * feeTrack.getLoadBase();
+            auto const closed = env.app().getLedgerMaster().getClosedLedger();
+            handleNewValidation(
+                env.app(),
+                makeValidation(
+                    env,
+                    validator,
+                    *closed,
+                    [loadFee](STValidation& v) {
+                        v.setFieldU64(sfServerVersion, build_info::getEncodedVersion() + 1);
+                        v.setFieldU32(sfLoadFee, loadFee);
+                    }),
+                "test",
+                env.journal);
+
+            // Flag ledger 256: the first warning. The load fee of the validation of its
+            // parent is the remote fee.
+            auto ledger = acceptUpTo(env, closed, 256);
+            BEAST_EXPECTS(
+                feeTrack.getRemoteFee() == loadFee, std::to_string(feeTrack.getRemoteFee()));
+
+            // Flag ledger 512, less than a week later: no warning.
+            ledger = acceptUpTo(env, ledger, 512);
+
+            // Ledger 513 closes a week later, and flag ledger 768 has the second warning.
+            ledger = accept(
+                env,
+                std::make_shared<Ledger>(*ledger, env.app().getTimeKeeper().closeTime()),
+                Weeks{1});
+            ledger = acceptUpTo(env, ledger, 768);
+            BEAST_EXPECT(env.app().getLedgerMaster().getValidatedLedger() == ledger);
+        }
+        BEAST_EXPECTS(countOf(logs, kUpgradeWarning) == 2, logs);
+    }
+
+    void
+    testUnsupportedAmendmentWarningAtFlagLedger()
+    {
+        testcase("The warning of an unsupported amendment is logged again at a flag ledger");
+
+        using namespace test::jtx;
+
+        // The Error line of the warning goes to a string, which has it when the server is
+        // gone.
+        std::string logs;
+        {
+            Env env{
+                *this, envconfig(), std::make_unique<CaptureLogs>(&logs), beast::Severity::Error};
+            auto& ops = env.app().getOPs();
+
+            // The amendment table reads the first validated ledger after each flag ledger:
+            // ledger 257 is the first after ledger 256.
+            while (env.closed()->header().seq < 256)
+                env.close();
+
+            // Ledger 257 names a majority for an amendment that the server has no code for.
+            UInt256 const unsupported(
+                "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF");
+            auto next = std::make_shared<Ledger>(
+                *env.app().getLedgerMaster().getClosedLedger(),
+                env.app().getTimeKeeper().closeTime());
+            {
+                auto const held = next->read(keylet::amendments());
+                auto sle = held ? std::make_shared<SLE>(*held)
+                                : std::make_shared<SLE>(keylet::amendments());
+                STArray majorities{sfMajorities};
+                majorities.push_back(STObject::makeInnerObject(sfMajority));
+                majorities.back()[sfAmendment] = unsupported;
+                majorities.back()[sfCloseTime] =
+                    next->header().parentCloseTime.time_since_epoch().count();
+                sle->setFieldArray(sfMajorities, majorities);
+                if (held)
+                {
+                    next->rawReplace(sle);
+                }
+                else
+                {
+                    next->rawInsert(sle);
+                }
+            }
+            auto ledger = accept(env, next);
+            BEAST_EXPECT(ops.isAmendmentWarned());
+
+            // The ledgers up to flag ledger 512 keep the majority. The server checks it at
+            // the flag ledger only.
+            ledger = acceptUpTo(env, ledger, 512);
+            BEAST_EXPECT(env.app().getLedgerMaster().getValidatedLedger() == ledger);
+            BEAST_EXPECT(ops.isAmendmentWarned());
+        }
+        BEAST_EXPECTS(countOf(logs, "unsupported amendments reached majority") == 2, logs);
+    }
+
+    void
+    testSignTimeBelowQuorum()
+    {
+        using namespace test::jtx;
+        using namespace std::chrono_literals;
+
+        // A server in network mode fills in a ledger that fewer validators than its quorum
+        // validated, as it does for a ledger of the history. With `validated` one of its two
+        // trusted validators validated the ledger, else none did.
+        Account const first{"first", KeyType::Secp256k1};
+        Account const second{"second", KeyType::Secp256k1};
+        for (bool const validated : {false, true})
+        {
+            testcase << "A ledger with " << (validated ? "one validation" : "no validation")
+                     << " below the quorum takes its close time as sign time";
+
+            TempDir const databases;
+            auto config = networkModeConfig(databases, first.pk());
+            config->section(Sections::kValidators)
+                .append(toBase58(TokenType::NodePublic, second.pk()));
+            Env env{*this, std::move(config)};
+            auto& ledgerMaster = env.app().getLedgerMaster();
+
+            std::ignore = env.app().getValidators().updateTrusted(
+                {},
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter(),
+                true);
+            BEAST_EXPECTS(
+                env.app().getValidators().quorum() == 2,
+                std::to_string(env.app().getValidators().quorum()));
+
+            // The ledger closes 1'000 seconds or more after the epoch. The clock is 30
+            // seconds past its close, and a validation is signed 10 seconds ago.
+            auto const next = std::make_shared<Ledger>(
+                *ledgerMaster.getClosedLedger(), env.app().getTimeKeeper().closeTime());
+            closeLedger(next, 1'000s);
+            std::shared_ptr<Ledger const> const ledger = next;
+            if (!BEAST_EXPECT(ledger->header().closeTime >= NetClock::time_point{1'000s}))
+                return;
+            env.timeKeeper().set(ledger->header().closeTime + 30s);
+            if (validated)
+            {
+                auto val = std::make_shared<STValidation>(
+                    env.timeKeeper().now() - 10s,
+                    first.pk(),
+                    first.sk(),
+                    calcNodeID(first.pk()),
+                    [&](STValidation& v) {
+                        v.setFieldH256(sfLedgerHash, ledger->header().hash);
+                        v.setFieldU32(sfLedgerSequence, ledger->header().seq);
+                        v.setFlag(kVfFullValidation);
+                    });
+                val->setUntrusted();
+                handleNewValidation(env.app(), val, "test", env.journal);
+                env.app().getJobQueue().rendezvous();
+                BEAST_EXPECT(
+                    env.app().getValidations().numTrustedForLedger(ledger->header().hash) == 1);
+            }
+            // One validation is not the quorum.
+            BEAST_EXPECT(!ledgerMaster.getValidatedLedger());
+
+            ledgerMaster.setFullLedger(ledger, true, true);
+            BEAST_EXPECT(ledgerMaster.getValidatedLedger() == ledger);
+            auto const age = ledgerMaster.getValidatedLedgerAge();
+            BEAST_EXPECTS(age == 30s, std::to_string(age.count()));
+        }
+    }
+
+    void
+    testNoValidationBelowSavedLedger()
+    {
+        testcase("A validator does not validate below the highest ledger it saved");
+
+        using namespace test::jtx;
+
+        // A server in network mode keeps its ledgers in files. It saved ledger `saved`, the
+        // ledger after its first closed ledger.
+        auto const seed = generateSeed("testNoValidationBelowSavedLedger");
+        auto const own =
+            derivePublicKey(KeyType::Secp256k1, generateSecretKey(KeyType::Secp256k1, seed));
+        TempDir const databases;
+        LedgerIndex saved = 0;
+        {
+            Env env{*this, networkModeConfig(databases, own)};
+            auto const next = std::make_shared<Ledger>(
+                *env.app().getLedgerMaster().getClosedLedger(),
+                env.app().getTimeKeeper().closeTime());
+            closeLedger(next);
+            if (!BEAST_EXPECT(env.app().getRelationalDatabase().saveValidatedLedger(next, true)))
+                return;
+            saved = next->header().seq;
+        }
+
+        // A validator starts on these databases with a new genesis ledger. Its first closed
+        // ledger is below `saved`, so the round on it does not validate.
+        Env env{*this, validator(networkModeConfig(databases, own), toBase58(seed))};
+        BEAST_EXPECTS(
+            env.app().getMaxDisallowedLedger() == saved,
+            std::to_string(env.app().getMaxDisallowedLedger()));
+        auto const closed = env.app().getLedgerMaster().getClosedLedger();
+        BEAST_EXPECTS(closed->header().seq + 1 == saved, std::to_string(closed->header().seq));
+
+        env.app().getOPs().beginConsensus(closed->header().hash, {});
+        BEAST_EXPECT(!env.app().getOPs().getConsensusInfo()["validating"].asBool());
+    }
+
 public:
     void
     run() override
@@ -320,6 +1053,16 @@ public:
         using namespace test::jtx;
         FeatureBitset const all{testableAmendments()};
         testWithFeats(all);
+        testUnsupportedAmendmentWarning();
+        testUovMastersTrusted();
+        testReadManifestsBelowQuorum();
+        testQuorumSignTime();
+        testUnsupportedAmendmentMajority();
+        testUnsupportedAmendmentWarningAtFlagLedger();
+        testUpgradeWarningConditions();
+        testUpgradeWarningOnceAWeek();
+        testSignTimeBelowQuorum();
+        testNoValidationBelowSavedLedger();
     }
 
     void

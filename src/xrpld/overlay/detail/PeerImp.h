@@ -17,6 +17,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Mutex.hpp>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
 #include <xrpl/basics/base_uint.h>
@@ -31,7 +32,6 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
-#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/STTx.h>
@@ -74,6 +74,18 @@ namespace xrpl {
 
 struct ValidatorBlobInfo;
 class SHAMap;
+
+namespace detail {
+
+/**
+ * Whether a proposal's node key and signature have a shape a peer may send: a key of an algorithm
+ * that signs for a validator, with a signature of a size that algorithm makes. That is a secp256k1
+ * key with a 64 to 72 byte signature, or a uov validator reference with a 135 byte signature.
+ */
+[[nodiscard]] bool
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig);
+
+}  // namespace detail
 
 class PeerImp : public Peer, public std::enable_shared_from_this<PeerImp>, public OverlayImpl::Child
 {
@@ -621,22 +633,6 @@ public:
         return compressionEnabled_ == Compressed::On;
     }
 
-    /**
-     * Largest TMManifests message this node accepts, in bytes.
-     *
-     * Read by invokeProtocolMessage to drop oversized messages from their
-     * header. Not part of the Peer interface: the message handler is a
-     * template parameter, so only PeerImp needs to provide this.
-     */
-    [[nodiscard]] std::size_t
-    maxManifestsMessageSize() const
-    {
-        return maximumManifestsMessageSize(
-            EnabledAlgorithms::alwaysEnabled(),
-            trustedManifestCount(app_.config().maxTrustedCount),
-            untrustedManifestCount(app_.config().maxUntrustedCount));
-    }
-
     bool
     txReduceRelayEnabled() const override
     {
@@ -818,11 +814,10 @@ public:
     /**
      * Account for a message dropped before it was parsed (see MessageRejection and MessageLimits).
      * The sender is charged kFeeInvalidData for too many entries, an entry too small, or too many
-     * unknown or repeated singular fields (a TMGetObjectByHash over its cap more),
-     * kFeeUselessData for an oversized message or one from outside the cluster, and kFeeTrivialPeer
-     * for a TMManifests over this node's configured size. A validation, proposal, ledger request or
-     * ledger data, which older releases relay as received, is charged kFeeTrivialPeer for any
-     * reason. The connection is kept unless the charge drops it.
+     * unknown or repeated singular fields (a TMGetObjectByHash over its cap more), and
+     * kFeeUselessData for an oversized message or one from outside the cluster. A validation,
+     * proposal, ledger request or ledger data, which older releases relay as received, is charged
+     * kFeeTrivialPeer for any reason. The connection is kept unless the charge drops it.
      *
      * @param type The message type read from the header.
      * @param size The payload bytes received with the header, which are counted (consumeFrames
@@ -1157,6 +1152,15 @@ private:
         bool isTrusted,
         UInt256 const& key,
         std::shared_ptr<protocol::TMValidation> const& packet);
+    // Returns the uov key form that the validator reference `pk` of a
+    // validation or proposal names; null when no current manifest names it.
+    //
+    // Looks in the current manifests this server holds. On a miss under
+    // OnChainManifests, ManifestLookup adds a job that applies the manifests
+    // the last validated ledger stores for trusted validators, so a later
+    // message finds the key. Reads no ledger entry itself.
+    uov::SharedKeyForm
+    validatorKeyForm(PublicKey const& pk);
 
     void
     sendLedgerBase(std::shared_ptr<Ledger const> const& ledger, protocol::TMLedgerData& ledgerData);
