@@ -3,7 +3,7 @@ import os
 from conan import ConanFile
 from conan.errors import ConanInvalidConfiguration
 from conan.tools.cmake import CMake, CMakeDeps, CMakeToolchain, cmake_layout
-from conan.tools.files import copy
+from conan.tools.files import copy, patch, unzip
 from conan.tools.scm import Git
 
 required_conan_version = ">=2.0.0"
@@ -58,6 +58,24 @@ class LetherConan(ConanFile):
         CMakeDeps(self).generate()
 
     def build(self):
+        # Lether's CMakeLists.txt applies falcon.patch with the `patch` program
+        # unless the patched Falcon tree is already in the build folder; the
+        # CI image has no `patch`, so apply it here in Python first.
+        falcon = os.path.join(self.build_folder, "Falcon-impl-20211101")
+        if not os.path.exists(os.path.join(falcon, "falcon.c")):
+            unzip(
+                self,
+                os.path.join(
+                    self.source_folder, "third_party", "Falcon-impl-20211101.zip"
+                ),
+                destination=self.build_folder,
+            )
+            patch(
+                self,
+                patch_file=os.path.join(self.source_folder, "src", "falcon.patch"),
+                base_path=falcon,
+                strip=1,
+            )
         cmake = CMake(self)
         cmake.configure()
         cmake.build()
