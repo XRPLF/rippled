@@ -23,7 +23,7 @@
 
     \sa keylet::nftokenOffer
  */
-LEDGER_ENTRY(ltNFTOKEN_OFFER, 0x0037, NFTokenOffer, nft_offer, ({
+LEDGER_ENTRY(ltNFTOKEN_OFFER, 0x0037, NFTokenOffer, nft_offer, DeletionBlocker::No, ({
     {sfOwner,                SoeRequired},
     {sfNFTokenID,            SoeRequired},
     {sfAmount,               SoeRequired},
@@ -39,7 +39,7 @@ LEDGER_ENTRY(ltNFTOKEN_OFFER, 0x0037, NFTokenOffer, nft_offer, ({
 
     \sa keylet::check
  */
-LEDGER_ENTRY(ltCHECK, 0x0043, Check, check, ({
+LEDGER_ENTRY(ltCHECK, 0x0043, Check, check, DeletionBlocker::Yes, ({
     {sfAccount,              SoeRequired},
     {sfDestination,          SoeRequired},
     {sfSendMax,              SoeRequired},
@@ -58,7 +58,7 @@ LEDGER_ENTRY(ltCHECK, 0x0043, Check, check, ({
 
    \sa keylet::did
 */
-LEDGER_ENTRY(ltDID, 0x0049, DID, did, ({
+LEDGER_ENTRY(ltDID, 0x0049, DID, did, DeletionBlocker::No, ({
     {sfAccount,              SoeRequired},
     {sfDIDDocument,          SoeOptional},
     {sfURI,                  SoeOptional},
@@ -74,7 +74,7 @@ LEDGER_ENTRY(ltDID, 0x0049, DID, did, ({
 
     \sa keylet::negativeUNL
  */
-LEDGER_ENTRY(ltNEGATIVE_UNL, 0x004e, NegativeUNL, nunl, ({
+LEDGER_ENTRY(ltNEGATIVE_UNL, 0x004e, NegativeUNL, nunl, DeletionBlocker::Unowned, ({
     {sfDisabledValidators,   SoeOptional},
     {sfValidatorToDisable,   SoeOptional},
     {sfValidatorToReEnable,  SoeOptional},
@@ -86,7 +86,7 @@ LEDGER_ENTRY(ltNEGATIVE_UNL, 0x004e, NegativeUNL, nunl, ({
 
     \sa keylet::nftokenPageMin, keylet::nftokenPageMax, keylet::nftokenPage
  */
-LEDGER_ENTRY(ltNFTOKEN_PAGE, 0x0050, NFTokenPage, nft_page, ({
+LEDGER_ENTRY(ltNFTOKEN_PAGE, 0x0050, NFTokenPage, nft_page, DeletionBlocker::Yes, ({
     {sfPreviousPageMin,      SoeOptional},
     {sfNextPageMin,          SoeOptional},
     {sfNFTokens,             SoeRequired},
@@ -100,7 +100,7 @@ LEDGER_ENTRY(ltNFTOKEN_PAGE, 0x0050, NFTokenPage, nft_page, ({
  */
 // All fields are SoeRequired because there is always a SignerEntries.
 // If there are no SignerEntries the node is deleted.
-LEDGER_ENTRY(ltSIGNER_LIST, 0x0053, SignerList, signer_list, ({
+LEDGER_ENTRY(ltSIGNER_LIST, 0x0053, SignerList, signer_list, DeletionBlocker::No, ({
     {sfOwner,                SoeOptional},
     {sfOwnerNode,            SoeRequired},
     {sfSignerQuorum,         SoeRequired},
@@ -114,7 +114,7 @@ LEDGER_ENTRY(ltSIGNER_LIST, 0x0053, SignerList, signer_list, ({
 
     \sa keylet::ticket
  */
-LEDGER_ENTRY(ltTICKET, 0x0054, Ticket, ticket, ({
+LEDGER_ENTRY(ltTICKET, 0x0054, Ticket, ticket, DeletionBlocker::No, ({
     {sfAccount,              SoeRequired},
     {sfOwnerNode,            SoeRequired},
     {sfTicketSequence,       SoeRequired},
@@ -126,7 +126,7 @@ LEDGER_ENTRY(ltTICKET, 0x0054, Ticket, ticket, ({
 
     \sa keylet::account
  */
-LEDGER_ENTRY(ltACCOUNT_ROOT, 0x0061, AccountRoot, account, ({
+LEDGER_ENTRY(ltACCOUNT_ROOT, 0x0061, AccountRoot, account, DeletionBlocker::Unowned, ({
     {sfAccount,                SoeRequired},
     {sfSequence,               SoeRequired},
     {sfBalance,                SoeRequired},
@@ -160,7 +160,7 @@ LEDGER_ENTRY(ltACCOUNT_ROOT, 0x0061, AccountRoot, account, ({
     \sa keylet::page, keylet::quality, keylet::book, keylet::next and
         keylet::ownerDir
  */
-LEDGER_ENTRY(ltDIR_NODE, 0x0064, DirectoryNode, directory, ({
+LEDGER_ENTRY(ltDIR_NODE, 0x0064, DirectoryNode, directory, DeletionBlocker::Unowned, ({
     {sfOwner,                SoeOptional},  // for owner directories
     {sfTakerPaysCurrency,    SoeOptional},  // order book directories
     {sfTakerPaysIssuer,      SoeOptional},  // order book directories
@@ -185,7 +185,7 @@ LEDGER_ENTRY(ltDIR_NODE, 0x0064, DirectoryNode, directory, ({
 
     \sa keylet::amendments
  */
-LEDGER_ENTRY(ltAMENDMENTS, 0x0066, Amendments, amendments, ({
+LEDGER_ENTRY(ltAMENDMENTS, 0x0066, Amendments, amendments, DeletionBlocker::Unowned, ({
     {sfAmendments,           SoeOptional},  // Enabled
     {sfMajorities,           SoeOptional},
     {sfPreviousTxnID,        SoeOptional},
@@ -200,7 +200,7 @@ LEDGER_ENTRY(ltAMENDMENTS, 0x0066, Amendments, amendments, ({
 
     \sa keylet::skip
  */
-LEDGER_ENTRY(ltLEDGER_HASHES, 0x0068, LedgerHashes, hashes, ({
+LEDGER_ENTRY(ltLEDGER_HASHES, 0x0068, LedgerHashes, hashes, DeletionBlocker::Unowned, ({
     {sfFirstLedgerSequence,  SoeOptional},
     {sfLastLedgerSequence,   SoeOptional},
     {sfHashes,               SoeRequired},
@@ -210,7 +210,7 @@ LEDGER_ENTRY(ltLEDGER_HASHES, 0x0068, LedgerHashes, hashes, ({
 
     \sa keylet::offer
  */
-LEDGER_ENTRY(ltOFFER, 0x006f, Offer, offer, ({
+LEDGER_ENTRY(ltOFFER, 0x006f, Offer, offer, DeletionBlocker::No, ({
     {sfAccount,              SoeRequired},
     {sfSequence,             SoeRequired},
     {sfTakerPays,            SoeRequired},
@@ -229,7 +229,7 @@ LEDGER_ENTRY(ltOFFER, 0x006f, Offer, offer, ({
 
     \sa keylet::depositPreauth
  */
-LEDGER_ENTRY_DUPLICATE(ltDEPOSIT_PREAUTH, 0x0070, DepositPreauth, deposit_preauth, ({
+LEDGER_ENTRY_DUPLICATE(ltDEPOSIT_PREAUTH, 0x0070, DepositPreauth, deposit_preauth, DeletionBlocker::No, ({
     {sfAccount,              SoeRequired},
     {sfAuthorize,            SoeOptional},
     {sfOwnerNode,            SoeRequired},
@@ -244,7 +244,7 @@ LEDGER_ENTRY_DUPLICATE(ltDEPOSIT_PREAUTH, 0x0070, DepositPreauth, deposit_preaut
 
     \sa keylet::trustLine
  */
-LEDGER_ENTRY(ltRIPPLE_STATE, 0x0072, RippleState, state, ({
+LEDGER_ENTRY(ltRIPPLE_STATE, 0x0072, RippleState, state, DeletionBlocker::Yes, ({
     {sfBalance,              SoeRequired},
     {sfLowLimit,             SoeRequired},
     {sfHighLimit,            SoeRequired},
@@ -266,7 +266,7 @@ LEDGER_ENTRY(ltRIPPLE_STATE, 0x0072, RippleState, state, ({
 
     \sa keylet::feeSettings
  */
-LEDGER_ENTRY(ltFEE_SETTINGS, 0x0073, FeeSettings, fee, ({
+LEDGER_ENTRY(ltFEE_SETTINGS, 0x0073, FeeSettings, fee, DeletionBlocker::Unowned, ({
     // Old version uses raw numbers
     {sfBaseFee,                SoeOptional},
     {sfReferenceFeeUnits,      SoeOptional},
@@ -289,7 +289,7 @@ LEDGER_ENTRY(ltFEE_SETTINGS, 0x0073, FeeSettings, fee, ({
 
     \sa keylet::escrow
  */
-LEDGER_ENTRY(ltESCROW, 0x0075, Escrow, escrow, ({
+LEDGER_ENTRY(ltESCROW, 0x0075, Escrow, escrow, DeletionBlocker::Yes, ({
     {sfAccount,              SoeRequired},
     {sfSequence,             SoeOptional},
     {sfDestination,          SoeRequired},
@@ -313,7 +313,7 @@ LEDGER_ENTRY(ltESCROW, 0x0075, Escrow, escrow, ({
 
     \sa keylet::payChannel
  */
-LEDGER_ENTRY(ltPAYCHAN, 0x0078, PayChannel, payment_channel, ({
+LEDGER_ENTRY(ltPAYCHAN, 0x0078, PayChannel, payment_channel, DeletionBlocker::Yes, ({
     {sfAccount,              SoeRequired},
     {sfDestination,          SoeRequired},
     {sfSequence,             SoeOptional},
@@ -335,7 +335,7 @@ LEDGER_ENTRY(ltPAYCHAN, 0x0078, PayChannel, payment_channel, ({
 
    \sa keylet::amm
 */
-LEDGER_ENTRY(ltAMM, 0x0079, AMM, amm, ({
+LEDGER_ENTRY(ltAMM, 0x0079, AMM, amm, DeletionBlocker::Yes, ({
     {sfAccount,              SoeRequired},
     {sfTradingFee,           SoeDefault},
     {sfVoteSlots,            SoeOptional},
@@ -351,7 +351,7 @@ LEDGER_ENTRY(ltAMM, 0x0079, AMM, amm, ({
 /** A ledger object which tracks MPTokenIssuance
     \sa keylet::mptokenIssuance
  */
-LEDGER_ENTRY(ltMPTOKEN_ISSUANCE, 0x007e, MPTokenIssuance, mpt_issuance, ({
+LEDGER_ENTRY(ltMPTOKEN_ISSUANCE, 0x007e, MPTokenIssuance, mpt_issuance, DeletionBlocker::Yes, ({
     {sfIssuer,                   SoeRequired},
     {sfSequence,                 SoeRequired},
     {sfTransferFee,              SoeDefault},
@@ -377,7 +377,7 @@ LEDGER_ENTRY(ltMPTOKEN_ISSUANCE, 0x007e, MPTokenIssuance, mpt_issuance, ({
 /** A ledger object which tracks MPToken
     \sa keylet::mptoken
  */
-LEDGER_ENTRY(ltMPTOKEN, 0x007f, MPToken, mptoken, ({
+LEDGER_ENTRY(ltMPTOKEN, 0x007f, MPToken, mptoken, DeletionBlocker::Yes, ({
     {sfAccount,                     SoeRequired},
     {sfMPTokenIssuanceID,           SoeRequired},
     {sfMPTAmount,                   SoeDefault},
@@ -400,7 +400,7 @@ LEDGER_ENTRY(ltMPTOKEN, 0x007f, MPToken, mptoken, ({
 /** A ledger object which tracks Oracle
     \sa keylet::oracle
  */
-LEDGER_ENTRY(ltORACLE, 0x0080, Oracle, oracle, ({
+LEDGER_ENTRY(ltORACLE, 0x0080, Oracle, oracle, DeletionBlocker::No, ({
     {sfOwner,                SoeRequired},
     {sfOracleDocumentID,     SoeOptional},
     {sfProvider,             SoeRequired},
@@ -416,7 +416,7 @@ LEDGER_ENTRY(ltORACLE, 0x0080, Oracle, oracle, ({
 /** A ledger object which tracks Credential
     \sa keylet::credential
  */
-LEDGER_ENTRY(ltCREDENTIAL, 0x0081, Credential, credential, ({
+LEDGER_ENTRY(ltCREDENTIAL, 0x0081, Credential, credential, DeletionBlocker::No, ({
     {sfSubject,              SoeRequired},
     {sfIssuer,               SoeRequired},
     {sfCredentialType,       SoeRequired},
@@ -431,7 +431,7 @@ LEDGER_ENTRY(ltCREDENTIAL, 0x0081, Credential, credential, ({
 /** A ledger object which tracks PermissionedDomain
     \sa keylet::permissionedDomain
  */
-LEDGER_ENTRY(ltPERMISSIONED_DOMAIN, 0x0082, PermissionedDomain, permissioned_domain, ({
+LEDGER_ENTRY(ltPERMISSIONED_DOMAIN, 0x0082, PermissionedDomain, permissioned_domain, DeletionBlocker::Yes, ({
     {sfOwner,               SoeRequired},
     {sfSequence,            SoeRequired},
     {sfAcceptedCredentials, SoeRequired},
@@ -443,7 +443,7 @@ LEDGER_ENTRY(ltPERMISSIONED_DOMAIN, 0x0082, PermissionedDomain, permissioned_dom
 /** A ledger object representing permissions an account has delegated to another account.
     \sa keylet::delegate
  */
-LEDGER_ENTRY(ltDELEGATE, 0x0083, Delegate, delegate, ({
+LEDGER_ENTRY(ltDELEGATE, 0x0083, Delegate, delegate, DeletionBlocker::No, ({
     {sfAccount,              SoeRequired},
     {sfAuthorize,            SoeRequired},
     {sfPermissions,          SoeRequired},
@@ -456,7 +456,7 @@ LEDGER_ENTRY(ltDELEGATE, 0x0083, Delegate, delegate, ({
 /** A ledger object representing a single asset vault.
     \sa keylet::vault
  */
-LEDGER_ENTRY(ltVAULT, 0x0084, Vault, vault, ({
+LEDGER_ENTRY(ltVAULT, 0x0084, Vault, vault, DeletionBlocker::Yes, ({
     {sfPreviousTxnID,        SoeRequired},
     {sfPreviousTxnLgrSeq,    SoeRequired},
     {sfSequence,             SoeRequired},
@@ -488,7 +488,7 @@ LEDGER_ENTRY(ltVAULT, 0x0084, Vault, vault, ({
 
     \sa keylet::loanBroker
  */
-LEDGER_ENTRY(ltLOAN_BROKER, 0x0088, LoanBroker, loan_broker, ({
+LEDGER_ENTRY(ltLOAN_BROKER, 0x0088, LoanBroker, loan_broker, DeletionBlocker::Yes, ({
     {sfPreviousTxnID,        SoeRequired},
     {sfPreviousTxnLgrSeq,    SoeRequired},
     {sfSequence,             SoeRequired},
@@ -513,7 +513,7 @@ LEDGER_ENTRY(ltLOAN_BROKER, 0x0088, LoanBroker, loan_broker, ({
 
     \sa keylet::loan
  */
-LEDGER_ENTRY(ltLOAN, 0x0089, Loan, loan, ({
+LEDGER_ENTRY(ltLOAN, 0x0089, Loan, loan, DeletionBlocker::Yes, ({
     {sfPreviousTxnID,        SoeRequired},
     {sfPreviousTxnLgrSeq,    SoeRequired},
     {sfOwnerNode,            SoeRequired},
@@ -598,7 +598,7 @@ LEDGER_ENTRY(ltLOAN, 0x0089, Loan, loan, ({
 /** A ledger object representing a sponsorship.
     \sa keylet::sponsorship
  */
-LEDGER_ENTRY(ltSPONSORSHIP, 0x0090, Sponsorship, sponsorship, ({
+LEDGER_ENTRY(ltSPONSORSHIP, 0x0090, Sponsorship, sponsorship, DeletionBlocker::Yes, ({
     {sfPreviousTxnID,        SoeRequired},
     {sfPreviousTxnLgrSeq,    SoeRequired},
     {sfOwner,                SoeRequired},
@@ -620,7 +620,7 @@ LEDGER_ENTRY(ltSPONSORSHIP, 0x0090, Sponsorship, sponsorship, ({
 
     \sa keylet::txProposal
  */
-LEDGER_ENTRY(ltTRANSACTION_PROPOSAL, 0x0091, TransactionProposal, transaction_proposal, ({
+LEDGER_ENTRY(ltTRANSACTION_PROPOSAL, 0x0091, TransactionProposal, transaction_proposal, DeletionBlocker::Yes, ({
     {sfPreviousTxnID,        SoeRequired},
     {sfPreviousTxnLgrSeq,    SoeRequired},
     {sfOwner,                SoeRequired},
