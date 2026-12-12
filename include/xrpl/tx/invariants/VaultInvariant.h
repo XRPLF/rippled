@@ -59,6 +59,13 @@ namespace xrpl {
  *   Downward to the asset's precision
  * - FixedPrecision only: YieldUnrealized is non-negative; YieldUnrealized
  *   changes only for ttLOAN_SET, ttLOAN_PAY and ttLOAN_MANAGE
+ * - FixedPrecision, fixLendingProtocolV1_2: a loan transaction changes the
+ *   vault pseudo-account's balance exactly as much as AssetsAvailable and
+ *   leaves the vault's shares alone. LoanSet lowers AssetsAvailable and raises
+ *   AssetsDeployed by the principal; LoanPay does not lower AssetsAvailable or
+ *   raise AssetsDeployed or LossUnrealized; a default lowers AssetsDeployed by
+ *   the loan's PrincipalOutstanding and does not lower AssetsAvailable; any
+ *   other LoanManage changes only LossUnrealized
  *
  * Immutability of VaultKind, SubscriptionDate and RedemptionDate is enforced
  * by NoModifiedUnmodifiableFields (see InvariantCheck.cpp). From
@@ -118,6 +125,8 @@ private:
     std::vector<Vault> beforeVault_;
     std::vector<Shares> beforeMPTs_;
     std::unordered_map<UInt256, DeltaInfo> deltas_;
+    // PrincipalOutstanding of each Loan the transaction modified, before it.
+    std::unordered_map<UInt256, Number> beforeLoanPrincipal_;
 
     /**
      * @brief Compute the minimum STAmount scale for rounding invariant
@@ -245,6 +254,16 @@ private:
      */
     [[nodiscard]] bool
     finalizeLoanSet(ReadView const& view, beast::Journal const& j) const;
+
+    /**
+     * @brief Invariant check for the vault balances of @c ttLOAN_SET, @c ttLOAN_PAY and
+     *        @c ttLOAN_MANAGE.
+     *
+     * Applies to FixedPrecision vaults under fixLendingProtocolV1_2, where AssetsAvailable and
+     * AssetsDeployed are exact. See the class comment for the rules.
+     */
+    [[nodiscard]] bool
+    finalizeLoanBalances(STTx const& tx, beast::Journal const& j) const;
 
     /**
      * @brief Check that a vault's AssetsTotal and AssetsAvailable deltas add

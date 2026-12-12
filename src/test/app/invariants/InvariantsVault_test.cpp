@@ -1170,6 +1170,170 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
             precloseXrp);
 
+        // Loan transactions on a FixedPrecision vault under fixLendingProtocolV1_2: the vault
+        // balances move as the transaction says. precloseXrp builds a FixedPrecision XRP vault.
+        // The checks run only on a successful result, so the second pass, fed tec, keeps tec.
+        {
+            auto const vaultOf = [](Account const& a1, ApplyContext& ac) {
+                return keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+            };
+            STTx const loanPay{
+                ttLOAN_PAY, [](STObject& tx) { tx.setFieldAmount(sfAmount, XRPAmount(1)); }};
+
+            // AssetsAvailable credited with no matching change in the vault's balance.
+            auto const creditWithoutBalance =
+                [&](Account const& a1, Account const&, ApplyContext& ac) {
+                    return kAdjust(
+                        ac.view(),
+                        vaultOf(a1, ac),
+                        Adjustments{.assetsTotal = 1, .assetsAvailable = 1});
+                };
+            doInvariantCheck(
+                makeEnv(all_),
+                {
+                    "loan transaction must change vault balance and assets available by equal "
+                    "amount",
+                },
+                creditWithoutBalance,
+                XRPAmount{},
+                loanPay,
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+                precloseXrp);
+            // Not checked without fixLendingProtocolV1_2.
+            doInvariantCheck(
+                makeEnv(all_ - fixLendingProtocolV1_2),
+                {},
+                creditWithoutBalance,
+                XRPAmount{},
+                loanPay,
+                {tesSUCCESS, tesSUCCESS},
+                precloseXrp);
+
+            // A loan payment that mints vault shares.
+            doInvariantCheck(
+                makeEnv(all_),
+                {"loan transaction must not change vault shares"},
+                [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                    return kAdjust(
+                        ac.view(),
+                        vaultOf(a1, ac),
+                        Adjustments{
+                            .sharesTotal = 1,
+                            .accountShares = AccountAmount{.account = a2.id(), .amount = 1},
+                        });
+                },
+                XRPAmount{},
+                loanPay,
+                // Share minting also trips an invariant that runs on any result.
+                {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+                precloseXrp);
+
+            // A loan payment that takes assets out of the vault.
+            doInvariantCheck(
+                makeEnv(all_),
+                {
+                    "loan payment must not lower assets available or raise AssetsDeployed or loss "
+                    "unrealized",
+                },
+                [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                    return kAdjust(
+                        ac.view(),
+                        vaultOf(a1, ac),
+                        Adjustments{
+                            .assetsTotal = -1,
+                            .assetsAvailable = -1,
+                            .vaultAssets = -1,
+                            .accountAssets = AccountAmount{.account = a2.id(), .amount = 1},
+                        });
+                },
+                XRPAmount{},
+                loanPay,
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+                precloseXrp);
+
+            // A loan payment that raises the paper loss.
+            doInvariantCheck(
+                makeEnv(all_),
+                {
+                    "loan payment must not lower assets available or raise AssetsDeployed or loss "
+                    "unrealized",
+                },
+                [&](Account const& a1, Account const&, ApplyContext& ac) {
+                    return kAdjust(ac.view(), vaultOf(a1, ac), Adjustments{.lossUnrealized = 1});
+                },
+                XRPAmount{},
+                loanPay,
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+                precloseXrp);
+
+            // A loan origination that pays out the principal but does not book it in
+            // AssetsDeployed.
+            doInvariantCheck(
+                makeEnv(all_),
+                {
+                    "loan origination must move the principal from assets available to "
+                    "AssetsDeployed",
+                },
+                [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                    return kAdjust(
+                        ac.view(),
+                        vaultOf(a1, ac),
+                        Adjustments{
+                            .assetsTotal = -200,
+                            .assetsAvailable = -200,
+                            .vaultAssets = -200,
+                            .accountAssets = AccountAmount{.account = a2.id(), .amount = 200},
+                        });
+                },
+                XRPAmount{},
+                STTx{ttLOAN_SET, [](STObject& tx) { tx.at(sfPrincipalRequested) = Number(200); }},
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+                precloseXrp);
+
+            // An impairment that moves assets.
+            doInvariantCheck(
+                makeEnv(all_),
+                {"loan impairment must change only loss unrealized"},
+                [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                    return kAdjust(
+                        ac.view(),
+                        vaultOf(a1, ac),
+                        Adjustments{
+                            .assetsTotal = 1,
+                            .assetsAvailable = 1,
+                            .vaultAssets = 1,
+                            .accountAssets = AccountAmount{.account = a2.id(), .amount = -1},
+                        });
+                },
+                XRPAmount{},
+                STTx{ttLOAN_MANAGE, [](STObject& tx) { tx.setFieldU32(sfFlags, tfLoanImpair); }},
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+                precloseXrp);
+
+            // A default that takes assets out of the vault and leaves AssetsDeployed alone.
+            doInvariantCheck(
+                makeEnv(all_),
+                {
+                    "loan default must lower AssetsDeployed by the loan's principal and not lower "
+                    "assets available",
+                },
+                [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                    return kAdjust(
+                        ac.view(),
+                        vaultOf(a1, ac),
+                        Adjustments{
+                            .assetsTotal = -1,
+                            .assetsAvailable = -1,
+                            .vaultAssets = -1,
+                            .accountAssets = AccountAmount{.account = a2.id(), .amount = 1},
+                        });
+                },
+                XRPAmount{},
+                STTx{ttLOAN_MANAGE, [](STObject& tx) { tx.setFieldU32(sfFlags, tfLoanDefault); }},
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+                precloseXrp);
+        }
+
         // Loan flags may only change under the transaction types that own
         // those transitions.
         {

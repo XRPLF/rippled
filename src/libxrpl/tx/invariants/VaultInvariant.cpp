@@ -21,6 +21,7 @@
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
@@ -115,6 +116,9 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
         {
             case ltVAULT:
                 beforeVault_.push_back(Vault::make(*before));
+                break;
+            case ltLOAN:
+                beforeLoanPrincipal_[before->key()] = before->at(sfPrincipalOutstanding);
                 break;
             case ltMPTOKEN_ISSUANCE:
                 // At this moment we have no way of telling if this object holds
@@ -401,6 +405,87 @@ ValidVault::finalizeLoanSet(ReadView const& view, beast::Journal const& j) const
     }
 
     return true;
+}
+
+bool
+ValidVault::finalizeLoanBalances(STTx const& tx, beast::Journal const& j) const
+{
+    XRPL_ASSERT(
+        !afterVault_.empty() && !beforeVault_.empty(),
+        "xrpl::ValidVault::finalizeLoanBalances : vault updated");
+    auto const& afterVault = afterVault_[0];
+    auto const& beforeVault = beforeVault_[0];
+    bool result = true;
+
+    // AssetsAvailable and the pseudo-account balance are the same 16-digit sum, so they move by
+    // exactly the same amount.
+    Number const availableDelta = afterVault.assetsAvailable - beforeVault.assetsAvailable;
+    Number const deployedDelta = afterVault.assetsDeployed - beforeVault.assetsDeployed;
+    Number const lossDelta = afterVault.lossUnrealized - beforeVault.lossUnrealized;
+    auto const vaultDelta = deltaAssets(afterVault.pseudoId);
+    if ((vaultDelta ? vaultDelta->delta : kNumZero) != availableDelta)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transaction must change vault balance and "
+                           "assets available by equal amount";
+        result = false;
+    }
+
+    if (auto const sharesDelta = deltaShares(afterVault.pseudoId);
+        sharesDelta && sharesDelta->delta != kZero)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transaction must not change vault shares";
+        result = false;
+    }
+
+    switch (tx.getTxnType())
+    {
+        case ttLOAN_SET: {
+            Number const principal = tx[sfPrincipalRequested];
+            if (availableDelta != -principal || deployedDelta != principal)
+            {
+                JLOG(j.fatal()) << "Invariant failed: loan origination must move the principal "
+                                   "from assets available to AssetsDeployed";
+                result = false;
+            }
+            break;
+        }
+        case ttLOAN_PAY:
+            if (availableDelta < kZero || deployedDelta > kZero || lossDelta > kZero)
+            {
+                JLOG(j.fatal()) << "Invariant failed: loan payment must not lower assets "
+                                   "available or raise AssetsDeployed or loss unrealized";
+                result = false;
+            }
+            break;
+        case ttLOAN_MANAGE:
+            if (tx.isFlag(tfLoanDefault))
+            {
+                auto const principal = beforeLoanPrincipal_.find(keylet::loan(tx[sfLoanID]).key);
+                if (principal == beforeLoanPrincipal_.end() ||
+                    deployedDelta != -principal->second || availableDelta < kZero)
+                {
+                    JLOG(j.fatal()) << "Invariant failed: loan default must lower AssetsDeployed "
+                                       "by the loan's principal and not lower assets available";
+                    result = false;
+                }
+            }
+            else if (
+                availableDelta != kZero || deployedDelta != kZero ||
+                afterVault.yieldUnrealized != beforeVault.yieldUnrealized)
+            {
+                JLOG(j.fatal()) << "Invariant failed: loan impairment must change only loss "
+                                   "unrealized";
+                result = false;
+            }
+            break;
+        default:
+            // LCOV_EXCL_START
+            UNREACHABLE("xrpl::ValidVault::finalizeLoanBalances : loan transaction");
+            return false;
+            // LCOV_EXCL_STOP
+    }
+
+    return result;
 }
 
 namespace {
@@ -1642,10 +1727,16 @@ ValidVault::finalize(
             }
 
             case ttLOAN_SET:
-                return finalizeLoanSet(view, j);
             case ttLOAN_MANAGE:
-            case ttLOAN_PAY:
-                return true;
+            case ttLOAN_PAY: {
+                bool result = txnType != ttLOAN_SET || finalizeLoanSet(view, j);
+                // Pre-fixLendingProtocolV1_2: not checked.
+                // Post-fixLendingProtocolV1_2: checked on FixedPrecision vaults.
+                if (fixLending12Enabled && afterVault.version == VaultVersion::FixedPrecision &&
+                    !finalizeLoanBalances(tx, j))
+                    result = false;
+                return result;
+            }
 
             default:
                 // LCOV_EXCL_START
