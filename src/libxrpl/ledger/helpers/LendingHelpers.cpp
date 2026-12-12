@@ -1883,7 +1883,8 @@ namespace {
  * one payment fewer, but never by more than the rounded periodic payment. The
  * principal part comes from the theoretical state rounded up, and interest is
  * the rest. The management fee left after the payment is the theoretical one,
- * rounded up while that leaves room for principal, else down.
+ * rounded up while that leaves room for principal, else down. The fee part is
+ * what fits next to the principal part; the rest stays owed.
  */
 PaymentComponents
 computeScheduledPaymentComponents(
@@ -1951,10 +1952,16 @@ computeScheduledPaymentComponents(
             current.principalOutstanding);
     };
 
-    Number const managementFee = std::max(
+    Number const scheduledFee = std::max(
         kNumZero,
         std::min(
             {current.managementFeeDue - targetManagementFee, current.managementFeeDue, value}));
+    // The fee part never takes the principal part below the schedule. When the instalment cannot
+    // pay both, the fee not paid now stays in ManagementFeeOutstanding: later instalments pay the
+    // fee owed above their target, and the final payment clears it. This function only runs under
+    // fixLendingProtocolV1_2, so the change needs no amendment check of its own.
+    Number const managementFee =
+        std::min(scheduledFee, std::max(kNumZero, value - scheduledPrincipal(scheduledFee)));
     // The cap (value - fee) keeps the interest part non-negative. The cap wins over the floor.
     Number const principal = std::min(scheduledPrincipal(managementFee), value - managementFee);
 
