@@ -115,6 +115,7 @@ unsigned-integer-overflow:string_view
 unsigned-integer-overflow:__random/seed_seq.h
 unsigned-integer-overflow:__charconv/traits.h
 unsigned-integer-overflow:__chrono/duration.h
+unsigned-integer-overflow:__memory/align.h
 # libstdc++ <bit> (std::__bit_ceil etc.) negates an unsigned width; <bit> is a
 # distinct header from the bits/ directory so it needs its own entry.
 unsigned-integer-overflow:include/c++/*/bit
