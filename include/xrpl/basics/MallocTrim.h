@@ -14,10 +14,13 @@ namespace xrpl {
 // Allocator interaction note:
 // - This facility invokes glibc's malloc_trim(0) on Linux/glibc to request that
 //   ptmalloc return free heap pages to the OS.
-// - If an alternative allocator (e.g. jemalloc or tcmalloc) is linked or
-//   preloaded (LD_PRELOAD), calling glibc's malloc_trim typically has no effect
-//   on the *active* heap. The call is harmless but may not reclaim memory
-//   because those allocators manage their own arenas.
+// - A build that uses jemalloc (the `jemalloc` build option) disables this
+//   facility: jemalloc replaces ptmalloc, so glibc has no heap to trim, and
+//   jemalloc returns unused pages to the OS by itself.
+// - An alternative allocator that is linked or preloaded (LD_PRELOAD) in any
+//   other way (e.g. tcmalloc) is not detected. Calling glibc's malloc_trim then
+//   typically has no effect on the *active* heap. The call is harmless but may
+//   not reclaim memory because those allocators manage their own arenas.
 // - Only glibc sbrk/arena space is eligible for trimming; large mmap-backed
 //   allocations are usually returned to the OS on free regardless of trimming.
 // - Call at known reclamation points (e.g., after cache sweeps / online delete)
@@ -47,18 +50,18 @@ struct MallocTrimReport
  * @brief Attempt to return freed memory to the operating system.
  *
  * On Linux with glibc malloc, this issues ::malloc_trim(0), which may release
- * free space from ptmalloc arenas back to the kernel. On other platforms, or if
- * a different allocator is in use, this function is a no-op and the report will
- * indicate that trimming is unsupported or had no effect.
+ * free space from ptmalloc arenas back to the kernel. On other platforms, and
+ * in a build that uses jemalloc, this function is a no-op and the report
+ * indicates that trimming is unsupported.
  *
  * @param tag     Identifier for logging/debugging purposes.
  * @param journal Journal for diagnostic logging.
  * @return Report containing before/after metrics and the trim result.
  *
- * @note If an alternative allocator (jemalloc/tcmalloc) is linked or preloaded,
- *       calling glibc's malloc_trim may have no effect on the active heap. The
- *       call is harmless but typically does not reclaim memory under those
- *       allocators.
+ * @note An alternative allocator that is linked or preloaded without the
+ *       `jemalloc` build option is not detected. Calling glibc's malloc_trim
+ *       may then have no effect on the active heap. The call is harmless but
+ *       typically does not reclaim memory under those allocators.
  *
  * @note Only memory served from glibc's sbrk/arena heaps is eligible for trim.
  *       Large allocations satisfied via mmap are usually returned on free

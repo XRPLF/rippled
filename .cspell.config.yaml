@@ -189,6 +189,7 @@ words:
   - isystem
   - itype
   - jemalloc
+  - jeprof
   - jlog
   - jtnofill
   - keylet
