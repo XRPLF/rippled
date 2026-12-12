@@ -76,21 +76,6 @@ storeOneItemMap(tests::TestNodeFamily& family, SHAMapType type)
 }
 
 /**
- * @brief Check that the ledger and both of its maps report the given frozen state.
- *
- * @param ledger The ledger to check.
- * @param frozen What isImmutable() is expected to report, for the ledger and
- *        for each of its maps.
- */
-void
-expectFrozen(Ledger const& ledger, bool frozen)
-{
-    EXPECT_EQ(ledger.isImmutable(), frozen);
-    EXPECT_EQ(ledger.txMap().isImmutable(), frozen);
-    EXPECT_EQ(ledger.stateMap().isImmutable(), frozen);
-}
-
-/**
  * @brief How a header names one map root.
  */
 enum class Root {
@@ -205,7 +190,11 @@ TEST_P(LedgerLoadTest, freezes_the_ledger_only_when_loaded)
         header, loaded, /*acquire=*/false, Rules{presets}, Fees{}, family, family.journal()};
 
     EXPECT_EQ(loaded, testCase.loaded);
-    expectFrozen(ledger, testCase.loaded);
+
+    // The ledger and both of its maps are frozen only when the ledger is loaded.
+    EXPECT_EQ(ledger.isImmutable(), testCase.loaded);
+    EXPECT_EQ(ledger.txMap().isImmutable(), testCase.loaded);
+    EXPECT_EQ(ledger.stateMap().isImmutable(), testCase.loaded);
 }
 
 INSTANTIATE_TEST_SUITE_P(
