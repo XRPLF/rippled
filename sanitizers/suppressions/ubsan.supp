@@ -71,22 +71,12 @@ shift-exponent:boost
 signed-integer-overflow:boost
 undefined:boost
 unreachable:boost
-unsigned-integer-overflow:boost
 vla-bound:boost
 vptr_check:boost
 vptr:boost
 
-# Conan packages. An unsigned wraparound is defined behavior, and third-party code uses it by
-# design (hashes, CRCs, bit masks). The sources and the headers of every package are in a `p/`
-# folder of the Conan home.
-unsigned-integer-overflow:.conan2*/p/
-
 # Google protobuf
 undefined:protobuf
-
-# gRPC intentional overflows in timer calculations
-unsigned-integer-overflow:grpc
-unsigned-integer-overflow:timer_manager.cc
 
 # RocksDB
 alignment:rocks*/*/util/crc32c_arm64.cc
@@ -97,19 +87,8 @@ undefined:rocks*/*/util/xxhash.h
 alignment:nudb/detail/xxhash.hpp
 undefined:nudb
 
-# Snappy compression library intentional overflows
-unsigned-integer-overflow:snappy.cc
-
-# C sources, matched by file name. Their hashing and bignum arithmetic wraps by design.
-unsigned-integer-overflow:xxhash.h
-unsigned-integer-overflow:xxhash.c
-unsigned-integer-overflow:lz4.c
-unsigned-integer-overflow:sqlite3.c
 # OpenSSL builds in a folder next to its source root, so its paths start with `../src/`;
 # the anchor keeps these from matching xrpl's own crypto/ directories.
-unsigned-integer-overflow:^../src/crypto/
-unsigned-integer-overflow:^../src/include/crypto/
-unsigned-integer-overflow:^../src/include/internal/
 # OpenSSL's generic containers (OBJ_bsearch, OPENSSL_sk_*) and provider
 # dispatch tables call typed callbacks through void-pointer function types.
 function:^../src/crypto/

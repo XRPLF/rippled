@@ -11,3 +11,9 @@
 # See asan.supp comments for full explanation and planned fix.
 [address]
 src:*ErrorCodes.h
+
+# An unsigned wraparound is defined behavior, and the headers of the Conan
+# packages use it by design (hashes, CRCs, bit masks). The headers of every
+# package are in a `p/` folder of the Conan home.
+[unsigned-integer-overflow]
+src:*/.conan2*/p/*
