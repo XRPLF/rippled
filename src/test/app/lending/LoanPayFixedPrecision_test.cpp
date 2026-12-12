@@ -3692,8 +3692,19 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         BEAST_EXPECT(interest == Number{43'967});
     }
 
-    // Two XRP vaults with 9 * 10^12 drops each, broker A with no management fee and broker B with
-    // 10%, and the same loan at each: 1,333 drops at 0.15% in 20 payments a year apart.
+    // The loans of the management fee rate tests: 1,333 drops at 0.15% in 20 payments a year
+    // apart, under a broker with no management fee (A) and one with 10% (B).
+    static constexpr std::int64_t kFeeRatePrincipal = 1'333;
+    static constexpr std::uint32_t kFeeRatePaymentTotal = 20;
+    static constexpr std::uint32_t kFeeRatePaymentInterval = 365 * 24 * 60 * 60;
+    static constexpr TenthBips32 kFeeRateInterestRate{150};
+    static constexpr TenthBips16 kFeeRateManagementFeeRate{10'000};
+    // B's instalment whose interest part rounds to 0 and whose fee part is left owed.
+    static constexpr std::uint32_t kFeeDeferredInstalment = 7;
+
+    // Two XRP vaults with 9 * 10^12 drops each, one per broker, and the same loan at each. Both
+    // brokers have the same owner. Broker A charges no fee, so only B's payments move the owner's
+    // balance.
     struct FeeRateLoans
     {
         LendingFixture feeFree;
@@ -3724,17 +3735,19 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             /* scale */ std::nullopt,
             /* coverRateMinimum */ TenthBips32(0),
             /* coverRateLiquidation */ TenthBips32(0),
-            /* managementFeeRate */ TenthBips16(10'000));
+            kFeeRateManagementFeeRate);
         expectFixedPrecisionVault(env, feeFree);
         expectFixedPrecisionVault(env, withFee);
 
         OpenLoanParams const terms{
-            .interestRate = TenthBips32(150),
-            .paymentInterval = 365 * 24 * 60 * 60,
+            .interestRate = kFeeRateInterestRate,
+            .paymentInterval = kFeeRatePaymentInterval,
             .gracePeriod = 60,
         };
-        Keylet const loanA = openLoan(env, feeFree, Number{1'333}, 20, terms);
-        Keylet const loanB = openLoan(env, withFee, Number{1'333}, 20, terms);
+        Keylet const loanA =
+            openLoan(env, feeFree, Number{kFeeRatePrincipal}, kFeeRatePaymentTotal, terms);
+        Keylet const loanB =
+            openLoan(env, withFee, Number{kFeeRatePrincipal}, kFeeRatePaymentTotal, terms);
         return {.feeFree = feeFree, .withFee = withFee, .loanA = loanA, .loanB = loanB};
     }
 
@@ -3754,15 +3767,29 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         BEAST_EXPECT(env.ter() == tesSUCCESS);
     }
 
-    // The repro LoanPayFeeRateRaisesPrincipal. Loan B's 7th instalment has an interest part that
-    // rounds to 0. Its management fee used to come out of the principal part: it paid 66 of
-    // principal and 1 of fee, so B owed 872 against A's 871 and its payoff cost 1 drop more. Now
-    // the fee part never takes the principal part below the schedule; the fee that does not fit
-    // stays in ManagementFeeOutstanding for a later instalment.
+    // Pays the instalments before kFeeDeferredInstalment on both loans.
+    void
+    payToFeeDeferredInstalment(
+        test::jtx::Env& env,
+        test::jtx::Account const& depositor,
+        test::jtx::PrettyAsset const& asset,
+        FeeRateLoans const& loans)
+    {
+        for (std::uint32_t paid = 1; paid < kFeeDeferredInstalment; ++paid)
+        {
+            payNextInstalment(env, depositor, asset, loans.loanA);
+            payNextInstalment(env, depositor, asset, loans.loanB);
+        }
+    }
+
+    // Loan B's 7th instalment has an interest part that rounds to 0. Its management fee used to
+    // come out of the principal part: it paid 66 of principal and 1 of fee, so B owed 872 against
+    // A's 871 and its payoff cost 1 drop more. Now the fee part only takes what is left after the
+    // scheduled principal; the rest stays in ManagementFeeOutstanding for a later instalment.
     void
     testFeeRateKeepsPrincipal()
     {
-        testcase("The management fee rate does not change PrincipalOutstanding");
+        testcase("The management fee rate does not raise PrincipalOutstanding");
         using namespace test::jtx;
 
         Env env{*this, features()};
@@ -3775,11 +3802,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         if (!BEAST_EXPECT(env.le(loans.loanA) && env.le(loans.loanB)))
             return;
 
-        for (std::uint32_t paid = 0; paid < 6; ++paid)
-        {
-            payNextInstalment(env, depositor, asset, loans.loanA);
-            payNextInstalment(env, depositor, asset, loans.loanB);
-        }
+        payToFeeDeferredInstalment(env, depositor, asset, loans);
         payNextInstalment(env, depositor, asset, loans.loanA);
         Number const principalBefore = env.le(loans.loanB)->at(sfPrincipalOutstanding);
         Number const feeBefore = env.le(loans.loanB)->at(sfManagementFeeOutstanding);
@@ -3796,10 +3819,10 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
     }
 
     // Loans A and B run their whole schedule. After each instalment B owes no more principal
-    // than A. Some instalments on B leave more fee owed than the schedule's; later instalments pay
-    // it, and the last one clears the loan. The broker gets the ManagementFeeOutstanding the loan
-    // started with and the vault the rest of TotalValueOutstanding; both are within 1 drop of the
-    // schedule's 10% split of the interest.
+    // than A. Only B's 7th instalment leaves more fee owed than the schedule's: 2 instead of 1.
+    // The 8th pays it, and the last one clears the loan. The broker gets the
+    // ManagementFeeOutstanding the loan started with and the vault the rest of
+    // TotalValueOutstanding; both are within 1 drop of the schedule's 10% split of the interest.
     void
     testFeeDeferredToLaterInstalments()
     {
@@ -3819,43 +3842,66 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         Number const principal = loanSle->at(sfPrincipalOutstanding);
         Number const totalValue = loanSle->at(sfTotalValueOutstanding);
         Number const totalFee = loanSle->at(sfManagementFeeOutstanding);
-        Number const scheduledFee = (Number{loanSle->at(sfPeriodicPayment)} * 20 - principal) / 10;
-
         Number const periodicPayment = loanSle->at(sfPeriodicPayment);
+        std::uint32_t const paymentTotal = loanSle->at(sfPaymentRemaining);
         Number const periodicRate =
-            loanPeriodicRate(TenthBips32(150), loanSle->at(sfPaymentInterval));
+            loanPeriodicRate(kFeeRateInterestRate, loanSle->at(sfPaymentInterval));
+        // The schedule's management fee: 10% of the interest over all payments.
+        Number const scheduledFee = (periodicPayment * kFeeRatePaymentTotal - principal) / 10;
 
         auto const vaultBefore = snapshotVault(env, loans.withFee.vaultKeylet, asset);
         Number const ownerBefore = env.balance(owner, asset).value();
         // Instalments that leave more fee owed than the schedule's, rounded up.
         std::uint32_t deferred = 0;
+        // Each instalment pays one payment, so the loop ends after the loan's initial
+        // PaymentRemaining unless a payment fails to advance the loan.
+        std::uint32_t instalment = 0;
         while (env.le(loans.loanB)->at(sfPaymentRemaining) > 0)
         {
+            if (!BEAST_EXPECTS(
+                    instalment < paymentTotal,
+                    "more than " + std::to_string(paymentTotal) + " instalments"))
+                return;
+            ++instalment;
             payNextInstalment(env, depositor, asset, loans.loanA);
+            Number const ownerPaid = env.balance(owner, asset).value();
             payNextInstalment(env, depositor, asset, loans.loanB);
+            Number const feePart = env.balance(owner, asset).value() - ownerPaid;
             auto const loanA = env.le(loans.loanA);
             auto const loanB = env.le(loans.loanB);
+            Number const feeOwed = loanB->at(sfManagementFeeOutstanding);
             // The fee never holds principal back. Both loans have the same value left, so near the
             // end the fee B still owes takes room from its interest and then its principal, and B
             // can owe less principal than A.
             BEAST_EXPECT(loanB->at(sfPrincipalOutstanding) <= loanA->at(sfPrincipalOutstanding));
             BEAST_EXPECT(loanB->at(sfTotalValueOutstanding) == loanA->at(sfTotalValueOutstanding));
-            std::uint32_t const remaining = loanB->at(sfPaymentRemaining);
             Number const targetFee = roundToAsset(
                 asset.raw(),
                 computeTheoreticalLoanState(
                     env.current()->rules(),
                     periodicPayment,
                     periodicRate,
-                    remaining,
-                    TenthBips32(10'000))
+                    loanB->at(sfPaymentRemaining),
+                    TenthBips32(kFeeRateManagementFeeRate.value()))
                     .managementFeeDue,
                 loanB->at(sfLoanScale),
                 Number::RoundingMode::Upward);
-            if (Number{loanB->at(sfManagementFeeOutstanding)} > targetFee)
+            if (feeOwed > targetFee)
                 ++deferred;
+            if (instalment == kFeeDeferredInstalment)
+            {
+                BEAST_EXPECT(feePart == Number{0});
+                BEAST_EXPECT(feeOwed == Number{2});
+                BEAST_EXPECT(targetFee == Number{1});
+            }
+            if (instalment == kFeeDeferredInstalment + 1)
+            {
+                BEAST_EXPECT(feePart == Number{1});
+                BEAST_EXPECT(feeOwed == Number{1});
+            }
         }
-        BEAST_EXPECTS(deferred > 0, "deferred " + std::to_string(deferred));
+        BEAST_EXPECTS(deferred == 1, "deferred " + std::to_string(deferred));
+        BEAST_EXPECT(instalment == paymentTotal);
 
         auto const loanAfter = env.le(loans.loanB);
         BEAST_EXPECT(loanAfter->at(sfPrincipalOutstanding) == Number{0});
@@ -3874,6 +3920,79 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         BEAST_EXPECT(vaultAfter.lossUnrealized == Number{0});
         BEAST_EXPECT(vaultAfter.total == vaultAfter.available + vaultAfter.assetsDeployed);
         BEAST_EXPECT(vaultAfter.available == vaultAfter.vaultBalance);
+        checkVaultLoanSums(env, loans.withFee, {loans.loanB});
+    }
+
+    // A full payment while B's fee part is left owed. A full payment charges the management fee on
+    // its own interest, not the fee owed, so the fee left owed by the 7th instalment is not
+    // collected. The vault gets the same on both loans.
+    void
+    testFullPaymentWithFeeLeftOwed()
+    {
+        testcase("A full payment does not collect a management fee left owed");
+        using namespace test::jtx;
+        using namespace loan;
+
+        Env env{*this, features()};
+        Account const owner{"owner"};
+        Account const depositor{"depositor"};
+        env.fund(XRP(100'000'000), owner, depositor);
+        env.close();
+        PrettyAsset const asset{xrpIssue()};
+        auto const loans = setupFeeRateLoans(env, owner, depositor);
+        if (!BEAST_EXPECT(env.le(loans.loanA) && env.le(loans.loanB)))
+            return;
+        payToFeeDeferredInstalment(env, depositor, asset, loans);
+        payNextInstalment(env, depositor, asset, loans.loanA);
+        payNextInstalment(env, depositor, asset, loans.loanB);
+        BEAST_EXPECT(Number{env.le(loans.loanB)->at(sfManagementFeeOutstanding)} == Number{2});
+
+        struct Payoff
+        {
+            Number principal;
+            Number vaultGot;
+            Number deployedDrop;
+            Number brokerGot;
+        };
+        auto const payOff = [&](LendingFixture const& fixture, Keylet const& loanKeylet) {
+            auto const loanSle = env.le(loanKeylet);
+            Number const principal = loanSle->at(sfPrincipalOutstanding);
+            auto const before = snapshotVault(env, fixture.vaultKeylet, asset);
+            Number const ownerBefore = env.balance(owner, asset).value();
+            env(
+                pay(depositor,
+                    loanKeylet.key,
+                    asset(Number{loanSle->at(sfTotalValueOutstanding)}),
+                    tfLoanFullPayment));
+            env.close();
+            BEAST_EXPECT(env.ter() == tesSUCCESS);
+            auto const after = snapshotVault(env, fixture.vaultKeylet, asset);
+            auto const loanAfter = env.le(loanKeylet);
+            BEAST_EXPECT(loanAfter->at(sfPaymentRemaining) == 0);
+            BEAST_EXPECT(loanAfter->at(sfPrincipalOutstanding) == Number{0});
+            BEAST_EXPECT(loanAfter->at(sfTotalValueOutstanding) == Number{0});
+            BEAST_EXPECT(loanAfter->at(sfManagementFeeOutstanding) == Number{0});
+            BEAST_EXPECT(after.assetsDeployed == Number{0});
+            BEAST_EXPECT(after.total == after.available + after.assetsDeployed);
+            BEAST_EXPECT(after.available == after.vaultBalance);
+            return Payoff{
+                .principal = principal,
+                .vaultGot = after.available - before.available,
+                .deployedDrop = before.assetsDeployed - after.assetsDeployed,
+                .brokerGot = env.balance(owner, asset).value() - ownerBefore,
+            };
+        };
+        auto const payoffA = payOff(loans.feeFree, loans.loanA);
+        auto const payoffB = payOff(loans.withFee, loans.loanB);
+
+        BEAST_EXPECT(payoffB.principal == Number{871});
+        BEAST_EXPECT(payoffA.principal == payoffB.principal);
+        BEAST_EXPECT(payoffB.deployedDrop == payoffB.principal);
+        // The instalments were paid ahead of their due dates, so no interest has accrued and the
+        // payoff charges none.
+        BEAST_EXPECT(payoffB.vaultGot == payoffB.principal);
+        BEAST_EXPECT(payoffB.vaultGot == payoffA.vaultGot);
+        BEAST_EXPECT(payoffB.brokerGot == Number{0});
         checkVaultLoanSums(env, loans.withFee, {loans.loanB});
     }
 
@@ -5344,6 +5463,7 @@ public:
         testManagementFeeWithinRate();
         testFeeRateKeepsPrincipal();
         testFeeDeferredToLaterInstalments();
+        testFullPaymentWithFeeLeftOwed();
         testLateInterestAboveXrpRange();
         testLatePaymentTakesAssetsTotalAboveXrpRange();
     }
