@@ -49,10 +49,13 @@ include(default)
 {% if enable_ubsan %}
     {% set _ = sanitizer_types.append("undefined") %}
     {% set _ = sanitizer_types.append("float-divide-by-zero") %}
-    {# Clang supports additional UB checks beyond the GCC baseline #}
-    {% if compiler == "clang" or compiler == "apple-clang" %}
-        {% set _ = sanitizer_types.append("unsigned-integer-overflow") %}
-    {% endif %}
+{% endif %}
+
+{# Only xrpld gets these flags. Clang's unsigned-integer-overflow check reports defined #}
+{# behavior, which the dependencies use by design. #}
+{% set xrpld_only_flags = [] %}
+{% if enable_ubsan and (compiler == "clang" or compiler == "apple-clang") %}
+    {% set _ = xrpld_only_flags.append("-fsanitize=unsigned-integer-overflow") %}
 {% endif %}
 
 {# Frame pointer required for meaningful stack traces; -O1 for reasonable performance. #}
@@ -115,7 +118,7 @@ tools.build:exelinkflags+={{ sanitizer_linker_flags }}
 tools.info.package_id:confs+=["tools.build:cflags", "tools.build:cxxflags", "tools.build:exelinkflags", "tools.build:sharedlinkflags", "tools.build:defines"]
 
 # &: means "apply only to the consumer/root package"
-&:tools.cmake.cmaketoolchain:extra_variables={"SANITIZERS": "{{ sanitizers }}", "SANITIZERS_COMPILER_FLAGS": "{{ sanitizer_compiler_flags | reject('eq', '-O1') | join(' ') }}", "SANITIZERS_LINKER_FLAGS": "{{ sanitizer_linker_flags | join(' ') }}"}
+&:tools.cmake.cmaketoolchain:extra_variables={"SANITIZERS": "{{ sanitizers }}", "SANITIZERS_COMPILER_FLAGS": "{{ (sanitizer_compiler_flags | reject('eq', '-O1') | list + xrpld_only_flags) | join(' ') }}", "SANITIZERS_LINKER_FLAGS": "{{ (sanitizer_linker_flags + xrpld_only_flags) | join(' ') }}"}
 
 [options]
 {% if enable_asan %}
