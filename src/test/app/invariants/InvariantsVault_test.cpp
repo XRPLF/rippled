@@ -98,6 +98,8 @@ class InvariantsVault_test : public InvariantsBase
             // NOLINTBEGIN(readability-redundant-member-init)
             std::optional<int> assetsTotal = std::nullopt;
             std::optional<int> assetsAvailable = std::nullopt;
+            std::optional<int> assetsDeployed = std::nullopt;
+            std::optional<int> yieldUnrealized = std::nullopt;
             std::optional<int> lossUnrealized = std::nullopt;
             std::optional<int> assetsMaximum = std::nullopt;
             std::optional<int> sharesTotal = std::nullopt;
@@ -141,6 +143,10 @@ class InvariantsVault_test : public InvariantsBase
                 (*sleVault)[sfAssetsAvailable] =
                     *(*sleVault)[sfAssetsAvailable] + *args.assetsAvailable;
             }
+            if (args.assetsDeployed)
+                sleVault->at(sfAssetsDeployed) += Number(*args.assetsDeployed);
+            if (args.yieldUnrealized)
+                sleVault->at(sfYieldUnrealized) += Number(*args.yieldUnrealized);
             ac.update(sleVault);
 
             if (args.sharesTotal)
@@ -303,15 +309,30 @@ class InvariantsVault_test : public InvariantsBase
         };
         // Edits a loan. The number is the close time of the parent ledger.
         using EditLoan = std::function<void(SLE&, std::uint32_t)>;
+        // Edits a vault.
+        using EditVault = std::function<void(SLE&)>;
+
+        // What a loan holds in its vault: its principal in AssetsDeployed and, while it is
+        // impaired, in LossUnrealized too. AssetsTotal follows AssetsDeployed.
+        auto const bookLoan = [](SLE& vault, SLE const& loan, int sign) {
+            Number const principal = loan.at(sfPrincipalOutstanding) * sign;
+            vault.at(sfAssetsDeployed) += principal;
+            vault.at(sfAssetsTotal) += principal;
+            if (loan.isFlag(lsfLoanImpaired))
+                vault.at(sfLossUnrealized) += principal;
+        };
 
         // Puts a loan of 100 with one payment left under a new closed XRP broker, lets tx change
         // it and runs every invariant. seedLoan completes the loan before tx, and changeLoan is
         // what tx does to it. The vault is created with every amendment, so it is FixedPrecision.
-        auto const runLoanChange = [&](STTx const& tx,
-                                       EditLoan const& seedLoan,
-                                       EditLoan const& changeLoan,
-                                       std::optional<UInt256> const& disabledAfterSetup =
-                                           std::nullopt) -> std::optional<LoanChangeOutcome> {
+        // The loan is booked in the vault, which has one share outstanding. A loan transaction
+        // books the change in the vault and then lets changeVault edit it.
+        auto const runLoanChange =
+            [&](STTx const& tx,
+                EditLoan const& seedLoan,
+                EditLoan const& changeLoan,
+                std::optional<UInt256> const& disabledAfterSetup = std::nullopt,
+                EditVault const& changeVault = {}) -> std::optional<LoanChangeOutcome> {
             Env env{*this, all_};
             Account const a1{"A1"};
             Account const a2{"A2"};
@@ -340,6 +361,14 @@ class InvariantsVault_test : public InvariantsBase
                 sleLoan->setFieldU32(sfPaymentRemaining, 1);
                 seedLoan(*sleLoan, now);
                 ov.rawInsert(sleLoan);
+
+                auto const sleSeededVault = std::make_shared<SLE>(*sleVault);
+                bookLoan(*sleSeededVault, *sleLoan, 1);
+                ov.rawReplace(sleSeededVault);
+                auto const sleShares = std::make_shared<SLE>(
+                    *env.le(keylet::mptokenIssuance(sleVault->at(sfShareMPTID))));
+                sleShares->at(sfOutstandingAmount) = std::uint64_t{1};
+                ov.rawReplace(sleShares);
             }
 
             test::StreamSink sink{beast::Severity::Warning};
@@ -352,16 +381,19 @@ class InvariantsVault_test : public InvariantsBase
             auto transactor = makeTransactor(ac);
             if (!BEAST_EXPECT(sleLoan && transactor))
                 return std::nullopt;
+            SLE const loanBefore{*sleLoan};
             changeLoan(*sleLoan, now);
             ac.view().update(sleLoan);
 
-            // ValidVault requires a payment to write the vault. The vault is empty and the loan
-            // is not booked in it, so a write that changes nothing is the valid one.
-            if (tx.getTxnType() == ttLOAN_PAY)
+            if (tx.getTxnType() == ttLOAN_PAY || tx.getTxnType() == ttLOAN_MANAGE)
             {
                 auto const sleWrittenVault = ac.view().peek(keys->first);
                 if (!BEAST_EXPECT(sleWrittenVault))
                     return std::nullopt;
+                bookLoan(*sleWrittenVault, loanBefore, -1);
+                bookLoan(*sleWrittenVault, *sleLoan, 1);
+                if (changeVault)
+                    changeVault(*sleWrittenVault);
                 ac.view().update(sleWrittenVault);
             }
 
