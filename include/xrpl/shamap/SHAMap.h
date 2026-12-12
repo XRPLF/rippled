@@ -369,21 +369,27 @@ public:
     getMissingNodes(int maxNodes, SHAMapSyncFilter const* filter);
 
     /**
-     * Collect a node and some of its descendants in wire form for a peer.
+     * @brief Collect a node and some of its descendants in wire form for a peer.
      *
-     * The walk descends `depth` levels of inner nodes below `wanted`, and
-     * follows an inner node with a single child without spending a level.
-     * Nodes are appended to `data` until it holds `maxNodes` of them,
-     * counting any the caller already placed there, so the reply stays
-     * bounded however the tree below `wanted` fans out. A node left out is
-     * asked for again on a later round trip.
+     * The walk descends `depth` levels below `wanted`, and follows an inner
+     * node with a single child without spending a level. It appends nodes to
+     * `data` until `data` holds `maxNodes` of them, so the reply stays bounded
+     * however the tree below `wanted` fans out. The requester asks for a node
+     * left out on a later round trip.
+     *
+     * @note `maxNodes` counts the nodes that `data` holds at the call.
      *
      * @param wanted The position of the node asked for.
-     * @param data Receives the nodes, the one asked for first.
-     * @param fatLeaves Whether leaves below `wanted` are included as well.
-     * @param depth How many levels of inner nodes below `wanted` to include.
-     * @param maxNodes The size `data` may not grow past.
-     * @return false if `wanted` is not in the map or is an empty inner node.
+     * @param data Receives the nodes, the one asked for first. It is unchanged
+     *        when the result is false.
+     * @param fatLeaves Whether to include the leaves that the walk reaches
+     *        below `wanted`.
+     * @param depth How many levels below `wanted` to include.
+     * @param maxNodes The size that `data` does not grow past.
+     * @return false if `wanted` is not in the map or is an empty inner node,
+     *         true otherwise, also when `data` has no room for a node.
+     * @throws SHAMapMissingNode If a node of the walk is not in the node
+     *         store. `data` then holds the nodes collected before it.
      */
     [[nodiscard]] bool
     getNodeFat(

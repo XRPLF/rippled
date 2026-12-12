@@ -1198,11 +1198,11 @@ TEST_F(SHAMapSyncTest, sync)
 TEST_F(SHAMapSyncTest, get_node_fat_stops_at_max_nodes)
 {
     static constexpr auto kItemCount = 300uz;
-    static constexpr std::uint32_t kDepth = 2;
-    static constexpr std::size_t kCap = 5;
+    static constexpr auto kDepth = 2u;
+    static constexpr auto kCap = 5uz;
 
-    TestNodeFamily f{j};
-    SHAMap source{SHAMapType::FREE, f};
+    TestNodeFamily family{j};
+    SHAMap source{SHAMapType::FREE, family};
     for (auto i = 0uz; i < kItemCount; ++i)
         ASSERT_TRUE(source.addItem(SHAMapNodeType::TnAccountState, makeRandomAS()));
     ASSERT_TRUE(source.setImmutable());
