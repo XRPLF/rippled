@@ -1999,6 +1999,137 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
             Number(env.balance(brokerAccount, asset).value()) == brokerBalanceBefore - oneUnit);
     }
 
+    // A loan opened while the vault was at its base scale defaults after the vault coarsened. A
+    // deposit cannot coarsen a FixedPrecision vault (the Open-zone guard refuses it), so the
+    // coarsening loan's late interest does it. The loan's principal has a digit at 1e-10, below
+    // the coarsened vault's unit. With no cover the default drops AssetsDeployed by the whole
+    // principal, AssetsAvailable does not move, and AssetsTotal equals AssetsAvailable plus
+    // AssetsDeployed: no value is left behind in AssetsTotal.
+    void
+    testDefaultOffGridLoanOnCoarsenedVault()
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        testcase(
+            "Lending: default of an off-grid loan on a coarsened vault leaves no phantom value");
+
+        Env env(*this, features());
+        auto const accounts = setupCoarsenIou(env);
+        Number const principal{35'0000000007LL, -10};
+        auto const coarsened = coarsenVault(
+            env,
+            accounts.owner,
+            accounts.depositor,
+            accounts.asset,
+            {.loanPrincipal = Number{300'000}, .extraLoans = {ExtraLoan{.principal = principal}}});
+        auto const& vaultKeylet = coarsened.fixture.vaultKeylet;
+        auto const& loanKeylet = coarsened.loanKeylets[1];
+        expectFixedPrecisionVault(env, coarsened.fixture);
+        expectCoarsened(env, coarsened);
+        BEAST_EXPECT(Number(env.le(loanKeylet)->at(sfPrincipalOutstanding)) == principal);
+
+        auto const before = snapshotVault(env, vaultKeylet, accounts.asset);
+        env(manage(accounts.owner, loanKeylet.key, tfLoanDefault));
+        env.close();
+        auto const after = snapshotVault(env, vaultKeylet, accounts.asset);
+
+        BEAST_EXPECT(before.assetsDeployed - after.assetsDeployed == principal);
+        BEAST_EXPECT(after.available == before.available);
+        BEAST_EXPECT(after.vaultBalance == before.vaultBalance);
+        BEAST_EXPECT(after.lossUnrealized == beast::kZero);
+        BEAST_EXPECTS(
+            after.total == after.available + after.assetsDeployed,
+            "AssetsTotal " + to_string(after.total) + ", AssetsAvailable + AssetsDeployed " +
+                to_string(after.available + after.assetsDeployed));
+        // AssetsDeployed is the principal of the loans still open: nothing backs a phantom.
+        auto const coarseningLoan = env.le(coarsened.loanKeylets[0]);
+        if (!BEAST_EXPECT(coarseningLoan))
+            return;
+        BEAST_EXPECT(after.assetsDeployed == Number(coarseningLoan->at(sfPrincipalOutstanding)));
+        checkVaultLoanSums(env, coarsened, "testDefaultOffGridLoanOnCoarsenedVault");
+    }
+
+    // A default's cover goes from the broker pseudo-account to the vault pseudo-account with a
+    // plain send. The cover is half of 10% of a DebtTotal with a digit at 1e-10, finer than the
+    // coarsened vault's trust line can hold. The vault pseudo-account's balance moves by exactly
+    // as much as AssetsAvailable, and both stay equal: the cover is put on AssetsAvailable's grid
+    // before it is sent.
+    void
+    testDefaultCoverOnCoarsenedVaultMatchesVaultBalance()
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        testcase("Lending: an off-grid default cover moves the vault balance as AssetsAvailable");
+
+        Env env(*this, features());
+        auto const accounts = setupIou(
+            env,
+            {
+                .depositorTrust = 30'000'000,
+                .ownerTrust = 1'000'000,
+                .depositorFunds = 10'000'000,
+                .ownerFunds = 200'000,
+            });
+        Number const principal{50'000'0000000003LL, -10};
+        auto const coarsened = coarsenVault(
+            env,
+            accounts.owner,
+            accounts.depositor,
+            accounts.asset,
+            {
+                .extraLoans =
+                    {
+                        ExtraLoan{
+                            .principal = principal,
+                            .paymentInterval = 1000 * 24 * 60 * 60,
+                        },
+                    },
+                .coverRateMinimum = percentageToTenthBips(10),
+                .coverRateLiquidation = percentageToTenthBips(50),
+                .coverDeposit = Number{150'000},
+            });
+        auto const& vaultKeylet = coarsened.fixture.vaultKeylet;
+        auto const& brokerKeylet = coarsened.fixture.brokerKeylet;
+        auto const& loanKeylet = coarsened.loanKeylets[1];
+        expectFixedPrecisionVault(env, coarsened.fixture);
+        expectCoarsened(env, coarsened);
+
+        closePastGrace(env, loanKeylet);
+        auto const brokerBefore = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(brokerBefore))
+            return;
+        Number const coverBefore = brokerBefore->at(sfCoverAvailable);
+        // The cover the rates ask for has a digit below the vault's unit.
+        Number const rateCover = Number(brokerBefore->at(sfDebtTotal)) * Number{5, -2};
+        Number const liveUnit{1, getVaultScale(env.le(vaultKeylet))};
+        BEAST_EXPECT(
+            roundToAsset(accounts.asset.raw(), rateCover, getVaultScale(env.le(vaultKeylet))) !=
+            rateCover);
+        auto const before = snapshotVault(env, vaultKeylet, accounts.asset);
+
+        env(manage(accounts.owner, loanKeylet.key, tfLoanDefault));
+        env.close();
+
+        auto const after = snapshotVault(env, vaultKeylet, accounts.asset);
+        auto const brokerAfter = env.le(brokerKeylet);
+        if (!BEAST_EXPECT(brokerAfter))
+            return;
+        Number const coverMoved = coverBefore - Number(brokerAfter->at(sfCoverAvailable));
+        BEAST_EXPECT(coverMoved > beast::kZero);
+        BEAST_EXPECT(abs(coverMoved - rateCover) < liveUnit);
+        BEAST_EXPECT(
+            after.available - before.available == after.vaultBalance - before.vaultBalance);
+        BEAST_EXPECT(after.available - before.available == coverMoved);
+        BEAST_EXPECT(after.available == after.vaultBalance);
+        Account const brokerPseudo{"brokerPseudo", brokerAfter->at(sfAccount)};
+        BEAST_EXPECT(
+            Number(brokerAfter->at(sfCoverAvailable)) ==
+            Number(env.balance(brokerPseudo, accounts.asset).value()));
+        checkVaultLoanSums(env, coarsened, "testDefaultCoverOnCoarsenedVaultMatchesVaultBalance");
+    }
+
 public:
     void
     run() override
@@ -2032,6 +2163,8 @@ public:
         testSoleHolderFullClawbackClampsWithLiquidAndIlliquidSplit();
         testDefaultCoverUnderOneUnitOnAllNinesAvailable();
         testCoverClawbackKeepsMinimumCover();
+        testDefaultOffGridLoanOnCoarsenedVault();
+        testDefaultCoverOnCoarsenedVaultMatchesVaultBalance();
     }
 
     // A clawback of all cover above the minimum built the clawed amount
