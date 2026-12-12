@@ -214,6 +214,17 @@ public:
     }
 
     /**
+     * Add the offers that this step removed because the taker crossed its own
+     * offer. Those removals are caused by the transaction.
+     *
+     * @param offers collection the offers are added to
+     */
+    virtual void
+    addSelfCrossedOffers(boost::container::flat_set<UInt256>& offers) const
+    {
+    }
+
+    /**
      * If this step is a BookStep, return the book.
      */
     [[nodiscard]] virtual std::optional<Book>
@@ -342,7 +353,7 @@ operator==(Strand const& lhs, Strand const& rhs)
  * @param dst Account that is receiving assets
  * @param deliver Asset the dst account will receive
  * (if issuer of deliver == dst, then accept any issuer)
- * @param sendMax Optional asset to send.
+ * @param sendMaxAsset Optional asset to send.
  * @param path Liquidity sources to use for this strand of the payment. The path
  *             contains an ordered collection of the offer books to use and
  *             accounts to ripple through.

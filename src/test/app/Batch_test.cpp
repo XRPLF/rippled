@@ -1579,7 +1579,6 @@ class Batch_test : public beast::unit_test::Suite
         using namespace test::jtx;
         using namespace std::literals;
 
-        // telENV_RPC_FAILED: Batch: txns array exceeds 8 entries.
         {
             Env env{*this, features};
 
@@ -1977,7 +1976,6 @@ class Batch_test : public beast::unit_test::Suite
             // Alice consumes sequences (# of txns)
             BEAST_EXPECT(env.seq(alice) == seq + 4);
 
-            // Alice pays XRP & Fee; Bob receives XRP
             BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
             BEAST_EXPECT(env.balance(bob) == preBob);
         }
@@ -2287,7 +2285,6 @@ class Batch_test : public beast::unit_test::Suite
             // Alice consumes sequences (# of txns)
             BEAST_EXPECT(env.seq(alice) == seq + 2);
 
-            // Alice pays XRP & Fee; Bob receives XRP
             BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
             BEAST_EXPECT(env.balance(bob) == preBob);
         }
@@ -3376,7 +3373,6 @@ class Batch_test : public beast::unit_test::Suite
             };
             validateClosedLedger(env, testCases);
 
-            // Alice does not exist; Bob receives XRP
             BEAST_EXPECT(env.le(keylet::account(alice)));
             BEAST_EXPECT(env.balance(bob) == preBob + XRP(3));
         }
@@ -3734,14 +3730,12 @@ class Batch_test : public beast::unit_test::Suite
             // Alice consumes sequences (# of txns)
             BEAST_EXPECT(env.seq(alice) == aliceSeq + 2);
 
-            // Alice consumes sequences (# of txns)
             BEAST_EXPECT(env.seq(bob) == bobSeq + 1);
 
             // Alice pays Fee; Bob XRP Unchanged
             BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
             BEAST_EXPECT(env.balance(bob) == preBob);
 
-            // Alice pays USD & Bob receives USD
             BEAST_EXPECT(env.balance(alice, usd.issue()) == preAliceUSD + usd(10));
             BEAST_EXPECT(env.balance(bob, usd.issue()) == preBobUSD - usd(10));
         }
@@ -3805,7 +3799,6 @@ class Batch_test : public beast::unit_test::Suite
             BEAST_EXPECT(env.balance(alice) == preAlice - batchFee);
             BEAST_EXPECT(env.balance(bob) == preBob);
 
-            // Alice pays USD & Bob receives USD
             BEAST_EXPECT(env.balance(alice, usd.issue()) == preAliceUSD);
             BEAST_EXPECT(env.balance(bob, usd.issue()) == preBobUSD);
         }
@@ -5015,7 +5008,6 @@ class Batch_test : public beast::unit_test::Suite
         // Alice consumes sequences (# of txns)
         BEAST_EXPECT(env.seq(alice) == aliceSeq + 3);
 
-        // Alice consumes sequences (# of txns)
         BEAST_EXPECT(env.seq(bob) == bobSeq + 2);
 
         // Alice pays XRP & Fee; Bob receives XRP & pays Fee
@@ -5385,7 +5377,6 @@ class Batch_test : public beast::unit_test::Suite
         // Validate: NetworkOPs::processTransaction()
         {
             UInt256 const txid = processTxn(tfInnerBatchTxn);
-            // HashRouter::getFlags() should return LedgerFlags::BAD
             BEAST_EXPECT(env.app().getHashRouter().getFlags(txid) == HashRouterFlags::BAD);
         }
     }
@@ -6403,8 +6394,6 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             // Submit a normal Payment with tfInnerBatchTxn flag.
-            // preflight1 must reject with temINVALID_INNER_BATCH because
-            // the flag is set but no parentBatchId exists.
             env(pay(alice, bob, XRP(1)), Txflags(tfInnerBatchTxn), Ter(telENV_RPC_FAILED));
             env.close();
 

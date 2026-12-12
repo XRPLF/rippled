@@ -5,8 +5,6 @@
  *
  * This collection of classes let's you access embedded SQLite databases
  * using C++ syntax that is very similar to regular SQL.
- *
- * This module requires the @ref beast_sqlite external module.
  */
 
 #include <soci/blob.h>
