@@ -1,18 +1,55 @@
 <!-- cspell:words mallctl -->
 
-# Heap profiling of xrpld with jemalloc
+# Memory allocator
+
+By default `xrpld` allocates memory with the allocator of the C library. With
+the `jemalloc` option it uses [`jemalloc`](https://jemalloc.net) instead.
+`jemalloc` is linked statically into `xrpld` and into the test and benchmark
+binaries, where it replaces `malloc`, `free` and the C++ `new` and `delete`
+operators, so the binaries need no additional library at run time.
+
+## Building xrpld with jemalloc
+
+Enable the option when installing the dependencies. Conan then also installs
+`jemalloc` and turns the option on in CMake through the toolchain file it
+generates:
+
+```bash
+conan install .. --output-folder . --build missing --settings build_type=Release --options '&:jemalloc=True'
+```
+
+Then configure and build as described in
+[BUILD.md](../BUILD.md#build-and-test). When the option is in effect, CMake
+prints `Using jemalloc as the memory allocator`. A build directory that was
+already configured keeps the value CMake cached for it, so either start from a
+clean build directory or pass `-Djemalloc=ON` (or `-Djemalloc=OFF`) to CMake as
+well.
+
+## Differences from the default build
+
+A build with `jemalloc` differs from the default build in these ways:
+
+- `xrpld` does not trim the heap after its cache sweeps. On Linux the default
+  build asks glibc to return free heap memory to the operating system
+  (`malloc_trim`), which cannot reach the memory that `jemalloc` manages.
+  `jemalloc` returns unused memory on its own, and can be tuned at run time
+  through the [`MALLOC_CONF`](https://jemalloc.net/jemalloc.3.html#tuning)
+  environment variable.
+- It cannot be combined with [sanitizers](./build/sanitizers.md), which
+  intercept the system allocator. CMake rejects the combination.
+
+## Heap profiling
 
 `jemalloc` can sample the allocations of a running process and write heap
 profiles, which show the code paths that allocated the memory in use. Details
 on heap profiling in general are available on the `jemalloc` site:
 [Use Case: Heap Profiling](https://github.com/jemalloc/jemalloc/wiki/Use-Case:-Heap-Profiling).
 
-## Building xrpld for heap profiling
+### Building xrpld for heap profiling
 
 Heap profiling needs an `xrpld` that uses `jemalloc` as its memory allocator,
-with `jemalloc`'s profiler compiled in. Enable the
-[`jemalloc` option](../BUILD.md#jemalloc), and also the `enable_prof` option of
-the `jemalloc` package, which is off by default:
+with `jemalloc`'s profiler compiled in. Enable the `jemalloc` option, and also
+the `enable_prof` option of the `jemalloc` package, which is off by default:
 
 ```bash
 conan install .. --output-folder . --build missing --settings build_type=Release --options '&:jemalloc=True' --options 'jemalloc/*:enable_prof=True'
@@ -20,7 +57,7 @@ conan install .. --output-folder . --build missing --settings build_type=Release
 
 Then configure and build as described in [BUILD.md](../BUILD.md#build-and-test).
 
-## Collecting heap profiles
+### Collecting heap profiles
 
 The profiler stays inactive until it is enabled when `xrpld` starts, through
 `jemalloc`'s `MALLOC_CONF` environment variable. For example, to write a heap
@@ -45,7 +82,7 @@ jeprof --text ./xrpld /tmp/xrpld.*.f.heap
 
 The [Nix development shell](./build/nix.md) provides `jeprof`.
 
-## Using the jemalloc API from within the code
+### Using the jemalloc API from within the code
 
 A build with the `jemalloc` option defines the macro `XRPL_JEMALLOC`. Use it to
 guard the `jemalloc` header and the calls into `jemalloc`'s API, for example to
