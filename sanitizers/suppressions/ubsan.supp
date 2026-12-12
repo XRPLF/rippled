@@ -76,70 +76,47 @@ vla-bound:boost
 vptr_check:boost
 vptr:boost
 
-# Google protobuf - intentional overflows in hash functions
+# Conan packages. An unsigned wraparound is defined behavior, and third-party code uses it by
+# design (hashes, CRCs, bit masks). The sources and the headers of every package are in a `p/`
+# folder of the Conan home.
+unsigned-integer-overflow:.conan2*/p/
+
+# Google protobuf
 undefined:protobuf
-unsigned-integer-overflow:protobuf
 
 # gRPC intentional overflows in timer calculations
 unsigned-integer-overflow:grpc
 unsigned-integer-overflow:timer_manager.cc
 
-# RocksDB intentional unsigned integer overflows in hash functions and CRC calculations
-unsigned-integer-overflow:rocks*/*/util/xxhash.h
-unsigned-integer-overflow:rocks*/*/util/xxph3.h
-unsigned-integer-overflow:rocks*/*/util/hash.cc
-unsigned-integer-overflow:rocks*/*/util/crc32c.cc
-unsigned-integer-overflow:rocks*/*/util/crc32c.h
-unsigned-integer-overflow:rocks*/*/include/rocksdb/utilities/options_type.h
-unsigned-integer-overflow:rocks*/*/table/format.h
-unsigned-integer-overflow:rocks*/*/table/format.cc
-unsigned-integer-overflow:rocks*/*/table/block_based/block_based_table_builder.cc
-unsigned-integer-overflow:rocks*/*/table/block_based/reader_common.cc
-unsigned-integer-overflow:rocks*/*/db/version_set.cc
+# RocksDB
 alignment:rocks*/*/util/crc32c_arm64.cc
 undefined:rocks*/*/util/crc32c_arm64.cc
 undefined:rocks*/*/util/xxhash.h
 
-# nudb intentional overflows in hash functions
-unsigned-integer-overflow:nudb/detail/xxhash.hpp
+# NuDB
 alignment:nudb/detail/xxhash.hpp
 undefined:nudb
 
 # Snappy compression library intentional overflows
 unsigned-integer-overflow:snappy.cc
 
-# fast_float parses floats with a SWAR trick (parse_eight_digits_unrolled) that
-# multiplies eight packed digits modulo 2^64; the wraparound is by design.
-unsigned-integer-overflow:fast_float
-
-# Abseil intentional overflows in hashing, RNG and time arithmetic.
-# Matched at library scope (like boost above): the wraparound is by design
-# across many absl files (hash mixing, raw_hash_set probing, duration math,
-# int128, uniform_int_distribution), so listing individual files just churns.
-unsigned-integer-overflow:absl
-
-# C libraries' hashing and bignum arithmetic wraps by design.
-unsigned-integer-overflow:secp2*/src/src/
-# mpt-crypto compiles secp256k1's private scalar headers from the package folder.
-unsigned-integer-overflow:secp2*/p/include/private/
-unsigned-integer-overflow:mpt-c*/b/src/
-unsigned-integer-overflow:ed255*/b/src/
-unsigned-integer-overflow:c-are*/b/src/
-unsigned-integer-overflow:zlib*/b/src/
+# C sources, matched by file name. Their hashing and bignum arithmetic wraps by design.
 unsigned-integer-overflow:xxhash.h
 unsigned-integer-overflow:xxhash.c
 unsigned-integer-overflow:lz4.c
 unsigned-integer-overflow:sqlite3.c
-# OpenSSL builds from its source root, so its paths are relative;
+# OpenSSL builds in a folder next to its source root, so its paths start with `../src/`;
 # the anchor keeps these from matching xrpl's own crypto/ directories.
-unsigned-integer-overflow:^crypto/
-unsigned-integer-overflow:^include/crypto/
-unsigned-integer-overflow:^include/internal/
+unsigned-integer-overflow:^../src/crypto/
+unsigned-integer-overflow:^../src/include/crypto/
+unsigned-integer-overflow:^../src/include/internal/
 # OpenSSL's generic containers (OBJ_bsearch, OPENSSL_sk_*) and provider
 # dispatch tables call typed callbacks through void-pointer function types.
-function:^crypto/
-function:^providers/
-function:^ssl/
+function:^../src/crypto/
+function:^../src/providers/
+function:^../src/ssl/
+# OpenSSL generates some headers, so their paths have no `../src/`.
+function:^include/openssl/
 # SQLite stores callbacks of differing signatures behind generic function pointers.
 function:sqlite3.c
 # ed25519-donna reads uint64_t limbs from unaligned byte buffers on x86_64.

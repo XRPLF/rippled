@@ -1221,6 +1221,7 @@ TEST(SecretKey, secp256k1_key_derivation_matches_the_test_vectors)
 
         EXPECT_EQ(pk, PublicKey{makeSlice(test.pubkey)});
         EXPECT_TRUE(equal(sk, SecretKey{makeSlice(test.seckey)}));
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
         EXPECT_EQ(calcAccountID(pk), *id);
     }
 }
@@ -1238,6 +1239,7 @@ TEST(SecretKey, ed25519_key_derivation_matches_the_test_vectors)
 
         EXPECT_EQ(pk, PublicKey{makeSlice(test.pubkey)});
         EXPECT_TRUE(equal(sk, SecretKey{makeSlice(test.seckey)}));
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
         EXPECT_EQ(calcAccountID(pk), *id);
     }
 }
@@ -1392,6 +1394,7 @@ TEST_P(SecretKeyBase58Test, parses_the_well_known_master_key)
         parseBase58<SecretKey>(TokenType::NodePrivate, std::string{masterNodePrivate(GetParam())});
     ASSERT_TRUE(sk2);
 
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
     EXPECT_TRUE(equal(sk1, *sk2));
     EXPECT_EQ(toBase58(TokenType::NodePrivate, sk1), masterNodePrivate(GetParam()));
 }
@@ -1481,6 +1484,7 @@ TEST(SecretKey, base58_round_trips_random_keys)
 
         auto const ski = parseBase58<SecretKey>(TokenType::NodePrivate, si);
         ASSERT_TRUE(ski);
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
         EXPECT_TRUE(equal(keys[i], *ski));
 
         for (std::size_t j = i; j != keys.size(); ++j)
@@ -1492,7 +1496,9 @@ TEST(SecretKey, base58_round_trips_random_keys)
 
             auto const skj = parseBase58<SecretKey>(TokenType::NodePrivate, sj);
             ASSERT_TRUE(skj);
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
             EXPECT_TRUE(equal(keys[j], *skj));
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
             EXPECT_EQ(equal(*ski, *skj), i == j);
         }
     }
