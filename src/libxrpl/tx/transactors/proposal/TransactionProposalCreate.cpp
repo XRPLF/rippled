@@ -47,15 +47,15 @@ TransactionProposalCreate::preflight(PreflightContext const& ctx)
     // spec §5.3.1 rule 2), so no statically-dead proposal can be stored.
     // That is exactly the pair checkValidity runs on a direct submission:
     // xrpl::preflight (the transactor's own preflight chain) and
-    // passesLocalChecks. TapDryRun accepts the unsigned canonical form;
-    // TapProposal skips signature-presence checks (§5.3.1.2). A failure
+    // passesLocalChecks. ApplyFlags::DryRun accepts the unsigned canonical form;
+    // ApplyFlags::Proposal skips signature-presence checks (§5.3.1.2). A failure
     // surfaces the proposed type's own code, or temMALFORMED if the
     // payload is not even a valid instance of that type.
     try
     {
         STTx const stx{STObject{proposedTx}};
-        auto const inner =
-            xrpl::preflight(ctx.registry, ctx.rules, stx, TapDryRun | TapProposal, ctx.j);
+        auto const inner = xrpl::preflight(
+            ctx.registry, ctx.rules, stx, ApplyFlags::DryRun | ApplyFlags::Proposal, ctx.j);
         if (!isTesSuccess(inner.ter))
         {
             JLOG(ctx.j.debug()) << "TransactionProposalCreate: proposed txn "

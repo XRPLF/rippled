@@ -40,7 +40,7 @@ public:
     // Convenience constructor used only by tests that build an ApplyContext
     // directly (e.g. invariant checks). Production always uses the parentBatchId
     // constructor above; this one fixes parentBatchId to std::nullopt and so is
-    // never valid for a batch inner (hence the TapBatch assert).
+    // never valid for a batch inner (hence the ApplyFlags::Batch assert).
     explicit ApplyContext(
         ServiceRegistry& registry,
         OpenView& base,
@@ -52,7 +52,7 @@ public:
         : ApplyContext(registry, base, std::nullopt, tx, preclaimResult, baseFee, flags, journal)
     {
         XRPL_ASSERT(
-            (flags & TapBatch) == 0,
+            (flags & ApplyFlags::Batch) == ApplyFlags::None,
             "xrpl::ApplyContext::ApplyContext : Batch apply flag should not be set");
     }
 
@@ -150,7 +150,7 @@ public:
     /**
      * Registers a newly-created order book directory with the shared,
      * process-wide OrderBookDB, unless this transaction is being applied
-     * under TapDryRun.
+     * under ApplyFlags::DryRun.
      */
     void
     addOrderBook(Book const& book);

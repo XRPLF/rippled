@@ -255,7 +255,7 @@ class TheoreticalQuality_test : public beast::unit_test::Suite
         // Not const: read-only ledger entries peek() through an ApplyView, which
         // is undefined behavior on a const object (see SLEBase.h).
         // NOLINTNEXTLINE(misc-const-correctness)
-        PaymentSandbox sb(closed.get(), TapNone);
+        PaymentSandbox sb(closed.get(), ApplyFlags::None);
         AMMContext ammContext(rcp.srcAccount, false);
 
         auto const sendMaxIssue = [&rcp] -> std::optional<Asset> {
