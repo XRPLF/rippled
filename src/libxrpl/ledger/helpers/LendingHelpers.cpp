@@ -1942,28 +1942,31 @@ computeScheduledPaymentComponents(
         return roundToAsset(asset, target.managementFeeDue, scale, Number::RoundingMode::Downward);
     }();
 
-    // The principal part the schedule asks for next to a given fee part. The floor keeps interest
-    // outstanding non-negative.
-    auto const scheduledPrincipal = [&](Number const& fee) {
-        Number const principalFloor = current.principalOutstanding +
-            (current.managementFeeDue - fee) - (current.valueOutstanding - value);
-        return std::min(
-            std::max({kNumZero, principalFloor, current.principalOutstanding - targetPrincipal}),
-            current.principalOutstanding);
-    };
-
     Number const scheduledFee = std::max(
         kNumZero,
         std::min(
             {current.managementFeeDue - targetManagementFee, current.managementFeeDue, value}));
-    // The fee part never takes the principal part below the schedule. When the instalment cannot
-    // pay both, the fee not paid now stays in ManagementFeeOutstanding: later instalments pay the
-    // fee owed above their target, and the final payment clears it. This function only runs under
-    // fixLendingProtocolV1_2, so the change needs no amendment check of its own.
+    // The principal part the schedule asks for next to the scheduled fee part. The floor keeps
+    // interest outstanding non-negative.
+    Number const scheduledPrincipal = [&] {
+        Number const principalFloor = current.principalOutstanding +
+            (current.managementFeeDue - scheduledFee) - (current.valueOutstanding - value);
+        return std::min(
+            std::max({kNumZero, principalFloor, current.principalOutstanding - targetPrincipal}),
+            current.principalOutstanding);
+    }();
+    // The fee part only takes what is left after the scheduled principal, so the fee rate does not
+    // raise PrincipalOutstanding. The fee not paid now stays in ManagementFeeOutstanding: later
+    // instalments pay the fee owed above their target, and the final payment clears it. A default
+    // or an early payoff does not collect it, and an overpayment can cut it. The vault's share is
+    // never affected. This function only runs under fixLendingProtocolV1_2, so the change needs no
+    // amendment check of its own.
     Number const managementFee =
-        std::min(scheduledFee, std::max(kNumZero, value - scheduledPrincipal(scheduledFee)));
-    // The cap (value - fee) keeps the interest part non-negative. The cap wins over the floor.
-    Number const principal = std::min(scheduledPrincipal(managementFee), value - managementFee);
+        std::min(scheduledFee, std::max(kNumZero, value - scheduledPrincipal));
+    // The cap (value - fee) keeps the interest part non-negative. A smaller fee part than the
+    // scheduled one leaves the floor met: either the cap equals the scheduled principal, or the
+    // fee part is 0 and the whole value is principal.
+    Number const principal = std::min(scheduledPrincipal, value - managementFee);
 
     XRPL_ASSERT_PARTS(
         value - principal - managementFee <= current.interestDue,
