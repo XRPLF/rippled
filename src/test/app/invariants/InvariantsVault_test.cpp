@@ -1205,28 +1205,46 @@ class InvariantsVault_test : public InvariantsBase
         // Loan transactions on a FixedPrecision vault under fixLendingProtocolV1_2: the vault
         // balances move as the transaction says. precloseXrp builds a FixedPrecision XRP vault.
         // The checks run only on a successful result, so the second pass, fed tec, keeps tec.
+        // No loan is touched here, so AssetsDeployed and LossUnrealized must not move.
         {
             auto const vaultOf = [](Account const& a1, ApplyContext& ac) {
                 return keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
             };
             STTx const loanPay{
                 ttLOAN_PAY, [](STObject& tx) { tx.setFieldAmount(sfAmount, XRPAmount(1)); }};
-
-            // AssetsAvailable credited with no matching change in the vault's balance.
-            auto const creditWithoutBalance =
-                [&](Account const& a1, Account const&, ApplyContext& ac) {
-                    return kAdjust(
-                        ac.view(),
-                        vaultOf(a1, ac),
-                        Adjustments{.assetsTotal = 1, .assetsAvailable = 1});
+            STTx const loanImpair{
+                ttLOAN_MANAGE, [](STObject& tx) { tx.setFieldU32(sfFlags, tfLoanImpair); }};
+            STTx const loanDefault{
+                ttLOAN_MANAGE, [](STObject& tx) { tx.setFieldU32(sfFlags, tfLoanDefault); }};
+            auto const changeVault = [&](Adjustments const& adjustments) {
+                return [&, adjustments](Account const& a1, Account const&, ApplyContext& ac) {
+                    return kAdjust(ac.view(), vaultOf(a1, ac), adjustments);
                 };
+            };
+            // Expects the vault to be of the given version, then credits AssetsAvailable with no
+            // matching change in the vault's balance.
+            auto const creditWithoutBalance =
+                [&](VaultVersion version, std::optional<Keylet> const& keylet = std::nullopt) {
+                    return
+                        [&, version, keylet](Account const& a1, Account const&, ApplyContext& ac) {
+                            Keylet const vaultKeylet = keylet ? *keylet : vaultOf(a1, ac);
+                            auto const sleVault = ac.view().read(vaultKeylet);
+                            if (!BEAST_EXPECT(sleVault && getVaultVersion(sleVault) == version))
+                                return false;
+                            return kAdjust(
+                                ac.view(),
+                                vaultKeylet,
+                                Adjustments{.assetsTotal = 1, .assetsAvailable = 1});
+                        };
+                };
+
             doInvariantCheck(
                 makeEnv(all_),
                 {
                     "loan transaction must change vault balance and assets available by equal "
                     "amount",
                 },
-                creditWithoutBalance,
+                creditWithoutBalance(VaultVersion::FixedPrecision),
                 XRPAmount{},
                 loanPay,
                 {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
@@ -1235,11 +1253,46 @@ class InvariantsVault_test : public InvariantsBase
             doInvariantCheck(
                 makeEnv(all_ - fixLendingProtocolV1_2),
                 {},
-                creditWithoutBalance,
+                creditWithoutBalance(VaultVersion::FixedPrecision),
                 XRPAmount{},
                 loanPay,
                 {tesSUCCESS, tesSUCCESS},
                 precloseXrp);
+            // Not checked on a CashBasis vault, with fixLendingProtocolV1_2 enabled after it was
+            // created.
+            doInvariantCheck(
+                makeEnv(withoutFixedPrecision(all_)),
+                {},
+                [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                    if (!BEAST_EXPECT(cashBasisVaultKeylet))
+                        return false;
+                    return creditWithoutBalance(VaultVersion::CashBasis, cashBasisVaultKeylet)(
+                        a1, a2, ac);
+                },
+                XRPAmount{},
+                loanPay,
+                {tesSUCCESS, tesSUCCESS},
+                precloseXrpThenFix);
+            // Nor on a Legacy vault, with featureLendingProtocolV1_1 and fixLendingProtocolV1_2
+            // enabled after it was created.
+            doInvariantCheck(
+                makeEnv(withoutFixedPrecision(all_) - featureLendingProtocolV1_1),
+                {},
+                [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                    if (!BEAST_EXPECT(cashBasisVaultKeylet))
+                        return false;
+                    return creditWithoutBalance(VaultVersion::Legacy, cashBasisVaultKeylet)(
+                        a1, a2, ac);
+                },
+                XRPAmount{},
+                loanPay,
+                {tesSUCCESS, tesSUCCESS},
+                [&](Account const& a1, Account const& a2, Env& env) {
+                    bool const ok = precloseXrpThenFix(a1, a2, env);
+                    env.enableFeature(featureLendingProtocolV1_1);
+                    env.close();
+                    return ok;
+                });
 
             // A loan payment that mints vault shares.
             doInvariantCheck(
@@ -1263,10 +1316,7 @@ class InvariantsVault_test : public InvariantsBase
             // A loan payment that takes assets out of the vault.
             doInvariantCheck(
                 makeEnv(all_),
-                {
-                    "loan payment must not lower assets available or raise AssetsDeployed or loss "
-                    "unrealized",
-                },
+                {"loan payment must not lower assets available"},
                 [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                     return kAdjust(
                         ac.view(),
@@ -1283,38 +1333,45 @@ class InvariantsVault_test : public InvariantsBase
                 {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
                 precloseXrp);
 
-            // A loan payment that raises the paper loss.
+            // A loan payment that raises AssetsDeployed.
             doInvariantCheck(
                 makeEnv(all_),
                 {
-                    "loan payment must not lower assets available or raise AssetsDeployed or loss "
-                    "unrealized",
+                    "loan transaction must change AssetsDeployed by the change in its loans' "
+                    "PrincipalOutstanding",
                 },
-                [&](Account const& a1, Account const&, ApplyContext& ac) {
-                    return kAdjust(ac.view(), vaultOf(a1, ac), Adjustments{.lossUnrealized = 1});
-                },
+                changeVault(Adjustments{.assetsTotal = 1, .assetsDeployed = 1}),
                 XRPAmount{},
                 loanPay,
                 {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
                 precloseXrp);
 
-            // A loan origination that pays out the principal but does not book it in
-            // AssetsDeployed.
+            // A loan payment that raises the paper loss.
             doInvariantCheck(
                 makeEnv(all_),
                 {
-                    "loan origination must move the principal from assets available to "
-                    "AssetsDeployed",
+                    "loan transaction must change loss unrealized by the change in its impaired "
+                    "loans' PrincipalOutstanding",
                 },
+                changeVault(Adjustments{.lossUnrealized = 1}),
+                XRPAmount{},
+                loanPay,
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+                precloseXrp);
+
+            // A loan origination that lowers AssetsAvailable by less than the principal.
+            doInvariantCheck(
+                makeEnv(all_),
+                {"loan origination must lower assets available by the principal"},
                 [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                     return kAdjust(
                         ac.view(),
                         vaultOf(a1, ac),
                         Adjustments{
-                            .assetsTotal = -200,
-                            .assetsAvailable = -200,
-                            .vaultAssets = -200,
-                            .accountAssets = AccountAmount{.account = a2.id(), .amount = 200},
+                            .assetsTotal = -199,
+                            .assetsAvailable = -199,
+                            .vaultAssets = -199,
+                            .accountAssets = AccountAmount{.account = a2.id(), .amount = 199},
                         });
                 },
                 XRPAmount{},
@@ -1325,7 +1382,7 @@ class InvariantsVault_test : public InvariantsBase
             // An impairment that moves assets.
             doInvariantCheck(
                 makeEnv(all_),
-                {"loan impairment must change only loss unrealized"},
+                {"loan impairment must not change assets available or yield unrealized"},
                 [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                     return kAdjust(
                         ac.view(),
@@ -1338,16 +1395,39 @@ class InvariantsVault_test : public InvariantsBase
                         });
                 },
                 XRPAmount{},
-                STTx{ttLOAN_MANAGE, [](STObject& tx) { tx.setFieldU32(sfFlags, tfLoanImpair); }},
+                loanImpair,
                 {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
                 precloseXrp);
 
-            // A default that takes assets out of the vault and leaves AssetsDeployed alone.
+            // An impairment that moves AssetsDeployed.
             doInvariantCheck(
                 makeEnv(all_),
                 {
-                    "loan default must lower AssetsDeployed by the loan's principal and not lower "
-                    "assets available",
+                    "loan transaction must change AssetsDeployed by the change in its loans' "
+                    "PrincipalOutstanding",
+                },
+                changeVault(Adjustments{.assetsTotal = 1, .assetsDeployed = 1}),
+                XRPAmount{},
+                loanImpair,
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+                precloseXrp);
+
+            // An impairment that moves YieldUnrealized.
+            doInvariantCheck(
+                makeEnv(all_),
+                {"loan impairment must not change assets available or yield unrealized"},
+                changeVault(Adjustments{.yieldUnrealized = 1}),
+                XRPAmount{},
+                loanImpair,
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+                precloseXrp);
+
+            // A default that takes assets out of the vault.
+            doInvariantCheck(
+                makeEnv(all_),
+                {
+                    "loan default must not lower assets available or credit the vault more than "
+                    "the loan broker pays",
                 },
                 [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                     return kAdjust(
@@ -1361,7 +1441,31 @@ class InvariantsVault_test : public InvariantsBase
                         });
                 },
                 XRPAmount{},
-                STTx{ttLOAN_MANAGE, [](STObject& tx) { tx.setFieldU32(sfFlags, tfLoanDefault); }},
+                loanDefault,
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+                precloseXrp);
+
+            // A default whose cover comes from an account other than the LoanBroker
+            // pseudo-account.
+            doInvariantCheck(
+                makeEnv(all_),
+                {
+                    "loan default must not lower assets available or credit the vault more than "
+                    "the loan broker pays",
+                },
+                [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                    return kAdjust(
+                        ac.view(),
+                        vaultOf(a1, ac),
+                        Adjustments{
+                            .assetsTotal = 1,
+                            .assetsAvailable = 1,
+                            .vaultAssets = 1,
+                            .accountAssets = AccountAmount{.account = a2.id(), .amount = -1},
+                        });
+                },
+                XRPAmount{},
+                loanDefault,
                 {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
                 precloseXrp);
         }
@@ -1533,6 +1637,135 @@ class InvariantsVault_test : public InvariantsBase
                 BEAST_EXPECT(
                     outcome->logs.contains("lsfLoanImpaired cleared while the loan is late") ==
                     c.expectFailure);
+            }
+        }
+
+        // On a FixedPrecision vault with fixLendingProtocolV1_2, a loan transaction moves
+        // AssetsDeployed by the change in the loan's PrincipalOutstanding, and LossUnrealized by
+        // the change in the PrincipalOutstanding it holds while impaired. runLoanChange books the
+        // loan's change in the vault, so each change passes as it is and fails once the vault is
+        // moved by one more.
+        {
+            STTx const loanPay{
+                ttLOAN_PAY, [](STObject& tx) { tx.setFieldAmount(sfAmount, XRPAmount(50)); }};
+            auto const loanManage = [](std::uint32_t flags) {
+                return STTx{
+                    ttLOAN_MANAGE, [flags](STObject& tx) { tx.setFieldU32(sfFlags, flags); }};
+            };
+            // Three payments of 30 principal and 50 in total are left, one every 10 seconds. A
+            // late loan's next payment is 15 seconds overdue, otherwise it is due in 5 seconds.
+            auto const seedLoan = [](bool impaired, bool late) -> EditLoan {
+                return [impaired, late](SLE& sle, std::uint32_t now) {
+                    sle.at(sfPaymentInterval) = 10u;
+                    sle.setFieldU32(sfPaymentRemaining, 3);
+                    sle.at(sfPrincipalOutstanding) = Number(90);
+                    sle.at(sfTotalValueOutstanding) = Number(150);
+                    sle.setFieldU32(sfNextPaymentDueDate, late ? now - 15 : now + 5);
+                    sle.setFieldU32(sfFlags, impaired ? std::uint32_t{lsfLoanImpaired} : 0u);
+                };
+            };
+            auto const moveVault = [](SF_NUMBER const& field, int amount) -> EditVault {
+                return [&field, amount](SLE& vault) { vault.at(field) += Number(amount); };
+            };
+            auto const moveDeployed = [](int amount) -> EditVault {
+                return [amount](SLE& vault) {
+                    vault.at(sfAssetsDeployed) += Number(amount);
+                    vault.at(sfAssetsTotal) += Number(amount);
+                };
+            };
+            std::string const deployedRule =
+                "loan transaction must change AssetsDeployed by the change in its loans' "
+                "PrincipalOutstanding";
+            std::string const lossRule =
+                "loan transaction must change loss unrealized by the change in its impaired "
+                "loans' PrincipalOutstanding";
+
+            struct Break
+            {
+                EditVault changeVault;
+                std::string expected;
+            };
+            struct Case
+            {
+                std::string name;
+                STTx tx;
+                EditLoan seedLoan;
+                EditLoan changeLoan;
+                std::vector<Break> breaks;
+            };
+            std::vector<Case> const cases{
+                {
+                    .name = "impair",
+                    .tx = loanManage(tfLoanImpair),
+                    .seedLoan = seedLoan(false, true),
+                    .changeLoan = [](SLE& sle, std::uint32_t) { sle.setFlag(lsfLoanImpaired); },
+                    .breaks =
+                        {{.changeVault = moveVault(sfLossUnrealized, 1), .expected = lossRule}},
+                },
+                {
+                    .name = "unimpair",
+                    .tx = loanManage(tfLoanUnimpair),
+                    .seedLoan = seedLoan(true, false),
+                    .changeLoan = [](SLE& sle, std::uint32_t) { sle.clearFlag(lsfLoanImpaired); },
+                    .breaks =
+                        {{.changeVault = moveVault(sfLossUnrealized, 1), .expected = lossRule}},
+                },
+                {
+                    .name = "default of an impaired loan",
+                    .tx = loanManage(tfLoanDefault),
+                    .seedLoan = seedLoan(true, true),
+                    .changeLoan =
+                        [](SLE& sle, std::uint32_t) {
+                            sle.setFlag(lsfLoanDefault);
+                            sle.setFieldU32(sfPaymentRemaining, 0);
+                            sle.at(sfPrincipalOutstanding) = Number(0);
+                            sle.at(sfTotalValueOutstanding) = Number(0);
+                            sle.setFieldU32(sfNextPaymentDueDate, 0);
+                        },
+                    .breaks =
+                        {
+                            {.changeVault = moveDeployed(1), .expected = deployedRule},
+                            {.changeVault = moveVault(sfLossUnrealized, 1), .expected = lossRule},
+                            {
+                                .changeVault = moveVault(sfYieldUnrealized, 1),
+                                .expected = "loan default must not raise yield unrealized",
+                            },
+                        },
+                },
+                {
+                    .name = "payment on an impaired loan that stays late",
+                    .tx = loanPay,
+                    .seedLoan = seedLoan(true, true),
+                    .changeLoan =
+                        [](SLE& sle, std::uint32_t now) {
+                            sle.setFieldU32(sfPaymentRemaining, 2);
+                            sle.at(sfPrincipalOutstanding) = Number(60);
+                            sle.at(sfTotalValueOutstanding) = Number(100);
+                            sle.setFieldU32(sfNextPaymentDueDate, now - 5);
+                        },
+                    .breaks =
+                        {
+                            {.changeVault = moveDeployed(-1), .expected = deployedRule},
+                            {.changeVault = moveVault(sfLossUnrealized, 1), .expected = lossRule},
+                            {.changeVault = moveVault(sfLossUnrealized, -1), .expected = lossRule},
+                        },
+                },
+            };
+
+            for (auto const& c : cases)
+            {
+                if (auto const outcome = runLoanChange(c.tx, c.seedLoan, c.changeLoan))
+                    BEAST_EXPECTS(outcome->result == tesSUCCESS, c.name + ": " + outcome->logs);
+                for (auto const& b : c.breaks)
+                {
+                    auto const outcome =
+                        runLoanChange(c.tx, c.seedLoan, c.changeLoan, std::nullopt, b.changeVault);
+                    if (!outcome)
+                        continue;
+                    BEAST_EXPECTS(outcome->result == tecINVARIANT_FAILED, c.name);
+                    BEAST_EXPECTS(
+                        outcome->logs.contains(b.expected), c.name + ": " + outcome->logs);
+                }
             }
         }
 
@@ -1885,7 +2118,7 @@ class InvariantsVault_test : public InvariantsBase
                 if (!BEAST_EXPECT(sleSharesRead))
                     return;
                 auto const sleShares = std::make_shared<SLE>(*sleSharesRead);
-                sleShares->at(sfOutstandingAmount) = 1;
+                sleShares->at(sfOutstandingAmount) = std::uint64_t{1};
                 ov.rawReplace(sleShares);
             }
             {

@@ -50,6 +50,15 @@ isClosedEnded(std::optional<std::uint8_t> const& vaultKind)
     return vaultKind && *vaultKind == std::to_underlying(VaultKind::ClosedEnded);
 }
 
+// The paper loss a Loan holds in its vault's LossUnrealized. On a FixedPrecision vault, impairing
+// a Loan adds loanVaultExposure, its PrincipalOutstanding. Clearing the impairment, a default and a
+// payment take the PrincipalOutstanding the Loan had off again.
+[[nodiscard]] Number
+impairedPrincipal(SLE const& loan)
+{
+    return loan.isFlag(lsfLoanImpaired) ? Number(loan.at(sfPrincipalOutstanding)) : Number{};
+}
+
 }  // namespace
 
 ValidVault::Vault
@@ -118,7 +127,8 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
                 beforeVault_.push_back(Vault::make(*before));
                 break;
             case ltLOAN:
-                beforeLoanPrincipal_[before->key()] = before->at(sfPrincipalOutstanding);
+                loanPrincipalDelta_ -= before->at(sfPrincipalOutstanding);
+                loanImpairedPrincipalDelta_ -= impairedPrincipal(*before);
                 break;
             case ltMPTOKEN_ISSUANCE:
                 // At this moment we have no way of telling if this object holds
@@ -162,6 +172,13 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
         {
             case ltVAULT:
                 afterVault_.push_back(Vault::make(*after));
+                break;
+            case ltLOAN:
+                loanPrincipalDelta_ += after->at(sfPrincipalOutstanding);
+                loanImpairedPrincipalDelta_ += impairedPrincipal(*after);
+                break;
+            case ltLOAN_BROKER:
+                loanBrokerPseudoId_ = after->at(sfAccount);
                 break;
             case ltMPTOKEN_ISSUANCE:
                 // At this moment we have no way of telling if this object holds
@@ -508,10 +525,9 @@ ValidVault::finalizeLoanBalances(STTx const& tx, beast::Journal const& j) const
     // AssetsAvailable and the pseudo-account balance are the same 16-digit sum, so they move by
     // exactly the same amount.
     Number const availableDelta = afterVault.assetsAvailable - beforeVault.assetsAvailable;
-    Number const deployedDelta = afterVault.assetsDeployed - beforeVault.assetsDeployed;
-    Number const lossDelta = afterVault.lossUnrealized - beforeVault.lossUnrealized;
-    auto const vaultDelta = deltaAssets(afterVault.pseudoId);
-    if ((vaultDelta ? vaultDelta->delta : kNumZero) != availableDelta)
+    DeltaInfo const noChange{.delta = kZero, .scale = std::nullopt};
+    DeltaInfo const vaultDelta = deltaAssets(afterVault.pseudoId).value_or(noChange);
+    if (vaultDelta.delta != availableDelta)
     {
         JLOG(j.fatal()) << "Invariant failed: loan transaction must change vault balance and "
                            "assets available by equal amount";
@@ -525,44 +541,69 @@ ValidVault::finalizeLoanBalances(STTx const& tx, beast::Journal const& j) const
         result = false;
     }
 
+    // LoanSet adds the new Loan's principal, LoanPay takes off the principal paid and a default
+    // the Loan's whole principal. None of them rounds AssetsDeployed.
+    if (afterVault.assetsDeployed - beforeVault.assetsDeployed != loanPrincipalDelta_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transaction must change AssetsDeployed by the "
+                           "change in its loans' PrincipalOutstanding";
+        result = false;
+    }
+
+    if (afterVault.lossUnrealized - beforeVault.lossUnrealized != loanImpairedPrincipalDelta_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transaction must change loss unrealized by "
+                           "the change in its impaired loans' PrincipalOutstanding";
+        result = false;
+    }
+
     switch (tx.getTxnType())
     {
-        case ttLOAN_SET: {
-            Number const principal = tx[sfPrincipalRequested];
-            if (availableDelta != -principal || deployedDelta != principal)
+        case ttLOAN_SET:
+            if (availableDelta != -Number(tx[sfPrincipalRequested]))
             {
-                JLOG(j.fatal()) << "Invariant failed: loan origination must move the principal "
-                                   "from assets available to AssetsDeployed";
+                JLOG(j.fatal()) << "Invariant failed: loan origination must lower assets "
+                                   "available by the principal";
                 result = false;
             }
             break;
-        }
         case ttLOAN_PAY:
-            if (availableDelta < kZero || deployedDelta > kZero || lossDelta > kZero)
+            if (availableDelta < kZero)
             {
                 JLOG(j.fatal()) << "Invariant failed: loan payment must not lower assets "
-                                   "available or raise AssetsDeployed or loss unrealized";
+                                   "available";
                 result = false;
             }
             break;
         case ttLOAN_MANAGE:
             if (tx.isFlag(tfLoanDefault))
             {
-                auto const principal = beforeLoanPrincipal_.find(keylet::loan(tx[sfLoanID]).key);
-                if (principal == beforeLoanPrincipal_.end() ||
-                    deployedDelta != -principal->second || availableDelta < kZero)
+                // The cover goes from the LoanBroker pseudo-account to the vault pseudo-account.
+                // receiverGainIsPaidFor accepts a vault that loses, so check that separately.
+                DeltaInfo const brokerDelta =
+                    (loanBrokerPseudoId_ ? deltaAssets(*loanBrokerPseudoId_) : std::nullopt)
+                        .value_or(noChange);
+                if (availableDelta < kZero ||
+                    !receiverGainIsPaidFor(vaultDelta, brokerDelta, afterVault.asset))
                 {
-                    JLOG(j.fatal()) << "Invariant failed: loan default must lower AssetsDeployed "
-                                       "by the loan's principal and not lower assets available";
+                    JLOG(j.fatal()) << "Invariant failed: loan default must not lower assets "
+                                       "available or credit the vault more than the loan "
+                                       "broker pays";
+                    result = false;
+                }
+                if (afterVault.yieldUnrealized > beforeVault.yieldUnrealized)
+                {
+                    JLOG(j.fatal()) << "Invariant failed: loan default must not raise yield "
+                                       "unrealized";
                     result = false;
                 }
             }
             else if (
-                availableDelta != kZero || deployedDelta != kZero ||
+                availableDelta != kZero ||
                 afterVault.yieldUnrealized != beforeVault.yieldUnrealized)
             {
-                JLOG(j.fatal()) << "Invariant failed: loan impairment must change only loss "
-                                   "unrealized";
+                JLOG(j.fatal()) << "Invariant failed: loan impairment must not change assets "
+                                   "available or yield unrealized";
                 result = false;
             }
             break;

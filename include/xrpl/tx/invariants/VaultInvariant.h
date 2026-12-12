@@ -59,13 +59,21 @@ namespace xrpl {
  *   Downward to the asset's precision
  * - FixedPrecision only: YieldUnrealized is non-negative; YieldUnrealized
  *   changes only for ttLOAN_SET, ttLOAN_PAY and ttLOAN_MANAGE
- * - FixedPrecision, fixLendingProtocolV1_2: a loan transaction changes the
- *   vault pseudo-account's balance exactly as much as AssetsAvailable and
- *   leaves the vault's shares alone. LoanSet lowers AssetsAvailable and raises
- *   AssetsDeployed by the principal; LoanPay does not lower AssetsAvailable or
- *   raise AssetsDeployed or LossUnrealized; a default lowers AssetsDeployed by
- *   the loan's PrincipalOutstanding and does not lower AssetsAvailable; any
- *   other LoanManage changes only LossUnrealized
+ * - FixedPrecision, fixLendingProtocolV1_2, on a successful LoanSet, LoanPay
+ *   or LoanManage:
+ *   - the vault pseudo-account's balance changes exactly as much as
+ *     AssetsAvailable, and the vault's shares do not change
+ *   - AssetsDeployed changes exactly as much as the sum of PrincipalOutstanding
+ *     over the loans the transaction touched (a created loan counts 0 before)
+ *   - LossUnrealized changes exactly as much as the sum, over the same loans,
+ *     of the PrincipalOutstanding of each impaired loan
+ *   - LoanSet lowers AssetsAvailable by PrincipalRequested
+ *   - LoanPay does not lower AssetsAvailable
+ *   - a default does not lower AssetsAvailable or raise YieldUnrealized, and
+ *     the vault pseudo-account gains no more than the LoanBroker
+ *     pseudo-account gives up
+ *   - any other LoanManage changes neither AssetsAvailable nor
+ *     YieldUnrealized
  *
  * Immutability of VaultKind, SubscriptionDate and RedemptionDate is enforced
  * by NoModifiedUnmodifiableFields (see InvariantCheck.cpp). From
@@ -125,8 +133,13 @@ private:
     std::vector<Vault> beforeVault_;
     std::vector<Shares> beforeMPTs_;
     std::unordered_map<UInt256, DeltaInfo> deltas_;
-    // PrincipalOutstanding of each Loan the transaction modified, before it.
-    std::unordered_map<UInt256, Number> beforeLoanPrincipal_;
+    // Over the Loans the transaction touched, the sum of the change (after less before) in
+    // PrincipalOutstanding, and in the impaired principal: PrincipalOutstanding for an impaired
+    // Loan, else 0. A created Loan counts 0 before and a deleted one 0 after.
+    Number loanPrincipalDelta_ = 0;
+    Number loanImpairedPrincipalDelta_ = 0;
+    // The pseudo-account of the LoanBroker the transaction touched.
+    std::optional<AccountID> loanBrokerPseudoId_;
 
     /**
      * @brief Compute the minimum STAmount scale for rounding invariant
