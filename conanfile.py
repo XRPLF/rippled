@@ -82,7 +82,6 @@ class Xrpl(ConanFile):
         "grpc/*:python_plugin": False,
         "grpc/*:ruby_plugin": False,
         "grpc/*:otel_plugin": False,
-        "jemalloc/*:shared": False,
         "lz4/*:shared": False,
         "openssl/*:no_dtls": True,
         "openssl/*:no_ssl": True,
