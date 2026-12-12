@@ -1,3 +1,4 @@
+// cspell:words localtxns
 #pragma once
 
 #include <xrpl/basics/Blob.h>
@@ -28,11 +29,6 @@
 
 namespace xrpl {
 
-//
-// Transactions should be constructed in JSON with. Use STObject::parseJson to
-// obtain a binary version.
-//
-
 class Application;
 class Rules;
 
@@ -54,14 +50,14 @@ class Transaction : public std::enable_shared_from_this<Transaction>,
                     public CountedObject<Transaction>
 {
 public:
-    using pointer = std::shared_ptr<Transaction>;
-    using Ref = pointer const&;
+    using Pointer = std::shared_ptr<Transaction>;
+    using Ref = Pointer const&;
 
     Transaction(std::shared_ptr<STTx const> const&, std::string&, Application&) noexcept;
 
     // The two boost::optional parameters are because SOCI requires
     // boost::optional (not std::optional) parameters.
-    static Transaction::pointer
+    static Transaction::Pointer
     transactionFromSQL(
         boost::optional<std::uint64_t> const& ledgerSeq,
         boost::optional<std::string> const& status,
@@ -119,8 +115,8 @@ public:
     setStatus(
         TransStatus status,
         std::uint32_t ledgerSeq,
-        std::optional<uint32_t> transactionSeq = std::nullopt,
-        std::optional<uint32_t> networkID = std::nullopt);
+        std::optional<std::uint32_t> transactionSeq = std::nullopt,
+        std::optional<std::uint32_t> networkID = std::nullopt);
 
     void
     setStatus(TransStatus status)
@@ -228,7 +224,7 @@ public:
     }
 
     /**
-     * @brief setQueued Set this flag once was put into held-txns queue
+     * @brief setQueued Set this flag once the transaction is in the transaction queue
      */
     void
     setQueued()
@@ -246,7 +242,8 @@ public:
     }
 
     /**
-     * @brief setKept Set this flag once was put to localtxns queue
+     * @brief setKept Set this flag once the transaction is kept for a later attempt: queued, held
+     *        or in the local transactions
      */
     void
     setKept()

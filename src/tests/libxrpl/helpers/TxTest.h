@@ -7,7 +7,6 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/OpenView.h>
-#include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/LedgerFormats.h>
@@ -299,7 +298,7 @@ public:
      * @brief Get the closed (base) ledger view.
      * @return A const reference to the closed ledger.
      */
-    [[nodiscard]] ReadView const&
+    [[nodiscard]] Ledger const&
     getClosedLedger() const;
 
     /**
@@ -320,13 +319,13 @@ public:
      * @param duration The amount of time to advance.
      */
     void
-    advanceTime(NetClock::duration duration);
+    advanceTime(NetClock::Duration duration);
 
     /**
      * @brief Get the current ledger close time.
      * @return The current close time.
      */
-    [[nodiscard]] NetClock::time_point
+    [[nodiscard]] NetClock::TimePoint
     getCloseTime() const;
 
     /**
@@ -368,7 +367,7 @@ private:
     /**
      * Current time (can be advanced arbitrarily for testing).
      */
-    NetClock::time_point now_;
+    NetClock::TimePoint now_;
 };
 
 }  // namespace xrpl::test

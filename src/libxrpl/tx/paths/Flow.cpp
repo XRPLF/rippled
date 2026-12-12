@@ -54,8 +54,7 @@ flow(
     std::optional<Quality> const& limitQuality,
     std::optional<STAmount> const& sendMax,
     std::optional<UInt256> const& domainID,
-    beast::Journal j,
-    path::detail::FlowDebugInfo* flowDebugInfo)
+    beast::Journal j)
 {
     Asset const srcAsset = [&] -> Asset {
         if (sendMax)
@@ -123,7 +122,7 @@ flow(
     // receive either xrp,iou, or mpt. Since XRP, IOU, and MPT amounts are
     // represented by different types, use templates to tell `flow` about the
     // amount types.
-    return std::visit(
+    auto result = std::visit(
         [&, &strands = strands]<typename TIn, typename TOut>(TIn const&, TOut const&) {
             using TInAmount = TIn::Amount;
             using TOutAmount = TOut::Amount;
@@ -140,11 +139,14 @@ flow(
                     limitQuality,
                     sendMax,
                     j,
-                    ammContext,
-                    flowDebugInfo));
+                    ammContext));
         },
         srcAsset.getAmountType(),
         dstAsset.getAmountType());
+
+    if (!result.removableOffers.empty())
+        addSelfCrossedOffers(strands, result.selfCrossedOffers);
+    return result;
 }
 
 }  // namespace xrpl

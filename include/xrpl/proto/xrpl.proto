@@ -1,5 +1,14 @@
+// cspell:words nodedata
 syntax = "proto2";
 package protocol;
+
+// Peers check each message against MessageLimits (src/xrpld/overlay/detail/MessageLimits.h)
+// before parsing it. A new field needs more than a change here if it is sent more than
+// kMaxUnknownFields times in one message, is added to TMManifest, or is a singular message field:
+// see kMaxUnknownFields, MessageLimits<TMManifests> and kMaxNestedUnknownFields there. A repeated
+// field must be in its message's kRepeated (TMCluster's are exempt), only a message type no other
+// message holds may have one, and none may be a scalar or enum (packable); ProtocolMessage_test
+// checks all three.
 
 enum MessageType {
   // Previously used - don't reuse.
@@ -27,10 +36,6 @@ enum MessageType {
   mtTRANSACTIONS = 64;
 }
 
-// token, iterations, target, challenge = issue demand for proof of work
-// token, response = give solution to proof of work
-// token, result = report result of pow
-
 //------------------------------------------------------------------------------
 
 /* Provides the current ephemeral key for a validator. */
@@ -40,10 +45,10 @@ message TMManifest {
 }
 
 message TMManifests {
-  repeated TMManifest list = 1;
+  // Previously used - don't reuse.
+  reserved 2;
 
-  // The manifests sent when a peer first connects to another peer are `history`.
-  optional bool history = 2 [deprecated = true];
+  repeated TMManifest list = 1;
 }
 
 //------------------------------------------------------------------------------
@@ -80,10 +85,6 @@ message TMPublicKey {
   required bytes publicKey = 1;
 }
 
-// A transaction can have only one input and one output.
-// If you want to send an amount that is greater than any single address of yours
-// you must first combine coins from one address to another.
-
 enum TransactionStatus {
   tsNEW = 1;        // origin node did/could not validate
   tsCURRENT = 2;    // scheduled to go in this ledger
@@ -98,7 +99,8 @@ enum TransactionStatus {
 message TMTransaction {
   required bytes rawTransaction = 1;
   required TransactionStatus status = 2;
-  optional uint64 receiveTimestamp = 3;
+  // No longer sent, and never read. Kept so it can be reserved in a later release.
+  optional uint64 receiveTimestamp = 3 [deprecated = true];
   optional bool deferred = 4;  // not applied to open ledger
 }
 
@@ -134,20 +136,15 @@ message TMStatusChange {
 
 // Announce to the network our position on a closing ledger
 message TMProposeSet {
+  // Previously used - don't reuse.
+  reserved 7, 10, 11, 12;
+
   required uint32 proposeSeq = 1;
   required bytes currentTxHash = 2;  // the hash of the ledger we are proposing
   required bytes nodePubKey = 3;
   required uint32 closeTime = 4;
   required bytes signature = 5;  // signature of above fields
   required bytes previousledger = 6;
-  repeated bytes addedTransactions = 10;    // not required if number is large
-  repeated bytes removedTransactions = 11;  // not required if number is large
-
-  // node vouches signature is correct
-  optional bool checkedSignature = 7 [deprecated = true];
-
-  // Number of hops traveled
-  optional uint32 hops = 12 [deprecated = true];
 }
 
 enum TxSetStatus {
@@ -177,14 +174,11 @@ message TMValidatorListCollection {
 
 // Used to sign a final closed ledger after reprocessing
 message TMValidation {
+  // Previously used - don't reuse.
+  reserved 2, 3;
+
   // The serialized validation
   required bytes validation = 1;
-
-  // node vouches signature is correct
-  optional bool checkedSignature = 2 [deprecated = true];
-
-  // Number of hops traveled
-  optional uint32 hops = 3 [deprecated = true];
 }
 
 // An array of Endpoint messages
@@ -206,9 +200,10 @@ message TMEndpoints {
 };
 
 message TMIndexedObject {
+  // Previously used - don't reuse.
+  reserved 2, 3;
+
   optional bytes hash = 1;
-  optional bytes nodeID = 2;
-  optional bytes index = 3;
   optional bytes data = 4;
   optional uint32 ledgerSeq = 5;
 }
@@ -226,12 +221,11 @@ message TMGetObjectByHash {
   }
 
   // Previously used - don't reuse.
-  reserved 3;
+  reserved 3, 5;
 
   required ObjectType type = 1;
   required bool query = 2;               // is this a query or a reply?
   optional bytes ledgerHash = 4;         // the hash of the ledger these queries are for
-  optional bool fat = 5;                 // return related nodes
   repeated TMIndexedObject objects = 6;  // the specific objects requested
 }
 

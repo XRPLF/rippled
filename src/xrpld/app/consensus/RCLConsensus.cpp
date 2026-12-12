@@ -54,10 +54,11 @@
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/UintTypes.h>
-#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/LoadFeeTrack.h>
+#include <xrpl/server/Manifest.h>
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/shamap/SHAMapItem.h>
 #include <xrpl/shamap/SHAMapMissingNode.h>
@@ -213,7 +214,6 @@ RCLConsensus::Adaptor::share(RCLCxTx const& tx)
         protocol::TMTransaction msg;
         msg.set_rawtransaction(slice.data(), slice.size());
         msg.set_status(protocol::tsNEW);
-        msg.set_receivetimestamp(app_.getTimeKeeper().now().time_since_epoch().count());
         static std::set<Peer::ID> const kSkip{};
         app_.getOverlay().relay(tx.id(), msg, kSkip);
     }
@@ -324,7 +324,7 @@ RCLConsensus::Adaptor::getPrevLedger(
 auto
 RCLConsensus::Adaptor::onClose(
     RCLCxLedger const& ledger,
-    NetClock::time_point const& closeTime,
+    NetClock::TimePoint const& closeTime,
     ConsensusMode mode) -> Result
 {
     bool const wrongLCL = mode == ConsensusMode::WrongLedger;
@@ -347,6 +347,11 @@ RCLConsensus::Adaptor::onClose(
     for (auto const& tx : initialLedger->txs)
     {
         JLOG(j_.trace()) << "Adding open ledger TX " << tx.first->getTransactionID();
+        // Inner batch txns are applied only when building from the agreed set, never to the open
+        // ledger, so they cannot leak into the proposal.
+        XRPL_ASSERT(
+            !tx.first->isFlag(tfInnerBatchTxn),
+            "xrpl::RCLConsensus::Adaptor::onClose : no inner batch txn in open ledger");
         Serializer s(2048);
         tx.first->add(s);
         initialSet->addItem(
@@ -417,7 +422,7 @@ void
 RCLConsensus::Adaptor::onForceAccept(
     Result const& result,
     RCLCxLedger const& prevLedger,
-    NetClock::duration const& closeResolution,
+    NetClock::Duration const& closeResolution,
     ConsensusCloseTimes const& rawCloseTimes,
     ConsensusMode const& mode,
     json::Value&& consensusJson)
@@ -429,7 +434,7 @@ void
 RCLConsensus::Adaptor::onAccept(
     Result const& result,
     RCLCxLedger const& prevLedger,
-    NetClock::duration const& closeResolution,
+    NetClock::Duration const& closeResolution,
     ConsensusCloseTimes const& rawCloseTimes,
     ConsensusMode const& mode,
     json::Value&& consensusJson,
@@ -455,7 +460,7 @@ void
 RCLConsensus::Adaptor::doAccept(
     Result const& result,
     RCLCxLedger const& prevLedger,
-    NetClock::duration closeResolution,
+    NetClock::Duration closeResolution,
     ConsensusCloseTimes const& rawCloseTimes,
     ConsensusMode const& mode,
     json::Value&& consensusJson)
@@ -471,7 +476,7 @@ RCLConsensus::Adaptor::doAccept(
 
     auto consensusCloseTime = result.position.closeTime();
 
-    if (consensusCloseTime == NetClock::time_point{})
+    if (consensusCloseTime == NetClock::TimePoint{})
     {
         // We agreed to disagree on the close time
         using namespace std::chrono_literals;
@@ -517,7 +522,7 @@ RCLConsensus::Adaptor::doAccept(
         }
     }
 
-    auto const built = buildLCL(
+    auto const builtLedger = buildLCL(
         prevLedger,
         retriableTxs,
         consensusCloseTime,
@@ -525,6 +530,16 @@ RCLConsensus::Adaptor::doAccept(
         closeResolution,
         result.roundTime.read(),
         failed);
+
+    // buildLCL logged why the build failed. Clear the building marker here,
+    // as consensusBuilt would have. LedgerMaster::checkAccept reads it.
+    if (!builtLedger)
+    {
+        ledgerMaster_.setBuildingLedger(0);
+        return;
+    }
+
+    auto const& built = *builtLedger;
 
     auto const newLCLHash = built.id();
     JLOG(j_.debug()) << "Built ledger #" << built.seq() << ": " << newLCLHash;
@@ -695,7 +710,10 @@ RCLConsensus::Adaptor::doAccept(
             closeCount += v;
         }
 
-        // Median handles outliers better than mean.
+        // Under an honest majority of the reported weight, the median ignores
+        // a minority of extreme close times. Without one, for example with
+        // only self and one peer reporting, a single outlier can set the
+        // offset (see medianCloseOffset).
         auto const offset = medianCloseOffset(rawCloseTimes);
         JLOG(j_.info()) << "Our close offset is estimated at " << offset.count() << " ("
                         << closeCount << ")";
@@ -744,34 +762,49 @@ RCLConsensus::Adaptor::notify(
     JLOG(j_.trace()) << "send status change to peer";
 }
 
-RCLCxLedger
+std::optional<RCLCxLedger>
 RCLConsensus::Adaptor::buildLCL(
     RCLCxLedger const& previousLedger,
     CanonicalTXSet& retriableTxs,
-    NetClock::time_point closeTime,
+    NetClock::TimePoint closeTime,
     bool closeTimeCorrect,
-    NetClock::duration closeResolution,
+    NetClock::Duration closeResolution,
     std::chrono::milliseconds roundTime,
     std::set<TxID>& failedTxs)
 {
-    std::shared_ptr<Ledger> built = [&] {
-        if (auto const replayData = ledgerMaster_.releaseReplay())
-        {
-            XRPL_ASSERT(
-                replayData->parent()->header().hash == previousLedger.id(),
-                "xrpl::RCLConsensus::Adaptor::buildLCL : parent hash match");
-            return buildLedger(*replayData, TapNone, app_, j_);
-        }
-        return buildLedger(
-            previousLedger.ledger,
-            closeTime,
-            closeTimeCorrect,
-            closeResolution,
-            app_,
-            retriableTxs,
-            failedTxs,
-            j_);
-    }();
+    std::shared_ptr<Ledger> built;
+    auto replayData = ledgerMaster_.releaseReplay();
+    try
+    {
+        built = [&] {
+            if (replayData)
+            {
+                XRPL_ASSERT(
+                    replayData->parent()->header().hash == previousLedger.id(),
+                    "xrpl::RCLConsensus::Adaptor::buildLCL : parent hash match");
+                return buildLedger(*replayData, TapNone, app_, j_);
+            }
+            return buildLedger(
+                previousLedger.ledger,
+                closeTime,
+                closeTimeCorrect,
+                closeResolution,
+                app_,
+                retriableTxs,
+                failedTxs,
+                j_);
+        }();
+    }
+    catch (std::exception const& ex)
+    {
+        // The ledger has not been stored, validated or switched to yet. Log the
+        // failure and return no ledger. Put the replay data back so the next
+        // attempt replays instead of silently building a normal ledger.
+        if (replayData)
+            ledgerMaster_.takeReplay(std::move(replayData));
+        JLOG(j_.fatal()) << "Could not build the consensus ledger: " << ex.what();
+        return std::nullopt;
+    }
 
     // Update fee computations based on accepted txs
     using namespace std::chrono_literals;
@@ -867,9 +900,9 @@ RCLConsensus::Adaptor::validate(RCLCxLedger const& ledger, RCLTxSet const& txns,
     auto const serialized = v->getSerialized();
 
     // suppress it if we receive it
-    app_.getHashRouter().addSuppression(sha512Half(makeSlice(serialized)));
+    app_.getHashRouter().addSuppression(validationUniqueId(makeSlice(serialized)));
 
-    handleNewValidation(app_, v, "local");
+    handleNewValidation(app_, v, "local", j_);
 
     // Broadcast to all our peers:
     protocol::TMValidation val;
@@ -909,7 +942,7 @@ RCLConsensus::getJson(bool full) const
 
 void
 RCLConsensus::timerEntry(
-    NetClock::time_point const& now,
+    NetClock::TimePoint const& now,
     std::unique_ptr<std::stringstream> const& clog)
 {
     try
@@ -929,7 +962,7 @@ RCLConsensus::timerEntry(
 }
 
 void
-RCLConsensus::gotTxSet(NetClock::time_point const& now, RCLTxSet const& txSet)
+RCLConsensus::gotTxSet(NetClock::TimePoint const& now, RCLTxSet const& txSet)
 {
     try
     {
@@ -950,7 +983,7 @@ RCLConsensus::gotTxSet(NetClock::time_point const& now, RCLTxSet const& txSet)
 
 void
 RCLConsensus::simulate(
-    NetClock::time_point const& now,
+    NetClock::TimePoint const& now,
     std::optional<std::chrono::milliseconds> consensusDelay)
 {
     std::scoped_lock const _{mutex_};
@@ -958,7 +991,7 @@ RCLConsensus::simulate(
 }
 
 bool
-RCLConsensus::peerProposal(NetClock::time_point const& now, RCLCxPeerPos const& newProposal)
+RCLConsensus::peerProposal(NetClock::TimePoint const& now, RCLCxPeerPos const& newProposal)
 {
     std::scoped_lock const _{mutex_};
     return consensus_.peerProposal(now, newProposal);
@@ -982,6 +1015,27 @@ RCLConsensus::Adaptor::preStartRound(RCLCxLedger const& prevLgr, HashSet<NodeID>
         {
             JLOG(j_.error()) << "Voluntarily bowing out of consensus process "
                                 "because of an expired validator list.";
+            validating_ = false;
+        }
+    }
+
+    // If this node's operator publishes a manifest revoking the validator master
+    // key, or naming a different signing key for it, stop publishing validations.
+    // They will not be valid. Peers that have processed the manifest will not
+    // trust this node's validations until the node's configuration is updated to
+    // use the new manifest.
+    if (validating_ && validatorKeys_.keys)
+    {
+        auto const& keys = *validatorKeys_.keys;
+        auto const& manifests = app_.getValidatorManifests();
+        if (manifests.revoked(keys.masterPublicKey) ||
+            manifests.getSigningKey(keys.masterPublicKey) != keys.publicKey)
+        {
+            JLOG(j_.error()) << "Voluntarily bowing out of consensus process "
+                                "because this node's validator signing key is not the "
+                                "current signing key for master key "
+                             << toBase58(TokenType::NodePublic, keys.masterPublicKey)
+                             << "; restart with a current [validator_token].";
             validating_ = false;
         }
     }
@@ -1023,18 +1077,18 @@ RCLConsensus::Adaptor::getValidLedgerIndex() const
     return ledgerMaster_.getValidLedgerIndex();
 }
 
-std::pair<std::size_t, HashSet<RCLConsensus::Adaptor::NodeKeyT>>
+std::pair<std::size_t, HashSet<RCLConsensus::Adaptor::NodeIDT>>
 RCLConsensus::Adaptor::getQuorumKeys() const
 {
     return app_.getValidators().getQuorumKeys();
 }
 
 std::size_t
-RCLConsensus::Adaptor::laggards(
+RCLConsensus::Adaptor::getLaggards(
     LedgerT::Seq const seq,
-    HashSet<RCLConsensus::Adaptor::NodeKeyT>& trustedKeys) const
+    HashSet<RCLConsensus::Adaptor::NodeIDT>& trustedNodes) const
 {
-    return app_.getValidations().laggards(seq, trustedKeys);
+    return app_.getValidations().laggards(seq, trustedNodes);
 }
 
 bool
@@ -1052,7 +1106,7 @@ RCLConsensus::Adaptor::updateOperatingMode(std::size_t const positions) const
 
 void
 RCLConsensus::startRound(
-    NetClock::time_point const& now,
+    NetClock::TimePoint const& now,
     RCLCxLedger::ID const& prevLgrId,
     RCLCxLedger const& prevLgr,
     HashSet<NodeID> const& nowUntrusted,

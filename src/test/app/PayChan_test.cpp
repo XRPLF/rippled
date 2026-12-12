@@ -7,7 +7,6 @@
 #include <test/jtx/balance.h>  // IWYU pragma: keep
 #include <test/jtx/credentials.h>
 #include <test/jtx/deposit.h>
-#include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
 #include <test/jtx/paychan.h>
 #include <test/jtx/ter.h>
@@ -28,7 +27,6 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
-#include <xrpl/ledger/Dir.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
@@ -64,7 +62,7 @@ using namespace jtx::paychan;
 
 struct PayChan_test : public beast::unit_test::Suite
 {
-    static std::pair<UInt256, SLE::const_pointer>
+    static std::pair<UInt256, SLE::ConstPointer>
     channelKeyAndSle(ReadView const& view, jtx::Account const& account, jtx::Account const& dst)
     {
         auto const sle = view.read(keylet::account(account));
@@ -321,8 +319,7 @@ struct PayChan_test : public beast::unit_test::Suite
             env.fund(XRP(10000), alice, bob);
             auto const pk = alice.pk();
             auto const settleDelay = 100s;
-            NetClock::time_point const cancelAfter =
-                env.current()->header().parentCloseTime + 3600s;
+            NetClock::TimePoint const cancelAfter = env.current()->header().parentCloseTime + 3600s;
             auto const channelFunds = XRP(1000);
             auto const chan = channel(alice, bob, env.seq(alice));
             env(create(alice, bob, channelFunds, settleDelay, pk, cancelAfter));
@@ -352,8 +349,7 @@ struct PayChan_test : public beast::unit_test::Suite
             env.fund(XRP(10000), alice, bob, carol);
             auto const pk = alice.pk();
             auto const settleDelay = 100s;
-            NetClock::time_point const cancelAfter =
-                env.current()->header().parentCloseTime + 3600s;
+            NetClock::TimePoint const cancelAfter = env.current()->header().parentCloseTime + 3600s;
             auto const channelFunds = XRP(1000);
             auto const chan = channel(alice, bob, env.seq(alice));
             env(create(alice, bob, channelFunds, settleDelay, pk, cancelAfter));
@@ -381,7 +377,7 @@ struct PayChan_test : public beast::unit_test::Suite
                 auto const pk = alice.pk();
                 auto const settleDelay = 100s;
                 auto const channelFunds = XRP(1000);
-                NetClock::time_point const cancelAfter =
+                NetClock::TimePoint const cancelAfter =
                     env.current()->header().parentCloseTime - 1s;
                 auto const txResult = withFixPayChan ? Ter(tecEXPIRED) : Ter(tesSUCCESS);
                 env(create(alice, bob, channelFunds, settleDelay, pk, cancelAfter), txResult);
@@ -400,7 +396,7 @@ struct PayChan_test : public beast::unit_test::Suite
                 auto const pk = alice.pk();
                 auto const settleDelay = 100s;
                 auto const channelFunds = XRP(1000);
-                NetClock::time_point const cancelAfter = env.current()->header().parentCloseTime;
+                NetClock::TimePoint const cancelAfter = env.current()->header().parentCloseTime;
                 env(create(alice, bob, channelFunds, settleDelay, pk, cancelAfter),
                     Ter(tesSUCCESS));
             }
@@ -422,7 +418,7 @@ struct PayChan_test : public beast::unit_test::Suite
         auto const settleDelay = 3600s;
         auto const closeTime = env.current()->header().parentCloseTime;
         auto const minExpiration = closeTime + settleDelay;
-        NetClock::time_point const cancelAfter = closeTime + 7200s;
+        NetClock::TimePoint const cancelAfter = closeTime + 7200s;
         auto const channelFunds = XRP(1000);
         auto const chan = channel(alice, bob, env.seq(alice));
         env(create(alice, bob, channelFunds, settleDelay, pk, cancelAfter));
@@ -434,15 +430,15 @@ struct PayChan_test : public beast::unit_test::Suite
         // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
         BEAST_EXPECT(*channelExpiration(*env.current(), chan) == counts(minExpiration));
         // increase the expiration time
-        env(fund(alice, chan, XRP(1), NetClock::time_point{minExpiration + 100s}));
+        env(fund(alice, chan, XRP(1), NetClock::TimePoint{minExpiration + 100s}));
         // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
         BEAST_EXPECT(*channelExpiration(*env.current(), chan) == counts(minExpiration) + 100);
         // decrease the expiration, but still above minExpiration
-        env(fund(alice, chan, XRP(1), NetClock::time_point{minExpiration + 50s}));
+        env(fund(alice, chan, XRP(1), NetClock::TimePoint{minExpiration + 50s}));
         // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
         BEAST_EXPECT(*channelExpiration(*env.current(), chan) == counts(minExpiration) + 50);
         // decrease the expiration below minExpiration
-        env(fund(alice, chan, XRP(1), NetClock::time_point{minExpiration - 50s}),
+        env(fund(alice, chan, XRP(1), NetClock::TimePoint{minExpiration - 50s}),
             Ter(temBAD_EXPIRATION));
         // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
         BEAST_EXPECT(*channelExpiration(*env.current(), chan) == counts(minExpiration) + 50);
@@ -452,13 +448,13 @@ struct PayChan_test : public beast::unit_test::Suite
         env(claim(alice, chan), Txflags(tfRenew));
         BEAST_EXPECT(!channelExpiration(*env.current(), chan));
         // decrease the expiration below minExpiration
-        env(fund(alice, chan, XRP(1), NetClock::time_point{minExpiration - 50s}),
+        env(fund(alice, chan, XRP(1), NetClock::TimePoint{minExpiration - 50s}),
             Ter(temBAD_EXPIRATION));
         BEAST_EXPECT(!channelExpiration(*env.current(), chan));
-        env(fund(alice, chan, XRP(1), NetClock::time_point{minExpiration}));
+        env(fund(alice, chan, XRP(1), NetClock::TimePoint{minExpiration}));
         env.close(minExpiration);
         // Try to extend the expiration after the expiration has already passed
-        env(fund(alice, chan, XRP(1), NetClock::time_point{minExpiration + 1000s}));
+        env(fund(alice, chan, XRP(1), NetClock::TimePoint{minExpiration + 1000s}));
         BEAST_EXPECT(!channelExists(*env.current(), chan));
     }
 
@@ -474,7 +470,7 @@ struct PayChan_test : public beast::unit_test::Suite
         env.fund(XRP(10000), alice, bob);
         auto const pk = alice.pk();
         auto const settleDelay = 3600s;
-        NetClock::time_point const settleTimepoint =
+        NetClock::TimePoint const settleTimepoint =
             env.current()->header().parentCloseTime + settleDelay;
         auto const channelFunds = XRP(1000);
         auto const chan = channel(alice, bob, env.seq(alice));
@@ -610,7 +606,6 @@ struct PayChan_test : public beast::unit_test::Suite
     void
     testDisallowXRP(FeatureBitset features)
     {
-        // auth amount defaults to balance if not present
         testcase("Disallow XRP");
         using namespace jtx;
         using namespace std::literals::chrono_literals;
@@ -647,11 +642,9 @@ struct PayChan_test : public beast::unit_test::Suite
     void
     testDstTag(FeatureBitset features)
     {
-        // auth amount defaults to balance if not present
         testcase("Dst Tag");
         using namespace jtx;
         using namespace std::literals::chrono_literals;
-        // Create a channel where dst disallows XRP
         Env env{*this, features};
         auto const alice = Account("alice");
         auto const bob = Account("bob");
@@ -964,7 +957,6 @@ struct PayChan_test : public beast::unit_test::Suite
     void
     testMultiple(FeatureBitset features)
     {
-        // auth amount defaults to balance if not present
         testcase("Multiple channels to the same account");
         using namespace jtx;
         using namespace std::literals::chrono_literals;
@@ -1720,7 +1712,7 @@ struct PayChan_test : public beast::unit_test::Suite
         auto const settleDelay = 3600s;
         auto const channelFunds = XRP(1000);
 
-        std::optional<NetClock::time_point> const cancelAfter;
+        std::optional<NetClock::TimePoint> const cancelAfter;
 
         {
             auto const chan = to_string(channel(alice, bob, env.seq(alice)));
@@ -1811,9 +1803,6 @@ struct PayChan_test : public beast::unit_test::Suite
         BEAST_EXPECT(g.waitFor(5s));
         // Signature must verify correctly
         BEAST_EXPECT(result[jss::signature_verified].asBool());
-        // KEY ASSERTION: loadType must be kFEE_HEAVY_BURDEN_RPC after the fix
-        // Before fix: this will FAIL because loadType stays kFEE_REFERENCE_RPC (20)
-        // After fix:  this will PASS because loadType is kFEE_HEAVY_BURDEN_RPC (3000)
         BEAST_EXPECT(context.loadType == resource::kFeeHeavyBurdenRpc);
         // Confirm the charge is 150x heavier than the current (broken) default
         BEAST_EXPECT(context.loadType.cost() == resource::kFeeHeavyBurdenRpc.cost());  // 3000
@@ -1883,9 +1872,6 @@ struct PayChan_test : public beast::unit_test::Suite
         // Must return a valid signature
         BEAST_EXPECT(result.isMember(jss::signature));
         BEAST_EXPECT(!result[jss::signature].asString().empty());
-        // KEY ASSERTION: loadType must be kFEE_HEAVY_BURDEN_RPC after the fix
-        // Before fix: FAILS — stays at kFEE_REFERENCE_RPC (charge=20)
-        // After fix:  PASSES — set to kFEE_HEAVY_BURDEN_RPC (charge=3000)
         BEAST_EXPECT(context.loadType == resource::kFeeHeavyBurdenRpc);
     }
 
@@ -1970,13 +1956,13 @@ struct PayChan_test : public beast::unit_test::Suite
 
         auto const inOwnerDir =
             [](ReadView const& view, Account const& acc, SLE::ConstRef chan) -> bool {
-            xrpl::Dir const ownerDir(view, keylet::ownerDir(acc.id()));
+            auto const ownerDir = ownerDirEntries(view, acc);
             // NOLINTNEXTLINE(modernize-use-ranges)
             return std::find(ownerDir.begin(), ownerDir.end(), chan) != ownerDir.end();
         };
 
         auto const ownerDirCount = [](ReadView const& view, Account const& acc) -> std::size_t {
-            xrpl::Dir const ownerDir(view, keylet::ownerDir(acc.id()));
+            auto const ownerDir = ownerDirEntries(view, acc);
             return std::distance(ownerDir.begin(), ownerDir.end());
         };
 
@@ -2001,11 +1987,8 @@ struct PayChan_test : public beast::unit_test::Suite
         }
 
         {
-            // Test removing paychans created before adding to the recipient's
-            // owner directory
             Env env(*this, features);
             env.fund(XRP(10000), alice, bob);
-            // create the channel before the amendment activates
             env(create(alice, bob, XRP(1000), settleDelay, pk));
             env.close();
             auto const [chan, chanSle] = channelKeyAndSle(*env.current(), alice, bob);
@@ -2039,9 +2022,7 @@ struct PayChan_test : public beast::unit_test::Suite
                 {
                 }
 
-                env(acctdelete(toRm, dst),
-                    Fee(drops(env.current()->fees().increment)),
-                    Ter(expectedTer));
+                env(acctdelete(toRm, dst), Ter(expectedTer));
                 env.close();
                 this->BEAST_EXPECT(
                     isTesSuccess(expectedTer) == !env.closed()->exists(keylet::account(toRm.id())));
