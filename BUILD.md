@@ -334,7 +334,7 @@ A build with `jemalloc` differs from the default build in these ways:
   system allocator. CMake rejects the combination.
 
 To profile the heap of such a build, see
-[Heap profiling](./docs/HeapProfiling.md).
+[Heap profiling](./docs/Allocator.md).
 
 ### Rust crates
 
