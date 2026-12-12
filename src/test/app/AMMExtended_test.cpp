@@ -1842,7 +1842,6 @@ private:
         // Computing the incoming xrp to the XRP/USD offer will require two
         // recursive calls to the EUR/XRP offer. The second call will return
         // tecPATH_DRY, but the entire path should not be marked as dry.
-        // This is the second error case to test (when flowV1 is used).
         env(offer(bob_, EUR(50), XRP(50)));
         AMM const ammBob(env, bob_, ammXrpPool, USD(150));
 
@@ -1998,7 +1997,7 @@ private:
             env(pay(gw_, carol_, EUR(1)));
             env.close();
 
-            // This is multiplath, which generates limited # of offers
+            // This is multipath, which generates limited # of offers
             AMM const ammBobBtcUsd(env, bob_, BTC(50), USD(50));
             env(offer(bob_, BTC(60), EUR(50)));
             env(offer(carol_, BTC(1'000), EUR(1)));
@@ -2091,7 +2090,6 @@ private:
             env(pay(gw_, bob_, USD(1'000)));
             env.close();
 
-            // env(offer(bob_, USD(1), drops(2)), txflags(tfPassive));
             AMM const ammBob(env, bob_, USD(8), XRPAmount{21});
             env(offer(bob_, drops(1), EUR(1'000)), Txflags(tfPassive));
 
@@ -2388,10 +2386,6 @@ private:
             // 1,400 - 56.3368*1.25 = 1400 - 70.4210 = 1329.5789GBP
             BEAST_EXPECT(
                 expectHolding(env, alice_, STAmount{GBP, UINT64_C(1'329'57894736842), -11}));
-            /**
-             * / 25% on 56.3368EUR is paid in tr fee 56.3368*1.25
-             * = 70.4210EUR
-             */
             // 56.3368GBP is swapped in for 53.3322EUR
             BEAST_EXPECT(amm.expectBalances(
                 STAmount{GBP, UINT64_C(1'056'336842105264), -12},
@@ -3061,7 +3055,6 @@ private:
         {
             // Offers/Payments
             //    test: assets can be bought on the market
-            // env(offer(A3, G1["BTC"](1), XRP(1)));
             AMM ammA3(env, a3, g1["BTC"](1), XRP(1));
 
             //    test: assets can be sold on the market
@@ -3119,7 +3112,7 @@ private:
             //    test: direct redemptions can be sent
             env(pay(a2, g1, g1["USD"](1)));
 
-            //    test: via rippling cant be sent
+            //    test: via rippling can't be sent
             env(pay(a2, a1, g1["USD"](1)), Ter(tecPATH_DRY));
         }
     }

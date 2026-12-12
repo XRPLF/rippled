@@ -14,7 +14,7 @@
 
 namespace xrpl {
 
-class StringUtilitiesTest : public ::testing::Test
+struct StringUtilitiesTest : public ::testing::Test
 {
 public:
     static void
@@ -49,7 +49,15 @@ TEST_F(StringUtilitiesTest, un_hex)
     testUnHexFailure("123X");
     testUnHexFailure("V");
     testUnHexFailure("XRP");
+
+    testUnHexFailure(std::string(2, static_cast<char>(0xFF)));
+    testUnHexFailure(std::string(2, static_cast<char>(0x80)));
+    testUnHexFailure(std::string(1, static_cast<char>(0xFE)));
+    testUnHexFailure(std::string(1, static_cast<char>(0x80)));
+    testUnHexFailure(std::string("4") + static_cast<char>(0x80));
 }
+
+namespace {
 
 // Everything a URL is expected to parse into. The components a case does not
 // mention default to "absent", so each row lists only what it is about.
@@ -224,7 +232,9 @@ constexpr auto kParseUrlCases = std::to_array<ParseUrlCase>({
     },
 });
 
-class ParseUrlTest : public ::testing::TestWithParam<ParseUrlCase>
+}  // namespace
+
+struct ParseUrlTest : public ::testing::TestWithParam<ParseUrlCase>
 {
 };
 
@@ -251,6 +261,8 @@ INSTANTIATE_TEST_SUITE_P(
         return std::string{info.param.name};
     });
 
+namespace {
+
 struct ParseUrlFailureCase
 {
     std::string_view name;
@@ -270,7 +282,9 @@ constexpr auto kParseUrlFailureCases = std::to_array<ParseUrlFailureCase>({
     {.name = "port_of_punctuation", .url = "UPPER://domain:@#$56!/"},
 });
 
-class ParseUrlFailureTest : public ::testing::TestWithParam<ParseUrlFailureCase>
+}  // namespace
+
+struct ParseUrlFailureTest : public ::testing::TestWithParam<ParseUrlFailureCase>
 {
 };
 

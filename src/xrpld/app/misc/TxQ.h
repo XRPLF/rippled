@@ -167,7 +167,7 @@ public:
         /**
          * Minimum difference between the current ledger sequence and a
          * transaction's `LastLedgerSequence` for the transaction to be
-         * queueable. Decreases the chance a transaction will get queued
+         * queuable. Decreases the chance a transaction will get queued
          * and broadcast only to expire before it gets a chance to be
          * processed.
          */
@@ -327,7 +327,8 @@ public:
      * @return A pair with the `TER` and a `bool` indicating
      *         whether or not the transaction was applied to
      *         the open ledger. If the transaction is queued,
-     *         will return `{ terQUEUED, false }`.
+     *         will return `{ terQUEUED, false }`. If an exception
+     *         is thrown, returns `{ tefEXCEPTION, false }`.
      */
     ApplyResult
     apply(
@@ -467,9 +468,6 @@ private:
          * when fee escalation kicks in.
          */
         FeeLevel64 escalationMultiplier_;
-        /**
-         * Journal
-         */
         beast::Journal const j_;
 
     public:
@@ -886,9 +884,6 @@ private:
      * Setup parameters used to control the behavior of the queue
      */
     Setup const setup_;
-    /**
-     * Journal
-     */
     beast::Journal const j_;
 
     /**

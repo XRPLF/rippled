@@ -70,6 +70,13 @@ operator&=(HashRouterFlags& lhs, HashRouterFlags rhs)
     return lhs;
 }
 
+constexpr HashRouterFlags
+operator~(HashRouterFlags flags)
+{
+    return static_cast<HashRouterFlags>(
+        ~static_cast<std::underlying_type_t<HashRouterFlags>>(flags));
+}
+
 constexpr bool
 any(HashRouterFlags flags)
 {
@@ -149,6 +156,17 @@ private:
         }
 
         /**
+         * Clear the given flags, leaving every other flag as it is.
+         *
+         * @param flags The flags to clear.
+         */
+        void
+        clearFlags(HashRouterFlags flags)
+        {
+            flags_ &= ~flags;
+        }
+
+        /**
          * Return set of peers we've relayed to and reset tracking
          */
         std::set<PeerShortID>
@@ -160,7 +178,7 @@ private:
         /**
          * Return seated relay time point if the message has been relayed
          */
-        [[nodiscard]] std::optional<Stopwatch::time_point>
+        [[nodiscard]] std::optional<Stopwatch::TimePoint>
         relayed() const
         {
             return relayed_;
@@ -174,7 +192,7 @@ private:
          * last relay timestamp and return true.
          */
         bool
-        shouldRelay(Stopwatch::time_point const& now, std::chrono::seconds relayTime)
+        shouldRelay(Stopwatch::TimePoint const& now, std::chrono::seconds relayTime)
         {
             if (relayed_ && *relayed_ + relayTime > now)
                 return false;
@@ -183,7 +201,7 @@ private:
         }
 
         bool
-        shouldProcess(Stopwatch::time_point now, std::chrono::seconds interval)
+        shouldProcess(Stopwatch::TimePoint now, std::chrono::seconds interval)
         {
             if (processed_ && ((*processed_ + interval) > now))
                 return false;
@@ -196,8 +214,8 @@ private:
         std::set<PeerShortID> peers_;
         // This could be generalized to a map, if more
         // than one flag needs to expire independently.
-        std::optional<Stopwatch::time_point> relayed_;
-        std::optional<Stopwatch::time_point> processed_;
+        std::optional<Stopwatch::TimePoint> relayed_;
+        std::optional<Stopwatch::TimePoint> processed_;
     };
 
 public:
@@ -225,7 +243,7 @@ public:
      * element 2: optional is seated to the relay time point or
      * is unseated if has not relayed yet.
      */
-    std::pair<bool, std::optional<Stopwatch::time_point>>
+    std::pair<bool, std::optional<Stopwatch::TimePoint>>
     addSuppressionPeerWithStatus(UInt256 const& key, PeerShortID peer);
 
     bool
@@ -246,6 +264,20 @@ public:
      */
     bool
     setFlags(UInt256 const& key, HashRouterFlags flags);
+
+    /**
+     * Clear flags on a hash.
+     *
+     * A hash without an entry is left without one, so clearing never creates
+     * or refreshes an entry.
+     *
+     * @param key The hash whose flags to clear.
+     * @param flags The flags to clear.
+     * @return `true` if at least one of the flags was set and is now clear,
+     *         `false` if nothing changed.
+     */
+    bool
+    clearFlags(UInt256 const& key, HashRouterFlags flags);
 
     HashRouterFlags
     getFlags(UInt256 const& key);

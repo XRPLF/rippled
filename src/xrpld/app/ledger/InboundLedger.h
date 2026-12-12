@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -118,10 +119,21 @@ public:
     void
     init(ScopedLockType& collectionLock);
 
+    /**
+     * Stash data a peer sent for later processing.
+     *
+     * @param peer The peer that sent it.
+     * @param data The data.
+     * @param requested Whether it answers a request this node made of `peer`.
+     * @return Whether the caller must dispatch processing.
+     */
     bool
-    gotData(std::weak_ptr<Peer>, std::shared_ptr<protocol::TMLedgerData> const&);
+    gotData(
+        std::weak_ptr<Peer> peer,
+        std::shared_ptr<protocol::TMLedgerData> const& data,
+        bool requested);
 
-    using NeededHashT = std::pair<protocol::TMGetObjectByHash::ObjectType, UInt256>;
+    using NeededHashT = Peer::ObjectRequest;
 
     /**
      * Return a json::ValueType::Object.
@@ -145,7 +157,8 @@ public:
     }
 
 protected:
-    // Protected so a test subclass can drive an acquisition through trigger() and done().
+    // Protected so a test subclass can drive an acquisition through trigger(), done() and
+    // onTimer().
 
     // Why trigger() is being run, which decides how deep a request goes and whether an
     // aggressive retry applies.
@@ -156,8 +169,9 @@ protected:
      *
      * @param peer The peer to ask, or nullptr to ask everyone being tracked.
      * @param reason Why the acquisition is being triggered.
+     * @return Whether a request was sent.
      */
-    void
+    bool
     trigger(std::shared_ptr<Peer> const& peer, TriggerReason reason);
 
     /**
@@ -166,6 +180,18 @@ protected:
      */
     void
     done();
+
+    /**
+     * Give up after too many timeouts. Otherwise, after no progress, look
+     * locally, add peers and ask every peer; after progress no peer was asked
+     * for, ask the peers whose data made most of it for more (see
+     * askUsefulPeers), then every peer for a few nodes. Call under mtx_.
+     *
+     * @param progress Whether data made progress since the last call.
+     * @param sl The held lock.
+     */
+    void
+    onTimer(bool progress, ScopedLockType& sl) override;
 
 private:
     void
@@ -180,36 +206,69 @@ private:
     void
     tryDB(node_store::Database& srcDB);
 
-    void
-    onTimer(bool progress, ScopedLockType& sl) override;
-
     std::size_t
     getPeerCount() const;
 
     std::weak_ptr<TimeoutCounter>
     pmDowncast() override;
 
+    /**
+     * Take the data a peer sent. Invalid data is logged through ledgerDataStream.
+     *
+     * @param peer The peer that sent it.
+     * @param data The data.
+     * @param requested Whether it answers a request this node made of `peer`.
+     * @return The number of useful nodes, or -1 if the data was invalid.
+     */
     int
-    processData(std::shared_ptr<Peer> peer, protocol::TMLedgerData const& data);
+    processData(
+        std::shared_ptr<Peer> const& peer,
+        protocol::TMLedgerData const& data,
+        bool requested);
+
+    /**
+     * Record that data a peer sent made progress, if it did. Call under mtx_.
+     *
+     * @param san What the data added.
+     * @param peer The peer that sent it.
+     * @param requested Whether it answers a request made of that peer.
+     */
+    void
+    noteProgress(SHAMapAddNode const& san, std::shared_ptr<Peer> const& peer, bool requested);
+
+    /**
+     * Ask peers whose unrequested data made progress for more, as runData() asks
+     * the senders of replies: up to kMaxUsefulPeers, at random, of those that
+     * sent at least half as many useful nodes as the best, or kReqNodes / 2 if
+     * fewer, the most useful first, until one is sent nothing. The nodes they are
+     * asked for stay open to the requests that follow, as these peers may not
+     * answer. Call under mtx_, which each ask's walk of the map then holds.
+     *
+     * @param peers Each peer, with the useful nodes it sent.
+     */
+    void
+    askUsefulPeers(std::map<std::weak_ptr<Peer>, std::int32_t, std::owner_less<>> const& peers);
 
     bool
     takeHeader(std::string_view data);
 
     /**
-     * Fail the acquisition when the header's account hash is zero. No ledger
-     * has an empty state map, so such a header cannot name a ledger. Both
-     * tryDB() and takeHeader() judge the header here.
+     * Fail the acquisition when the header cannot name a ledger: its account
+     * hash is zero, as no ledger has an empty state map, or its close time
+     * resolution is not one of kLedgerPossibleTimeResolutions. Both tryDB()
+     * and takeHeader() judge the header here.
      *
      * @return Whether the acquisition was failed. Then failed_ is set and
      *         ledger_ is null.
      */
     bool
-    failOnZeroAccountHash();
+    failOnUnusableHeader();
 
     void
     receiveNode(
         std::shared_ptr<Peer> const& peer,
         protocol::TMLedgerData const& packet,
+        bool requested,
         SHAMapAddNode& san);
 
     bool
@@ -233,6 +292,12 @@ private:
     bool haveTransactions_{false};
     bool signaled_{false};
     bool byHash_{true};
+    // Whether data no peer was asked for made progress since the last timer tick, so that tick
+    // asks every peer for a few nodes.
+    bool askOnTimer_{false};
+    // The useful nodes each peer sent unrequested since the last timer tick, which asks the most
+    // useful of them (askUsefulPeers). A peer a reply asks for more is removed.
+    std::map<std::weak_ptr<Peer>, std::int32_t, std::owner_less<>> askOnTimerPeers_;
     std::uint32_t seq_;
     Reason const reason_;
 
@@ -240,10 +305,16 @@ private:
 
     SHAMapAddNode stats_;
 
-    // Data we have received from peers
+    // Data received from a peer, and whether it answers a request this node made of that peer.
+    struct ReceivedData
+    {
+        std::weak_ptr<Peer> peer;
+        std::shared_ptr<protocol::TMLedgerData> data;
+        bool requested{};
+    };
+
     std::mutex receivedDataLock_;
-    std::vector<std::pair<std::weak_ptr<Peer>, std::shared_ptr<protocol::TMLedgerData>>>
-        receivedData_;
+    std::vector<ReceivedData> receivedData_;
     bool receiveDispatched_{false};
     std::unique_ptr<PeerSet> peerSet_;
 };

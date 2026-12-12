@@ -1,8 +1,8 @@
 #pragma once
 
 #include <xrpl/basics/SharedWeakCachePointer.h>
-#include <xrpl/basics/SharedWeakCachePointer.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/UnorderedContainers.h>
+#include <xrpl/basics/detail/SharedWeakCachePointer.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/hardened_hash.h>
 #include <xrpl/beast/clock/abstract_clock.h>
 #include <xrpl/beast/insight/Collector.h>
@@ -28,7 +28,7 @@ namespace xrpl {
 namespace detail {
 
 // Replace-policy tags selecting how TaggedCache::canonicalizeImpl resolves a
-// collision when the key already exists (defined in TaggedCache.ipp):
+// collision when the key already exists (defined in detail/TaggedCache.ipp):
 //   - ReplaceCached: always replace the cached value with `data`. `data` is
 //     never written back and may be const.
 //   - ReplaceClient: keep the cached value and write it back into `data` (the
@@ -67,8 +67,8 @@ class TaggedCache
 {
 public:
     using MutexType = Mutex;
-    using key_type = Key;
-    using mapped_type = T;
+    using KeyType = Key;
+    using MappedType = T;
     using ClockType = beast::AbstractClock<std::chrono::steady_clock>;
     using SharedWeakComboPointerType = SharedWeakUnionPointerType;
     using SharedPointerType = SharedPointer;
@@ -112,6 +112,13 @@ public:
 
     /**
      * Refresh the last access time on a key if present.
+     *
+     * The lookup counts toward the hit rate that getHitRate() and rate()
+     * report.
+     *
+     * @tparam KeyComparable The type of the key to look up. The cache must be
+     *         able to compare it with `key_type`.
+     * @param key The key to look up.
      * @return `true` If the key was found.
      */
     template <class KeyComparable>
@@ -124,7 +131,7 @@ public:
     sweep();
 
     bool
-    del(key_type const& key, bool valid);
+    del(KeyType const& key, bool valid);
 
 private:
     // Selects the `data` parameter type of canonicalizeImpl from the replace
@@ -148,7 +155,7 @@ private:
     template <class Policy, class Callback = std::nullptr_t>
     bool
     canonicalizeImpl(
-        key_type const& key,
+        KeyType const& key,
         CanonicalizeClientPointerType<Policy> data,
         Policy policy,
         Callback&& replaceCallback = nullptr);
@@ -166,7 +173,7 @@ private:
     bool
     canonicalizeImpl(
         std::scoped_lock<MutexType> const&,
-        key_type const& key,
+        KeyType const& key,
         CanonicalizeClientPointerType<Policy> data,
         Policy policy,
         Callback&& replaceCallback = nullptr);
@@ -194,7 +201,7 @@ public:
      */
     template <class Callback>
     bool
-    canonicalize(key_type const& key, SharedPointerType& data, Callback&& replaceCallback);
+    canonicalize(KeyType const& key, SharedPointerType& data, Callback&& replaceCallback);
 
     /**
      * Insert/update the canonical entry for `key`, always replacing the
@@ -211,7 +218,7 @@ public:
      *         inserted or an expired tracked entry was re-cached.
      */
     bool
-    canonicalizeReplaceCache(key_type const& key, SharedPointerType const& data);
+    canonicalizeReplaceCache(KeyType const& key, SharedPointerType const& data);
 
     /**
      * Insert the canonical entry for `key`, keeping any existing cached value.
@@ -229,10 +236,10 @@ public:
      *         inserted or an expired tracked entry was re-cached.
      */
     bool
-    canonicalizeReplaceClient(key_type const& key, SharedPointerType& data);
+    canonicalizeReplaceClient(KeyType const& key, SharedPointerType& data);
 
     SharedPointerType
-    fetch(key_type const& key);
+    fetch(KeyType const& key);
 
     /**
      * Insert the element into the container.
@@ -241,12 +248,23 @@ public:
      */
     template <class ReturnType = bool>
     auto
-    insert(key_type const& key, T const& value) -> ReturnType
+    insert(KeyType const& key, T const& value) -> ReturnType
         requires(!IsKeyCache);
 
+    /**
+     * Insert a key into a key-only cache.
+     *
+     * A key already present has its last access time refreshed instead, and
+     * is not counted again in getCacheSize().
+     *
+     * @tparam ReturnType The return type. It must be constructible from
+     *         `bool`.
+     * @param key The key to insert.
+     * @return `true` if the key is new and is now tracked.
+     */
     template <class ReturnType = bool>
     auto
-    insert(key_type const& key) -> ReturnType
+    insert(KeyType const& key) -> ReturnType
         requires IsKeyCache;
 
     // VFALCO NOTE It looks like this returns a copy of the data in
@@ -255,9 +273,9 @@ public:
     //             simply return an iterator.
     //
     bool
-    retrieve(key_type const& key, T& data);
+    retrieve(KeyType const& key, T& data);
 
-    std::vector<key_type>
+    std::vector<KeyType>
     getKeys() const;
 
     // CachedSLEs functions.
@@ -271,11 +289,11 @@ public:
      * Fetch an item from the cache.
      * If the digest was not found, Handler
      * will be called with this signature:
-     *     SLE::const_pointer(void)
+     *     SLE::ConstPointer(void)
      */
     template <class Handler>
     SharedPointerType
-    fetch(key_type const& digest, Handler const& h);
+    fetch(KeyType const& digest, Handler const& h);
     // End CachedSLEs functions.
 
     /**
@@ -292,11 +310,11 @@ public:
      */
     template <class Callback>
     void
-    fetchAndModify(key_type const& key, Callback&& callback);
+    fetchAndModify(KeyType const& key, Callback&& callback);
 
 private:
     SharedPointerType
-    initialFetch(key_type const& key, std::scoped_lock<MutexType> const& l);
+    initialFetch(KeyType const& key, std::scoped_lock<MutexType> const& l);
 
     void
     collectMetrics();
@@ -319,9 +337,6 @@ private:
         beast::insight::Hook hook;
         beast::insight::Gauge size;
         beast::insight::Gauge hitRate;
-
-        std::size_t hits{0};
-        std::size_t misses{0};
     };
 
     class KeyOnlyEntry
@@ -382,11 +397,11 @@ private:
 
     using Entry = std::conditional_t<IsKeyCache, KeyOnlyEntry, ValueEntry>;
 
-    using KeyOnlyCacheType = HardenedPartitionedHashMap<key_type, KeyOnlyEntry, Hash, KeyEqual>;
+    using KeyOnlyCacheType = HardenedPartitionedHashMap<KeyType, KeyOnlyEntry, Hash, KeyEqual>;
 
-    using KeyValueCacheType = HardenedPartitionedHashMap<key_type, ValueEntry, Hash, KeyEqual>;
+    using KeyValueCacheType = HardenedPartitionedHashMap<KeyType, ValueEntry, Hash, KeyEqual>;
 
-    using CacheType = HardenedPartitionedHashMap<key_type, Entry, Hash, KeyEqual>;
+    using CacheType = HardenedPartitionedHashMap<KeyType, Entry, Hash, KeyEqual>;
 
     [[nodiscard]] std::thread
     sweepHelper(
@@ -397,6 +412,20 @@ private:
         std::atomic<int>& allRemovals,
         std::scoped_lock<std::recursive_mutex> const&);
 
+    /**
+     * Sweep one partition of a key-only cache on its own thread.
+     *
+     * Every expired entry is erased and counted, so getCacheSize() tracks the
+     * map size as it does for a value cache.
+     *
+     * @param whenExpire Entries whose last touch is not after this time are
+     *        erased.
+     * @param now The current time. An entry stamped later than this is
+     *        clamped to it.
+     * @param partition The partition to sweep.
+     * @param allRemovals Receives the number of entries erased.
+     * @return The worker thread, which the caller joins under the lock.
+     */
     [[nodiscard]] std::thread
     sweepHelper(
         ClockType::time_point const& whenExpire,
