@@ -16,7 +16,10 @@
 #include <gtest/gtest.h>
 #include <shamap/common.h>
 
+#include <array>
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -25,7 +28,7 @@ namespace xrpl::test {
 namespace {
 
 /**
- * A header for the loading constructor, with the given map roots.
+ * @brief Make a header for the loading constructor, with the given map roots.
  *
  * @param txHash The transaction map root. Zero means no transactions.
  * @param accountHash The state map root. Zero means an empty state.
@@ -47,8 +50,9 @@ makeHeader(UInt256 const& txHash, UInt256 const& accountHash)
 }
 
 /**
- * Write a one-item map of the given type to the family's store, so a header
- * can name a root that fetchRoot() finds.
+ * @brief Write a one-item map of the given type to the store of the family.
+ *
+ * A header can then name a root that fetchRoot() finds.
  *
  * @param family The family whose store receives the map's nodes.
  * @param type The map type to build. The item and node object types follow it.
@@ -72,7 +76,7 @@ storeOneItemMap(tests::TestNodeFamily& family, SHAMapType type)
 }
 
 /**
- * Check that the ledger and both of its maps report the given frozen state.
+ * @brief Check that the ledger and both of its maps report the given frozen state.
  *
  * @param ledger The ledger to check.
  * @param frozen What isImmutable() is expected to report, for the ledger and
@@ -86,153 +90,128 @@ expectFrozen(Ledger const& ledger, bool frozen)
     EXPECT_EQ(ledger.stateMap().isImmutable(), frozen);
 }
 
+/**
+ * @brief How a header names one map root.
+ */
+enum class Root {
+    // The header names no root, so there is nothing to fetch.
+    Zero,
+    // The header names a root that the store does not hold.
+    Missing,
+    // The header names a root that the store holds.
+    Stored,
+};
+
+/**
+ * @brief Make the hash that a header names for one map root.
+ *
+ * @param family The family whose store receives the nodes of a stored map.
+ * @param root How the header names the root.
+ * @param type The type of the map that the root belongs to.
+ * @return Zero, a hash that the store does not hold, or the root hash of a stored map.
+ */
+UInt256
+makeRootHash(tests::TestNodeFamily& family, Root root, SHAMapType type)
+{
+    if (root == Root::Stored)
+        return storeOneItemMap(family, type);
+
+    // The store holds no node with the hash 1.
+    return root == Root::Missing ? UInt256{1} : UInt256{};
+}
+
+/**
+ * @brief The roots that a header names, and the result that the loading constructor reports.
+ */
+struct LoadCase
+{
+    std::string_view name;
+    Root txRoot;
+    Root stateRoot;
+    bool loaded;
+};
+
+constexpr auto kLoadCases = std::to_array<LoadCase>({
+    {
+        .name = "both_roots_missing",
+        .txRoot = Root::Missing,
+        .stateRoot = Root::Missing,
+        .loaded = false,
+    },
+    // One missing root is sufficient, also when the header does not name the other root.
+    {
+        .name = "transaction_root_missing_and_state_root_zero",
+        .txRoot = Root::Missing,
+        .stateRoot = Root::Zero,
+        .loaded = false,
+    },
+    {
+        .name = "transaction_root_zero_and_state_root_missing",
+        .txRoot = Root::Zero,
+        .stateRoot = Root::Missing,
+        .loaded = false,
+    },
+    // A map whose root is fetched stays unfrozen when the other root is missing.
+    {
+        .name = "transaction_root_missing_and_state_root_stored",
+        .txRoot = Root::Missing,
+        .stateRoot = Root::Stored,
+        .loaded = false,
+    },
+    {
+        .name = "transaction_root_stored_and_state_root_missing",
+        .txRoot = Root::Stored,
+        .stateRoot = Root::Missing,
+        .loaded = false,
+    },
+    {
+        .name = "both_roots_stored",
+        .txRoot = Root::Stored,
+        .stateRoot = Root::Stored,
+        .loaded = true,
+    },
+    {
+        .name = "both_roots_zero",
+        .txRoot = Root::Zero,
+        .stateRoot = Root::Zero,
+        .loaded = true,
+    },
+});
+
 }  // namespace
 
 /**
- * The loading constructor reports a ledger whose roots are absent from the
- * store as not loaded, and leaves that ledger and its maps unfrozen.
+ * @brief A fixture with an empty store and the rules to load a ledger from it.
  */
-TEST(LedgerLoad, missing_roots_leave_the_ledger_mutable)
+struct LedgerLoadTest : ::testing::TestWithParam<LoadCase>
 {
     tests::TestNodeFamily family{beast::Journal{beast::Journal::getNullSink()}};
     std::unordered_set<UInt256, beast::Uhash<>> const presets;
+};
 
-    // Both roots named, and neither in the store.
-    auto const header = makeHeader(UInt256{1}, UInt256{2});
-
-    bool loaded = true;
-    Ledger const ledger{
-        header, loaded, /*acquire=*/false, Rules{presets}, Fees{}, family, family.journal()};
-
-    EXPECT_FALSE(loaded);
-    expectFrozen(ledger, false);
-}
-
-/**
- * A named transaction root that is absent from the store is enough on its
- * own to report the ledger as not loaded and leave it unfrozen, even when
- * the state root is zero and so has nothing to fetch.
- */
-TEST(LedgerLoad, missing_transaction_root_alone_leaves_the_ledger_mutable)
+TEST_P(LedgerLoadTest, freezes_the_ledger_only_when_loaded)
 {
-    tests::TestNodeFamily family{beast::Journal{beast::Journal::getNullSink()}};
-    std::unordered_set<UInt256, beast::Uhash<>> const presets;
+    auto const& testCase = GetParam();
 
-    auto const header = makeHeader(UInt256{1}, UInt256{});
-
-    bool loaded = true;
-    Ledger const ledger{
-        header, loaded, /*acquire=*/false, Rules{presets}, Fees{}, family, family.journal()};
-
-    EXPECT_FALSE(loaded);
-    expectFrozen(ledger, false);
-}
-
-/**
- * A named state root that is absent from the store is enough on its own to
- * report the ledger as not loaded and leave it unfrozen, even when the
- * transaction root is zero and so has nothing to fetch.
- */
-TEST(LedgerLoad, missing_state_root_alone_leaves_the_ledger_mutable)
-{
-    tests::TestNodeFamily family{beast::Journal{beast::Journal::getNullSink()}};
-    std::unordered_set<UInt256, beast::Uhash<>> const presets;
-
-    auto const header = makeHeader(UInt256{}, UInt256{2});
-
-    bool loaded = true;
-    Ledger const ledger{
-        header, loaded, /*acquire=*/false, Rules{presets}, Fees{}, family, family.journal()};
-
-    EXPECT_FALSE(loaded);
-    expectFrozen(ledger, false);
-}
-
-/**
- * When the store holds the state root but not the transaction root, the
- * ledger is reported as not loaded, and the fetched state map stays unfrozen
- * along with the rest.
- */
-TEST(LedgerLoad, missing_transaction_root_beside_a_stored_state_root_leaves_the_ledger_mutable)
-{
-    tests::TestNodeFamily family{beast::Journal{beast::Journal::getNullSink()}};
-    std::unordered_set<UInt256, beast::Uhash<>> const presets;
-
-    auto const accountHash = storeOneItemMap(family, SHAMapType::STATE);
-    ASSERT_TRUE(accountHash.isNonZero());
-    auto const header = makeHeader(UInt256{1}, accountHash);
-
-    bool loaded = true;
-    Ledger const ledger{
-        header, loaded, /*acquire=*/false, Rules{presets}, Fees{}, family, family.journal()};
-
-    EXPECT_FALSE(loaded);
-    expectFrozen(ledger, false);
-}
-
-/**
- * When the store holds the transaction root but not the state root, the
- * ledger is reported as not loaded, and the fetched transaction map stays
- * unfrozen along with the rest. The mirror of the case above, since each
- * root is fetched by its own branch.
- */
-TEST(LedgerLoad, missing_state_root_beside_a_stored_transaction_root_leaves_the_ledger_mutable)
-{
-    tests::TestNodeFamily family{beast::Journal{beast::Journal::getNullSink()}};
-    std::unordered_set<UInt256, beast::Uhash<>> const presets;
-
-    auto const txHash = storeOneItemMap(family, SHAMapType::TRANSACTION);
-    ASSERT_TRUE(txHash.isNonZero());
-    auto const header = makeHeader(txHash, UInt256{2});
-
-    bool loaded = true;
-    Ledger const ledger{
-        header, loaded, /*acquire=*/false, Rules{presets}, Fees{}, family, family.journal()};
-
-    EXPECT_FALSE(loaded);
-    expectFrozen(ledger, false);
-}
-
-/**
- * A header whose two roots are both in the store loads, and the ledger and
- * both maps are frozen. The positive control for the cases above.
- */
-TEST(LedgerLoad, stored_roots_load_and_freeze)
-{
-    tests::TestNodeFamily family{beast::Journal{beast::Journal::getNullSink()}};
-    std::unordered_set<UInt256, beast::Uhash<>> const presets;
-
-    auto const txHash = storeOneItemMap(family, SHAMapType::TRANSACTION);
-    auto const accountHash = storeOneItemMap(family, SHAMapType::STATE);
-    ASSERT_TRUE(txHash.isNonZero());
-    ASSERT_TRUE(accountHash.isNonZero());
+    auto const txHash = makeRootHash(family, testCase.txRoot, SHAMapType::TRANSACTION);
+    auto const accountHash = makeRootHash(family, testCase.stateRoot, SHAMapType::STATE);
+    ASSERT_EQ(txHash.isNonZero(), testCase.txRoot != Root::Zero);
+    ASSERT_EQ(accountHash.isNonZero(), testCase.stateRoot != Root::Zero);
     auto const header = makeHeader(txHash, accountHash);
 
-    bool loaded = false;
+    // The start value is the opposite of the expected one, to show that the constructor sets it.
+    bool loaded = !testCase.loaded;
     Ledger const ledger{
         header, loaded, /*acquire=*/false, Rules{presets}, Fees{}, family, family.journal()};
 
-    EXPECT_TRUE(loaded);
-    expectFrozen(ledger, true);
+    EXPECT_EQ(loaded, testCase.loaded);
+    expectFrozen(ledger, testCase.loaded);
 }
 
-/**
- * A header naming no roots has nothing to fetch, so the ledger loads and is
- * frozen, which is the path a ledger found in the store takes.
- */
-TEST(LedgerLoad, zero_roots_load_and_freeze)
-{
-    tests::TestNodeFamily family{beast::Journal{beast::Journal::getNullSink()}};
-    std::unordered_set<UInt256, beast::Uhash<>> const presets;
-
-    auto const header = makeHeader(UInt256{}, UInt256{});
-
-    bool loaded = false;
-    Ledger const ledger{
-        header, loaded, /*acquire=*/false, Rules{presets}, Fees{}, family, family.journal()};
-
-    EXPECT_TRUE(loaded);
-    expectFrozen(ledger, true);
-}
+INSTANTIATE_TEST_SUITE_P(
+    LedgerLoad,
+    LedgerLoadTest,
+    ::testing::ValuesIn(kLoadCases),
+    [](::testing::TestParamInfo<LoadCase> const& info) { return std::string{info.param.name}; });
 
 }  // namespace xrpl::test

@@ -237,7 +237,7 @@ Ledger::Ledger(
         JLOG(j.warn()) << "Don't have state data root for ledger" << header_.seq;
     }
 
-    // Freeze only when both roots are fetched. The caller discards a ledger that is not loaded.
+    // Freeze only when no root is missing. The caller discards a ledger that is not loaded.
     if (loaded)
     {
         // Loaded locally. See Ledger::setImmutable().
