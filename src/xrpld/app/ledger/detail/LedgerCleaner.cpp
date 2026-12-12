@@ -26,6 +26,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <exception>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -225,9 +226,10 @@ public:
     //--------------------------------------------------------------------------
 private:
     /**
-     * The cleaner thread's body. Parks until clean() or stop() wakes it, then
-     * runs one cleaning pass. A pass that throws is logged and abandoned, and
-     * the thread parks again, so no exception leaves this thread.
+     * @brief Run the body of the cleaner thread.
+     *
+     * Parks until clean() or stop() wakes it, then runs one cleaning pass. A pass that throws is
+     * logged and abandoned, and the thread parks again, so no exception leaves this thread.
      */
     void
     run()
@@ -250,7 +252,7 @@ private:
             auto const abandon = [this](std::string const& reason) {
                 JLOG(j_.error()) << "Ledger cleaner pass stopped by " << reason;
 
-                // Nothing is running any more, so the status must not report a range.
+                // Nothing is running anymore, so the status must not report a range.
                 std::scoped_lock const lock(mutex_);
                 minRange_ = maxRange_ = 0;
             };
@@ -260,7 +262,7 @@ private:
             }
             catch (std::exception const& e)
             {
-                abandon(std::string("exception: ") + e.what());
+                abandon(std::format("exception: {}", e.what()));
             }
             catch (...)
             {
