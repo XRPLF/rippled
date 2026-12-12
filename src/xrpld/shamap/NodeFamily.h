@@ -69,8 +69,19 @@ public:
     void
     reset() override;
 
+    /**
+     * @brief Start an acquisition of the ledger that a missing-node report names.
+     *
+     * One pass runs at a time. While a pass runs, a report for a newer ledger makes the pass
+     * acquire that ledger next, and a report for an older ledger is dropped. When the pass has
+     * acquired the highest sequence that it saw, the next report starts a new pass. This also
+     * holds when the acquisition throws.
+     *
+     * @param seq The sequence of the ledger that the node belongs to.
+     * @param nodeHash The hash of the missing node, for the log.
+     */
     void
-    missingNodeAcquireBySeq(std::uint32_t seq, UInt256 const& hash) override;
+    missingNodeAcquireBySeq(std::uint32_t seq, UInt256 const& nodeHash) override;
 
     void
     missingNodeAcquireByHash(UInt256 const& hash, std::uint32_t seq) override

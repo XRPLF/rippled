@@ -63,20 +63,6 @@ NodeFamily::reset()
     (*tnCache_).reset();
 }
 
-/**
- * Start an acquisition of the ledger named by a missing-node report.
- *
- * One pass runs at a time. While a pass is running, maxSeq_ holds the
- * highest sequence reported so far, so a report for a newer ledger only
- * raises it and the running pass picks that ledger up next. A report for an
- * older ledger during a pass is dropped. Once the pass has acquired the
- * highest sequence it saw, the latch is released so the next report starts a
- * pass of its own. The release holds on every exit, including an exception
- * out of the acquisition.
- *
- * @param seq The sequence of the ledger the node belongs to.
- * @param nodeHash The hash of the missing node, named in the log.
- */
 void
 NodeFamily::missingNodeAcquireBySeq(std::uint32_t seq, UInt256 const& nodeHash)
 {
