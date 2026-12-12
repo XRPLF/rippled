@@ -76,8 +76,6 @@ Reader::parse(std::istream& sin, Value& root)
     // Those would allow streamed input from a file, if parse() were a
     // template function.
 
-    // Since std::string is reference-counted, this at least does not
-    // create an extra copy.
     std::string doc;
     std::getline(sin, doc, (char)EOF);
     return parse(doc, root);
@@ -918,7 +916,6 @@ operator>>(std::istream& sin, Value& root)
     json::Reader reader;
     bool const ok = reader.parse(sin, root);
 
-    // XRPL_ASSERT(ok, "json::operator>>() : parse succeeded");
     if (!ok)
         xrpl::Throw<std::runtime_error>(reader.getFormattedErrorMessages());
 

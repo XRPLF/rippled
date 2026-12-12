@@ -1,3 +1,4 @@
+// cspell:words evented
 #include <xrpld/rpc/RPCCall.h>
 
 #include <xrpld/core/Config.h>
@@ -23,6 +24,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
@@ -637,6 +639,16 @@ private:
         return rpcError(RpcInvalidParams);
     }
 
+    /**
+     * Reports whether @p jv is a request this client accepts as JSON-RPC 2.0:
+     * an object whose `jsonrpc` is rpc::kJsonRpcVersion and `ripplerpc` is
+     * rpc::kRippleRpcVersion2, carrying an `id` and a `method`, with `params`
+     * absent, null, an array or an object; or a non-empty array of such
+     * objects.
+     *
+     * @param jv The parsed argument.
+     * @return True when the shape is accepted.
+     */
     bool
     isValidJson2(json::Value const& jv)
     {
@@ -649,16 +661,14 @@ private:
             return std::all_of(
                 jv.begin(), jv.end(), [this](auto const& j) { return isValidJson2(j); });
         }
-        if (jv.isObject())
+        if (jv.isObject() && jv.isMember(jss::jsonrpc) &&
+            jv[jss::jsonrpc] == rpc::kJsonRpcVersion && jv.isMember(jss::ripplerpc) &&
+            jv[jss::ripplerpc] == rpc::kRippleRpcVersion2 && jv.isMember(jss::id) &&
+            jv.isMember(jss::method))
         {
-            if (jv.isMember(jss::jsonrpc) && jv[jss::jsonrpc] == "2.0" &&
-                jv.isMember(jss::ripplerpc) && jv[jss::ripplerpc] == "2.0" &&
-                jv.isMember(jss::id) && jv.isMember(jss::method))
-            {
-                return !jv.isMember(jss::params) ||
-                    (jv[jss::params].isNull() || jv[jss::params].isArray() ||
-                     jv[jss::params].isObject());
-            }
+            return !jv.isMember(jss::params) ||
+                (jv[jss::params].isNull() || jv[jss::params].isArray() ||
+                 jv[jss::params].isObject());
         }
         return false;
     }
@@ -1171,10 +1181,10 @@ private:
     {
         json::Value jvRequest{json::ValueType::Object};
 
-        if (jvParams.size() == 2 || jvParams.size() == 4)
+        if ((jvParams.size() == 2 || jvParams.size() == 4) &&
+            jvParams[1u].asString() == jss::binary)
         {
-            if (jvParams[1u].asString() == jss::binary)
-                jvRequest[jss::binary] = true;
+            jvRequest[jss::binary] = true;
         }
 
         if (jvParams.size() >= 3)
@@ -1831,7 +1841,6 @@ struct RPCCallImp
 {
     explicit RPCCallImp() = default;
 
-    // VFALCO NOTE Is this a to-do comment or a doc comment?
     // Place the async result somewhere useful.
     static void
     callRPCHandler(json::Value* jvOutput, json::Value const& jvInput)
@@ -2142,7 +2151,6 @@ fromNetwork(
 {
     auto const j = logs.journal("HTTPClient");
 
-    // Connect to localhost
     if (!quiet)
     {
         JLOG(j.info()) << (bSSL ? "Securely connecting to " : "Connecting to ") << strIp << ":"

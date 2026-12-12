@@ -5,17 +5,37 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/Concepts.h>
+#include <xrpl/protocol/Quality.h>
+#include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/TER.h>
 #include <xrpl/tx/paths/BookTip.h>
 #include <xrpl/tx/paths/Offer.h>
 
 #include <boost/container/flat_set.hpp>
 
 #include <cstdint>
+#include <expected>
 #include <optional>
+#include <utility>
 
 namespace xrpl {
+
+/**
+ * The funds the owner of an offer has to deliver the offer's TakerGets, as
+ * TOfferStreamBase::step() computes them when it decides whether the offer
+ * is funded.
+ */
+[[nodiscard]] STAmount
+offerOwnerFunds(
+    ReadView const& view,
+    AccountID const& owner,
+    STAmount const& takerGets,
+    beast::Journal j);
 
 template <StepAmount TIn, StepAmount TOut>
 class TOfferStreamBase
@@ -57,11 +77,19 @@ protected:
     ApplyView& cancelView_;
     Book book_;
     bool validBook_;
-    NetClock::time_point const expire_;
+    // The pool assets of each side of the book that is an AMM's LPToken,
+    // resolved once so that each offer only checks its owner's authorization.
+    std::expected<std::optional<std::pair<Asset, Asset>>, TER> const lpTokenIn_;
+    std::expected<std::optional<std::pair<Asset, Asset>>, TER> const lpTokenOut_;
+    NetClock::TimePoint const expire_;
     BookTip tip_;
     TOffer<TIn, TOut> offer_;
     std::optional<TOut> ownerFunds_;
     StepCounter& counter_;
+    // Quality of the first directory entry stepped over, whether or not that
+    // entry was a usable offer. It is the raw book tip, which is also what
+    // strand ranking reads.
+    std::optional<Quality> rawTipQuality_;
 
     void
     erase(ApplyView& view);
@@ -79,7 +107,7 @@ public:
         ApplyView& view,
         ApplyView& cancelView,
         Book const& book,
-        NetClock::time_point when,
+        NetClock::TimePoint when,
         StepCounter& counter,
         beast::Journal journal);
 
@@ -114,6 +142,25 @@ public:
         return *ownerFunds_;  // NOLINT(bugprone-unchecked-optional-access) always set after step()
                               // is called
     }
+
+    /**
+     * Whether the owner of the tip offer has the same funds in the cancel
+     * view, that is, the caller has not changed them.
+     * For a caller, only valid if step() returned `true`. step() uses it
+     * once it has read the owner's funds for the offer.
+     */
+    [[nodiscard]] bool
+    ownerFundsUnchanged() const;
+
+    /**
+     * Quality of the first directory entry stepped over, usable offer or
+     * not. Unset until step() is called or if the book is empty.
+     */
+    [[nodiscard]] std::optional<Quality> const&
+    rawTipQuality() const
+    {
+        return rawTipQuality_;
+    }
 };
 
 /**
@@ -139,6 +186,7 @@ class FlowOfferStream : public TOfferStreamBase<TIn, TOut>
 {
 private:
     boost::container::flat_set<UInt256> permToRemove_;
+    boost::container::flat_set<UInt256> selfCrossed_;
 
 public:
     using TOfferStreamBase<TIn, TOut>::TOfferStreamBase;
@@ -154,6 +202,24 @@ public:
     permToRemove() const
     {
         return permToRemove_;
+    }
+
+    /**
+     * Remove an offer that the taker crossed with its own new offer. The
+     * removal is also in permToRemove(), but it is caused by the transaction,
+     * so it is not kept after a `tec` reset.
+     */
+    void
+    rmSelfCrossedOffer(UInt256 const& offerIndex)
+    {
+        permRmOffer(offerIndex);
+        selfCrossed_.insert(offerIndex);
+    }
+
+    [[nodiscard]] boost::container::flat_set<UInt256> const&
+    selfCrossed() const
+    {
+        return selfCrossed_;
     }
 };
 }  // namespace xrpl
