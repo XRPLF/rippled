@@ -2,7 +2,6 @@
 
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/TxQ.h>
-#include <xrpld/core/TimeKeeper.h>
 #include <xrpld/overlay/Overlay.h>
 
 #include <xrpl/basics/Log.h>
@@ -20,6 +19,7 @@
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/server/NetworkOPs.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/tx/apply.h>
 
@@ -140,7 +140,8 @@ OpenLedger::accept(
         }
         // LCOV_EXCL_STOP
 
-        if (auto const toSkip = app.getHashRouter().shouldRelay(txId))
+        if (auto const toSkip = app.getHashRouter().shouldRelay(txId);
+            toSkip && app.getOPs().mayRelayPQKeySet(*tx, next->seq()))
         {
             JLOG(j_.debug()) << "Relaying recovered tx " << txId;
             protocol::TMTransaction msg;
@@ -149,8 +150,7 @@ OpenLedger::accept(
             tx->add(s);
             msg.set_rawtransaction(s.data(), s.size());
             msg.set_status(protocol::tsNEW);
-            msg.set_receivetimestamp(app.getTimeKeeper().now().time_since_epoch().count());
-            app.getOverlay().relay(txId, msg, *toSkip);
+            app.getOverlay().relay(*tx, msg, *toSkip);
         }
     }
 

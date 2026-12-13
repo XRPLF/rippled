@@ -11,6 +11,7 @@
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/UintTypes.h>
 
@@ -664,6 +665,17 @@ ammBinHolding(UInt256 const& ammID, AccountID const& owner, std::int32_t binID) 
 Keylet
 ammBinHolding(UInt256 const& key) noexcept;
 
+Keylet
+manifest(PublicKey const& pk) noexcept;
+
+/**
+ * The PQPublicKey entry of a UOV public key.
+ *
+ * @param keyID The key id: the AccountID of the key form.
+ * @return The keylet of the entry.
+ */
+[[nodiscard]] Keylet
+pqPublicKey(AccountID const& keyID) noexcept;
 }  // namespace keylet
 
 // Everything below is deprecated and should be removed in favor of keylets:

@@ -50,8 +50,12 @@ NegativeUNLVote::doVoting(
     // Build NodeID to PublicKey map for lookup before creating ttUNL_MODIFY Tx.
     HashSet<NodeID> unlNodeIDs;
     HashMap<NodeID, PublicKey> nidToKeyMap;
+    // A validator named by a Dilithium key is voted on only with Quantum, and one named by a uov
+    // reference only with QuantumUOV.
     for (auto const& k : unlKeys)
     {
+        if (!validatorMasterKeyEnabled(k.slice(), prevLedger->rules()))
+            continue;
         auto nid = calcNodeID(k);
         nidToKeyMap.emplace(nid, k);
         unlNodeIDs.emplace(nid);

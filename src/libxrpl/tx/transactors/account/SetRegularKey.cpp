@@ -6,7 +6,6 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
-#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
@@ -22,17 +21,14 @@ SetRegularKey::calculateBaseFee(ReadView const& view, STTx const& tx)
     auto const id = tx.getAccountID(sfAccount);
     auto const spk = tx.getSigningPubKey();
 
-    if (publicKeyType(makeSlice(spk)))
+    if (signingKeyAccountID(makeSlice(spk), view.rules()) == id)
     {
-        if (calcAccountID(PublicKey(makeSlice(spk))) == id)
-        {
-            auto const sle = view.read(keylet::account(id));
+        auto const sle = view.read(keylet::account(id));
 
-            if (sle && !sle->isFlag(lsfPasswordSpent))
-            {
-                // flag is armed and they signed with the right account
-                return calculateCounterpartyFee(view, tx);
-            }
+        if (sle && !sle->isFlag(lsfPasswordSpent))
+        {
+            // flag is armed and they signed with the right account
+            return calculateCounterpartyFee(view, tx);
         }
     }
 
@@ -51,7 +47,7 @@ SetRegularKey::preflight(PreflightContext const& ctx)
     if (ctx.tx.isFieldPresent(sfCounterpartySignature))
     {
         if (auto const ret = detail::preflightCheckSigningKey(
-                ctx.tx.getFieldObject(sfCounterpartySignature), ctx.j))
+                ctx.tx.getFieldObject(sfCounterpartySignature), ctx.rules, ctx.j))
             return ret;
     }
 

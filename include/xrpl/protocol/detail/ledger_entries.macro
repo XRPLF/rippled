@@ -155,6 +155,7 @@ LEDGER_ENTRY(ltACCOUNT_ROOT, 0x0061, AccountRoot, account, ({
     {sfLoanBrokerID,           SoeOptional}, // pseudo-account designator
     {sfLastInteraction,        SoeOptional},
     {sfFirewallLimit,          SoeOptional},
+    {sfManifestID,             SoeOptional},
 }))
 
 /** A ledger object which contains a list of object identifiers.
@@ -785,6 +786,43 @@ LEDGER_ENTRY(ltBALLOT, 0x0206, Ballot, ballot, ({
     {sfCloseTime,            SoeRequired},
     {sfVoteCount,            SoeDefault},
     {sfResults,              SoeOptional},  // plaintext counts, present after finalize
+    {sfOwnerNode,            SoeRequired},
+    {sfPreviousTxnID,        SoeRequired},
+    {sfPreviousTxnLgrSeq,    SoeRequired},
+}))
+
+LEDGER_ENTRY(ltMANIFEST, 0x021A, Manifest, manifest_entry, ({
+    {sfAccount,             SoeRequired},
+    {sfPublicKey,           SoeRequired},
+    {sfSigningPubKey,       SoeOptional}, /* may be absent if the master is revoked */
+    {sfSequence,            SoeRequired},
+    /* sfVersion defaults to 0 and is omitted from the signed payload when
+       absent. Storing it unconditionally would change the bytes and break
+       signature verification when the manifest is reconstructed. */
+    {sfVersion,             SoeOptional},
+    {sfDomain,              SoeOptional},
+    /* The signatures are mirrored so the object is a lossless copy of the
+       manifest and can be independently verified, and re-served to peers,
+       by any node reading it (see ManifestCache::applyLedger). */
+    {sfMasterSignature,     SoeRequired},
+    {sfSignature,           SoeOptional}, /* absent if the master is revoked */
+    {sfManifestID,          SoeOptional}, /* pointer to the identical other copy on the other key */
+    {sfPreviousTxnID,       SoeRequired},
+    {sfPreviousTxnLgrSeq,   SoeRequired},
+}))
+
+/** A UOV public key published by PQKeySet, stored once in the ledger.
+
+    It is keyed by the key id, the AccountID of the key form, so a signature
+    that names the key by its 21-byte account reference finds it. Its Owner
+    published it, holds one owner reserve for it, and alone may delete it.
+
+    \sa keylet::pqPublicKey
+ */
+LEDGER_ENTRY(ltPQ_PUBLIC_KEY, 0x0214, PQPublicKey, pq_public_key, ({
+    {sfPQPublicKeyType,      SoeRequired},
+    {sfPQPublicKeyData,      SoeRequired},
+    {sfOwner,                SoeRequired},
     {sfOwnerNode,            SoeRequired},
     {sfPreviousTxnID,        SoeRequired},
     {sfPreviousTxnLgrSeq,    SoeRequired},

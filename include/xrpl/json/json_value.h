@@ -1,13 +1,18 @@
 #pragma once
 
 #include <xrpl/basics/Number.h>
+#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_forwards.h>
 
+#include <concepts>
+#include <cstddef>
 #include <cstring>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 /**
@@ -86,7 +91,7 @@ operator==(StaticString x, std::string const& y)
 }
 
 /**
- * @brief Represents a <a HREF="http://www.json.org">JSON</a> value.
+ * @brief Represents a [JSON](https://www.json.org) value.
  *
  * This class is a discriminated union wrapper that can represent a:
  * - signed integer [range: Value::kMinInt - Value::kMaxInt]
@@ -112,10 +117,17 @@ operator==(StaticString x, std::string const& y)
  *
  * It is possible to iterate over the list of a ValueType::Object values using
  * the getMemberNames() method.
+ *
+ * A value can carry a secret mark (see secretOrigin()). A copy, a move and an
+ * assignment carry the mark. A null value that becomes an array or an object
+ * on its first access keeps its mark. The comparison operators ignore it.
  */
 class Value
 {
     friend class ValueIteratorBase;
+
+    friend void
+    markSecretMembers(Value& value, SecretOrigin origin);
 
 public:
     using Members = std::vector<std::string>;
@@ -184,6 +196,7 @@ public:
     Value(double value);
     Value(char const* value);
     Value(xrpl::Number const& value);
+
     /**
      * @brief Constructs a value from a static string.
      *
@@ -197,7 +210,26 @@ public:
      * @endcode
      */
     Value(StaticString const& value);
+
+    /**
+     * @brief Constructs a value from a string.
+     *
+     * The characters are copied, so the string need not outlive the call.
+     *
+     * @param value The characters to copy.
+     */
     Value(std::string const& value);
+
+    /**
+     * @brief Constructs a value from a string view.
+     *
+     * The characters are copied, so the view need not outlive the call and need
+     * not end in a null character.
+     *
+     * @param value The characters to copy.
+     */
+    Value(std::string_view value);
+
     Value(bool value);
     Value(Value const& other);
     ~Value();
@@ -209,14 +241,40 @@ public:
 
     Value(Value&& other) noexcept;
 
-    /**
-     * Swap values.
-     */
-    void
-    swap(Value& other) noexcept;
-
     [[nodiscard]] ValueType
     type() const;
+
+    /**
+     * Makes a string value that holds a secret of a reply, for example a key
+     * that `wallet_propose` generates.
+     *
+     * @param text The secret. The characters are copied.
+     * @return A string value with the origin SecretOrigin::Reply.
+     */
+    [[nodiscard]] static Value
+    secret(std::string_view text);
+
+    /**
+     * @return The message that the secret in this value belongs to, or
+     *         SecretOrigin::None when the value is not a secret. See
+     *         SecretPolicy.
+     */
+    [[nodiscard]] SecretOrigin
+    secretOrigin() const noexcept
+    {
+        return secretOrigin_;
+    }
+
+    /**
+     * Reports whether this value holds a secret.
+     *
+     * @return True if secretOrigin() is not SecretOrigin::None.
+     */
+    [[nodiscard]] bool
+    isSecret() const noexcept
+    {
+        return secretOrigin_ != SecretOrigin::None;
+    }
 
     [[nodiscard]] char const*
     asCString() const;
@@ -449,6 +507,23 @@ private:
     Value&
     resolveReference(char const* key, bool isStatic);
 
+    /**
+     * Turns this null value into an empty container. The value keeps its
+     * secret mark.
+     *
+     * @param type ValueType::Array or ValueType::Object.
+     */
+    void
+    makeContainer(ValueType type);
+
+    /**
+     * Exchanges the content and the secret mark of two values.
+     *
+     * @param other The value to exchange with.
+     */
+    void
+    swap(Value& other) noexcept;
+
 private:
     union ValueHolder
     {
@@ -461,6 +536,7 @@ private:
     } value_;
     ValueType type_ : 8;
     int allocated_ : 1 {};  // Notes: if declared as bool, bitfield is useless.
+    SecretOrigin secretOrigin_ : detail::kSecretOriginBits{};
 };
 
 inline Value
@@ -471,6 +547,45 @@ toJson(xrpl::Number const& number)
 
 bool
 operator==(Value const&, Value const&);
+
+/**
+ * Compares a value with the characters of a string, in place.
+ *
+ * Any right-hand side that converts to a string view takes this path: a
+ * literal, a `char const*`, a `std::string` or a view. Deduction matches each
+ * exactly, ahead of its conversion to a Value. A `0` deduces as `int`, which no
+ * view accepts, and `nullptr` is excluded, so both compare through Value like
+ * every other type.
+ *
+ * @tparam T A type that converts to `std::string_view`, except
+ *           `std::nullptr_t`.
+ * @param value The value to compare.
+ * @param text The characters to compare it against. A null pointer reads as
+ *             empty text.
+ * @return Whether `value` is a string whose characters, up to its first null
+ *         character, are exactly `text`.
+ */
+template <class T>
+    requires std::convertible_to<T const&, std::string_view> && (!std::same_as<T, std::nullptr_t>)
+bool
+operator==(Value const& value, T const& text)
+{
+    if (!value.isString())
+        return false;
+
+    // A string value holding a null pointer equals no text, not even the empty one.
+    char const* const s = value.asCString();
+    if (s == nullptr)
+        return false;
+
+    // A null pointer names no characters, as it does when it builds a Value.
+    if constexpr (std::is_pointer_v<T>)
+    {
+        if (text == nullptr)
+            return std::string_view{s}.empty();
+    }
+    return std::string_view{s} == std::string_view{text};
+}
 
 bool
 operator<(Value const&, Value const&);

@@ -1,6 +1,11 @@
 #pragma once
 
+#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_value.h>
+
+#include <algorithm>
+#include <array>
+#include <string_view>
 
 namespace xrpl::jss {
 
@@ -118,6 +123,8 @@ JSS(all_or_none);                 // out: NetworkOPs
 JSS(actor);                       // in/out: AccountTx
 JSS(acquiring);                   // out: LedgerRequest
 JSS(address);                     // out: PeerImp
+JSS(admin_password);              // in: Role; out: RPCCall
+JSS(admin_user);                  // in: Role; out: RPCCall
 JSS(affected);                    // out: AcceptedLedgerTx
 JSS(age);                         // out: NetworkOPs, Peers
 JSS(alternatives);                // out: PathRequest, RipplePathFind
@@ -345,6 +352,7 @@ JSS(jsonrpc);                        // json version
 JSS(jq_trans_overflow);              // JobQueue transaction limit overflow.
 JSS(kept);                           // out: SubmitTransaction
 JSS(key);                            // out
+JSS(key_form);                       // out: WalletPropose, ValidationCreate
 JSS(key_type);                       // in/out: WalletPropose, TransactionSign
 JSS(latency);                        // out: PeerImp
 JSS(last);                           // out: RPCVersion
@@ -755,6 +763,31 @@ JSS(write_load);                  // out: GetCounts
 #pragma pop_macro("LEDGER_ENTRY_DUPLICATE")
 
 #undef JSS
+
+// Each literal of json::kSecretFields must equal its entry in this header.
+static_assert(
+    std::ranges::equal(
+        json::kSecretFields,
+        std::to_array<std::string_view>({
+            admin_password.cStr(),
+            admin_user.cStr(),
+            master_key.cStr(),
+            master_seed.cStr(),
+            master_seed_hex.cStr(),
+            passphrase.cStr(),
+            password.cStr(),
+            secret.cStr(),
+            seed.cStr(),
+            seed_hex.cStr(),
+            url.cStr(),
+            url_password.cStr(),
+            url_username.cStr(),
+            username.cStr(),
+            validation_key.cStr(),
+            validation_private_key.cStr(),
+            validation_seed.cStr(),
+        })),
+    "kSecretFields must name the same fields as their jss entries, in the same order");
 
 // NOLINTEND(readability-identifier-naming)
 

@@ -54,6 +54,11 @@ isValidProposalTxnType(STObject const& proposedTx)
     if (isPseudoTx(proposedTx))
         return false;
 
+    // A SetManifest carries no account signature: its authority is the
+    // manifest's own signatures, so no account can propose it for cosigning.
+    if (type == ttMANIFEST_SET)
+        return false;
+
     if (proposedTx.isFieldPresent(sfFlags) &&
         (proposedTx.getFieldU32(sfFlags) & tfInnerBatchTxn) != 0u)
         return false;
@@ -75,7 +80,7 @@ isValidProposalTxnType(STObject const& proposedTx)
             // pseudo-transactions: STTx construction forbids inner Batches, so
             // a proposal must not be able to store one either.
             if (std::ranges::find(kProposalTxTypes, innerType) != kProposalTxTypes.end() ||
-                innerType == ttBATCH || isPseudoTx(inner))
+                innerType == ttBATCH || innerType == ttMANIFEST_SET || isPseudoTx(inner))
                 return false;
         }
     }

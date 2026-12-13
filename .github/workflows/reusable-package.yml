@@ -8,7 +8,8 @@
 #     distros and run the binaries there, so a package that cannot be installed
 #     never reaches Nexus
 #   - 'publish' uploads with the image's publish_pkg.py, doing a --dry-run
-#     unless 'publish: true'
+#     unless 'publish: true' and the config's "package" map does not set
+#     "publish" to false
 #   - 'docker' builds an Ubuntu image from the tested DEB, and one with the
 #     voidstar binary for Antithesis, pushing them to Docker Hub and to the
 #     Antithesis registry only with 'publish: true'
@@ -66,6 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.generate.outputs.matrix }}
+      count: ${{ steps.generate.outputs.count }}
       deb_package_names: ${{ steps.generate.outputs.deb_package_names }}
       rpm_package_names: ${{ steps.generate.outputs.rpm_package_names }}
     steps:
@@ -80,11 +82,17 @@ jobs:
       - name: Generate packaging matrix
         id: generate
         working-directory: .github/scripts/strategy-matrix
-        run: ./generate.py --packaging >>"${GITHUB_OUTPUT}"
+        env:
+          EVENT: ${{ github.event_name }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: ./generate.py --packaging --event="${EVENT}" --labels="${LABELS}" --ref-type="${REF_TYPE}" >>"${GITHUB_OUTPUT}"
 
   package:
     needs: [generate-matrix]
-    if: ${{ github.event.repository.visibility == 'public' || startsWith(github.ref, 'refs/tags/') }}
+    # An unlabeled pull request packages nothing, and GitHub Actions fails a job
+    # whose strategy matrix has no entries.
+    if: ${{ needs.generate-matrix.outputs.count != '0' && (github.event.repository.visibility == 'public' || startsWith(github.ref, 'refs/tags/')) }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
@@ -213,7 +221,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
-    name: "publish ${{ matrix.xrpld_artifact_name }}${{ !inputs.publish && ' (dry run)' || '' }}"
+    name: "publish ${{ matrix.xrpld_artifact_name }}${{ !(inputs.publish && matrix.publish) && ' (dry run)' || '' }}"
     permissions:
       contents: read
     runs-on: ["self-hosted", "Linux", "X64", "heavy"]
@@ -244,10 +252,10 @@ jobs:
       - name: Publish package
         env:
           CHANNEL: ${{ steps.release_info.outputs.channel }}
-          DRY_RUN_OPTION: ${{ !inputs.publish && '--dry-run' || '' }}
+          DRY_RUN_OPTION: ${{ !(inputs.publish && matrix.publish) && '--dry-run' || '' }}
           NEXUS_URL: ${{ inputs.nexus_url }}
-          NEXUS_USERNAME: ${{ inputs.publish && secrets.remote_username || '' }}
-          NEXUS_PASSWORD: ${{ inputs.publish && secrets.remote_password || '' }}
+          NEXUS_USERNAME: ${{ inputs.publish && matrix.publish && secrets.remote_username || '' }}
+          NEXUS_PASSWORD: ${{ inputs.publish && matrix.publish && secrets.remote_password || '' }}
         run: |
           publish_pkg.py \
               --channel "${CHANNEL}" \
@@ -326,14 +334,14 @@ jobs:
 
       - name: Log in to Docker Hub
         if: ${{ env.PUSH == 'true' && matrix.target == 'xrpld' }}
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: xrplf
           password: ${{ secrets.dockerhub_token }}
 
       - name: Log in to the Antithesis registry
         if: ${{ env.PUSH == 'true' && matrix.target == 'voidstar' }}
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ secrets.antithesis_docker_host }}
           username: _json_key

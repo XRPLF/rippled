@@ -57,10 +57,4 @@ addJson(json::Value&, LedgerFill const&);
 json::Value
 getJson(LedgerFill const&);
 
-/**
- * Copy all the keys and values from one object into another.
- */
-void
-copyFrom(json::Value& to, json::Value const& from);
-
 }  // namespace xrpl

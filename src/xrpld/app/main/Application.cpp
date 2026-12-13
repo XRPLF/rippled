@@ -1331,6 +1331,7 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
         if (!validatorManifests_->load(
                 getWalletDB(),
                 "ValidatorManifests",
+                getLedgerMaster().getValidatedRules(),
                 validatorKeys_.manifest,
                 config().section(Sections::kValidatorKeyRevocation).values()))
         {
@@ -1338,7 +1339,8 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
             return false;
         }
 
-        publisherManifests_->load(getWalletDB(), "PublisherManifests");
+        publisherManifests_->load(
+            getWalletDB(), "PublisherManifests", getLedgerMaster().getValidatedRules());
 
         // It is possible to have a valid ValidatorKeys object without
         // setting the signingKey or masterKey. This occurs if the

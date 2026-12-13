@@ -20,7 +20,6 @@
 #include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
-#include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Wallet.h>
 
 #include <boost/algorithm/string/join.hpp>
@@ -190,7 +189,7 @@ public:
         // validators with these newest votes.
         for (auto const& val : valSet)
         {
-            auto const pkHuman = toBase58(TokenType::NodePublic, val->getSignerPublic());
+            auto const pkHuman = toNodePublicText(val->getSignerPublic());
             // If this validation comes from one of our trusted validators...
             if (auto const iter = recordedVotes_.find(val->getSignerPublic());
                 iter != recordedVotes_.end())
@@ -230,7 +229,7 @@ public:
         std::ranges::for_each(
             recordedVotes_,
             [&closeTime, newTimeout, &j](decltype(recordedVotes_)::value_type& votes) {
-                auto const pkHuman = toBase58(TokenType::NodePublic, votes.first);
+                auto const pkHuman = toNodePublicText(votes.first);
                 if (!votes.second.timeout)
                 {
                     XRPL_ASSERT(

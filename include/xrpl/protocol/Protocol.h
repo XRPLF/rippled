@@ -643,4 +643,19 @@ constexpr std::uint8_t kEcCompressedPrefixEvenY = 0x02;
  */
 constexpr std::uint8_t kEcCompressedPrefixOddY = 0x03;
 
+/**
+ * First byte of a Falcon-512 public key: the Falcon header 0x00 + log2(512)
+ */
+constexpr std::uint8_t kFalconPublicKeyHeader = 0x09;
+
+/**
+ * First byte of a SLH-DSA-SHA2-128s public key, before PK.seed and PK.root
+ */
+constexpr std::uint8_t kSphincsPublicKeyHeader = 0xF5;
+
+/**
+ * First byte of a SHRINCS public key, before the 48-byte SHRINCS public key
+ */
+constexpr std::uint8_t kShrincsPublicKeyHeader = 0xF7;
+
 }  // namespace xrpl

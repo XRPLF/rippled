@@ -14,7 +14,26 @@ let
   llvmVersion = 23;
 
   gccPackage = pkgs."gcc${toString gccVersion}";
-  llvmPackages = pkgs."llvmPackages_${toString llvmVersion}";
+  llvmPackages =
+    let
+      stock = pkgs."llvmPackages_${toString llvmVersion}";
+      # libc++ 22 (macOS 27 SDK) breaks Boost.ICL < 1.92 (boostorg/icl#51); keep the 26 SDK's.
+      # TODO: drop once Boost >= 1.92.0.
+      libcxx = pkgs.darwin.libcxx.overrideAttrs {
+        version = "21.1.6+apple-sdk-${pkgs.apple-sdk_26.version}";
+        inherit (pkgs.apple-sdk_26) src;
+      };
+      clang = stock.clang.override { inherit libcxx; };
+    in
+    if pkgs.stdenv.hostPlatform.isDarwin then
+      stock
+      // {
+        inherit clang;
+        stdenv = pkgs.overrideCC stock.stdenv clang;
+        clang-tools = stock.clang-tools.override { inherit clang; };
+      }
+    else
+      stock;
 
   # Bound explicitly so it tracks llvmPackages above, not the `with pkgs` default.
   # isLinux first: darwin must not evaluate the custom glibc.
@@ -23,22 +42,6 @@ let
       inherit (import ./linux.nix { inherit pkgs customGlibc; }) clang;
     }
   );
-
-  # In LLVM 22, run-clang-tidy.py moved from share/clang/ to bin/, so nixpkgs
-  # clang-tools no longer links it. Wrap it manually.
-  runClangTidy = pkgs.writeShellScriptBin "run-clang-tidy" ''
-    exec ${pkgs.python3}/bin/python3 ${llvmPackages.clang-unwrapped}/bin/run-clang-tidy "$@"
-  '';
-
-  # Distrusts the roots of the compromised eMudhra intermediates;
-  # see https://emudhra.we-have-a-problem.com/.
-  # TODO: revert to plain pkgs.cacert once nixpkgs ships cacert >= 3.131.1.
-  cacert = pkgs.cacert.override {
-    blacklist = [
-      "Comodo AAA Services root"
-      "emSign ECC Root CA - G3"
-    ];
-  };
 
   # Conan 2.33 is the first release whose settings.yml accepts clang 23.
   # TODO: drop once nixpkgs ships it.
@@ -113,18 +116,13 @@ let
       "clang-tidy"
       "clang-apply-replacements"
       "clang-format"
+      "run-clang-tidy"
     ];
-  };
-  runClangTidyLink = mkVersionedToolLinks {
-    name = "run-clang-tidy";
-    package = runClangTidy;
-    version = llvmVersion;
-    tools = [ "run-clang-tidy" ];
   };
 in
 {
+  inherit (pkgs) cacert;
   inherit
-    cacert
     gccVersion
     llvmVersion
     gccPackage
@@ -136,7 +134,6 @@ in
   commonPackages =
     (with pkgs; [
       clangToolLinks
-      runClangTidyLink
       ccache
       clangbuildanalyzer
       clangTools
@@ -163,7 +160,6 @@ in
       pkg-config
       pre-commit
       python3
-      runClangTidy
       vim
       zip
     ])

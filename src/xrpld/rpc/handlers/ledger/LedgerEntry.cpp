@@ -3,6 +3,8 @@
 #include <xrpld/rpc/detail/RPCLedgerHelpers.h>
 #include <xrpld/rpc/handlers/ledger/LedgerEntryHelpers.h>
 
+#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_errors.h>
@@ -14,7 +16,9 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STObject.h>
@@ -22,6 +26,7 @@
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/protocol/tokens.h>
 
 #include <grpcpp/support/status.h>
 #include <org/xrpl/rpc/v1/get_ledger_entry.pb.h>
@@ -31,6 +36,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -463,6 +469,29 @@ parseDID(
     return keylet::did(*account).key;
 }
 
+// "pq_public_key": the key id, as an address or 40 hex digits, or the
+// 21-byte account reference in hex.
+static std::expected<UInt256, json::Value>
+parsePQPublicKey(
+    json::Value const& params,
+    json::StaticString const fieldName,
+    [[maybe_unused]] unsigned const apiVersion)
+{
+    if (auto const keyID = ledger_entry_helpers::parse<AccountID>(params))
+        return keylet::pqPublicKey(*keyID).key;
+
+    if (auto const blob = ledger_entry_helpers::parseHexBlob(params, pq::kReferenceBytes))
+    {
+        if (blob->size() == AccountID::kBytes)
+            return keylet::pqPublicKey(AccountID::fromVoid(blob->data())).key;
+        if (pq::isKeyReference(makeSlice(*blob)))
+            return keylet::pqPublicKey(pq::referenceAccountID(makeSlice(*blob))).key;
+    }
+
+    return ledger_entry_helpers::invalidFieldError(
+        "malformedRequest", fieldName, "key id or account reference");
+}
+
 static std::expected<UInt256, json::Value>
 parseDirectoryNode(
     json::Value const& params,
@@ -794,6 +823,44 @@ parseNFTokenPage(
     [[maybe_unused]] unsigned const apiVersion)
 {
     return parseObjectID(params, fieldName, "hex string");
+}
+
+static std::expected<UInt256, json::Value>
+parseManifest(
+    json::Value const& params,
+    json::StaticString const fieldName,
+    [[maybe_unused]] unsigned const apiVersion)
+{
+    if (!params.isObject())
+        return parseObjectID(params, fieldName);
+
+    // The object form names the key the manifest copy is stored under: the
+    // master key or the current ephemeral key, as a node public key in base58
+    // or in hex.
+    if (!params.isMember(jss::public_key))
+        return ledger_entry_helpers::missingFieldError(jss::public_key);
+
+    auto const& value = params[jss::public_key];
+    if (!value.isString())
+    {
+        return ledger_entry_helpers::invalidFieldError(
+            "malformedRequest", jss::public_key, "public key");
+    }
+
+    auto const text = value.asString();
+    std::optional<PublicKey> pk = parseBase58<PublicKey>(TokenType::NodePublic, text);
+    if (!pk)
+    {
+        if (auto const raw = strUnHex(text); raw && publicKeyType(makeSlice(*raw)))
+            pk.emplace(makeSlice(*raw));
+    }
+    if (!pk)
+    {
+        return ledger_entry_helpers::invalidFieldError(
+            "malformedRequest", jss::public_key, "public key");
+    }
+
+    return keylet::manifest(*pk).key;
 }
 
 auto const parseNegativeUNL = fixed(keylet::negativeUNL());

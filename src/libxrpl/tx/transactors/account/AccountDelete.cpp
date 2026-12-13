@@ -26,6 +26,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
+#include <xrpl/tx/transactors/account/PQKeySet.h>
 #include <xrpl/tx/transactors/account/SetPasskeyList.h>
 #include <xrpl/tx/transactors/account/SignerListSet.h>
 #include <xrpl/tx/transactors/delegate/DelegateSet.h>
@@ -234,6 +235,18 @@ removeAMMBinHoldingFromLedger(
     return tesSUCCESS;
 }
 
+TER
+removePQPublicKeyFromLedger(
+    ServiceRegistry&,
+    ApplyView& view,
+    AccountID const& account,
+    UInt256 const&,
+    SLE::Ref sleDel,
+    beast::Journal j)
+{
+    return PQKeySet::deleteEntry(view, sleDel, account, j);
+}
+
 // Return nullptr if the LedgerEntryType represents an obligation that can't
 // be deleted.  Otherwise return the pointer to the function that can delete
 // the non-obligation
@@ -266,6 +279,8 @@ nonObligationDeleter(LedgerEntryType t)
             return removeWithdrawPreauthFromLedger;
         case ltAMM_BIN_HOLDING:
             return removeAMMBinHoldingFromLedger;
+        case ltPQ_PUBLIC_KEY:
+            return removePQPublicKeyFromLedger;
         default:
             return nullptr;
     }
@@ -331,6 +346,12 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
     }
     if (sleAccount->isFieldPresent(sfSponsoringOwnerCount) ||
         sleAccount->isFieldPresent(sfSponsoringAccountCount))
+        return tecHAS_OBLIGATIONS;
+
+    // A validator's on-chain manifest has no owner directory entry: the
+    // account's sfManifestID is its only link, so the account must stay.
+    if (ctx.view.rules().enabled(featureOnChainManifests) &&
+        sleAccount->isFieldPresent(sfManifestID))
         return tecHAS_OBLIGATIONS;
 
     // We don't allow an account to be deleted if its sequence number

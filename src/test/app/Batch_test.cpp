@@ -39,6 +39,7 @@
 #include <xrpl/config/BasicConfig.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
+#include <xrpl/core/NetworkIDService.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ApplyView.h>
@@ -1608,8 +1609,11 @@ class Batch_test : public beast::unit_test::Suite
             // Regression (uncapped batch-signer verification): the relay
             // boundary (checkValidity) rejects the oversized signers array via
             // the checkBatchSign guard, BEFORE verifying a single signature.
-            auto const [valid, reason] =
-                xrpl::checkValidity(env.app().getHashRouter(), *jt.stx, env.current()->rules());
+            auto const [valid, reason] = xrpl::checkValidity(
+                env.app().getHashRouter(),
+                *jt.stx,
+                env.current()->rules(),
+                env.app().getNetworkIDService().getNetworkID());
             BEAST_EXPECT(valid == xrpl::Validity::SigBad);
             BEAST_EXPECT(reason == "BatchSigners array exceeds max entries.");
         }

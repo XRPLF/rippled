@@ -127,6 +127,28 @@ public:
     }
 
     /**
+     * Records the charge, then charges the peer as PeerImp does.
+     *
+     * @param fee The charge.
+     * @param context Why the peer is charged.
+     */
+    void
+    charge(resource::Charge const& fee, std::string const& context) override
+    {
+        charges_.push_back(fee);
+        PeerImp::charge(fee, context);
+    }
+
+    /**
+     * @return Every charge made through `charge()`, in order.
+     */
+    std::vector<resource::Charge> const&
+    charges() const
+    {
+        return charges_;
+    }
+
+    /**
      * Reads the accumulated charge without draining it through `charge()`.
      *
      * @return The charge accumulated on the peer so far.
@@ -139,6 +161,7 @@ public:
 
 private:
     std::vector<std::shared_ptr<Message>> sent_;
+    std::vector<resource::Charge> charges_;
 };
 
 namespace detail {

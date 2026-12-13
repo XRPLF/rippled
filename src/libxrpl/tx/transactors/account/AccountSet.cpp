@@ -244,18 +244,7 @@ AccountSet::doApply()
     bool const bClearDisallowXRP{tx.isFlag(tfAllowXRP) || (uClearFlag == asfDisallowXRP)};
 
     bool const sigWithMaster{
-        [&tx, &acct = accountID_] {
-            auto const spk = tx.getSigningPubKey();
-
-            if (publicKeyType(makeSlice(spk)))
-            {
-                PublicKey const signingPubKey(makeSlice(spk));
-
-                if (calcAccountID(signingPubKey) == acct)
-                    return true;
-            }
-            return false;
-        }(),
+        signingKeyAccountID(makeSlice(tx.getSigningPubKey()), view().rules()) == accountID_,
     };
 
     //

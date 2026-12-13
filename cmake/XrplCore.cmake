@@ -67,7 +67,12 @@ target_link_libraries(
         Xrpl::libs
         Xrpl::opts
         Xrpl::syslibs
+        pqov::pqov
+        falcon::falcon
         secp256k1::secp256k1
+        sphincs::sphincs
+        NIH::dilithium2_ref
+        rs_shrincs_cxxbridge
         xrpl.libpb
         xxHash::xxhash
         $<$<BOOL:${voidstar}>:antithesis-sdk-cpp>
@@ -234,6 +239,25 @@ file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/libxrpl/*.cpp"
 )
 target_sources(xrpl.libxrpl PRIVATE ${sources})
+# The Dilithium reference objects (cmake/deps/dilithium.cmake) go into libxrpl
+# itself, so a consumer of the installed library needs no other archive.
+target_sources(
+    xrpl.libxrpl
+    PRIVATE
+        $<TARGET_OBJECTS:dilithium_fips202_ref>
+        $<TARGET_OBJECTS:dilithium_dilithium2_ref>
+        $<TARGET_OBJECTS:dilithium_dilithium3_ref>
+)
+# The pqov objects (cmake/deps/pqov.cmake) go into libxrpl itself, so a
+# consumer of the installed library needs no other archive.
+foreach(target IN LISTS pqov_object_targets)
+    target_sources(xrpl.libxrpl PRIVATE $<TARGET_OBJECTS:${target}>)
+endforeach()
+# The Falcon and SLH-DSA objects (cmake/deps/liboqs.cmake) go into libxrpl
+# itself, so a consumer of the installed library needs no other archive.
+foreach(target IN LISTS liboqs_object_targets)
+    target_sources(xrpl.libxrpl PRIVATE $<TARGET_OBJECTS:${target}>)
+endforeach()
 
 target_link_modules(
     xrpl

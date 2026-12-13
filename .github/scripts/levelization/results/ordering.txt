@@ -62,6 +62,7 @@ libxrpl.tx > xrpl.protocol
 libxrpl.tx > xrpl.server
 libxrpl.tx > xrpl.tx
 test.app > test.jtx
+test.app > test.overlay
 test.app > tests.libxrpl
 test.app > test.unit_test
 test.app > xrpl.basics
@@ -105,8 +106,6 @@ test.core > xrpl.json
 test.core > xrpl.protocol
 test.core > xrpl.rdb
 test.core > xrpl.server
-test.json > test.jtx
-test.json > xrpl.json
 test.jtx > test.unit_test
 test.jtx > xrpl.basics
 test.jtx > xrpl.config
@@ -139,13 +138,16 @@ test.overlay > test.jtx
 test.overlay > test.unit_test
 test.overlay > xrpl.basics
 test.overlay > xrpl.config
+test.overlay > xrpl.core
 test.overlay > xrpld.app
 test.overlay > xrpld.core
 test.overlay > xrpld.overlay
 test.overlay > xrpl.json
+test.overlay > xrpl.ledger
 test.overlay > xrpl.nodestore
 test.overlay > xrpl.peerfinder
 test.overlay > xrpl.protocol
+test.overlay > xrpl.rdb
 test.overlay > xrpl.resource
 test.overlay > xrpl.server
 test.overlay > xrpl.shamap
@@ -177,6 +179,7 @@ test.server > xrpld.app
 test.server > xrpld.core
 test.server > xrpl.json
 test.server > xrpl.protocol
+test.server > xrpl.rdb
 test.server > xrpl.server
 test.unit_test > xrpl.basics
 test.unit_test > xrpl.protocol

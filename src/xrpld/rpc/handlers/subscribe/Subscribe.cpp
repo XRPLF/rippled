@@ -340,15 +340,14 @@ doSubscribe(rpc::JsonContext& context)
             context.netOps.subBook(ispSub, book);
 
             // both_sides is deprecated.
-            bool const both = (j.isMember(jss::both) && j[jss::both].asBool()) ||
-                (j.isMember(jss::both_sides) && j[jss::both_sides].asBool());
+            bool const both =
+                j.get(jss::both, false).asBool() || j.get(jss::both_sides, false).asBool();
 
             if (both)
                 context.netOps.subBook(ispSub, reversed(book));
 
             // state_now is deprecated.
-            if ((j.isMember(jss::snapshot) && j[jss::snapshot].asBool()) ||
-                (j.isMember(jss::state_now) && j[jss::state_now].asBool()))
+            if (j.get(jss::snapshot, false).asBool() || j.get(jss::state_now, false).asBool())
             {
                 context.loadType = resource::kFeeMediumBurdenRpc;
                 std::shared_ptr<ReadView const> lpLedger =

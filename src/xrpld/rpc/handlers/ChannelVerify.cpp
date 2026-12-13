@@ -6,6 +6,8 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PayChan.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/Serializer.h>
@@ -51,6 +53,10 @@ doChannelVerify(rpc::JsonContext& context)
                 return rpcError(RpcPublicMalformed);
             pk.emplace(makeSlice(*pkHex));
         }
+
+        // A payment channel takes no uov key.
+        if (publicKeyType(*pk) == KeyType::UOV)
+            return rpcError(RpcPublicMalformed);
     }
 
     if (!params[jss::channel_id].isString())

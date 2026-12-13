@@ -28,33 +28,44 @@ constexpr std::size_t kMaximumPingMessageSize = kilobytes(1);
 constexpr std::size_t kManifestFramingBytes = 8;
 
 /**
- * Upper bound on the wire size of a TMManifests message.
+ * Largest TMManifests message, in bytes of its payload.
  *
- * Allows both counts' worth of entries at @ref kMaxManifestBytes each, plus
- * framing per entry. Messages larger than this are dropped before parsing,
- * which bounds the work an oversized message can cause.
+ * A sender splits its manifests over several messages so that none is
+ * larger; a receiver drops a larger one before parsing it, which bounds the
+ * work an oversized message can cause. It holds about 349 manifests of
+ * @ref kMaxManifestBytes; 600 manifests with a uov master and a uov signing
+ * key (the default 300 trusted and 300 untrusted, about 93.5 KB each) go in
+ * two messages.
+ */
+constexpr std::size_t kMaxManifestsMessageBytes = megabytes(32);
+
+static_assert(kMaxManifestsMessageBytes < kMaximumMessageSize);
+static_assert(kMaxManifestBytes + kManifestFramingBytes <= kMaxManifestsMessageBytes);
+
+/**
+ * Upper bound on the wire size of a TMManifests message while QuantumUOV is
+ * not enabled: both counts' worth of manifests of `manifestBytes` each, plus
+ * framing per entry.
  *
  * @param trustedCount Trusted manifests per message.
- *
  * @param untrustedCount Untrusted manifests per message.
- *
- * @note A node that raises either count accepts larger messages than a peer
- *     running the defaults, and the messages it sends may be dropped by such a
- *     peer. Lowering either count below what peers send drops their manifest
- *     messages, including any trusted key rotations they carry, and the drop
- *     is not recorded on either side.
+ * @param manifestBytes Largest manifest the rules accept: @ref
+ *        kMaxClassicalManifestBytes, or @ref kMaxDilithiumManifestBytes
+ *        with Quantum (maxManifestBytes).
+ * @return The bound in bytes.
  */
 constexpr std::size_t
-maximumManifestsMessageSize(std::size_t const trustedCount, std::size_t const untrustedCount)
+maximumManifestsMessageSize(
+    std::size_t const trustedCount,
+    std::size_t const untrustedCount,
+    std::size_t const manifestBytes)
 {
-    return (trustedCount + untrustedCount) * (kMaxManifestBytes + kManifestFramingBytes);
+    return (trustedCount + untrustedCount) * (manifestBytes + kManifestFramingBytes);
 }
 
-// The message size the defaults imply must stay within the overall protocol
-// message limit. The same check for the largest configurable counts lives in
-// OverlayImpl.h, where the configured bound is visible.
 static_assert(
-    maximumManifestsMessageSize(kMaxTrustedCount, kMaxUntrustedCount) < kMaximumMessageSize);
+    maximumManifestsMessageSize(kMaxTrustedCount, kMaxUntrustedCount, kMaxDilithiumManifestBytes) <
+    kMaximumMessageSize);
 
 // VFALCO NOTE If we forward declare Message and write out shared_ptr
 //             instead of using the in-class type alias, we can remove the

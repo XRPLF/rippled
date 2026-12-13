@@ -1,13 +1,23 @@
 
+#include <test/jtx/UOVValidatorKey.h>
+
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/basics/random.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/xor_shift_engine.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STValidation.h>
+#include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
+#include <xrpl/protocol/tokens.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -343,10 +353,182 @@ public:
         }
     }
 
+    // Regression: STValidation must accept both legacy secp256k1 keys and
+    // post-quantum dilithium keys (mixed validator set during rolling
+    // upgrade). A prior revision of the quantum branch hard-coded
+    // dilithium-only, which would have halted consensus the moment a
+    // single non-upgraded validator was in the UNL.
+    //
+    // We exercise the full sign -> serialize -> deserialize -> isValid()
+    // round trip, which goes through the keytype dispatch in both the
+    // construction path and the verification path.
+    void
+    testMultiKeytypeAcceptance()
+    {
+        testcase("multi_keytype_acceptance");
+
+        auto const roundTrip = [&](KeyType kt) {
+            auto const seed = randomSeed();
+            auto const sk = generateSecretKey(kt, seed);
+            auto const pk = derivePublicKey(kt, sk);
+            auto const nodeID = calcNodeID(pk);
+            auto const signTime = NetClock::time_point{NetClock::duration{1}};
+
+            auto const signedValidation =
+                std::make_shared<STValidation>(signTime, pk, sk, nodeID, [](STValidation& v) {
+                    v.setFieldU32(sfLedgerSequence, 1);
+                    v.setFieldH256(sfLedgerHash, uint256{});
+                });
+
+            Serializer s;
+            signedValidation->add(s);
+
+            SerialIter sit{s.slice()};
+            auto const parsed = std::make_shared<STValidation>(
+                sit,
+                [](PublicKey const& parsedPk) { return calcNodeID(parsedPk); },
+                STValidation::DeserializeOptions{
+                    .checkSignature = true,
+                    .requireCanonicalOrder = true,
+                });
+
+            BEAST_EXPECT(parsed);
+            BEAST_EXPECT(parsed->isValid());
+            BEAST_EXPECT(publicKeyType(parsed->getSignerPublic()) == kt);
+        };
+
+        roundTrip(KeyType::Secp256k1);
+        roundTrip(KeyType::Dilithium);
+    }
+
+    // A validation signed with a Falcon key round-trips and verifies: the whole 666-byte
+    // signature and 897-byte key are kept, and verifyDigest checks it.
+    void
+    testFalconValidation()
+    {
+        testcase("falcon validation");
+
+        auto const [pk, sk] = randomKeyPair(KeyType::Falcon);
+        auto const signTime = NetClock::time_point{NetClock::duration{1}};
+        auto const signedValidation =
+            std::make_shared<STValidation>(signTime, pk, sk, calcNodeID(pk), [](STValidation& v) {
+                v.setFieldU32(sfLedgerSequence, 1);
+                v.setFieldH256(sfLedgerHash, uint256{});
+            });
+
+        Serializer s;
+        signedValidation->add(s);
+        SerialIter sit{s.slice()};
+        auto const parsed = std::make_shared<STValidation>(
+            sit,
+            [](PublicKey const& parsedPk) { return calcNodeID(parsedPk); },
+            STValidation::DeserializeOptions{
+                .checkSignature = true,
+                .requireCanonicalOrder = true,
+            });
+
+        BEAST_EXPECT(parsed->isValid());
+        BEAST_EXPECT(parsed->getSignerPublic() == pk);
+        BEAST_EXPECT(parsed->getSignature().size() == PublicKey::kFalconSignatureSize);
+    }
+
+    void
+    testUovReference()
+    {
+        testcase("uov validator reference");
+
+        auto const signing = test::jtx::randomUOVValidatorKey();
+        auto const keyForm = std::make_shared<Blob const>(signing.keyForm);
+        auto const nodeID = calcNodeID(randomKeyPair(KeyType::Secp256k1).first);
+        auto const signTime = NetClock::time_point{NetClock::duration{1}};
+
+        auto const signedValidation = std::make_shared<STValidation>(
+            signTime, signing.reference, signing.seed, nodeID, [](STValidation& v) {
+                v.setFieldU32(sfLedgerSequence, 1);
+                v.setFieldH256(sfLedgerHash, uint256{});
+            });
+        BEAST_EXPECT(signedValidation->getFieldVL(sfSigningPubKey).size() == 33);
+        BEAST_EXPECT(signedValidation->getSignature().size() == 135);
+
+        Serializer s;
+        signedValidation->add(s);
+
+        auto const parse = [&s, &nodeID](std::shared_ptr<Blob const> const& form) {
+            SerialIter sit{s.slice()};
+            return std::make_shared<STValidation>(
+                sit,
+                [&nodeID](PublicKey const&) { return nodeID; },
+                [&form](PublicKey const&) { return form; },
+                STValidation::DeserializeOptions{
+                    .checkSignature = false,
+                    .requireCanonicalOrder = true,
+                });
+        };
+
+        // Resolved to its key form, the validation verifies.
+        auto const resolved = parse(keyForm);
+        BEAST_EXPECT(resolved->getSigningKeyForm() == keyForm);
+        BEAST_EXPECT(resolved->getSignerPublic() == signing.reference);
+        BEAST_EXPECT(resolved->getNodeID() == nodeID);
+        BEAST_EXPECT(resolved->isValid());
+
+        // The log text names the reference in hex, its only text form.
+        auto const text = resolved->render();
+        BEAST_EXPECTS(text.contains(strHex(signing.reference)), text);
+        BEAST_EXPECTS(!text.contains(toBase58(TokenType::NodePublic, signing.reference)), text);
+
+        // With no current manifest, or another key's form, it does not.
+        BEAST_EXPECT(!parse(nullptr)->isValid());
+        BEAST_EXPECT(
+            !parse(std::make_shared<Blob const>(test::jtx::randomUOVValidatorKey().keyForm))
+                 ->isValid());
+
+        // The constructor without a key form lookup resolves nothing.
+        {
+            SerialIter sit{s.slice()};
+            auto const plain = std::make_shared<STValidation>(
+                sit,
+                [&nodeID](PublicKey const&) { return nodeID; },
+                STValidation::DeserializeOptions{
+                    .checkSignature = false,
+                    .requireCanonicalOrder = true,
+                });
+            BEAST_EXPECT(!plain->getSigningKeyForm());
+            BEAST_EXPECT(!plain->isValid());
+        }
+
+        // A uov account reference does not sign validations.
+        {
+            auto copy = *resolved;
+            copy.setFieldVL(sfSigningPubKey, pq::makeReference(calcAccountID(signing.reference)));
+            Serializer bad;
+            copy.add(bad);
+            SerialIter sit{bad.slice()};
+            try
+            {
+                auto const val = std::make_shared<STValidation>(
+                    sit,
+                    [&nodeID](PublicKey const&) { return nodeID; },
+                    STValidation::DeserializeOptions{
+                        .checkSignature = false,
+                        .requireCanonicalOrder = true,
+                    });
+                fail("An account reference was accepted");
+            }
+            catch (std::exception const& ex)
+            {
+                BEAST_EXPECT(strcmp(ex.what(), "Invalid public key in validation") == 0);
+            }
+        }
+    }
+
     void
     run() override
     {
         testDeserialization();
+        testMultiKeytypeAcceptance();
+        testFalconValidation();
+        testUovReference();
     }
 };
 

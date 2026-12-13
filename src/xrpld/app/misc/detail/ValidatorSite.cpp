@@ -1,5 +1,6 @@
 #include <xrpld/app/misc/ValidatorSite.h>
 
+#include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/app/misc/detail/Work.h>
@@ -429,6 +430,7 @@ ValidatorSite::parseJsonResponse(
     auto const& uri = sites_[siteIdx].activeResource->uri;
     auto const hash = sha512Half(manifest, blobs, version);
     auto const applyResult = app_.getValidators().applyListsAndBroadcast(
+        app_.getLedgerMaster().getValidatedRules(),
         manifest,
         version,
         blobs,
@@ -470,6 +472,11 @@ ValidatorSite::parseJsonResponse(
                 break;
             case ListDisposition::Stale:
                 JLOG(j_.warn()) << "Ignored " << count << "stale validator list(s) from " << uri;
+                break;
+            case ListDisposition::Kept:
+                JLOG(j_.info()) << "Kept " << count
+                                << " uov publisher list(s) until QuantumUOV is enabled from "
+                                << uri;
                 break;
             case ListDisposition::Untrusted:
                 JLOG(j_.warn()) << "Ignored " << count << " untrusted validator list(s) from "

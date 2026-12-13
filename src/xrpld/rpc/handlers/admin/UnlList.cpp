@@ -5,7 +5,6 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/jss.h>
-#include <xrpl/protocol/tokens.h>
 
 #include <utility>
 
@@ -20,7 +19,7 @@ doUnlList(rpc::JsonContext& context)
         [&unl = obj[jss::unl]](PublicKey const& publicKey, bool trusted) {
             json::Value node(json::ValueType::Object);
 
-            node[jss::pubkey_validator] = toBase58(TokenType::NodePublic, publicKey);
+            node[jss::pubkey_validator] = toNodePublicText(publicKey);
             node[jss::trusted] = trusted;
 
             unl.append(std::move(node));

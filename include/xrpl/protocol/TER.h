@@ -52,6 +52,7 @@ enum TELcodes : TERUnderlyingType {
     telREQUIRES_NETWORK_ID,
     telNETWORK_ID_MAKES_TX_NON_CANONICAL,
     telENV_RPC_FAILED,
+    telMANIFEST_FEE_MISMATCH = -301,
 };
 
 //------------------------------------------------------------------------------
@@ -187,6 +188,9 @@ enum TEFcodes : TERUnderlyingType {
     tefEXCEEDS_LIMIT,
     tefFIREWALL_BLOCK = -101,
     tefFIREWALL_LIMIT = -102,
+    tefPAST_MANIFEST_SEQ = -103,
+    tefREVOKED_MANIFEST = -104,
+    tefMANIFEST_KEY_IN_USE = -105,
 };
 
 //------------------------------------------------------------------------------
@@ -236,6 +240,7 @@ enum TERcodes : TERUnderlyingType {
     terNO_PERMISSION,           // No permission but retry
     terTICKET_RESERVED,         // Ticket is reserved and cannot be consumed
                                 // until the reservation is released
+    terNO_PQ_KEY = -1,          // A UOV key reference names no PQPublicKey entry
 };
 
 //------------------------------------------------------------------------------
