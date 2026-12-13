@@ -20,6 +20,7 @@
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/core/JobQueue.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
@@ -38,6 +39,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -500,8 +502,9 @@ class FalconValidatorGates_test : public beast::unit_test::Suite
             featureOnChainManifests};
     }
 
-    // A manifest with an ML-DSA-65 master or signing key parses and its signatures verify, and
-    // validatorKeysEnabled and manifestKeysEnabled refuse it with every amendment.
+    // A manifest with an ML-DSA-65 master or signing key does not deserialize, though its
+    // signatures verify, and validatorKeysEnabled and manifestKeysEnabled refuse its keys with
+    // every amendment.
     void
     testMLDSA65ManifestKeys()
     {
@@ -510,60 +513,108 @@ class FalconValidatorGates_test : public beast::unit_test::Suite
         auto const secpSigning = randomKeyPair(KeyType::Secp256k1);
         auto const mldsa = randomKeyPair(KeyType::MLDSA65);
         auto const mldsaSigning = randomKeyPair(KeyType::MLDSA65);
+        auto const dilithiumSigning = randomKeyPair(KeyType::Dilithium);
         auto const presets = everyKeyAmendment();
         Rules const rules{presets};
 
         struct Case
         {
             char const* what;
-            std::string manifest;
+            KeyPair const* master;
+            KeyPair const* signing;
             bool enabled;
         };
         for (auto const& c : {
                  Case{
                      .what = "secp256k1 over ML-DSA-65",
-                     .manifest = makeManifestString(secp, mldsaSigning, 1),
+                     .master = &secp,
+                     .signing = &mldsaSigning,
                      .enabled = false},
                  Case{
                      .what = "ML-DSA-65 over secp256k1",
-                     .manifest = makeManifestString(mldsa, secpSigning, 1),
+                     .master = &mldsa,
+                     .signing = &secpSigning,
                      .enabled = false},
                  Case{
                      .what = "ML-DSA-65 over ML-DSA-65",
-                     .manifest = makeManifestString(mldsa, mldsaSigning, 1),
+                     .master = &mldsa,
+                     .signing = &mldsaSigning,
                      .enabled = false},
                  Case{
                      .what = "secp256k1 over Dilithium",
-                     .manifest = makeManifestString(secp, randomKeyPair(KeyType::Dilithium), 1),
+                     .master = &secp,
+                     .signing = &dilithiumSigning,
                      .enabled = true},
              })
         {
-            auto const m = deserializeManifest(c.manifest);
-            if (!BEAST_EXPECTS(m && m->verify(), c.what))
-                continue;
-            BEAST_EXPECTS(validatorKeysEnabled(*m, rules) == c.enabled, c.what);
+            auto const serialized = makeManifestString(*c.master, *c.signing, 1);
+            BEAST_EXPECTS(deserializeManifest(serialized).has_value() == c.enabled, c.what);
+
+            // The manifest that deserializeManifest refuses to make.
+            Manifest const m{serialized, c.master->first, c.signing->first, 1, {}};
+            BEAST_EXPECTS(m.verify(), c.what);
+            BEAST_EXPECTS(validatorKeysEnabled(m, rules) == c.enabled, c.what);
             BEAST_EXPECTS(
-                manifestKeysEnabled(*m, true, true, true, true, true) == c.enabled, c.what);
+                manifestKeysEnabled(m, true, true, true, true, true) == c.enabled, c.what);
         }
+
+        // A revocation of an ML-DSA-65 master key does not deserialize.
+        STObject revocation(sfGeneric);
+        revocation[sfSequence] = std::numeric_limits<std::uint32_t>::max();
+        revocation[sfPublicKey] = mldsa.first;
+        sign(revocation, HashPrefix::Manifest, KeyType::MLDSA65, mldsa.second, sfMasterSignature);
+        BEAST_EXPECT(verify(revocation, HashPrefix::Manifest, mldsa.first, sfMasterSignature));
+        Serializer s;
+        revocation.add(s);
+        BEAST_EXPECT(
+            !deserializeManifest(std::string(static_cast<char const*>(s.data()), s.size())));
     }
 
-    // SetManifest refuses a manifest with an ML-DSA-65 signing key with every amendment.
+    // The submit RPC makes no SetManifest for a manifest with an ML-DSA-65 master or signing key,
+    // with every amendment and without QuantumMLDSA65: the manifest does not deserialize.
     void
     testMLDSA65SetManifest()
     {
         using namespace jtx;
-        testcase("SetManifest, ML-DSA-65");
-        Env env{*this, envconfig(manifestConfig), testableAmendments()};
-        auto const master = randomKeyPair(KeyType::Secp256k1);
-        env.fund(XRP(1000), noripple(Account{"master", calcAccountID(master.first)}));
-        env.close();
+        auto const all = testableAmendments();
+        struct Case
+        {
+            char const* what;
+            FeatureBitset features;
+            KeyType master;
+            KeyType signing;
+        };
+        for (auto const& c : {
+                 Case{
+                     .what = "an ML-DSA-65 signing key",
+                     .features = all,
+                     .master = KeyType::Secp256k1,
+                     .signing = KeyType::MLDSA65},
+                 Case{
+                     .what = "an ML-DSA-65 master key",
+                     .features = all,
+                     .master = KeyType::MLDSA65,
+                     .signing = KeyType::Secp256k1},
+                 Case{
+                     .what = "an ML-DSA-65 signing key without QuantumMLDSA65",
+                     .features = all - featureQuantumMLDSA65,
+                     .master = KeyType::Secp256k1,
+                     .signing = KeyType::MLDSA65},
+             })
+        {
+            testcase << "SetManifest, " << c.what;
+            Env env{*this, envconfig(manifestConfig), c.features};
+            auto const master = randomKeyPair(c.master);
+            env.fund(XRP(1000), noripple(Account{"master", calcAccountID(master.first)}));
+            env.close();
 
-        auto const result = submitManifest(
-            env,
-            makeManifestString(master, randomKeyPair(KeyType::MLDSA65), 1))[jss::engine_result];
-        BEAST_EXPECTS(result == "temMALFORMED", result.asString());
-        env.close();
-        BEAST_EXPECT(env.le(keylet::manifest(master.first)) == nullptr);
+            auto const result =
+                submitManifest(env, makeManifestString(master, randomKeyPair(c.signing), 1));
+            BEAST_EXPECTS(result[jss::error] == "invalidParams", to_string(result));
+            BEAST_EXPECTS(!result.isMember(jss::engine_result), to_string(result));
+            env.close();
+            BEAST_EXPECT(env.le(keylet::manifest(master.first)) == nullptr);
+        }
     }
 
     // An ML-DSA-65 key is no publisher key, and a list whose publisher manifest has an ML-DSA-65

@@ -1127,6 +1127,87 @@ struct SetManifest_test : public beast::unit_test::Suite
         return account;
     }
 
+    // A SetManifest whose manifest has an ML-DSA-65 master or signing key is a bad signature at
+    // checkValidity, before any manifest signature check, with and without QuantumMLDSA65.
+    void
+    testMLDSA65Keys(FeatureBitset features)
+    {
+        using namespace jtx;
+        using KeyPair = std::pair<PublicKey, SecretKey>;
+
+        auto const makeManifest = [](KeyPair const& master, KeyPair const& signing) {
+            STObject st(sfGeneric);
+            st[sfSequence] = 1;
+            st[sfPublicKey] = master.first;
+            st[sfSigningPubKey] = signing.first;
+            // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+            sign(st, HashPrefix::Manifest, *publicKeyType(signing.first), signing.second);
+            sign(
+                st,
+                HashPrefix::Manifest,
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                *publicKeyType(master.first),
+                master.second,
+                sfMasterSignature);
+            Serializer s;
+            st.add(s);
+            return std::string(static_cast<char const*>(s.data()), s.size());
+        };
+
+        struct Case
+        {
+            char const* what;
+            FeatureBitset features;
+            KeyType master;
+            KeyType signing;
+        };
+        for (auto const& c : {
+                 Case{
+                     .what = "signing key",
+                     .features = features,
+                     .master = KeyType::Secp256k1,
+                     .signing = KeyType::MLDSA65},
+                 Case{
+                     .what = "master key",
+                     .features = features,
+                     .master = KeyType::MLDSA65,
+                     .signing = KeyType::Secp256k1},
+                 Case{
+                     .what = "signing key without QuantumMLDSA65",
+                     .features = features - featureQuantumMLDSA65,
+                     .master = KeyType::Secp256k1,
+                     .signing = KeyType::MLDSA65},
+             })
+        {
+            testcase << "ML-DSA-65 " << c.what;
+            Env env{*this, makeConfig(), c.features};
+            auto const master = randomKeyPair(c.master);
+            auto const account = fundMasterAccount(env, master.first, "master");
+            auto const tx =
+                envelope(env, makeManifest(master, randomKeyPair(c.signing)), account.id());
+            auto& router = env.app().getHashRouter();
+            auto const networkID = env.app().getNetworkIDService().getNetworkID();
+
+            BEAST_EXPECT(!isSetManifestBeforeActivation(*tx, env.current()->rules(), networkID));
+            auto const [validity, reason] =
+                checkValidity(router, *tx, env.current()->rules(), networkID);
+            BEAST_EXPECTS(validity == Validity::SigBad, reason);
+            BEAST_EXPECTS(applyDirect(env, tx) == temMALFORMED, transToken(applyDirect(env, tx)));
+
+            std::string status;
+            auto transaction = std::make_shared<Transaction>(tx, status, env.app());
+            env.app().getOPs().processTransaction(
+                transaction, false, true, NetworkOPs::FailHard::No);
+            BEAST_EXPECT(transaction->getStatus() == TransStatus::INVALID);
+            BEAST_EXPECTS(
+                transaction->getResult() == temBAD_SIGNATURE, transToken(transaction->getResult()));
+            BEAST_EXPECT(any(router.getFlags(tx->getTransactionID()) & HashRouterFlags::BAD));
+
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::manifest(master.first)));
+        }
+    }
+
     void
     testUOVSubmission(FeatureBitset features)
     {
@@ -1367,6 +1448,7 @@ public:
         testUOVRotation(sa);
         testUOVKeyInUse(sa);
         testUOVAmendments(sa);
+        testMLDSA65Keys(sa);
     }
 };
 

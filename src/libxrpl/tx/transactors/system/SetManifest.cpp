@@ -13,6 +13,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
@@ -112,7 +113,8 @@ manifestMasterKey(Slice const& field)
 {
     if (pq::isInlineKey(field))
         return PublicKey(makeSlice(pq::makeValidatorReference(field)));
-    if (!publicKeyType(field))
+    // An ML-DSA-65 key is an account key: no manifest names one.
+    if (auto const type = publicKeyType(field); !type || *type == KeyType::MLDSA65)
         return std::nullopt;
     return PublicKey(field);
 }

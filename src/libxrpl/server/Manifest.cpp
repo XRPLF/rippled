@@ -80,7 +80,8 @@ manifestKey(Blob field)
         return std::make_pair(
             PublicKey(makeSlice(reference)), std::make_shared<Blob const>(std::move(field)));
     }
-    if (!publicKeyType(slice))
+    // An ML-DSA-65 key is an account key: no manifest names one.
+    if (auto const type = publicKeyType(slice); !type || *type == KeyType::MLDSA65)
         return std::nullopt;
     return std::make_pair(PublicKey(slice), std::shared_ptr<Blob const>());
 }

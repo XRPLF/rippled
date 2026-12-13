@@ -395,6 +395,19 @@ public:
                     cfgRevocation));
 
                 BEAST_EXPECT(loaded.revoked(pk));
+
+                // An ML-DSA-65 key is an account key: its revocation does not deserialize.
+                auto const mldsaSk = randomSecretKey(KeyType::MLDSA65);
+                std::vector<std::string> const mldsaRevocation = {
+                    makeRevocationString(mldsaSk, KeyType::MLDSA65),
+                };
+                BEAST_EXPECT(!loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    emptyManifest,
+                    mldsaRevocation));
+                BEAST_EXPECT(!loaded.revoked(derivePublicKey(KeyType::MLDSA65, mldsaSk)));
             }
         }
         std::filesystem::remove(getDatabasePath() / std::filesystem::path(dbName));
