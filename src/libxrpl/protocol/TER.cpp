@@ -132,6 +132,7 @@ transResults()
         MAKE_ERROR(tecPERP_WATERFALL_CREDIT,         "The margin account has unpaid waterfall credit."),
         MAKE_ERROR(tecPERP_HEALTHY,                  "The margin account is not liquidatable."),
         MAKE_ERROR(tecPERP_NO_LIQUIDITY,             "The book liquidation filled nothing."),
+        MAKE_ERROR(tecINVALID_PARAMETERS,            "Contract parameters do not match the expected ABI."),
 
         MAKE_ERROR(tefALREADY,                     "The exact transaction was already in this ledger."),
         MAKE_ERROR(tefBAD_ADD_AUTH,                "Not authorized to add account."),

@@ -15,7 +15,7 @@ namespace xrpl::test::jtx {
 
 Json::Json(std::string const& s)
 {
-    if (!json::Reader().parse(s, jv_))
+    if (!::json::Reader().parse(s, jv_))
         Throw<ParseError>("bad json");
 }
 
