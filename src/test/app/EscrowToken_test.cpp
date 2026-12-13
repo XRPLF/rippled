@@ -526,7 +526,8 @@ struct EscrowToken_test : public beast::unit_test::Suite
             env.close();
 
             bool const largeMantissa = features[featureSingleAssetVault] ||
-                features[featureLendingProtocol] || features[featureMPTokensV2];
+                features[featureLendingProtocol] || features[featureMPTokensV2] ||
+                features[featurePerpetualFutures];
 
             // alice cannot create escrow for 1/10 iou - precision loss
             env(escrow::create(alice, bob, usd(1)),
@@ -2267,7 +2268,8 @@ struct EscrowToken_test : public beast::unit_test::Suite
             env.close();
 
             bool const largeMantissa = features[featureSingleAssetVault] ||
-                features[featureLendingProtocol] || features[featureMPTokensV2];
+                features[featureLendingProtocol] || features[featureMPTokensV2] ||
+                features[featurePerpetualFutures];
 
             // alice cannot create escrow for 1/10 iou - precision loss
             env(escrow::create(alice, bob, usd(1)),
@@ -4328,7 +4330,9 @@ public:
         using namespace test::jtx;
         FeatureBitset const all{testableAmendments()};
         for (FeatureBitset const& feats :
-             {all - featureSingleAssetVault - featureLendingProtocol - featureMPTokensV2, all})
+             {all - featureSingleAssetVault - featureLendingProtocol - featureMPTokensV2 -
+                  featurePerpetualFutures,
+              all})
         {
             testIOUWithFeats(feats);
             testIOUWithFeats(feats - fixCleanup3_2_0);

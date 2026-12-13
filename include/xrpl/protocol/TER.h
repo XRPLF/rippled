@@ -404,6 +404,18 @@ enum TECcodes : TERUnderlyingType {
     // remains the contract for direct curve callers and as a safety net
     // for any future code path that bypasses #19's iteration model.
     tecAMM_TICK_CAP_HIT = 245,
+    // PerpetualFutures: alphanet registry block 232-242.
+    tecPERP_STALE_PRICE = 232,
+    tecPERP_PRICE_BAND = 233,
+    tecPERP_INSUFFICIENT_MARGIN = 234,
+    tecPERP_POSITION_LIMIT = 235,
+    tecPERP_OI_CAP = 236,
+    tecPERP_INSUFFICIENT_COVER = 237,
+    tecPERP_MARKET_SETTLED = 238,
+    tecPERP_MARKET_LIMIT = 239,
+    tecPERP_WATERFALL_CREDIT = 240,
+    tecPERP_HEALTHY = 241,
+    tecPERP_NO_LIQUIDITY = 242,
 };
 
 //------------------------------------------------------------------------------
