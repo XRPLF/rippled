@@ -350,6 +350,11 @@ Batch::preflight(PreflightContext const& ctx)
             return temINVALID_INNER_BATCH;
         }
 
+        if (std::ranges::any_of(kManagedVaultTxTypes, [txType](auto const& disabled) {
+                return txType == disabled;
+            }))
+            return temINVALID_INNER_BATCH;
+
         if (!stx.isFlag(tfInnerBatchTxn))
         {
             JLOG(ctx.j.debug()) << "BatchTrace[" << parentBatchId << "]: "

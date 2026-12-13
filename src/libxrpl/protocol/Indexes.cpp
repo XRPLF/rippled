@@ -117,6 +117,8 @@ enum class LedgerNameSpace : std::uint16_t {
     Loan = 'L',
     PasskeyList = 'G',
     Sponsorship = '>',
+    VaultManager = '9',
+    VaultPosition = '!',
     TransactionProposal = 'y',
     Beneficiary = 'F',
     TokenIssuance = 'J',
@@ -697,6 +699,34 @@ perpBook(UInt256 const& marketID, bool sell) noexcept
         {ltDIR_NODE,
          indexHash(LedgerNameSpace::PerpBook, marketID, static_cast<std::uint8_t>(sell))},
         0);
+}
+
+Keylet
+vaultManager(uint256 const& vaultID) noexcept
+{
+    return {ltVAULT_MANAGER, indexHash(LedgerNameSpace::VaultManager, vaultID)};
+}
+
+Keylet
+vaultPosition(uint256 const& vaultID, Asset const& asset) noexcept
+{
+    return std::visit(
+        [&]<ValidIssueType TIss>(TIss const& issue) -> Keylet {
+            if constexpr (std::is_same_v<TIss, Issue>)
+            {
+                return {
+                    ltVAULT_POSITION,
+                    indexHash(
+                        LedgerNameSpace::VaultPosition, vaultID, issue.account, issue.currency)};
+            }
+            else
+            {
+                return {
+                    ltVAULT_POSITION,
+                    indexHash(LedgerNameSpace::VaultPosition, vaultID, issue.getMptID())};
+            }
+        },
+        asset.value());
 }
 
 Keylet

@@ -1889,3 +1889,99 @@ TRANSACTION(ttPERP_REFRESH, 240, PerpRefresh,
     {sfMarketID, SoeOptional},
     {sfMarginAccountID, SoeOptional},
 }))
+/** This transaction creates or updates a vault's manager entry, or vetoes,
+    cancels or halts through its flags. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/vault/VaultManagerSet.h>
+#endif
+TRANSACTION(ttVAULT_MANAGER_SET, 244, VaultManagerSet,
+    ({
+        .amendment = featureManagedVault,
+        .privileges = Privilege::CreatePseudoAcct | Privilege::MayAuthorizeMpt |
+            Privilege::MayModifyVault,
+    }),
+    ({
+    {sfVaultID, SoeRequired},
+    {sfManager, SoeOptional},
+    {sfValuer, SoeOptional},
+    {sfGuardian, SoeOptional},
+    {sfMandate, SoeOptional},
+    {sfDeployedMaximum, SoeOptional},
+    {sfCoverRateMinimum, SoeOptional},
+    {sfCoverRateLiquidation, SoeOptional},
+    {sfManagementFeeRate, SoeOptional},
+    {sfPerformanceFeeRate, SoeOptional},
+    {sfMarkMoveLimit, SoeOptional},
+    {sfMarkHaltPeriod, SoeOptional},
+    {sfMarkStaleAfter, SoeOptional},
+    {sfTimelock, SoeOptional},
+}))
+/** This transaction converts between a vault's asset and a mandate asset
+    through the payment engine, from the vault pseudo-account to itself. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/vault/VaultTrade.h>
+#endif
+TRANSACTION(ttVAULT_TRADE, 245, VaultTrade,
+    ({
+        .amendment = featureManagedVault,
+        .privileges = Privilege::MustModifyVault | Privilege::MayAuthorizeMpt,
+    }),
+    ({
+    {sfVaultID, SoeRequired},
+    {sfAmount, SoeRequired, SoeMptSupported},
+    {sfSendMax, SoeRequired, SoeMptSupported},
+    {sfDeliverMin, SoeOptional, SoeMptSupported},
+    {sfDomainID, SoeOptional},
+}))
+/** This transaction writes the mark of one vault position. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/vault/VaultMark.h>
+#endif
+TRANSACTION(ttVAULT_MARK, 246, VaultMark,
+    ({
+        .amendment = featureManagedVault,
+        .privileges = Privilege::MayModifyVault,
+    }),
+    ({
+    {sfVaultID, SoeRequired},
+    {sfAsset, SoeRequired, SoeMptSupported},
+    {sfMarkPrice, SoeRequired},
+}))
+/** This transaction deposits, withdraws or claws back a vault manager's
+    first-loss cover. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/vault/VaultManagerCover.h>
+#endif
+TRANSACTION(ttVAULT_MANAGER_COVER, 247, VaultManagerCover,
+    ({
+        .amendment = featureManagedVault,
+        .privileges = Privilege::MayAuthorizeMpt,
+    }),
+    ({
+    {sfVaultID, SoeRequired},
+    {sfAmount, SoeRequired, SoeMptSupported},
+}))
+/** This transaction pays a vault manager's accrued fees. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/vault/VaultManagerClaim.h>
+#endif
+TRANSACTION(ttVAULT_MANAGER_CLAIM, 248, VaultManagerClaim,
+    ({
+        .amendment = featureManagedVault,
+        .privileges = Privilege::MayModifyVault | Privilege::MayAuthorizeMpt,
+    }),
+    ({
+    {sfVaultID, SoeRequired},
+}))
+/** This transaction deletes a vault's manager entry. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/vault/VaultManagerDelete.h>
+#endif
+TRANSACTION(ttVAULT_MANAGER_DELETE, 249, VaultManagerDelete,
+    ({
+        .amendment = featureManagedVault,
+        .privileges = Privilege::MustDeleteAcct | Privilege::MayAuthorizeMpt,
+    }),
+    ({
+    {sfVaultID, SoeRequired},
+}))

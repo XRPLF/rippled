@@ -1751,6 +1751,80 @@ ValidVault::finalize(
 
                 return result;
             }
+
+            case ttVAULT_TRADE:
+            case ttVAULT_MANAGER_CLAIM: {
+                // The unit of account moves only by what the pseudo-account's
+                // balance of it moved; positions stay outside the totals.
+                bool result = true;
+                auto const& beforeVault = beforeVault_[0];
+                auto const maybeVaultDelta = deltaAssets(afterVault.pseudoId);
+                if (!maybeVaultDelta)
+                {
+                    JLOG(j.fatal()) << "Invariant failed: trade or claim must change vault balance";
+                    return false;
+                }
+                auto const minScale = computeVaultMinScale(*maybeVaultDelta, view.rules());
+                auto const vaultDelta = roundToAsset(vaultAsset, maybeVaultDelta->delta, minScale);
+                if (txnType == ttVAULT_MANAGER_CLAIM && vaultDelta >= kZero)
+                {
+                    JLOG(j.fatal()) << "Invariant failed: claim must decrease vault balance";
+                    result = false;
+                }
+                auto const totalDelta = roundToAsset(
+                    vaultAsset, afterVault.assetsTotal - beforeVault.assetsTotal, minScale);
+                auto const availableDelta = roundToAsset(
+                    vaultAsset, afterVault.assetsAvailable - beforeVault.assetsAvailable, minScale);
+                if (!agreesWithinOneUnit(totalDelta, vaultDelta, vaultAsset, minScale))
+                {
+                    JLOG(j.fatal())
+                        << "Invariant failed: trade or claim and assets outstanding must add up";
+                    result = false;
+                }
+                if (!agreesWithinOneUnit(availableDelta, vaultDelta, vaultAsset, minScale))
+                {
+                    JLOG(j.fatal())
+                        << "Invariant failed: trade or claim and assets available must add up";
+                    result = false;
+                }
+                if (beforeShares && updatedShares &&
+                    beforeShares->sharesTotal != updatedShares->sharesTotal)
+                {
+                    JLOG(j.fatal()) << "Invariant failed: trade or claim must not change shares";
+                    result = false;
+                }
+                return result;
+            }
+
+            case ttVAULT_MARK:
+            case ttVAULT_MANAGER_SET: {
+                // A halt changes the vault's managed fields only, never its
+                // balance, totals or shares.
+                bool result = true;
+                auto const& beforeVault = beforeVault_[0];
+                if (deltaAssets(afterVault.pseudoId))
+                {
+                    JLOG(j.fatal())
+                        << "Invariant failed: mark or manager set must not change vault balance";
+                    result = false;
+                }
+                if (beforeVault.assetsTotal != afterVault.assetsTotal ||
+                    beforeVault.assetsAvailable != afterVault.assetsAvailable)
+                {
+                    JLOG(j.fatal())
+                        << "Invariant failed: mark or manager set must not change vault assets";
+                    result = false;
+                }
+                if (beforeShares && updatedShares &&
+                    beforeShares->sharesTotal != updatedShares->sharesTotal)
+                {
+                    JLOG(j.fatal())
+                        << "Invariant failed: mark or manager set must not change shares";
+                    result = false;
+                }
+                return result;
+            }
+
             case ttLOAN_SET:
                 return finalizeLoanSet(view, j);
             case ttLOAN_MANAGE:

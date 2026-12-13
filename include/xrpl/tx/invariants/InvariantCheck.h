@@ -30,6 +30,7 @@
 #include <xrpl/tx/invariants/TokenIssuanceInvariant.h>
 #include <xrpl/tx/invariants/VaultAccrualInvariant.h>
 #include <xrpl/tx/invariants/VaultInvariant.h>
+#include <xrpl/tx/invariants/VaultPositionsInvariant.h>
 
 #include <boost/multiprecision/cpp_int.hpp>
 
@@ -578,6 +579,7 @@ using InvariantChecks = std::tuple<
     ValidVaultAccrual,
     ValidSubscription,
     ValidPerp,
+    ValidVaultPositions,
     ValidConfidentialMPToken,
     ValidMPTBalanceChanges,
     ValidAmounts,
