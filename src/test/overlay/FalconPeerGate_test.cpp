@@ -551,8 +551,9 @@ class FalconPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(manifests.getSigningKey(otherMaster.first) == dilithiumSigning.first);
     }
 
-    // A manifest with an ML-DSA-65 signing key that is stored in the wallet database is not
-    // applied when it is loaded, with every key amendment in the rules.
+    // A manifest with an ML-DSA-65 signing key does not deserialize, so no cache receives one. One
+    // that is built directly and stored in the wallet database is not applied when it is loaded,
+    // with every key amendment in the rules.
     void
     testMLDSA65StoredManifest()
     {
@@ -565,23 +566,28 @@ class FalconPeerGate_test : public beast::unit_test::Suite
         auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
 
         auto const mldsaMaster = randomKeyPair(KeyType::Secp256k1);
+        auto const mldsaSigning = randomKeyPair(KeyType::MLDSA65);
         auto const dilithiumMaster = randomKeyPair(KeyType::Secp256k1);
         auto const dilithiumSigning = randomKeyPair(KeyType::Dilithium);
         ManifestCache stored;
-        for (auto const& text :
-             {manifestString(mldsaMaster, randomKeyPair(KeyType::MLDSA65), 1),
-              manifestString(dilithiumMaster, dilithiumSigning, 1)})
-        {
-            auto m = deserializeManifest(text);
-            if (!BEAST_EXPECT(m))
-                return;
-            // clang-tidy does not see that BEAST_EXPECT checks `m`
-            // NOLINTBEGIN(bugprone-unchecked-optional-access)
-            BEAST_EXPECT(
-                stored.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped) ==
-                ManifestDisposition::Accepted);
-            // NOLINTEND(bugprone-unchecked-optional-access)
-        }
+
+        auto const mldsaText = manifestString(mldsaMaster, mldsaSigning, 1);
+        BEAST_EXPECT(!deserializeManifest(mldsaText));
+        BEAST_EXPECT(
+            stored.applyManifest(
+                Manifest{mldsaText, mldsaMaster.first, mldsaSigning.first, 1, {}},
+                ManifestRateLimitCapPolicy::Uncapped) == ManifestDisposition::Accepted);
+
+        auto m = deserializeManifest(manifestString(dilithiumMaster, dilithiumSigning, 1));
+        if (!BEAST_EXPECT(m))
+            return;
+        // clang-tidy does not see that BEAST_EXPECT checks `m`
+        // NOLINTBEGIN(bugprone-unchecked-optional-access)
+        BEAST_EXPECT(
+            stored.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped) ==
+            ManifestDisposition::Accepted);
+        // NOLINTEND(bugprone-unchecked-optional-access)
+        BEAST_EXPECT(stored.getSigningKey(mldsaMaster.first) == mldsaSigning.first);
         stored.save(*dbCon, "ValidatorManifests", [](PublicKey const&) { return true; });
 
         std::unordered_set<UInt256, beast::Uhash<>> const everything{
