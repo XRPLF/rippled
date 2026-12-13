@@ -57,7 +57,7 @@ failed (e.g. by sending HTTP 400 "Bad Request" or HTTP 503 "Service Unavailable"
 ```
 GET / HTTP/1.1
 User-Agent: xrpld-1.4.0-b1+DEBUG
-Upgrade: RTXP/1.2, XRPL/2.0
+Upgrade: XRPL/2.2, XRPL/2.3
 Connection: Upgrade
 Connect-As: Peer
 Crawl: public
@@ -75,7 +75,7 @@ Previous-Ledger: q4aKbP7sd5wv+EXArwCmQiWZhq9AwBl2p/hCtpGJNsc=
 ```
 HTTP/1.1 101 Switching Protocols
 Connection: Upgrade
-Upgrade: RTXP/1.2
+Upgrade: XRPL/2.3
 Connect-As: Peer
 Server: xrpld-1.3.1
 Crawl: public
