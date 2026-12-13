@@ -61,6 +61,7 @@ inline constexpr std::string_view kMarginAccountInfo{"margin_account_info"};
 inline constexpr std::string_view kNftBuyOffers{"nft_buy_offers"};
 inline constexpr std::string_view kNftSellOffers{"nft_sell_offers"};
 inline constexpr std::string_view kNorippleCheck{"noripple_check"};
+inline constexpr std::string_view kOptionBookOffers{"option_book_offers"};
 inline constexpr std::string_view kOwnerInfo{"owner_info"};
 inline constexpr std::string_view kPathFind{"path_find"};
 inline constexpr std::string_view kPeerReservationsAdd{"peer_reservations_add"};

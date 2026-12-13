@@ -20,6 +20,7 @@
 #include <xrpl/ledger/helpers/FirewallLimitHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
 #include <xrpl/ledger/helpers/OfferHelpers.h>
+#include <xrpl/ledger/helpers/OptionHelpers.h>
 #include <xrpl/ledger/helpers/PerpHelpers.h>
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
@@ -1952,6 +1953,26 @@ removeExpiredCredentials(ApplyView& view, std::vector<UInt256> const& creds, bea
 }
 
 static void
+removeExpiredOptionOffers(
+    ApplyView& view,
+    std::vector<UInt256> const& optionOffers,
+    beast::Journal viewJ)
+{
+    for (auto const& index : optionOffers)
+    {
+        if (auto const sle = view.peek(keylet::optionOffer(index)))
+        {
+            if (auto const ter = option::expireOffer(view, sle, viewJ); !isTesSuccess(ter))
+            {
+                JLOG(viewJ.error())
+                    << "removeExpiredOptionOffers: failed to delete expired option offer. Err: "
+                    << transToken(ter);
+            }
+        }
+    }
+}
+
+static void
 removeDeletedTrustLines(
     ApplyView& view,
     std::vector<UInt256> const& trustLines,
@@ -2177,6 +2198,7 @@ Transactor::processPersistentChanges(TER result, XRPAmount fee)
         {
             types.insert(ltNFTOKEN_OFFER);
             types.insert(ltCREDENTIAL);
+            types.insert(ltOPTION_OFFER);
         }
         else if (ter == tecBYTECODE_REJECTED)
         {
@@ -2272,6 +2294,9 @@ Transactor::processPersistentChanges(TER result, XRPAmount fee)
                     break;
                 case ltCREDENTIAL:
                     removeExpiredCredentials(view(), ids, viewJ);
+                    break;
+                case ltOPTION_OFFER:
+                    removeExpiredOptionOffers(view(), ids, viewJ);
                     break;
                 // LCOV_EXCL_START
                 default:

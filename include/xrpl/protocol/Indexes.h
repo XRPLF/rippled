@@ -777,9 +777,59 @@ contract(uint256 const& contractID)
 Keylet
 contractData(AccountID const& owner, AccountID const& contractAccount) noexcept;
 
+/**
+ * OptionPair entry for the two assets of an option series. The order of the
+ * two assets does not change the key.
+ */
+Keylet
+optionPair(Asset const& issue1, Asset const& issue2) noexcept;
+
+/**
+ * Option series entry: one underlying asset, strike and expiration.
+ */
+Keylet
+option(
+    AccountID const& issuer,
+    Currency const& currency,
+    std::uint64_t strike,
+    std::uint32_t expiration) noexcept;
+
+/**
+ * The first page of the option order book for one option series.
+ */
+Keylet
+optionBook(
+    AccountID const& issuer,
+    Currency const& currency,
+    std::uint64_t strike,
+    std::uint32_t expiration) noexcept;
+
+/**
+ * OptionOffer entry, created by an account at a sequence.
+ */
+Keylet
+optionOffer(AccountID const& id, std::uint32_t seq) noexcept;
+
+inline Keylet
+optionOffer(UInt256 const& key) noexcept
+{
+    return {ltOPTION_OFFER, key};
+}
+
 }  // namespace keylet
 
 // Everything below is deprecated and should be removed in favor of keylets:
+
+/**
+ * The base of the option order book directory for one option series, with
+ * quality 0.
+ */
+UInt256
+getOptionBookBase(
+    AccountID const& issuer,
+    Currency const& currency,
+    std::uint64_t strike,
+    std::uint32_t expiration);
 
 UInt256
 getBookBase(Book const& book);

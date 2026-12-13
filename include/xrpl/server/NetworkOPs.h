@@ -198,6 +198,28 @@ public:
         json::Value const& jvMarker,
         json::Value& jvResult) = 0;
 
+    /**
+     * Fill jvResult[offers] with the OptionOffers in the option book of one
+     * series (XLS-62).
+     *
+     * @param lpLedger The ledger to read.
+     * @param issue The underlying asset of the series.
+     * @param strike The strike price of the series, as an integer.
+     * @param expiration The expiration of the series.
+     * @param iLimit The largest number of offers to return.
+     * @param jvMarker Unused.
+     * @param jvResult The result to fill.
+     */
+    virtual void
+    getOptionBookPage(
+        std::shared_ptr<ReadView const>& lpLedger,
+        Issue const& issue,
+        std::uint64_t strike,
+        std::uint32_t expiration,
+        unsigned int iLimit,
+        json::Value const& jvMarker,
+        json::Value& jvResult) = 0;
+
     //--------------------------------------------------------------------------
 
     // ledger proposal/close functions
