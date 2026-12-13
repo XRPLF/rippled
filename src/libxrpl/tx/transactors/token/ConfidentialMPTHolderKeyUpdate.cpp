@@ -38,6 +38,10 @@ ConfidentialMPTHolderKeyUpdate::getFlagsMask(PreflightContext const& ctx)
 NotTEC
 ConfidentialMPTHolderKeyUpdate::preflight(PreflightContext const& ctx)
 {
+    // No lattice form exists: its proofs and mirror ciphertexts are EC.
+    if (ctx.rules.enabled(featureConfidentialTransferLattice))
+        return temDISABLED;
+
     bool const rotation = ctx.tx.isFlag(tfHolderKeyRotation);
     bool const recovery = ctx.tx.isFlag(tfHolderKeyRecovery);
     bool const cancel = ctx.tx.isFlag(tfCancelRecovery);

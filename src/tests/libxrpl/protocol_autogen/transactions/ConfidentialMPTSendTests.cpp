@@ -49,8 +49,6 @@ TEST(TransactionsConfidentialMPTSendTests, BuilderSettersRoundTrip)
         destinationEncryptedAmountValue,
         issuerEncryptedAmountValue,
         zKProofValue,
-        amountCommitmentValue,
-        balanceCommitmentValue,
         sequenceValue,
         feeValue
     };
@@ -58,6 +56,8 @@ TEST(TransactionsConfidentialMPTSendTests, BuilderSettersRoundTrip)
     // Set optional fields
     builder.setDestinationTag(destinationTagValue);
     builder.setAuditorEncryptedAmount(auditorEncryptedAmountValue);
+    builder.setAmountCommitment(amountCommitmentValue);
+    builder.setBalanceCommitment(balanceCommitmentValue);
     builder.setCredentialIDs(credentialIDsValue);
 
     auto tx = builder.build(publicKey, secretKey);
@@ -111,18 +111,6 @@ TEST(TransactionsConfidentialMPTSendTests, BuilderSettersRoundTrip)
         expectEqualField(expected, actual, "sfZKProof");
     }
 
-    {
-        auto const& expected = amountCommitmentValue;
-        auto const actual = tx.getAmountCommitment();
-        expectEqualField(expected, actual, "sfAmountCommitment");
-    }
-
-    {
-        auto const& expected = balanceCommitmentValue;
-        auto const actual = tx.getBalanceCommitment();
-        expectEqualField(expected, actual, "sfBalanceCommitment");
-    }
-
     // Verify optional fields
     {
         auto const& expected = destinationTagValue;
@@ -138,6 +126,22 @@ TEST(TransactionsConfidentialMPTSendTests, BuilderSettersRoundTrip)
         ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfAuditorEncryptedAmount should be present";
         expectEqualField(expected, *actualOpt, "sfAuditorEncryptedAmount");
         EXPECT_TRUE(tx.hasAuditorEncryptedAmount());
+    }
+
+    {
+        auto const& expected = amountCommitmentValue;
+        auto const actualOpt = tx.getAmountCommitment();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfAmountCommitment should be present";
+        expectEqualField(expected, *actualOpt, "sfAmountCommitment");
+        EXPECT_TRUE(tx.hasAmountCommitment());
+    }
+
+    {
+        auto const& expected = balanceCommitmentValue;
+        auto const actualOpt = tx.getBalanceCommitment();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfBalanceCommitment should be present";
+        expectEqualField(expected, *actualOpt, "sfBalanceCommitment");
+        EXPECT_TRUE(tx.hasBalanceCommitment());
     }
 
     {
@@ -185,14 +189,14 @@ TEST(TransactionsConfidentialMPTSendTests, BuilderFromStTxRoundTrip)
         destinationEncryptedAmountValue,
         issuerEncryptedAmountValue,
         zKProofValue,
-        amountCommitmentValue,
-        balanceCommitmentValue,
         sequenceValue,
         feeValue
     };
 
     initialBuilder.setDestinationTag(destinationTagValue);
     initialBuilder.setAuditorEncryptedAmount(auditorEncryptedAmountValue);
+    initialBuilder.setAmountCommitment(amountCommitmentValue);
+    initialBuilder.setBalanceCommitment(balanceCommitmentValue);
     initialBuilder.setCredentialIDs(credentialIDsValue);
 
     auto initialTx = initialBuilder.build(publicKey, secretKey);
@@ -247,18 +251,6 @@ TEST(TransactionsConfidentialMPTSendTests, BuilderFromStTxRoundTrip)
         expectEqualField(expected, actual, "sfZKProof");
     }
 
-    {
-        auto const& expected = amountCommitmentValue;
-        auto const actual = rebuiltTx.getAmountCommitment();
-        expectEqualField(expected, actual, "sfAmountCommitment");
-    }
-
-    {
-        auto const& expected = balanceCommitmentValue;
-        auto const actual = rebuiltTx.getBalanceCommitment();
-        expectEqualField(expected, actual, "sfBalanceCommitment");
-    }
-
     // Verify optional fields
     {
         auto const& expected = destinationTagValue;
@@ -272,6 +264,20 @@ TEST(TransactionsConfidentialMPTSendTests, BuilderFromStTxRoundTrip)
         auto const actualOpt = rebuiltTx.getAuditorEncryptedAmount();
         ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfAuditorEncryptedAmount should be present";
         expectEqualField(expected, *actualOpt, "sfAuditorEncryptedAmount");
+    }
+
+    {
+        auto const& expected = amountCommitmentValue;
+        auto const actualOpt = rebuiltTx.getAmountCommitment();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfAmountCommitment should be present";
+        expectEqualField(expected, *actualOpt, "sfAmountCommitment");
+    }
+
+    {
+        auto const& expected = balanceCommitmentValue;
+        auto const actualOpt = rebuiltTx.getBalanceCommitment();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfBalanceCommitment should be present";
+        expectEqualField(expected, *actualOpt, "sfBalanceCommitment");
     }
 
     {
@@ -330,8 +336,6 @@ TEST(TransactionsConfidentialMPTSendTests, OptionalFieldsReturnNullopt)
     auto const destinationEncryptedAmountValue = canonical_VL();
     auto const issuerEncryptedAmountValue = canonical_VL();
     auto const zKProofValue = canonical_VL();
-    auto const amountCommitmentValue = canonical_VL();
-    auto const balanceCommitmentValue = canonical_VL();
 
     ConfidentialMPTSendBuilder builder{
         accountValue,
@@ -341,8 +345,6 @@ TEST(TransactionsConfidentialMPTSendTests, OptionalFieldsReturnNullopt)
         destinationEncryptedAmountValue,
         issuerEncryptedAmountValue,
         zKProofValue,
-        amountCommitmentValue,
-        balanceCommitmentValue,
         sequenceValue,
         feeValue
     };
@@ -356,6 +358,10 @@ TEST(TransactionsConfidentialMPTSendTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(tx.getDestinationTag().has_value());
     EXPECT_FALSE(tx.hasAuditorEncryptedAmount());
     EXPECT_FALSE(tx.getAuditorEncryptedAmount().has_value());
+    EXPECT_FALSE(tx.hasAmountCommitment());
+    EXPECT_FALSE(tx.getAmountCommitment().has_value());
+    EXPECT_FALSE(tx.hasBalanceCommitment());
+    EXPECT_FALSE(tx.getBalanceCommitment().has_value());
     EXPECT_FALSE(tx.hasCredentialIDs());
     EXPECT_FALSE(tx.getCredentialIDs().has_value());
 }

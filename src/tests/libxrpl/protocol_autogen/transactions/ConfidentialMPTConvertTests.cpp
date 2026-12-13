@@ -42,16 +42,16 @@ TEST(TransactionsConfidentialMPTConvertTests, BuilderSettersRoundTrip)
         accountValue,
         mPTokenIssuanceIDValue,
         mPTAmountValue,
-        holderEncryptedAmountValue,
-        issuerEncryptedAmountValue,
-        blindingFactorValue,
         sequenceValue,
         feeValue
     };
 
     // Set optional fields
     builder.setHolderEncryptionKey(holderEncryptionKeyValue);
+    builder.setHolderEncryptedAmount(holderEncryptedAmountValue);
+    builder.setIssuerEncryptedAmount(issuerEncryptedAmountValue);
     builder.setAuditorEncryptedAmount(auditorEncryptedAmountValue);
+    builder.setBlindingFactor(blindingFactorValue);
     builder.setZKProof(zKProofValue);
 
     auto tx = builder.build(publicKey, secretKey);
@@ -81,24 +81,6 @@ TEST(TransactionsConfidentialMPTConvertTests, BuilderSettersRoundTrip)
         expectEqualField(expected, actual, "sfMPTAmount");
     }
 
-    {
-        auto const& expected = holderEncryptedAmountValue;
-        auto const actual = tx.getHolderEncryptedAmount();
-        expectEqualField(expected, actual, "sfHolderEncryptedAmount");
-    }
-
-    {
-        auto const& expected = issuerEncryptedAmountValue;
-        auto const actual = tx.getIssuerEncryptedAmount();
-        expectEqualField(expected, actual, "sfIssuerEncryptedAmount");
-    }
-
-    {
-        auto const& expected = blindingFactorValue;
-        auto const actual = tx.getBlindingFactor();
-        expectEqualField(expected, actual, "sfBlindingFactor");
-    }
-
     // Verify optional fields
     {
         auto const& expected = holderEncryptionKeyValue;
@@ -109,11 +91,35 @@ TEST(TransactionsConfidentialMPTConvertTests, BuilderSettersRoundTrip)
     }
 
     {
+        auto const& expected = holderEncryptedAmountValue;
+        auto const actualOpt = tx.getHolderEncryptedAmount();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfHolderEncryptedAmount should be present";
+        expectEqualField(expected, *actualOpt, "sfHolderEncryptedAmount");
+        EXPECT_TRUE(tx.hasHolderEncryptedAmount());
+    }
+
+    {
+        auto const& expected = issuerEncryptedAmountValue;
+        auto const actualOpt = tx.getIssuerEncryptedAmount();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfIssuerEncryptedAmount should be present";
+        expectEqualField(expected, *actualOpt, "sfIssuerEncryptedAmount");
+        EXPECT_TRUE(tx.hasIssuerEncryptedAmount());
+    }
+
+    {
         auto const& expected = auditorEncryptedAmountValue;
         auto const actualOpt = tx.getAuditorEncryptedAmount();
         ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfAuditorEncryptedAmount should be present";
         expectEqualField(expected, *actualOpt, "sfAuditorEncryptedAmount");
         EXPECT_TRUE(tx.hasAuditorEncryptedAmount());
+    }
+
+    {
+        auto const& expected = blindingFactorValue;
+        auto const actualOpt = tx.getBlindingFactor();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfBlindingFactor should be present";
+        expectEqualField(expected, *actualOpt, "sfBlindingFactor");
+        EXPECT_TRUE(tx.hasBlindingFactor());
     }
 
     {
@@ -154,15 +160,15 @@ TEST(TransactionsConfidentialMPTConvertTests, BuilderFromStTxRoundTrip)
         accountValue,
         mPTokenIssuanceIDValue,
         mPTAmountValue,
-        holderEncryptedAmountValue,
-        issuerEncryptedAmountValue,
-        blindingFactorValue,
         sequenceValue,
         feeValue
     };
 
     initialBuilder.setHolderEncryptionKey(holderEncryptionKeyValue);
+    initialBuilder.setHolderEncryptedAmount(holderEncryptedAmountValue);
+    initialBuilder.setIssuerEncryptedAmount(issuerEncryptedAmountValue);
     initialBuilder.setAuditorEncryptedAmount(auditorEncryptedAmountValue);
+    initialBuilder.setBlindingFactor(blindingFactorValue);
     initialBuilder.setZKProof(zKProofValue);
 
     auto initialTx = initialBuilder.build(publicKey, secretKey);
@@ -193,24 +199,6 @@ TEST(TransactionsConfidentialMPTConvertTests, BuilderFromStTxRoundTrip)
         expectEqualField(expected, actual, "sfMPTAmount");
     }
 
-    {
-        auto const& expected = holderEncryptedAmountValue;
-        auto const actual = rebuiltTx.getHolderEncryptedAmount();
-        expectEqualField(expected, actual, "sfHolderEncryptedAmount");
-    }
-
-    {
-        auto const& expected = issuerEncryptedAmountValue;
-        auto const actual = rebuiltTx.getIssuerEncryptedAmount();
-        expectEqualField(expected, actual, "sfIssuerEncryptedAmount");
-    }
-
-    {
-        auto const& expected = blindingFactorValue;
-        auto const actual = rebuiltTx.getBlindingFactor();
-        expectEqualField(expected, actual, "sfBlindingFactor");
-    }
-
     // Verify optional fields
     {
         auto const& expected = holderEncryptionKeyValue;
@@ -220,10 +208,31 @@ TEST(TransactionsConfidentialMPTConvertTests, BuilderFromStTxRoundTrip)
     }
 
     {
+        auto const& expected = holderEncryptedAmountValue;
+        auto const actualOpt = rebuiltTx.getHolderEncryptedAmount();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfHolderEncryptedAmount should be present";
+        expectEqualField(expected, *actualOpt, "sfHolderEncryptedAmount");
+    }
+
+    {
+        auto const& expected = issuerEncryptedAmountValue;
+        auto const actualOpt = rebuiltTx.getIssuerEncryptedAmount();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfIssuerEncryptedAmount should be present";
+        expectEqualField(expected, *actualOpt, "sfIssuerEncryptedAmount");
+    }
+
+    {
         auto const& expected = auditorEncryptedAmountValue;
         auto const actualOpt = rebuiltTx.getAuditorEncryptedAmount();
         ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfAuditorEncryptedAmount should be present";
         expectEqualField(expected, *actualOpt, "sfAuditorEncryptedAmount");
+    }
+
+    {
+        auto const& expected = blindingFactorValue;
+        auto const actualOpt = rebuiltTx.getBlindingFactor();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfBlindingFactor should be present";
+        expectEqualField(expected, *actualOpt, "sfBlindingFactor");
     }
 
     {
@@ -278,17 +287,11 @@ TEST(TransactionsConfidentialMPTConvertTests, OptionalFieldsReturnNullopt)
     // Transaction-specific required field values
     auto const mPTokenIssuanceIDValue = canonical_UINT192();
     auto const mPTAmountValue = canonical_UINT64();
-    auto const holderEncryptedAmountValue = canonical_VL();
-    auto const issuerEncryptedAmountValue = canonical_VL();
-    auto const blindingFactorValue = canonical_UINT256();
 
     ConfidentialMPTConvertBuilder builder{
         accountValue,
         mPTokenIssuanceIDValue,
         mPTAmountValue,
-        holderEncryptedAmountValue,
-        issuerEncryptedAmountValue,
-        blindingFactorValue,
         sequenceValue,
         feeValue
     };
@@ -300,8 +303,14 @@ TEST(TransactionsConfidentialMPTConvertTests, OptionalFieldsReturnNullopt)
     // Verify optional fields are not present
     EXPECT_FALSE(tx.hasHolderEncryptionKey());
     EXPECT_FALSE(tx.getHolderEncryptionKey().has_value());
+    EXPECT_FALSE(tx.hasHolderEncryptedAmount());
+    EXPECT_FALSE(tx.getHolderEncryptedAmount().has_value());
+    EXPECT_FALSE(tx.hasIssuerEncryptedAmount());
+    EXPECT_FALSE(tx.getIssuerEncryptedAmount().has_value());
     EXPECT_FALSE(tx.hasAuditorEncryptedAmount());
     EXPECT_FALSE(tx.getAuditorEncryptedAmount().has_value());
+    EXPECT_FALSE(tx.hasBlindingFactor());
+    EXPECT_FALSE(tx.getBlindingFactor().has_value());
     EXPECT_FALSE(tx.hasZKProof());
     EXPECT_FALSE(tx.getZKProof().has_value());
 }

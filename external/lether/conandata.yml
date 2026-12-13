@@ -1,0 +1,6 @@
+sources:
+  "e873392":
+    # The Lether port, branch c2-xrpld of XRPLF/lether (a fork of
+    # dingdangdangwhx/Lether-artifact).
+    url: "https://github.com/XRPLF/lether.git"
+    commit: "e8733926a686d872d838ee87d60523a6b98e09e5"

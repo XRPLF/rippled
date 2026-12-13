@@ -20,6 +20,7 @@
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/SField.h>
@@ -378,6 +379,15 @@ doSimulate(rpc::JsonContext& context)
     {
         return rpc::makeError(
             RpcNoPermission, "WASM transactions are only supported in admin mode.");
+    }
+
+    // A lattice proof verify holds the lock of its relation for up to about
+    // 70 ms, which the open ledger then waits for. Only admins may run one.
+    // Under ConfidentialTransferLattice, every sfZKProof is a lattice proof.
+    if (context.role != Role::ADMIN && stTx->isFieldPresent(sfZKProof) &&
+        context.app.getOpenLedger().current()->rules().enabled(featureConfidentialTransferLattice))
+    {
+        return rpc::makeError(RpcNoPermission, "Lattice proofs are only supported in admin mode.");
     }
 
     std::string reason;

@@ -128,6 +128,7 @@ class Xrpl(ConanFile):
         self.requires("date/3.0.4", transitive_headers=True)
         if self.options.jemalloc:
             self.requires("jemalloc/5.3.1")
+        self.requires("lether/e873392")
         self.requires("lz4/1.10.0", force=True)
         self.requires("mpt-crypto/1.0.2", transitive_headers=True)
         self.requires("protobuf/6.33.5", force=True)
@@ -220,6 +221,7 @@ class Xrpl(ConanFile):
             "ed25519::ed25519",
             "fast_float::fast_float",
             "grpc::grpc++",
+            "lether::lether",
             "lz4::lz4",
             "mpt-crypto::mpt-crypto",
             "nudb::nudb",

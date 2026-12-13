@@ -10,6 +10,7 @@
 #include <xrpl/protocol/ConfidentialTransfer.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/LatticeConfidential.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
@@ -18,6 +19,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -33,6 +35,36 @@ ConfidentialMPTConvertBack::preflight(PreflightContext const& ctx)
 
     if (ctx.tx[sfMPTAmount] == 0 || ctx.tx[sfMPTAmount] > kMaxMpTokenAmount)
         return temBAD_AMOUNT;
+
+    if (ctx.rules.enabled(featureConfidentialTransferLattice))
+    {
+        if (ctx.tx[sfMPTAmount] > kLatticeMaxAmount)
+            return temBAD_AMOUNT;
+
+        if (auto const ter = refuseFields(
+                ctx.tx,
+                {&sfHolderEncryptedAmount,
+                 &sfIssuerEncryptedAmount,
+                 &sfAuditorEncryptedAmount,
+                 &sfBlindingFactor,
+                 &sfBalanceCommitment});
+            !isTesSuccess(ter))
+            return ter;
+
+        if (!isLatticeProofLength(ctx.tx[sfZKProof]))
+            return temMALFORMED;
+
+        return tesSUCCESS;
+    }
+
+    if (auto const ter = requireFields(
+            ctx.tx,
+            {&sfHolderEncryptedAmount,
+             &sfIssuerEncryptedAmount,
+             &sfBlindingFactor,
+             &sfBalanceCommitment});
+        !isTesSuccess(ter))
+        return ter;
 
     if (!isValidCompressedECPoint(ctx.tx[sfBalanceCommitment]))
         return temMALFORMED;
@@ -52,8 +84,45 @@ ConfidentialMPTConvertBack::preflight(PreflightContext const& ctx)
 XRPAmount
 ConfidentialMPTConvertBack::calculateBaseFee(ReadView const& view, STTx const& tx)
 {
-    return Transactor::calculateBaseFee(view, tx, kConfidentialFeeMultiplier);
+    return Transactor::calculateBaseFee(
+        view,
+        tx,
+        view.rules().enabled(featureConfidentialTransferLattice) ? kLatticeFeeMultiplier
+                                                                 : kConfidentialFeeMultiplier);
 }
+
+namespace {
+
+// Under ConfidentialTransferLattice: the spending less the public amount
+// decrypts to a balance of 32 bits.
+TER
+latticePreclaim(PreclaimContext const& ctx, SLE const& mptoken)
+{
+    auto const key = readLatticeKey(mptoken, sfHolderEncryptionKey);
+    auto const spending = readLatticeCiphertext(mptoken, sfConfidentialBalanceSpending);
+    if (!key || !spending || !readLatticeCiphertext(mptoken, sfIssuerEncryptedBalance))
+        return tecNO_PERMISSION;
+
+    if (mptoken[~sfConfidentialAdds].value_or(0) >= kLatticeMaxAdds)
+        return tecLIMIT_EXCEEDED;
+
+    auto const context = getConvertBackContextHash(
+        ctx.tx[sfAccount],
+        ctx.tx[sfMPTokenIssuanceID],
+        ctx.tx.getSeqProxy().value(),
+        mptoken[~sfConfidentialBalanceVersion].value_or(0));
+    if (!lattice::verifyConvertBack(
+            ctx.tx[sfZKProof],
+            context,
+            *key,
+            *spending,
+            static_cast<std::uint32_t>(ctx.tx[sfMPTAmount])))
+        return tecBAD_PROOF;
+
+    return tesSUCCESS;
+}
+
+}  // namespace
 
 /**
  * Verifies the cryptographic proofs for a ConvertBack transaction.
@@ -234,6 +303,9 @@ ConfidentialMPTConvertBack::preclaim(PreclaimContext const& ctx)
     if (auto const ter = requireAuth(ctx.view, mptIssue, account); !isTesSuccess(ter))
         return ter;
 
+    if (ctx.view.rules().enabled(featureConfidentialTransferLattice))
+        return latticePreclaim(ctx, *sleMptoken);
+
     if (auto const res = verifyProofs(ctx.tx, sleIssuance, sleMptoken); !isTesSuccess(res))
         return res;
 
@@ -283,6 +355,35 @@ ConfidentialMPTConvertBack::doApply()
     if (coa < amtToConvertBack)
         return tecINTERNAL;  // LCOV_EXCL_LINE
     (*sleIssuance)[sfConfidentialOutstandingAmount] = coa - amtToConvertBack;
+
+    if (view().rules().enabled(featureConfidentialTransferLattice))
+    {
+        auto const spending = readLatticeCiphertext(*sleMptoken, sfConfidentialBalanceSpending);
+        auto const mirror = readLatticeCiphertext(*sleMptoken, sfIssuerEncryptedBalance);
+        if (!spending || !mirror)
+        {
+            // LCOV_EXCL_START
+            UNREACHABLE(
+                "xrpl::ConfidentialMPTConvertBack::doApply : preclaim already decoded the "
+                "spending and the mirror");
+            return tecINTERNAL;
+            // LCOV_EXCL_STOP
+        }
+
+        auto const removed =
+            lattice::trivial(lattice::amountMessage(static_cast<std::uint32_t>(amtToConvertBack)));
+        writeLatticeCiphertext(
+            *sleMptoken, sfConfidentialBalanceSpending, lattice::subtract(*spending, removed));
+        writeLatticeCiphertext(
+            *sleMptoken, sfIssuerEncryptedBalance, lattice::subtract(*mirror, removed));
+        (*sleMptoken)[sfConfidentialAdds] =
+            static_cast<std::uint8_t>((*sleMptoken)[~sfConfidentialAdds].valueOr(0) + 1);
+        incrementConfidentialVersion(*sleMptoken);
+
+        view().update(sleIssuance);
+        view().update(sleMptoken);
+        return tesSUCCESS;
+    }
 
     std::optional<Slice> const auditorEc = ctx_.tx[~sfAuditorEncryptedAmount];
 

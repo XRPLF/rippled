@@ -2726,7 +2726,8 @@ public:
     run() override
     {
         using namespace test::jtx;
-        FeatureBitset const all{testableAmendments()};
+        // These cases build EC proofs; the lattice path has its own suite.
+        FeatureBitset const all{testableAmendments() - featureConfidentialTransferLattice};
 
         testWithFeats(all);
     }
