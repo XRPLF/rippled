@@ -281,7 +281,8 @@ PublicKey::PublicKey(Slice const& slice)
         return;
     }
 
-    // publicKeyType accepts only 33 or kDilithiumSize bytes, or 21 for a uov account reference.
+    // The Falcon, SHRINCS and ML-DSA-65 sizes returned above. publicKeyType accepts no other size
+    // than 33 or kDilithiumSize bytes, or 21 for a uov account reference.
     if (slice.size() == kDilithiumSize)
     {
         auto bytes = std::make_shared<std::uint8_t[]>(kDilithiumSize);
