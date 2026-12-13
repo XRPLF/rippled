@@ -3,9 +3,11 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
@@ -21,9 +23,29 @@
 
 namespace xrpl {
 
+bool
+DelegateSet::checkExtraFeatures(PreflightContext const& ctx)
+{
+    return !ctx.tx.isFieldPresent(sfCounterpartySignature) ||
+        ctx.rules.enabled(featureFirewallLimits);
+}
+
+XRPAmount
+DelegateSet::calculateBaseFee(ReadView const& view, STTx const& tx)
+{
+    return Transactor::calculateBaseFee(view, tx) + calculateCounterpartyFee(view, tx);
+}
+
 NotTEC
 DelegateSet::preflight(PreflightContext const& ctx)
 {
+    if (ctx.tx.isFieldPresent(sfCounterpartySignature))
+    {
+        if (auto const ret = detail::preflightCheckSigningKey(
+                ctx.tx.getFieldObject(sfCounterpartySignature), ctx.j))
+            return ret;
+    }
+
     auto const& permissions = ctx.tx.getFieldArray(sfPermissions);
     if (permissions.size() > kPermissionMaxSize)
         return temARRAY_TOO_LARGE;
