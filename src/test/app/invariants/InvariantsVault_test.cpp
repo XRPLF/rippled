@@ -4,6 +4,7 @@
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/fee.h>
+#include <test/jtx/mpt.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/sig.h>
 #include <test/jtx/trust.h>
@@ -31,6 +32,7 @@
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
@@ -3432,6 +3434,429 @@ class InvariantsVault_test : public InvariantsBase
         }
     }
 
+    // Preclose that creates an XRP vault owned by a1 with one tranche and an equity deposit,
+    // recording its keylet in `vaultKeylet`.
+    static auto
+    vaultWithTranche(std::optional<Keylet>& vaultKeylet)
+    {
+        return [&vaultKeylet](
+                   test::jtx::Account const& a1, test::jtx::Account const&, test::jtx::Env& env) {
+            using namespace test::jtx;
+            Vault const vault{env};
+            auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
+            json::Value entry;
+            entry[sfTranche.jsonName][sfInterestRate.jsonName] = 1'000;
+            tx[sfTranches.jsonName] = json::ValueType::Array;
+            tx[sfTranches.jsonName].append(entry);
+            env(tx);
+            env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = XRP(10)}));
+            env.close();
+            vaultKeylet = keylet;
+            return true;
+        };
+    }
+
+    // Rewrites the first tranche of the vault with `change`.
+    static bool
+    changeTranche(
+        ApplyContext& ac,
+        std::optional<Keylet> const& vaultKeylet,
+        std::function<void(STObject&)> const& change)
+    {
+        auto vault = ac.view().peek(*vaultKeylet);
+        if (!vault)
+            return false;
+        auto tranches = vault->getFieldArray(sfTranches);
+        change(tranches[0]);
+        vault->setFieldArray(sfTranches, tranches);
+        ac.view().update(vault);
+        return true;
+    }
+
+    void
+    testTrancheInvariants()
+    {
+        using namespace test::jtx;
+        testcase << "Vault tranche checks";
+        std::optional<Keylet> vaultKeylet;
+
+        doInvariantCheck(
+            {"tranche terms must not change"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                return changeTranche(
+                    ac, vaultKeylet, [](STObject& t) { t.at(sfInterestRate) = 2'000; });
+            },
+            XRPAmount{},
+            STTx{ttVAULT_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            vaultWithTranche(vaultKeylet));
+
+        doInvariantCheck(
+            {"tranche terms must not change"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                auto vault = ac.view().peek(*vaultKeylet);
+                if (!vault)
+                    return false;
+                vault->makeFieldAbsent(sfTranches);
+                ac.view().update(vault);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttVAULT_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            vaultWithTranche(vaultKeylet));
+
+        doInvariantCheck(
+            {"tranche balances must not be negative"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                return changeTranche(ac, vaultKeylet, [](STObject& t) {
+                    t.at(sfPrincipalOutstanding) = Number(-1);
+                });
+            },
+            XRPAmount{},
+            STTx{ttVAULT_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            vaultWithTranche(vaultKeylet));
+
+        doInvariantCheck(
+            {"tranche balances change only in a deposit, withdrawal or clawback"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                return changeTranche(
+                    ac, vaultKeylet, [](STObject& t) { t.at(sfPrincipalOutstanding) = Number(5); });
+            },
+            XRPAmount{},
+            STTx{ttVAULT_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            vaultWithTranche(vaultKeylet));
+
+        doInvariantCheck(
+            {"vault operation must not change another class's shares"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                auto vault = ac.view().peek(*vaultKeylet);
+                if (!vault)
+                    return false;
+                MPTID const tranche = vault->getFieldArray(sfTranches)[0][sfShareMPTID];
+                auto issuance = ac.view().peek(keylet::mptokenIssuance(tranche));
+                if (!issuance)
+                    return false;
+                issuance->setFieldU64(sfOutstandingAmount, 5);
+                ac.view().update(issuance);
+                ac.view().update(vault);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttVAULT_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            vaultWithTranche(vaultKeylet));
+
+        doInvariantCheck(
+            {"updated zero sized vault must have no assets outstanding"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                auto vault = ac.view().peek(*vaultKeylet);
+                if (!vault)
+                    return false;
+                auto equity = ac.view().peek(keylet::mptokenIssuance(vault->at(sfShareMPTID)));
+                if (!equity)
+                    return false;
+                equity->setFieldU64(sfOutstandingAmount, 0);
+                ac.view().update(equity);
+                ac.view().update(vault);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttVAULT_SET, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            vaultWithTranche(vaultKeylet));
+
+        doInvariantCheck(
+            {"deleted vault must also delete every tranche issuance"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                auto vault = ac.view().peek(*vaultKeylet);
+                if (!vault)
+                    return false;
+                auto equity = ac.view().peek(keylet::mptokenIssuance(vault->at(sfShareMPTID)));
+                if (!equity)
+                    return false;
+                ac.view().erase(equity);
+                ac.view().erase(vault);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttVAULT_DELETE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            vaultWithTranche(vaultKeylet));
+
+        doInvariantCheck(
+            {"tranche issuance must be issued by the vault with nothing outstanding"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                auto vault = ac.view().peek(*vaultKeylet);
+                if (!vault)
+                    return false;
+                MPTID const tranche = vault->getFieldArray(sfTranches)[0][sfShareMPTID];
+                auto issuance = ac.view().peek(keylet::mptokenIssuance(tranche));
+                if (!issuance)
+                    return false;
+                issuance->setFieldU64(sfOutstandingAmount, 5);
+                ac.view().update(issuance);
+                ac.view().update(vault);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttVAULT_CREATE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            vaultWithTranche(vaultKeylet));
+
+        std::optional<MPTID> unrelated;
+        // Erases the vault, its equity share and its tranche issuance, and `unrelated` when set.
+        auto const eraseVaultIssuances = [&](ApplyContext& ac, bool withUnrelated) {
+            auto vault = ac.view().peek(*vaultKeylet);
+            if (!vault)
+                return false;
+            MPTID const tranche = vault->getFieldArray(sfTranches)[0][sfShareMPTID];
+            auto equity = ac.view().peek(keylet::mptokenIssuance(vault->at(sfShareMPTID)));
+            auto trancheIssuance = ac.view().peek(keylet::mptokenIssuance(tranche));
+            if (!equity || !trancheIssuance)
+                return false;
+            ac.view().erase(equity);
+            ac.view().erase(trancheIssuance);
+            if (withUnrelated)
+            {
+                auto extra = ac.view().peek(keylet::mptokenIssuance(*unrelated));
+                if (!extra)
+                    return false;
+                ac.view().erase(extra);
+            }
+            ac.view().erase(vault);
+            return true;
+        };
+
+        // Vault with a tranche, optionally holding a tranche deposit, plus an issuance that
+        // belongs to no vault.
+        auto const vaultAndUnrelated = [&](bool trancheDeposit) {
+            return [&, trancheDeposit](Account const& a1, Account const& a2, Env& env) {
+                if (!vaultWithTranche(vaultKeylet)(a1, a2, env))
+                    return false;
+                if (trancheDeposit)
+                {
+                    MPTID const tranche =
+                        env.le(*vaultKeylet)->getFieldArray(sfTranches)[0][sfShareMPTID];
+                    auto tx =
+                        Vault::deposit({.depositor = a1, .id = vaultKeylet->key, .amount = XRP(5)});
+                    tx[sfShareMPTID.jsonName] = to_string(tranche);
+                    env(tx);
+                }
+                Account const gw("gw");
+                env.fund(XRP(1'000), gw);
+                MPTTester const mpt({.env = env, .issuer = gw});
+                unrelated = mpt.issuanceID();
+                env.close();
+                return true;
+            };
+        };
+
+        doInvariantCheck(
+            {"deleted tranche issuance must have no shares outstanding"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                return eraseVaultIssuances(ac, false);
+            },
+            XRPAmount{},
+            STTx{ttVAULT_DELETE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            vaultAndUnrelated(true));
+
+        doInvariantCheck(
+            {"vault deletion must delete only the vault's own issuances"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                return eraseVaultIssuances(ac, true);
+            },
+            XRPAmount{},
+            STTx{ttVAULT_DELETE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            vaultAndUnrelated(false));
+    }
+
+    // A Loan's broker may change only in a LoanTransfer.
+    void
+    testLoanBrokerIDChangedOutsideTransfer()
+    {
+        using namespace test::jtx;
+        testcase << "Loan broker changes only in a LoanTransfer";
+
+        for (auto const txType : {ttACCOUNT_SET, ttLOAN_TRANSFER})
+        {
+            Env env{*this, testableAmendments()};
+            Account const a1{"A1"};
+            env.fund(XRP(1000), a1);
+            env.close();
+
+            OpenView ov{*env.current()};
+            auto const brokerKeylet = keylet::loanBroker(a1.id(), SeqProxy::rawSequence(ov.seq()));
+            auto const loanKeylet = keylet::loan(brokerKeylet.key, SeqProxy::rawSequence(1));
+            {
+                auto sleLoan = makeLoanSle(brokerKeylet.key, 1, a1.id());
+                sleLoan->at(sfPrincipalOutstanding) = Number(100);
+                sleLoan->at(sfTotalValueOutstanding) = Number(150);
+                sleLoan->setFieldU32(sfPaymentRemaining, 1);
+                ov.rawInsert(sleLoan);
+            }
+
+            STTx const tx{txType, [](STObject&) {}};
+            test::StreamSink sink{beast::Severity::Warning};
+            beast::Journal const jlog{sink};
+            ApplyContext ac{
+                env.app(), ov, tx, tesSUCCESS, env.current()->fees().base, TapNone, jlog};
+            CurrentTransactionRulesGuard const rulesGuard(ov.rules());
+
+            auto sleLoan = ac.view().peek(loanKeylet);
+            if (!BEAST_EXPECT(sleLoan))
+                continue;
+            sleLoan->at(sfLoanBrokerID) = uint256{7};
+            ac.view().update(sleLoan);
+
+            auto transactor = makeTransactor(ac);
+            if (!BEAST_EXPECT(transactor))
+                continue;
+            std::ignore = transactor->checkInvariants(
+                tesSUCCESS, XRPAmount{}, Transactor::InvariantScope::Full);
+            bool const logged =
+                sink.messages().str().contains("LoanBrokerID changed on immutable ledger entry");
+            BEAST_EXPECT(logged == (txType != ttLOAN_TRANSFER));
+        }
+    }
+
+    // Preclose that creates two XRP vaults owned by a1, each holding a deposit, recording
+    // their keylets.
+    static auto
+    twoVaults(std::optional<Keylet>& first, std::optional<Keylet>& second)
+    {
+        return [&first, &second](
+                   test::jtx::Account const& a1, test::jtx::Account const&, test::jtx::Env& env) {
+            using namespace test::jtx;
+            Vault const vault{env};
+            auto [txA, keyletA] = vault.create({.owner = a1, .asset = xrpIssue()});
+            env(txA);
+            auto [txB, keyletB] = vault.create({.owner = a1, .asset = xrpIssue()});
+            env(txB);
+            env.close();
+            env(vault.deposit({.depositor = a1, .id = keyletA.key, .amount = XRP(10)}));
+            env(vault.deposit({.depositor = a1, .id = keyletB.key, .amount = XRP(10)}));
+            env.close();
+            first = keyletA;
+            second = keyletB;
+            return true;
+        };
+    }
+
+    void
+    testLoanTransferVaults()
+    {
+        using namespace test::jtx;
+        testcase << "LoanTransfer vault checks";
+        std::optional<Keylet> first;
+        std::optional<Keylet> second;
+
+        doInvariantCheck(
+            {"loan transfer must not change a vault's assets total or loss unrealized"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                auto vaultA = ac.view().peek(*first);
+                auto vaultB = ac.view().peek(*second);
+                if (!vaultA || !vaultB)
+                    return false;
+                vaultA->at(sfAssetsTotal) += Number(1);
+                ac.view().update(vaultA);
+                ac.view().update(vaultB);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttLOAN_TRANSFER, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            twoVaults(first, second));
+
+        doInvariantCheck(
+            {"loan transfer must move assets available from one vault to the other"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                auto vaultA = ac.view().peek(*first);
+                auto vaultB = ac.view().peek(*second);
+                if (!vaultA || !vaultB)
+                    return false;
+                vaultA->at(sfAssetsAvailable) -= Number(5);
+                vaultB->at(sfAssetsAvailable) -= Number(5);
+                ac.view().update(vaultA);
+                ac.view().update(vaultB);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttLOAN_TRANSFER, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            twoVaults(first, second));
+
+        // twoVaults creates FixedPrecision vaults: sfAssetsDeployed and sfYieldUnrealized exist.
+        doInvariantCheck(
+            {"loan transfer must move a vault's assets deployed against its assets available"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                auto vaultA = ac.view().peek(*first);
+                auto vaultB = ac.view().peek(*second);
+                if (!vaultA || !vaultB)
+                    return false;
+                vaultA->at(sfAssetsDeployed) += Number(5);
+                ac.view().update(vaultA);
+                ac.view().update(vaultB);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttLOAN_TRANSFER, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            twoVaults(first, second));
+
+        doInvariantCheck(
+            {"loan transfer must move yield unrealized from one vault to the other"},
+            [&](Account const&, Account const&, ApplyContext& ac) {
+                auto vaultA = ac.view().peek(*first);
+                auto vaultB = ac.view().peek(*second);
+                if (!vaultA || !vaultB)
+                    return false;
+                vaultA->at(sfYieldUnrealized) += Number(5);
+                ac.view().update(vaultA);
+                ac.view().update(vaultB);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttLOAN_TRANSFER, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            twoVaults(first, second));
+    }
+
+    void
+    testVaultCreateManyIssuances()
+    {
+        using namespace test::jtx;
+        testcase << "VaultCreate issuances beyond its tranches";
+
+        STTx const tx{ttVAULT_CREATE, [](STObject& obj) {
+                          STArray tranches{sfTranches};
+                          auto entry = STObject::makeInnerObject(sfTranche);
+                          entry.at(sfInterestRate) = 1'000;
+                          tranches.push_back(std::move(entry));
+                          obj.setFieldArray(sfTranches, tranches);
+                      }};
+        doInvariantCheck(
+            {"created multiple issuances"},
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                for (std::uint32_t sequence = 1; sequence <= 3; ++sequence)
+                {
+                    auto sle = std::make_shared<SLE>(
+                        keylet::mptokenIssuance(makeMptID(sequence, a1.id())));
+                    sle->setAccountID(sfIssuer, a1.id());
+                    sle->setFieldU32(sfSequence, sequence);
+                    ac.view().insert(sle);
+                }
+                return true;
+            },
+            XRPAmount{},
+            tx,
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED});
+    }
+
     // Closed-ended FixedPrecision vault with one open loan. Closed-ended
     // because LoanBrokerSet::preclaim only accepts those under
     // featureLendingProtocolV1_1.
@@ -3849,6 +4274,10 @@ class InvariantsVault_test : public InvariantsBase
     run() override
     {
         testVault();
+        testVaultCreateManyIssuances();
+        testTrancheInvariants();
+        testLoanBrokerIDChangedOutsideTransfer();
+        testLoanTransferVaults();
         testVaultLossExceedsGap();
         testVaultComputeCoarsestScale();
         testVaultAssetsDeployedInvariants();

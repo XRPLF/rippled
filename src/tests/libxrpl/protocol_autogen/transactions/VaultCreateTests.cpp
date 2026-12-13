@@ -45,6 +45,7 @@ TEST(TransactionsVaultCreateTests, BuilderSettersRoundTrip)
     auto const redemptionFeeValue = canonical_UINT32();
     auto const redemptionPeriodValue = canonical_UINT32();
     auto const accountingMethodValue = canonical_UINT8();
+    auto const tranchesValue = canonical_ARRAY();
 
     VaultCreateBuilder builder{
         accountValue,
@@ -69,6 +70,7 @@ TEST(TransactionsVaultCreateTests, BuilderSettersRoundTrip)
     builder.setRedemptionFee(redemptionFeeValue);
     builder.setRedemptionPeriod(redemptionPeriodValue);
     builder.setAccountingMethod(accountingMethodValue);
+    builder.setTranches(tranchesValue);
 
     auto tx = builder.build(publicKey, secretKey);
 
@@ -212,6 +214,14 @@ TEST(TransactionsVaultCreateTests, BuilderSettersRoundTrip)
         EXPECT_TRUE(tx.hasAccountingMethod());
     }
 
+    {
+        auto const& expected = tranchesValue;
+        auto const actualOpt = tx.getTranches();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfTranches should be present";
+        expectEqualField(expected, *actualOpt, "sfTranches");
+        EXPECT_TRUE(tx.hasTranches());
+    }
+
 }
 
 // 2 & 4) Start from an STTx, construct a builder from it, build a new wrapper,
@@ -244,6 +254,7 @@ TEST(TransactionsVaultCreateTests, BuilderFromStTxRoundTrip)
     auto const redemptionFeeValue = canonical_UINT32();
     auto const redemptionPeriodValue = canonical_UINT32();
     auto const accountingMethodValue = canonical_UINT8();
+    auto const tranchesValue = canonical_ARRAY();
 
     // Build an initial transaction
     VaultCreateBuilder initialBuilder{
@@ -268,6 +279,7 @@ TEST(TransactionsVaultCreateTests, BuilderFromStTxRoundTrip)
     initialBuilder.setRedemptionFee(redemptionFeeValue);
     initialBuilder.setRedemptionPeriod(redemptionPeriodValue);
     initialBuilder.setAccountingMethod(accountingMethodValue);
+    initialBuilder.setTranches(tranchesValue);
 
     auto initialTx = initialBuilder.build(publicKey, secretKey);
 
@@ -397,6 +409,13 @@ TEST(TransactionsVaultCreateTests, BuilderFromStTxRoundTrip)
         expectEqualField(expected, *actualOpt, "sfAccountingMethod");
     }
 
+    {
+        auto const& expected = tranchesValue;
+        auto const actualOpt = rebuiltTx.getTranches();
+        ASSERT_TRUE(actualOpt.has_value()) << "Optional field sfTranches should be present";
+        expectEqualField(expected, *actualOpt, "sfTranches");
+    }
+
 }
 
 // 3) Verify wrapper throws when constructed from wrong transaction type.
@@ -484,6 +503,8 @@ TEST(TransactionsVaultCreateTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(tx.getRedemptionPeriod().has_value());
     EXPECT_FALSE(tx.hasAccountingMethod());
     EXPECT_FALSE(tx.getAccountingMethod().has_value());
+    EXPECT_FALSE(tx.hasTranches());
+    EXPECT_FALSE(tx.getTranches().has_value());
 }
 
 }

@@ -1218,8 +1218,19 @@ isOwnedByPseudoAccount(ReadView const& view, SLE const& pseudo, SLE const& entry
         auto const vault = view.read(keylet::vault(pseudo[sfVaultID]));
         if (!vault)
             return false;  // LCOV_EXCL_LINE
-        return keylet::mptokenIssuance((*vault)[sfShareMPTID]).check(entry) ||
-            isHolding(entry, (*vault)[sfAsset], pseudoAcctID);
+        if (keylet::mptokenIssuance((*vault)[sfShareMPTID]).check(entry) ||
+            isHolding(entry, (*vault)[sfAsset], pseudoAcctID))
+            return true;
+        // The vault also issues the share of each debt class.
+        if (vault->isFieldPresent(sfTranches))
+        {
+            for (auto const& tranche : vault->getFieldArray(sfTranches))
+            {
+                if (keylet::mptokenIssuance(tranche[sfShareMPTID]).check(entry))
+                    return true;
+            }
+        }
+        return false;
     }
 
     if (pseudo.isFieldPresent(sfLoanBrokerID))
@@ -1485,10 +1496,14 @@ NoModifiedUnmodifiableFields::finalize(
                     bad = bad || kFieldChanged(before, after, sfFlags);
                 break;
             case ltLOAN:
+                // Only a LoanTransfer moves a Loan to another LoanBroker.
+                if (tx.getTxnType() != ttLOAN_TRANSFER)
+                {
+                    bad = bad || kFieldChanged(before, after, sfLoanBrokerNode) ||
+                        kFieldChanged(before, after, sfLoanBrokerID);
+                }
                 bad = bad || kFieldChanged(before, after, sfSequence) ||
                     kFieldChanged(before, after, sfOwnerNode) ||
-                    kFieldChanged(before, after, sfLoanBrokerNode) ||
-                    kFieldChanged(before, after, sfLoanBrokerID) ||
                     kFieldChanged(before, after, sfBorrower) ||
                     kFieldChanged(before, after, sfLoanOriginationFee) ||
                     kFieldChanged(before, after, sfLoanServiceFee) ||
