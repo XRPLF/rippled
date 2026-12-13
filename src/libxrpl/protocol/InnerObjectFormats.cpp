@@ -93,6 +93,13 @@ InnerObjectFormats::InnerObjectFormats()
             {sfScale, SoeDefault},
         });
 
+    add(sfPriceOracle.jsonName,
+        sfPriceOracle.getCode(),
+        {
+            {sfOwner, SoeRequired},
+            {sfOracleDocumentID, SoeRequired},
+        });
+
     add(sfCredential.jsonName,
         sfCredential.getCode(),
         {

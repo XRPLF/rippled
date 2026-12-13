@@ -901,6 +901,14 @@ TRANSACTION(ttLOAN_BROKER_SET, 74, LoanBrokerSet,
     {sfCoverRateMinimum, SoeOptional},
     {sfCoverRateLiquidation, SoeOptional},
     {sfDomainID,             SoeOptional},
+    {sfCollateralAsset, SoeOptional, SoeMptSupported},
+    {sfPriceOracles, SoeOptional},
+    {sfPriceMaxAge, SoeOptional},
+    {sfLTVInitial, SoeOptional},
+    {sfLTVMaintenance, SoeOptional},
+    {sfLTVLiquidation, SoeOptional},
+    {sfMarginCallPeriod, SoeOptional},
+    {sfLiquidationBonus, SoeOptional},
 }))
 
 /** This transaction deletes a Loan Broker */
@@ -988,6 +996,7 @@ TRANSACTION(ttLOAN_SET, 80, LoanSet,
     {sfPaymentTotal, SoeOptional},
     {sfPaymentInterval, SoeOptional},
     {sfGracePeriod, SoeOptional},
+    {sfCollateralAmount, SoeOptional, SoeMptSupported},
 }))
 
 /** This transaction deletes an existing Loan */
@@ -1010,9 +1019,8 @@ TRANSACTION(ttLOAN_DELETE, 81, LoanDelete,
 TRANSACTION(ttLOAN_MANAGE, 82, LoanManage,
     ({
         .amendment = featureLendingProtocol,
-        // All of the LoanManage options will modify the vault, but the
-        // transaction can succeed without options, essentially making it
-        // a noop.
+        // tfLoanDefault, tfLoanImpair and tfLoanUnimpair modify the vault;
+        // tfLoanMarginCall and no option modify none.
         .privileges = Privilege::MayModifyVault,
     }),
     ({
@@ -1031,6 +1039,7 @@ TRANSACTION(ttLOAN_PAY, 84, LoanPay,
     ({
     {sfLoanID, SoeRequired},
     {sfAmount, SoeRequired, SoeMptSupported},
+    {sfDeliverMin, SoeOptional, SoeMptSupported},
 }))
 
 /** This transaction moves a Loan to a LoanBroker of another Vault at its carrying value. */

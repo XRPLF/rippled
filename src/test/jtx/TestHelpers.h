@@ -205,6 +205,62 @@ public:
     }
 };
 
+struct IssueField : public JTxField<SF_ISSUE, Asset, json::Value>
+{
+    using SF = SF_ISSUE;
+    using SV = Asset;
+    using OV = json::Value;
+    using Base = JTxField<SF, SV, OV>;
+
+protected:
+    using Base::value_;
+
+public:
+    explicit IssueField(SF const& sfield, SV const& value) : JTxField(sfield, value)
+    {
+    }
+
+    [[nodiscard]] OV
+    value() const override
+    {
+        return toJson(value_);
+    }
+};
+
+/**
+ * Sets an array of sfPriceOracle inner objects from (Owner, OracleDocumentID) pairs.
+ */
+struct PriceOraclesField
+    : public JTxField<SField, std::vector<std::pair<AccountID, std::uint32_t>>, json::Value>
+{
+    using SF = SField;
+    using SV = std::vector<std::pair<AccountID, std::uint32_t>>;
+    using OV = json::Value;
+    using Base = JTxField<SF, SV, OV>;
+
+protected:
+    using Base::value_;
+
+public:
+    explicit PriceOraclesField(SF const& sfield, SV const& value) : JTxField(sfield, value)
+    {
+    }
+
+    [[nodiscard]] OV
+    value() const override
+    {
+        json::Value oracles{json::ValueType::Array};
+        for (auto const& [owner, documentID] : value_)
+        {
+            json::Value oracle;
+            oracle[sfPriceOracle.jsonName][sfOwner.jsonName] = toBase58(owner);
+            oracle[sfPriceOracle.jsonName][sfOracleDocumentID.jsonName] = documentID;
+            oracles.append(oracle);
+        }
+        return oracles;
+    }
+};
+
 struct BlobField : public JTxField<SF_VL, std::string>
 {
     using SF = SF_VL;
@@ -898,6 +954,22 @@ auto const kDestination = JTxFieldWrapper<AccountIdField>(sfDestination);
 
 auto const kDomainId = JTxFieldWrapper<UInt256Field>(sfDomainID);
 
+auto const kCollateralAsset = JTxFieldWrapper<IssueField>(sfCollateralAsset);
+
+auto const kPriceOracles = JTxFieldWrapper<PriceOraclesField>(sfPriceOracles);
+
+auto const kPriceMaxAge = SimpleField<SF_UINT32>(sfPriceMaxAge);
+
+auto const kLtvInitial = ValueUnitWrapper<SF_UINT32, unit::TenthBipsTag>(sfLTVInitial);
+
+auto const kLtvMaintenance = ValueUnitWrapper<SF_UINT32, unit::TenthBipsTag>(sfLTVMaintenance);
+
+auto const kLtvLiquidation = ValueUnitWrapper<SF_UINT32, unit::TenthBipsTag>(sfLTVLiquidation);
+
+auto const kMarginCallPeriod = SimpleField<SF_UINT32>(sfMarginCallPeriod);
+
+auto const kLiquidationBonus = ValueUnitWrapper<SF_UINT32, unit::TenthBipsTag>(sfLiquidationBonus);
+
 }  // namespace loan_broker
 
 /* Firewall */
@@ -993,6 +1065,10 @@ auto const kPaymentTotal = SimpleField<SF_UINT32>(sfPaymentTotal);
 auto const kPaymentInterval = SimpleField<SF_UINT32>(sfPaymentInterval);
 
 auto const kGracePeriod = SimpleField<SF_UINT32>(sfGracePeriod);
+
+auto const kCollateralAmount = JTxFieldWrapper<StAmountField>(sfCollateralAmount);
+
+auto const kDeliverMin = JTxFieldWrapper<StAmountField>(sfDeliverMin);
 
 json::Value
 manage(AccountID const& account, UInt256 const& loanID, std::uint32_t flags);

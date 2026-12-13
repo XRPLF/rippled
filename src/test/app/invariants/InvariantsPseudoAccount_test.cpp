@@ -30,6 +30,7 @@
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
@@ -43,6 +44,7 @@
 #include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/applySteps.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -1127,6 +1129,33 @@ class InvariantsPseudoAccount_test : public InvariantsBase
             },
             [&](Account const& a1, Account const& a2, Env& env) -> bool {
                 env(trust(a2, a1["EUR"](100)));
+                AMM const amm(env, a1, XRP(100), a1["USD"](100));
+                ammAccount = amm.ammAccount();
+                return true;
+            });
+
+        testcase << "AMM pseudo-account linked to its own trust line in another currency, "
+                 << cleanupLabel(features);
+        ammAccount.reset();
+        checkPinned(
+            features,
+            "may not own RippleState",
+            [&](Account const& a1, Account const&, ApplyContext& ac) {
+                if (!ammAccount)
+                    return false;
+                // A EUR trust line between the AMM's pseudo-account and the issuer is neither an
+                // AMM asset nor its LP token.
+                Currency const eur = a1["EUR"].currency;
+                AccountID const low = std::min(*ammAccount, a1.id());
+                AccountID const high = std::max(*ammAccount, a1.id());
+                auto const line = std::make_shared<SLE>(keylet::trustLine(low, high, eur));
+                line->setFieldAmount(sfBalance, STAmount{Issue{eur, noAccount()}});
+                line->setFieldAmount(sfLowLimit, STAmount{Issue{eur, low}});
+                line->setFieldAmount(sfHighLimit, STAmount{Issue{eur, high}});
+                ac.view().insert(line);
+                return linkEntry(*ammAccount, line->key(), ac);
+            },
+            [&](Account const& a1, Account const&, Env& env) -> bool {
                 AMM const amm(env, a1, XRP(100), a1["USD"](100));
                 ammAccount = amm.ammAccount();
                 return true;

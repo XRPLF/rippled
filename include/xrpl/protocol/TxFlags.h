@@ -224,15 +224,19 @@ inline constexpr FlagValue tfUniversalMask = ~tfUniversal;
         TF_FLAG(tfLoanFullPayment, 0x00020000)          /* True indicates that the payment is an early full payment. */                                        \
                                                         /* It must pay the entire loan including close interest and fees, or it will fail. */                  \
                                                         /* False: Not a full payment. */                                                                       \
-        TF_FLAG(tfLoanLatePayment, 0x00040000),         /* True indicates that the payment is late, and includes late interest and fees. */                    \
+        TF_FLAG(tfLoanLatePayment, 0x00040000)          /* True indicates that the payment is late, and includes late interest and fees. */                    \
                                                         /* If the loan is not late, it will fail. */                                                           \
                                                         /* False: not a late payment. If the current payment is overdue, the transaction will fail.*/          \
+        TF_FLAG(tfLoanCollateralDeposit, 0x00080000)    /* The Borrower adds collateral to the loan. */                                                        \
+        TF_FLAG(tfLoanCollateralWithdraw, 0x00100000)   /* The Borrower takes collateral back from the loan. */                                                \
+        TF_FLAG(tfLoanLiquidate, 0x00200000),           /* Any account repays debt and receives collateral. */                                                 \
         MASK_ADJ(0))                                                                                                                                           \
                                                                                                                                                                \
     TRANSACTION(LoanManage,                                                                                                                                    \
         TF_FLAG(tfLoanDefault, 0x00010000)                                                                                                                     \
         TF_FLAG(tfLoanImpair, 0x00020000)                                                                                                                      \
         TF_FLAG(tfLoanUnimpair, 0x00040000)                                                                                                                    \
+        TF_FLAG(tfLoanMarginCall, 0x00080000)           /* The broker owner opens a margin call on the loan. */                                                \
         TF_FLAG(tfLoanLeaseRecover, 0x00100000),                                                                                                               \
         MASK_ADJ(0))                                                                                                                                           \
                                                                                                                                                                \

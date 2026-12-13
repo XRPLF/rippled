@@ -596,6 +596,14 @@ LEDGER_ENTRY(ltLOAN_BROKER, 0x0088, LoanBroker, loan_broker, ({
     {sfCoverRateMinimum,     SoeDefault},
     {sfCoverRateLiquidation, SoeDefault},
     {sfDomainID,             SoeOptional},
+    {sfCollateralAsset,      SoeOptional},
+    {sfPriceOracles,         SoeOptional},
+    {sfPriceMaxAge,          SoeOptional},
+    {sfLTVInitial,           SoeOptional},
+    {sfLTVMaintenance,       SoeOptional},
+    {sfLTVLiquidation,       SoeOptional},
+    {sfMarginCallPeriod,     SoeOptional},
+    {sfLiquidationBonus,     SoeOptional},
 }))
 
 /** A ledger object representing a loan between a Borrower and a Loan Broker
@@ -687,6 +695,10 @@ LEDGER_ENTRY(ltLOAN, 0x0089, Loan, loan, ({
     {sfAccount,                  SoeOptional},
     {sfLeaseClaimVault,          SoeDefault},
     {sfLeaseClaimCover,          SoeDefault},
+    {sfCollateralAmount,         SoeOptional},
+    {sfMarginCallTime,           SoeOptional},
+    {sfRecoveryVault,            SoeOptional},
+    {sfRecoveryCover,            SoeOptional},
 }))
 
 // PerpetualFutures: alphanet registry block 0x020F-0x0213.

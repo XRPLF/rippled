@@ -242,36 +242,56 @@ LoanBrokerCoverWithdraw::doApply()
     auto const dstAcct = tx[~sfDestination].value_or(accountID_);
 
     auto const broker = view().peek(keylet::loanBroker(brokerID));
-    if (!broker)
+    if (!broker)             // LCOV_EXCL_LINE
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     auto const vault = view().read(keylet::vault(broker->at(sfVaultID)));
-    if (!vault)
+    if (!vault)              // LCOV_EXCL_LINE
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     auto const vaultAsset = vault->at(sfAsset);
-    auto const amount = getVaultVersion(vault) == VaultVersion::FixedPrecision
-        ? debitToPosteriorBrokerCoverScale(
-              vault, broker, requestedAmount, Number::RoundingMode::TowardsZero)
-        : requestedAmount;
-
+    STAmount amount = requestedAmount;
+    if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
+    {
+        amount = debitToPosteriorBrokerCoverScale(
+            vault, broker, requestedAmount, Number::RoundingMode::TowardsZero);
+    }
     auto const brokerPseudoID = *broker->at(sfAccount);
+    auto const withdraw = [&](STAmount const& part) {
+        return doWithdraw(
+            ctx_.getApplyViewContext(),
+            accountID_,
+            dstAcct,
+            brokerPseudoID,
+            preFeeBalance_,
+            part,
+            part,
+            j_);
+    };
 
-    // Decrease the LoanBroker's CoverAvailable by Amount
-    broker->at(sfCoverAvailable) -= amount;
+    // On a line shared with collateral the withdrawal goes through loanLineSend, which sends what
+    // the line gives at its last digit.
+    if (!loanCoverSharesCollateralLine(broker, vaultAsset))
+    {
+        // Decrease the LoanBroker's CoverAvailable by Amount
+        loanAdjustCover(broker, vaultAsset, -Number{amount});
+        view().update(broker);
+        associateAsset(*broker, vaultAsset);
+        return withdraw(amount);
+    }
+    if (loanLineMoveAmount(view(), brokerPseudoID, amount, false) <= beast::kZero)
+    {
+        JLOG(j_.warn()) << "LoanBrokerCoverWithdraw: withdraw amount: " << requestedAmount
+                        << " is below the last digit of the pseudo-account's line";
+        return tecPRECISION_LOSS;
+    }
+    auto const moved = loanLineSend(view(), brokerPseudoID, amount, false, withdraw);
+    if (!moved)
+        return moved.error();
+    loanAdjustCover(broker, vaultAsset, -*moved);
     view().update(broker);
-
     associateAsset(*broker, vaultAsset);
-
-    return doWithdraw(
-        ctx_.getApplyViewContext(),
-        accountID_,
-        dstAcct,
-        brokerPseudoID,
-        preFeeBalance_,
-        amount,
-        amount,
-        j_);
+    return tesSUCCESS;
 }
 
 void

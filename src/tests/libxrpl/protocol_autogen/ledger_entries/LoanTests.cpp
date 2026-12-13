@@ -52,6 +52,10 @@ TEST(LoanTests, BuilderSettersRoundTrip)
     auto const accountValue = canonical_ACCOUNT();
     auto const leaseClaimVaultValue = canonical_NUMBER();
     auto const leaseClaimCoverValue = canonical_NUMBER();
+    auto const collateralAmountValue = canonical_AMOUNT();
+    auto const marginCallTimeValue = canonical_UINT32();
+    auto const recoveryVaultValue = canonical_NUMBER();
+    auto const recoveryCoverValue = canonical_NUMBER();
 
     LoanBuilder builder{
         previousTxnIDValue,
@@ -88,6 +92,10 @@ TEST(LoanTests, BuilderSettersRoundTrip)
     builder.setAccount(accountValue);
     builder.setLeaseClaimVault(leaseClaimVaultValue);
     builder.setLeaseClaimCover(leaseClaimCoverValue);
+    builder.setCollateralAmount(collateralAmountValue);
+    builder.setMarginCallTime(marginCallTimeValue);
+    builder.setRecoveryVault(recoveryVaultValue);
+    builder.setRecoveryCover(recoveryCoverValue);
 
     builder.setLedgerIndex(index);
     builder.setFlags(0x1u);
@@ -334,6 +342,38 @@ TEST(LoanTests, BuilderSettersRoundTrip)
         EXPECT_TRUE(entry.hasLeaseClaimCover());
     }
 
+    {
+        auto const& expected = collateralAmountValue;
+        auto const actualOpt = entry.getCollateralAmount();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfCollateralAmount");
+        EXPECT_TRUE(entry.hasCollateralAmount());
+    }
+
+    {
+        auto const& expected = marginCallTimeValue;
+        auto const actualOpt = entry.getMarginCallTime();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfMarginCallTime");
+        EXPECT_TRUE(entry.hasMarginCallTime());
+    }
+
+    {
+        auto const& expected = recoveryVaultValue;
+        auto const actualOpt = entry.getRecoveryVault();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfRecoveryVault");
+        EXPECT_TRUE(entry.hasRecoveryVault());
+    }
+
+    {
+        auto const& expected = recoveryCoverValue;
+        auto const actualOpt = entry.getRecoveryCover();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfRecoveryCover");
+        EXPECT_TRUE(entry.hasRecoveryCover());
+    }
+
     EXPECT_TRUE(entry.hasLedgerIndex());
     auto const ledgerIndex = entry.getLedgerIndex();
     ASSERT_TRUE(ledgerIndex.has_value());
@@ -379,6 +419,10 @@ TEST(LoanTests, BuilderFromSleRoundTrip)
     auto const accountValue = canonical_ACCOUNT();
     auto const leaseClaimVaultValue = canonical_NUMBER();
     auto const leaseClaimCoverValue = canonical_NUMBER();
+    auto const collateralAmountValue = canonical_AMOUNT();
+    auto const marginCallTimeValue = canonical_UINT32();
+    auto const recoveryVaultValue = canonical_NUMBER();
+    auto const recoveryCoverValue = canonical_NUMBER();
 
     auto sle = std::make_shared<SLE>(Loan::entryType, index);
 
@@ -414,6 +458,10 @@ TEST(LoanTests, BuilderFromSleRoundTrip)
     sle->at(sfAccount) = accountValue;
     sle->at(sfLeaseClaimVault) = leaseClaimVaultValue;
     sle->at(sfLeaseClaimCover) = leaseClaimCoverValue;
+    sle->at(sfCollateralAmount) = collateralAmountValue;
+    sle->at(sfMarginCallTime) = marginCallTimeValue;
+    sle->at(sfRecoveryVault) = recoveryVaultValue;
+    sle->at(sfRecoveryCover) = recoveryCoverValue;
 
     LoanBuilder builderFromSle{sle};
     EXPECT_TRUE(builderFromSle.validate());
@@ -810,6 +858,58 @@ TEST(LoanTests, BuilderFromSleRoundTrip)
         expectEqualField(expected, *fromBuilderOpt, "sfLeaseClaimCover");
     }
 
+    {
+        auto const& expected = collateralAmountValue;
+
+        auto const fromSleOpt = entryFromSle.getCollateralAmount();
+        auto const fromBuilderOpt = entryFromBuilder.getCollateralAmount();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfCollateralAmount");
+        expectEqualField(expected, *fromBuilderOpt, "sfCollateralAmount");
+    }
+
+    {
+        auto const& expected = marginCallTimeValue;
+
+        auto const fromSleOpt = entryFromSle.getMarginCallTime();
+        auto const fromBuilderOpt = entryFromBuilder.getMarginCallTime();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfMarginCallTime");
+        expectEqualField(expected, *fromBuilderOpt, "sfMarginCallTime");
+    }
+
+    {
+        auto const& expected = recoveryVaultValue;
+
+        auto const fromSleOpt = entryFromSle.getRecoveryVault();
+        auto const fromBuilderOpt = entryFromBuilder.getRecoveryVault();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfRecoveryVault");
+        expectEqualField(expected, *fromBuilderOpt, "sfRecoveryVault");
+    }
+
+    {
+        auto const& expected = recoveryCoverValue;
+
+        auto const fromSleOpt = entryFromSle.getRecoveryCover();
+        auto const fromBuilderOpt = entryFromBuilder.getRecoveryCover();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfRecoveryCover");
+        expectEqualField(expected, *fromBuilderOpt, "sfRecoveryCover");
+    }
+
     EXPECT_EQ(entryFromSle.getKey(), index);
     EXPECT_EQ(entryFromBuilder.getKey(), index);
 }
@@ -926,5 +1026,13 @@ TEST(LoanTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(entry.getLeaseClaimVault().has_value());
     EXPECT_FALSE(entry.hasLeaseClaimCover());
     EXPECT_FALSE(entry.getLeaseClaimCover().has_value());
+    EXPECT_FALSE(entry.hasCollateralAmount());
+    EXPECT_FALSE(entry.getCollateralAmount().has_value());
+    EXPECT_FALSE(entry.hasMarginCallTime());
+    EXPECT_FALSE(entry.getMarginCallTime().has_value());
+    EXPECT_FALSE(entry.hasRecoveryVault());
+    EXPECT_FALSE(entry.getRecoveryVault().has_value());
+    EXPECT_FALSE(entry.hasRecoveryCover());
+    EXPECT_FALSE(entry.getRecoveryCover().has_value());
 }
 }

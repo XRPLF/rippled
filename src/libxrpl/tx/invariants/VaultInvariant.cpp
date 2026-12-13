@@ -21,6 +21,7 @@
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
@@ -583,7 +584,10 @@ ValidVault::finalize(
 
     if (afterVault_.empty() && beforeVault_.empty())
     {
-        if (hasPrivilege(tx, Privilege::MustModifyVault))
+        // A LoanPay collateral deposit or withdrawal moves collateral only and modifies no Vault.
+        bool const collateralMove = tx.getTxnType() == ttLOAN_PAY &&
+            (tx.isFlag(tfLoanCollateralDeposit) || tx.isFlag(tfLoanCollateralWithdraw));
+        if (hasPrivilege(tx, Privilege::MustModifyVault) && !collateralMove)
         {
             JLOG(j.fatal()) <<  //
                 "Invariant failed: vault operation succeeded without modifying "
@@ -1063,7 +1067,8 @@ ValidVault::finalize(
     // alternatives are several layers of nested if/else or more complex
     // (i.e. brittle) if statements.
     result &= [&] {
-        switch (txnType)
+        // ttVAULT_DELETE and the transactions without a vault privilege returned above.
+        switch (txnType)  // LCOV_EXCL_LINE
         {
             case ttVAULT_CREATE: {
                 bool result = true;
@@ -1200,8 +1205,7 @@ ValidVault::finalize(
                     result = false;
                 }
 
-                if (beforeShares && updatedShares &&
-                    beforeShares->sharesTotal != updatedShares->sharesTotal)
+                if (beforeShares && beforeShares->sharesTotal != updatedShares->sharesTotal)
                 {
                     JLOG(j.fatal()) <<  //
                         "Invariant failed: set must not change shares "
@@ -1627,8 +1631,8 @@ ValidVault::finalize(
                 {
                     // The owner can use clawback to force-burn shares when the
                     // vault is empty but there are outstanding shares
-                    if (!(beforeShares && beforeShares->sharesTotal > 0 &&
-                          isVaultEmpty(beforeVault) && beforeVault.owner == tx[sfAccount]))
+                    if (beforeShares->sharesTotal <= 0 || !isVaultEmpty(beforeVault) ||
+                        beforeVault.owner != tx[sfAccount])
                     {
                         JLOG(j.fatal()) << "Invariant failed: " <<  //
                             "clawback may only be performed by the asset issuer, or by the vault "

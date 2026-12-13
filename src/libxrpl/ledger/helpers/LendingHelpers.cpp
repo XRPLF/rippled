@@ -9,29 +9,42 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STCurrency.h>
 #include <xrpl/protocol/STLedgerEntry.h>
+#include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STTakesAsset.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/Units.h>
+#include <xrpl/protocol/XRPAmount.h>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <string_view>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
 
@@ -1281,6 +1294,8 @@ doOverpayment(
  * owes more than scheduled), while the regular payment components follow
  * the normal amortization schedule.
  *
+ * The caller compares the payment amount against the returned totalDue.
+ *
  * Implements equation (15) from XLS-66 spec, Section A-2 Equation Glossary
  */
 std::expected<ExtendedPaymentComponents, TER>
@@ -1289,9 +1304,7 @@ computeLatePayment(
     ReadView const& view,
     SLE::ConstRef loan,
     ExtendedPaymentComponents const& periodic,
-    STAmount const& amount,
-    TenthBips16 managementFeeRate,
-    beast::Journal j)
+    TenthBips16 managementFeeRate)
 {
     std::int32_t const nextDueDate = loan->at(sfNextPaymentDueDate);
     std::int32_t const loanScale = loan->at(sfLoanScale);
@@ -1347,16 +1360,6 @@ computeLatePayment(
         "xrpl::detail::computeLatePayment",
         "total due is rounded");
 
-    // Check that the borrower provided enough funds to cover the late payment.
-    // The late payment is more expensive than a regular payment due to the
-    // penalties.
-    if (amount < late.totalDue)
-    {
-        JLOG(j.warn()) << "Late loan payment amount is insufficient. Due: " << late.totalDue
-                       << ", paid: " << amount;
-        return std::unexpected(tecINSUFFICIENT_PAYMENT);
-    }
-
     return late;
 }
 
@@ -1377,6 +1380,11 @@ computeLatePayment(
  * The loan's value may increase or decrease depending on whether the prepayment
  * penalty exceeds the scheduled interest that would have been paid.
  *
+ * The close interest rate and close payment fee are parameters so a settlement
+ * at close terms 0 shares this computation; allowFinalPeriod skips the refusal
+ * at one payment remaining or fewer. The caller compares the payment amount
+ * against the returned totalDue.
+ *
  * Implements equation (26) from XLS-66 spec, Section A-2 Equation Glossary
  */
 std::expected<ExtendedPaymentComponents, TER>
@@ -1385,15 +1393,17 @@ computeFullPayment(
     ReadView const& view,
     SLE::ConstRef loan,
     Number const& periodicRate,
-    STAmount const& amount,
     TenthBips16 managementFeeRate,
+    TenthBips32 closeInterestRate,
+    Number const& closePaymentFee,
+    bool allowFinalPeriod,
     beast::Journal j)
 {
     std::uint32_t const paymentRemaining = loan->at(sfPaymentRemaining);
     std::int32_t const loanScale = loan->at(sfLoanScale);
 
     // Full payment must be made before the final scheduled payment.
-    if (paymentRemaining <= 1)
+    if (paymentRemaining <= 1 && !allowFinalPeriod)
     {
         // If this is the last payment, it has to be a regular payment
         JLOG(j.warn()) << "Last payment cannot be a full payment.";
@@ -1415,7 +1425,7 @@ computeFullPayment(
         loan->at(sfPaymentInterval),
         loan->at(sfPreviousPaymentDueDate),
         loan->at(sfStartDate),
-        TenthBips32{loan->at(sfCloseInterestRate)});
+        closeInterestRate);
 
     // Split the full payment interest into net interest (to vault) and management fee (to broker),
     // applying proper rounding.
@@ -1426,7 +1436,7 @@ computeFullPayment(
     Number const principalOutstanding = loanState.principalOutstanding;
     Number const managementFeeOutstanding = loanState.managementFeeDue;
     Number const totalInterestOutstanding = loanState.interestDue;
-    Number const closePaymentFee = roundToAsset(asset, loan->at(sfClosePaymentFee), loanScale);
+    Number const roundedClosePaymentFee = roundToAsset(asset, closePaymentFee, loanScale);
 
     ExtendedPaymentComponents const full{
         PaymentComponents{
@@ -1450,7 +1460,7 @@ computeFullPayment(
         // This can be negative because the outstanding fee is subtracted, but
         // it gets combined with trackedManagementFeeDelta in the final
         // accounting.
-        closePaymentFee + roundedFullManagementFee - managementFeeOutstanding,
+        roundedClosePaymentFee + roundedFullManagementFee - managementFeeOutstanding,
 
         // Value change represents the difference between what the loan was
         // expected to earn (totalInterestOutstanding) and what it actually
@@ -1474,13 +1484,6 @@ computeFullPayment(
                     << ", roundedFullInterest: " << roundedFullInterest
                     << ", roundedFullManagementFee: " << roundedFullManagementFee
                     << ", untrackedInterest: " << full.untrackedInterest;
-
-    if (amount < full.totalDue)
-    {
-        // If the payment is less than the full payment amount, it's not
-        // sufficient to be a full payment.
-        return std::unexpected(tecINSUFFICIENT_PAYMENT);
-    }
 
     return full;
 }
@@ -1856,14 +1859,27 @@ makeFullPayment(
 {
     auto const [managementFeeRate, periodicRate] = loanRatesFor(loan, brokerSle);
 
-    auto const fullPaymentComponents =
-        computeFullPayment(asset, view, loan, periodicRate, amount, managementFeeRate, j);
+    auto const fullPaymentComponents = computeFullPayment(
+        asset,
+        view,
+        loan,
+        periodicRate,
+        managementFeeRate,
+        TenthBips32{loan->at(sfCloseInterestRate)},
+        loan->at(sfClosePaymentFee),
+        false,
+        j);
 
     // computeFullPayment only ever fails with a genuine error TER (never
     // tesSUCCESS), so there is no separate "no-op" outcome to handle here.
-    if (fullPaymentComponents.has_value())
-        return doPayment(*fullPaymentComponents, loan);
-    return std::unexpected(fullPaymentComponents.error());
+    if (!fullPaymentComponents.has_value())
+        return std::unexpected(fullPaymentComponents.error());
+
+    // An amount below the full payment amount is not a full payment.
+    if (amount < fullPaymentComponents->totalDue)
+        return std::unexpected(tecINSUFFICIENT_PAYMENT);
+
+    return doPayment(*fullPaymentComponents, loan);
 }
 
 /* Handles a late payment (past due date, with the late-payment flag set).
@@ -1891,13 +1907,23 @@ makeLatePayment(
         "regular payment valid principal");
 
     auto const latePaymentComponents =
-        computeLatePayment(asset, view, loan, periodic, amount, managementFeeRate, j);
+        computeLatePayment(asset, view, loan, periodic, managementFeeRate);
 
     // computeLatePayment only ever fails with a genuine error TER (never
     // tesSUCCESS), so there is no separate "no-op" outcome to handle here.
-    if (latePaymentComponents.has_value())
-        return doPayment(*latePaymentComponents, loan);
-    return std::unexpected(latePaymentComponents.error());
+    if (!latePaymentComponents.has_value())
+        return std::unexpected(latePaymentComponents.error());
+
+    // The late payment is more expensive than a regular payment due to the
+    // penalties; an amount below it is not a late payment.
+    if (amount < latePaymentComponents->totalDue)
+    {
+        JLOG(j.warn()) << "Late loan payment amount is insufficient. Due: "
+                       << latePaymentComponents->totalDue << ", paid: " << amount;
+        return std::unexpected(tecINSUFFICIENT_PAYMENT);
+    }
+
+    return doPayment(*latePaymentComponents, loan);
 }
 
 /* Handles regular scheduled payments, including an optional overpayment tail.
@@ -2561,4 +2587,967 @@ loanMakePayment(
     return std::unexpected(tecINTERNAL);
     // LCOV_EXCL_STOP
 }
+
+namespace {
+
+// The factor turning an Oracle quote in whole units into vault-asset Number units per collateral
+// Number unit: an XRP amount reads as drops.
+Number
+oracleUnitScale(Asset const& collateralAsset, Asset const& vaultAsset)
+{
+    Number const dropsPerXrp{kDropsPerXrp.drops()};
+    if (isXRP(collateralAsset))
+        return Number{1} / dropsPerXrp;
+    if (isXRP(vaultAsset))
+        return dropsPerXrp;
+    return Number{1};
+}
+
+}  // namespace
+
+/* Collects one quote per listed Oracle: the PriceData entry for the pair that
+ * carries an AssetPrice above 0, from an Oracle whose Unix-epoch
+ * sfLastUpdateTime is no more than sfPriceMaxAge seconds before the
+ * Ripple-epoch parent close time moved to the Unix epoch. A missing Oracle, a
+ * stale one, one whose latest OracleSet omitted the pair, or one quoting 0
+ * gives no quote. The sorted quotes yield the lower and upper middle; fewer
+ * than a majority of the listed Oracles is tecSTALE_PRICE. Oracle pairs name
+ * currencies only, so an MPT on either side of a priced pair is an internal
+ * error. An Oracle quotes whole units, while an XRP amount reads as a Number of
+ * drops, so the quote is divided by kDropsPerXrp for XRP collateral and
+ * multiplied by it for an XRP vault.
+ */
+std::expected<CollateralPrice, TER>
+collateralPrice(ReadView const& view, SLE::ConstRef broker, Asset const& vaultAsset)
+{
+    auto const collateralAsset = broker->at(~sfCollateralAsset);
+    if (!collateralAsset)
+        return std::unexpected(tecINTERNAL);
+
+    if (*collateralAsset == vaultAsset)
+        return CollateralPrice{.low = Number{1}, .high = Number{1}};
+
+    if (!collateralAsset->holds<Issue>() || !vaultAsset.holds<Issue>())
+        return std::unexpected(tecINTERNAL);
+
+    Currency const& baseAsset = collateralAsset->get<Issue>().currency;
+    Currency const& quoteAsset = vaultAsset.get<Issue>().currency;
+    std::int64_t const priceMaxAge = broker->at(~sfPriceMaxAge).value_or(0);
+    Number const unitScale = oracleUnitScale(*collateralAsset, vaultAsset);
+    std::int64_t const now =
+        view.parentCloseTime().time_since_epoch().count() + kEpochOffset.count();
+
+    auto const& oracles = broker->getFieldArray(sfPriceOracles);
+    std::vector<Number> quotes;
+    quotes.reserve(oracles.size());
+    for (auto const& listed : oracles)
+    {
+        auto const oracle = view.read(keylet::oracle(listed[sfOwner], listed[sfOracleDocumentID]));
+        if (!oracle || now - std::int64_t{oracle->at(sfLastUpdateTime)} > priceMaxAge)
+            continue;
+
+        auto const& series = oracle->getFieldArray(sfPriceDataSeries);
+        auto const entry = std::ranges::find_if(series, [&](STObject const& data) {
+            return data.getFieldCurrency(sfBaseAsset).currency() == baseAsset &&
+                data.getFieldCurrency(sfQuoteAsset).currency() == quoteAsset &&
+                data.isFieldPresent(sfAssetPrice) && data.getFieldU64(sfAssetPrice) != 0;
+        });
+        if (entry == series.end())
+            continue;
+
+        int const scale = entry->isFieldPresent(sfScale) ? entry->getFieldU8(sfScale) : 0;
+        quotes.emplace_back(
+            Number{STAmount{noIssue(), entry->getFieldU64(sfAssetPrice), -scale}} * unitScale);
+    }
+
+    if (quotes.size() < (oracles.size() / 2) + 1)
+        return std::unexpected(tecSTALE_PRICE);
+
+    std::ranges::sort(quotes);
+    return CollateralPrice{
+        .low = quotes[(quotes.size() - 1) / 2],
+        .high = quotes[quotes.size() / 2],
+    };
+}
+
+/* Runs the full-payment computation with the close interest rate and close
+ * payment fee both 0 and the final-period refusal skipped, which leaves it no
+ * failure path: totalDue is the outstanding principal plus the interest accrued
+ * since the last payment, split into vault interest and management fee.
+ */
+Number
+loanCollateralDebt(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset)
+{
+    auto const [managementFeeRate, periodicRate] = detail::loanRatesFor(loan, broker);
+    return detail::computeFullPayment(
+               vaultAsset,
+               view,
+               loan,
+               periodicRate,
+               managementFeeRate,
+               TenthBips32{0},
+               kNumZero,
+               true,
+               beast::Journal{beast::Journal::getNullSink()})
+        .value()
+        .totalDue;
+}
+
+Number
+loanLTV(Number const& debt, STAmount const& collateral, Number const& price)
+{
+    Number const collateralValue = Number{collateral} * price;
+    if (collateralValue <= beast::kZero)
+        return Number::max();
+    return debt / collateralValue;
+}
+
+/* Solves (debt − r) / (collateralValue − r(1 + bonus)) = target for r, with
+ * the rates as integer tenth-basis-points over a unity of 100,000 so the
+ * denominator 1 − target(1 + bonus) is exact.
+ */
+Number
+repayToHealth(
+    Number const& debt,
+    Number const& collateralValue,
+    TenthBips32 target,
+    TenthBips32 bonus)
+{
+    std::int64_t const unity = kTenthBipsPerUnity.value();
+    std::int64_t const denominator =
+        (unity * unity) - (std::int64_t{target.value()} * (unity + bonus.value()));
+    XRPL_ASSERT(denominator > 0, "xrpl::repayToHealth : target times bonus below unity");
+    return (debt - tenthBipsOfValue(collateralValue, target)) * Number{unity * unity} /
+        Number{denominator};
+}
+
+bool
+loanLTVAbove(Number const& debt, STAmount const& collateral, Number const& price, TenthBips32 level)
+{
+    return loanLTV(debt, collateral, price) > tenthBipsOfValue(Number{1}, level);
+}
+
+TER
+canPostCollateral(
+    ReadView const& view,
+    AccountID const& borrower,
+    AccountID const& brokerPseudo,
+    STAmount const& amount,
+    beast::Journal j)
+{
+    Asset const& asset = amount.asset();
+    if (auto const ter = canTransfer(view, asset, borrower, brokerPseudo))
+        return ter;
+    if (auto const ter = checkDepositFreeze(view, borrower, brokerPseudo, asset))
+        return ter;
+    if (auto const ter = requireAuth(view, asset, borrower, AuthType::StrongAuth))
+        return ter;
+    if (accountHolds(
+            view,
+            borrower,
+            asset,
+            FreezeHandling::ZeroIfFrozen,
+            AuthHandling::ZeroIfUnauthorized,
+            j,
+            SpendableHandling::FullBalance) < amount)
+    {
+        JLOG(j.warn()) << "Borrower does not hold the collateral.";
+        return tecINSUFFICIENT_FUNDS;
+    }
+    return tesSUCCESS;
+}
+
+TER
+canReturnCollateral(
+    ReadView const& view,
+    AccountID const& brokerPseudo,
+    AccountID const& borrower,
+    Asset const& collateralAsset)
+{
+    if (auto const ter = canTransfer(view, collateralAsset, brokerPseudo, borrower))
+        return ter;
+    if (auto const ter =
+            checkWithdrawFreeze(view, brokerPseudo, borrower, borrower, collateralAsset))
+        return ter;
+    return requireAuth(view, collateralAsset, borrower, AuthType::StrongAuth);
+}
+
+/* A repaid Loan has no debt and a Loan without collateral has nothing to cure,
+ * so either call clears without a price; otherwise the call clears only when a
+ * fresh price puts LTV(priceHigh) at or below sfLTVMaintenance.
+ */
+void
+clearMarginCallIfCured(
+    ReadView const& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset)
+{
+    if (!loan->isFieldPresent(sfMarginCallTime))
+        return;
+    STAmount const collateral = loan->at(~sfCollateralAmount).valueOr(STAmount{});
+    if (loan->at(sfPaymentRemaining) == 0 || collateral <= beast::kZero)
+    {
+        loan->makeFieldAbsent(sfMarginCallTime);
+        return;
+    }
+    auto const price = collateralPrice(view, broker, vaultAsset);
+    if (!price)
+        return;
+    if (!loanLTVAbove(
+            loanCollateralDebt(view, loan, broker, vaultAsset),
+            collateral,
+            price->high,
+            TenthBips32{broker->at(sfLTVMaintenance)}))
+        loan->makeFieldAbsent(sfMarginCallTime);
+}
+
+/* XRP is the AccountRoot balance and an MPT the MPToken amount; an IOU is the trust line balance,
+ * negated when the holder is the line's high account. LoanBrokerSet and VaultCreate create the
+ * pseudo-accounts and their holdings of the Vault and collateral assets, and they last until the
+ * LoanBroker or Vault is deleted, so a missing one is never read.
+ */
+STAmount
+loanLineBalance(ReadView const& view, AccountID const& holder, Asset const& asset)
+{
+    if (asset.native())
+    {
+        auto const account = view.read(keylet::account(holder));
+        if (!account)                // LCOV_EXCL_LINE
+            return STAmount{asset};  // LCOV_EXCL_LINE
+        return account->getFieldAmount(sfBalance);
+    }
+    if (asset.holds<MPTIssue>())
+    {
+        auto const token = view.read(keylet::mptoken(asset.get<MPTIssue>().getMptID(), holder));
+        if (!token)                  // LCOV_EXCL_LINE
+            return STAmount{asset};  // LCOV_EXCL_LINE
+        return STAmount{asset, Number{static_cast<std::int64_t>(token->getFieldU64(sfMPTAmount))}};
+    }
+    auto const& issue = asset.get<Issue>();
+    auto const line = view.read(keylet::trustLine(holder, issue));
+    if (!line)                   // LCOV_EXCL_LINE
+        return STAmount{asset};  // LCOV_EXCL_LINE
+    Number const balance = line->getFieldAmount(sfBalance);
+    return STAmount{asset, holder > issue.account ? -balance : balance};
+}
+
+/* The difference rounded down lands on the target unless it needs a 17th digit; then the balance,
+ * stored rounded to nearest, lands on the target or one unit below it, and a second send of that
+ * unit lands exactly. No single 16-digit send does when the target is odd and the first lands
+ * half a unit below.
+ */
+std::pair<STAmount, STAmount>
+loanLandingSends(Asset const& asset, Number const& balance, Number const& add)
+{
+    Number target;
+    STAmount first;
+    {
+        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+        target = STAmount{asset, balance + add};
+        first = STAmount{asset, target - balance};
+    }
+    Number const landed = STAmount{asset, balance + Number{first}};
+    return {first, STAmount{asset, target - landed}};
+}
+
+Number
+loanLineMoveAmount(
+    ReadView const& view,
+    AccountID const& holder,
+    STAmount const& amount,
+    bool toHolder)
+{
+    if (amount.integral())
+        return amount;
+    STAmount const line = loanLineBalance(view, holder, amount.asset());
+    if (!toHolder)
+        return roundToScale(amount, line.exponent(), Number::RoundingMode::Downward);
+    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+    return Number{STAmount{amount.asset(), Number{line} + Number{amount}}} - Number{line};
+}
+
+/* An outflow is rounded down to the holding's last digit, which leaves a remainder the holding
+ * stores exactly. An inflow is the loanLandingSends of the holding and the amount. What the holding
+ * moved is read back, rounded so a record built on it never gains more, or loses less, than the
+ * holding did.
+ */
+std::expected<Number, TER>
+loanLineSend(
+    ApplyView& view,
+    AccountID const& holder,
+    STAmount const& amount,
+    bool toHolder,
+    LoanLineSender const& send)
+{
+    if (amount.integral())
+    {
+        if (amount > beast::kZero)
+        {
+            if (auto const ter = send(amount))
+                return std::unexpected(ter);
+        }
+        return Number{amount};
+    }
+    Asset const& asset = amount.asset();
+    STAmount const before = loanLineBalance(view, holder, asset);
+    auto const [first, rest] = toHolder
+        ? loanLandingSends(asset, before, amount)
+        : std::pair{
+              roundToScale(amount, before.exponent(), Number::RoundingMode::Downward),
+              STAmount{asset}};
+    for (STAmount const& part : {first, rest})
+    {
+        if (part <= beast::kZero)
+            continue;
+        if (auto const ter = send(part))
+            return std::unexpected(ter);
+    }
+    STAmount const after = loanLineBalance(view, holder, asset);
+    NumberRoundModeGuard const mg(
+        toHolder ? Number::RoundingMode::Downward : Number::RoundingMode::Upward);
+    return toHolder ? Number{after} - Number{before} : Number{before} - Number{after};
+}
+
+std::expected<Number, TER>
+loanLineSend(
+    ApplyView& view,
+    AccountID const& holder,
+    AccountID const& counterparty,
+    STAmount const& amount,
+    bool toHolder,
+    beast::Journal j)
+{
+    AccountID const& from = toHolder ? counterparty : holder;
+    AccountID const& to = toHolder ? holder : counterparty;
+    return loanLineSend(view, holder, amount, toHolder, [&](STAmount const& part) {
+        return accountSend(view, from, to, part, j, {}, WaiveTransferFee::Yes);
+    });
+}
+
+bool
+loanCoverSharesCollateralLine(SLE::ConstRef broker, Asset const& vaultAsset)
+{
+    return !vaultAsset.integral() && broker->at(~sfCollateralAsset) == vaultAsset;
+}
+
+/* Rounding the sum down to the asset's 16 digits, which associateAsset would otherwise round to
+ * nearest, keeps a cover inflow on a line shared with collateral from exceeding the line's gain.
+ * An outflow is already rounded to the line's last digit, so its sum is exact.
+ */
+void
+loanAdjustCover(SLE::Ref broker, Asset const& vaultAsset, Number const& delta)
+{
+    if (!loanCoverSharesCollateralLine(broker, vaultAsset))
+    {
+        broker->at(sfCoverAvailable) += delta;
+        return;
+    }
+    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+    STAmount const sum{vaultAsset, Number{broker->at(sfCoverAvailable)} + delta};
+    broker->at(sfCoverAvailable) = Number{sum};
+}
+
+/* sfCollateralAmount moves by what loanLineSend reports the holding moved, rounded down: an inflow
+ * records at most the gain; an outflow, rounded to the holding's last digit, which is at least
+ * sfCollateralAmount's, leaves a remainder sfCollateralAmount stores exactly. Returning all the
+ * collateral forgives what the holding's last digit keeps.
+ */
+TER
+loanCollateralTransfer(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    AccountID const& counterparty,
+    STAmount const& amount,
+    bool toLoan,
+    beast::Journal j)
+{
+    STAmount const held = loan->at(~sfCollateralAmount).valueOr(STAmount{amount.asset()});
+    // Every caller returns at most sfCollateralAmount.
+    // LCOV_EXCL_START
+    if (!toLoan && amount > held)
+        return tecINTERNAL;
+    // LCOV_EXCL_STOP
+
+    auto const moved = loanLineSend(view, broker->at(sfAccount), counterparty, amount, toLoan, j);
+    // Preclaim's canPostCollateral or canReturnCollateral, or loanReturnCollateral's own check,
+    // has shown the send can be made.
+    // LCOV_EXCL_START
+    if (!moved)
+        return moved.error();
+    // LCOV_EXCL_STOP
+    if (!toLoan && amount == held)
+    {
+        loan->at(sfCollateralAmount) = STAmount{amount.asset()};
+        return tesSUCCESS;
+    }
+    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+    loan->at(sfCollateralAmount) =
+        STAmount{held.asset(), toLoan ? Number{held} + *moved : Number{held} - *moved};
+    return tesSUCCESS;
+}
+
+/* The Debt, and when a payment is past due, the late payment's total due and
+ * the Debt after it, read from a copy of the Loan the late payment is applied
+ * to; a late payment that leaves no payment remaining settles the Loan alone.
+ */
+LoanSettlement
+loanSettlement(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset)
+{
+    Number const debt = loanCollateralDebt(view, loan, broker, vaultAsset);
+    if (!isPaymentLate(view, loan))
+        return LoanSettlement{.debt = debt, .amount = debt};
+
+    auto const afterLate = std::make_shared<SLE>(*loan);
+    auto const [managementFeeRate, periodicRate] = detail::loanRatesFor(loan, broker);
+    detail::ExtendedPaymentComponents const periodic{
+        detail::computePaymentComponents(
+            view.rules(), vaultAsset, afterLate, periodicRate, managementFeeRate),
+        loan->at(sfLoanServiceFee)};
+    // computeLatePayment fails only when no payment is late.
+    auto const late =
+        detail::computeLatePayment(vaultAsset, view, loan, periodic, managementFeeRate).value();
+    detail::doPayment(late, afterLate);
+    LoanSettlement settlement{
+        .debt = debt, .amount = late.totalDue, .lateDue = late.totalDue, .pastDue = true};
+    if (afterLate->at(sfPaymentRemaining) != 0)
+        settlement.amount += loanCollateralDebt(view, afterLate, broker, vaultAsset);
+    return settlement;
+}
+
+bool
+loanMarginCallExpired(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Number const& debt,
+    Number const& priceHigh)
+{
+    auto const callTime = loan->at(~sfMarginCallTime);
+    if (!callTime)
+        return false;
+    STAmount const collateral = loan->at(~sfCollateralAmount).value_or(STAmount{});
+    std::uint64_t const now = view.parentCloseTime().time_since_epoch().count();
+    return now >= std::uint64_t{*callTime} + broker->at(~sfMarginCallPeriod).value_or(0) &&
+        loanLTVAbove(debt, collateral, priceHigh, TenthBips32{broker->at(sfLTVMaintenance)});
+}
+
+namespace {
+
+// credited × (1 + sfLiquidationBonus) / priceHigh rounded down in collateralAsset; absent when that
+// value cannot be represented.
+std::optional<STAmount>
+liquidationSeizureFloor(
+    Asset const& collateralAsset,
+    SLE::ConstRef broker,
+    Number const& priceHigh,
+    Number const& credited)
+{
+    std::uint32_t const unity = kTenthBipsPerUnity.value();
+    std::uint32_t const bonus = broker->at(~sfLiquidationBonus).value_or(0);
+    Number const value = credited * Number{unity + bonus} / Number{unity} / priceHigh;
+    if (!isRepresentable(collateralAsset, value))
+        return std::nullopt;
+    NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+    return STAmount{collateralAsset, value};
+}
+
+// repay rounded up to the grid a recovery credits AssetsAvailable on: the posterior grid on a
+// FixedPrecision Vault and the Vault scale otherwise.
+Number
+vaultCreditCeiling(ReadView const& view, SLE::ConstRef broker, Number const& repay)
+{
+    auto const vault = view.read(keylet::vault(broker->at(sfVaultID)));
+    if (!vault)        // LCOV_EXCL_LINE
+        return repay;  // LCOV_EXCL_LINE
+    if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
+        return creditToPosteriorAvailableScale(vault, repay, Number::RoundingMode::Upward);
+    return roundToAsset(
+        vault->at(sfAsset), repay, getVaultScale(vault), Number::RoundingMode::Upward);
+}
+
+}  // namespace
+
+/* Eligibility of a Loan being repaid is any of: LTV(priceHigh) above
+ * sfLTVLiquidation; an expired margin call; the parent close time past
+ * sfNextPaymentDueDate + sfGracePeriod. Its repayment is capped at the
+ * loanSettlement amount and, unless the grace period has passed, at the
+ * repayment that brings LTV(priceHigh) to sfLTVInitial, rounded up to the loan
+ * scale. A defaulted Loan is eligible while sfRecoveryVault + sfRecoveryCover
+ * is above 0, and its repayment is capped at that sum. The repayment is the
+ * liquidator's amount truncated to the loan scale, within the cap. The seizure
+ * is repay × (1 + sfLiquidationBonus) / priceHigh rounded down; when that
+ * exceeds sfCollateralAmount or cannot be represented, all of it is seized and
+ * repay becomes its value / (1 + sfLiquidationBonus) rounded up to the loan
+ * scale and, for a recovery, to the grid the Vault is credited on. The
+ * transaction seizes the loanLiquidationSeizure of what it credits once the
+ * credits are rounded, or of what a recovery's liquidator pays when that is
+ * less, which is at most this seizure.
+ */
+std::expected<LoanLiquidation, TER>
+loanLiquidationTerms(
+    ReadView const& view,
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset,
+    STAmount const& amount,
+    beast::Journal j)
+{
+    auto const collateralAsset = broker->at(~sfCollateralAsset);
+    if (!collateralAsset || *collateralAsset == vaultAsset)
+    {
+        JLOG(j.warn()) << "LoanBroker does not take Oracle-priced collateral.";
+        return std::unexpected(tecNO_PERMISSION);
+    }
+    STAmount const collateral = loan->at(~sfCollateralAmount).value_or(STAmount{*collateralAsset});
+    if (collateral <= beast::kZero)
+    {
+        JLOG(j.warn()) << "Loan holds no collateral.";
+        return std::unexpected(tecNO_PERMISSION);
+    }
+    auto const price = collateralPrice(view, broker, vaultAsset);
+    if (!price)
+        return std::unexpected(price.error());
+
+    std::int32_t const loanScale = loan->at(sfLoanScale);
+    Number cap;
+    Number lateDue = kNumZero;
+    bool pastDue = false;
+    if (loan->isFlag(lsfLoanDefault))
+    {
+        cap = loanRecoveryClaims(loan);
+        // LoanPay::preclaim refuses a defaulted Loan whose claims are 0 with tecKILLED.
+        // LCOV_EXCL_START
+        if (cap <= beast::kZero)
+        {
+            JLOG(j.warn()) << "Defaulted Loan has no claims to recover.";
+            return std::unexpected(tecNO_PERMISSION);
+        }
+        // LCOV_EXCL_STOP
+    }
+    else
+    {
+        LoanSettlement const settlement = loanSettlement(view, loan, broker, vaultAsset);
+        Number const& debt = settlement.debt;
+        std::uint64_t const now = view.parentCloseTime().time_since_epoch().count();
+        bool const pastGrace =
+            now > std::uint64_t{loan->at(sfNextPaymentDueDate)} + loan->at(sfGracePeriod);
+        bool const aboveLiquidation =
+            loanLTVAbove(debt, collateral, price->high, TenthBips32{broker->at(sfLTVLiquidation)});
+        if (!aboveLiquidation && !pastGrace &&
+            !loanMarginCallExpired(view, loan, broker, debt, price->high))
+        {
+            JLOG(j.warn()) << "Loan is not liquidatable.";
+            return std::unexpected(tecNO_PERMISSION);
+        }
+        cap = settlement.amount;
+        lateDue = settlement.lateDue;
+        pastDue = settlement.pastDue;
+        if (!pastGrace)
+        {
+            Number const toHealth = repayToHealth(
+                debt,
+                Number{collateral} * price->high,
+                TenthBips32{broker->at(sfLTVInitial)},
+                TenthBips32{broker->at(~sfLiquidationBonus).value_or(0)});
+            cap = std::min(
+                cap, roundToAsset(vaultAsset, toHealth, loanScale, Number::RoundingMode::Upward));
+        }
+    }
+
+    std::uint32_t const unity = kTenthBipsPerUnity.value();
+    std::uint32_t const bonus = broker->at(~sfLiquidationBonus).value_or(0);
+    Number repay = std::min(
+        roundToAsset(vaultAsset, amount, loanScale, Number::RoundingMode::TowardsZero), cap);
+
+    std::optional<STAmount> const seizedFloor =
+        liquidationSeizureFloor(*collateralAsset, broker, price->high, repay);
+    STAmount seized = collateral;
+    if (seizedFloor && *seizedFloor <= collateral)
+    {
+        seized = *seizedFloor;
+    }
+    else
+    {
+        repay = roundToAsset(
+            vaultAsset,
+            Number{seized} * price->high * Number{unity} / Number{unity + bonus},
+            loanScale,
+            Number::RoundingMode::Upward);
+        // A recovery credits the Vault on its own grid, so the repayment is rounded up to it too:
+        // the credit then reaches the collateral's value and all of it is seized.
+        if (loan->isFlag(lsfLoanDefault))
+            repay = vaultCreditCeiling(view, broker, repay);
+    }
+
+    if (repay <= beast::kZero || repay < lateDue)
+    {
+        JLOG(j.warn()) << "Liquidation repays " << repay << ", below the late payment " << lateDue
+                       << " or nothing.";
+        return std::unexpected(tecINSUFFICIENT_PAYMENT);
+    }
+    // gcc counts a cleanup branch for the STAmount member; it has no source condition.
+    // LCOV_EXCL_START
+    return LoanLiquidation{
+        .repay = repay, .seized = seized, .priceHigh = price->high, .pastDue = pastDue};
+    // LCOV_EXCL_STOP
+}
+
+STAmount
+loanLiquidationSeizure(
+    SLE::ConstRef loan,
+    SLE::ConstRef broker,
+    Number const& priceHigh,
+    Number const& credited)
+{
+    STAmount const collateral = loan->at(sfCollateralAmount);
+    auto const seized = liquidationSeizureFloor(collateral.asset(), broker, priceHigh, credited);
+    return seized ? std::min(*seized, collateral) : collateral;
+}
+
+/* A past-due payment is made first through makeLatePayment. The remainder
+ * settles the Loan through computeFullPayment at close rate and close fee 0,
+ * for any sfPaymentRemaining, when it reaches the Debt; otherwise it reduces
+ * principal through computeOverpaymentComponents at overpayment rate and fee 0
+ * and doOverpayment, without lsfLoanOverpayment. doOverpayment reports a
+ * reduction it leaves unapplied as tesSUCCESS, which fails the liquidation.
+ */
+std::expected<LoanPaymentParts, TER>
+loanMakeLiquidationPayment(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::ConstRef broker,
+    Asset const& vaultAsset,
+    Number const& repay,
+    bool pastDue,
+    beast::Journal j)
+{
+    // LoanPay::preclaim and LoanManage::preclaim refuse a repaid Loan.
+    // LCOV_EXCL_START
+    if (loan->at(sfPaymentRemaining) == 0 || loan->at(sfPrincipalOutstanding) == 0)
+        return std::unexpected(tecKILLED);
+    // LCOV_EXCL_STOP
+    view.update(loan);
+
+    LoanPaymentParts parts;
+    Number remaining = repay;
+    if (pastDue)
+    {
+        auto const late =
+            detail::makeLatePayment(vaultAsset, view, loan, broker, STAmount{vaultAsset, repay}, j);
+        // The payment is late in this ledger and repay covers its late due: loanLiquidationTerms
+        // refuses less, and a set-off pays the whole settlement.
+        // LCOV_EXCL_START
+        if (!late)
+            return std::unexpected(late.error());
+        // LCOV_EXCL_STOP
+        parts += *late;
+        remaining -= late->principalPaid + late->interestPaid + late->feePaid;
+        if (remaining <= beast::kZero || loan->at(sfPaymentRemaining) == 0)
+            return parts;
+    }
+
+    auto const [managementFeeRate, periodicRate] = detail::loanRatesFor(loan, broker);
+    if (remaining >= loanCollateralDebt(view, loan, broker, vaultAsset))
+    {
+        // With the final-period refusal skipped computeFullPayment has no failure path.
+        auto const full = detail::computeFullPayment(
+            vaultAsset,
+            view,
+            loan,
+            periodicRate,
+            managementFeeRate,
+            TenthBips32{0},
+            kNumZero,
+            true,
+            j);
+        parts += detail::doPayment(full.value(), loan);
+        return parts;
+    }
+
+    std::int32_t const loanScale = loan->at(sfLoanScale);
+    auto const reduction = detail::doOverpayment(
+        view.rules(),
+        vaultAsset,
+        loanScale,
+        detail::computeOverpaymentComponents(
+            view.rules(),
+            vaultAsset,
+            loanScale,
+            remaining,
+            TenthBips32{0},
+            TenthBips32{0},
+            managementFeeRate),
+        loan,
+        periodicRate,
+        managementFeeRate,
+        j);
+    if (!reduction)
+    {
+        // doOverpayment reports every refusal as tesSUCCESS.
+        JLOG(j.warn()) << "Loan refuses the liquidation's principal reduction.";
+        return std::unexpected(TER{tecKILLED});
+    }
+    parts += *reduction;
+    return parts;
+}
+
+Number
+loanRecoveryClaims(SLE::ConstRef loan)
+{
+    return loan->at(~sfRecoveryVault).value_or(kNumZero) +
+        loan->at(~sfRecoveryCover).value_or(kNumZero);
+}
+
+TER
+loanReturnCollateral(ApplyView& view, SLE::Ref loan, SLE::ConstRef broker, beast::Journal j)
+{
+    std::optional<STAmount> const held = loan->at(~sfCollateralAmount);
+    if (!held || *held <= beast::kZero)
+        return tesSUCCESS;
+    AccountID const borrower = loan->at(sfBorrower);
+    if (!isTesSuccess(canReturnCollateral(view, broker->at(sfAccount), borrower, held->asset())))
+        return tesSUCCESS;
+    return loanCollateralTransfer(view, loan, broker, borrower, *held, false, j);
+}
+
+/* The Vault's share is min(repay, sfRecoveryVault), rounded down to the last
+ * digit of a pseudo-account payer's holding, credited as LoanPay credits
+ * AssetsAvailable: rounded down at the posterior grid on a FixedPrecision Vault
+ * and at the Vault scale otherwise. A repayment reaching sfRecoveryVault clears
+ * it, forgiving what the rounding drops, and only then does the rest, up to
+ * sfRecoveryCover, go to sfCoverAvailable, rounded down at the posterior cover
+ * grid on a FixedPrecision Vault. Otherwise the claim left is rounded up to the
+ * 16 digits it is stored at, so it falls exactly, and the cover is credited
+ * that fall rounded down to its own 16 digits, at most one unit of its last
+ * digit less: across a power of ten no single credit lands both exactly.
+ */
+LoanRecoveryCredits
+loanRecoveryCredits(
+    SLE::ConstRef loan,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    Number const& repay,
+    std::optional<int> const& payerExponent)
+{
+    Asset const asset = vault->at(sfAsset);
+    bool const fixedPrecision = getVaultVersion(vault) == VaultVersion::FixedPrecision;
+    Number const vaultClaim = loan->at(~sfRecoveryVault).value_or(kNumZero);
+    Number const coverClaim = loan->at(~sfRecoveryCover).value_or(kNumZero);
+
+    Number vaultRaw = std::min(repay, vaultClaim);
+    if (payerExponent && !asset.integral())
+        vaultRaw = roundToAsset(asset, vaultRaw, *payerExponent, Number::RoundingMode::Downward);
+    STAmount toVault;
+    STAmount toVaultRest{asset};
+    Number vaultClaimFall;
+    if (fixedPrecision)
+    {
+        toVault = creditToPosteriorAvailableScale(vault, vaultRaw, Number::RoundingMode::Downward);
+        vaultClaimFall = toVault;
+    }
+    else
+    {
+        vaultClaimFall =
+            roundToAsset(asset, vaultRaw, getVaultScale(vault), Number::RoundingMode::Downward);
+        std::tie(toVault, toVaultRest) =
+            loanLandingSends(asset, vault->at(sfAssetsAvailable), vaultClaimFall);
+    }
+    bool const vaultRepaid = repay >= vaultClaim;
+    Number const coverRaw = vaultRepaid ? std::min(repay - vaultClaim, coverClaim) : kNumZero;
+    Number toCover;
+    Number coverClaimFall;
+    if (fixedPrecision)
+    {
+        toCover = creditToPosteriorBrokerCoverScale(
+            vault, broker, coverRaw, Number::RoundingMode::Downward);
+        coverClaimFall = toCover;
+    }
+    else
+    {
+        Number claimAfter;
+        {
+            NumberRoundModeGuard const up(Number::RoundingMode::Upward);
+            claimAfter = Number{STAmount{asset, coverClaim - coverRaw}};
+        }
+        coverClaimFall = coverClaim - claimAfter;
+        Number const cover = broker->at(sfCoverAvailable);
+        NumberRoundModeGuard const down(Number::RoundingMode::Downward);
+        toCover = Number{STAmount{asset, cover + coverClaimFall}} - cover;
+    }
+    // gcc counts a cleanup branch for the STAmount member; it has no source condition.
+    // LCOV_EXCL_START
+    return LoanRecoveryCredits{
+        .toVault = toVault,
+        .toVaultRest = toVaultRest,
+        .vaultClaimFall = vaultClaimFall,
+        .toCover = toCover,
+        .coverClaimFall = coverClaimFall,
+        .vaultRepaid = vaultRepaid,
+        .coverRepaid = vaultRepaid && repay >= vaultClaim + coverClaim};
+    // LCOV_EXCL_STOP
+}
+
+namespace {
+
+// The vault claim's fall and the cover credit of credits as amounts at least as large, so a
+// holding they are sent into lands on its sum with each.
+std::pair<STAmount, STAmount>
+recoverySends(Asset const& asset, LoanRecoveryCredits const& credits)
+{
+    NumberRoundModeGuard const mg(Number::RoundingMode::Upward);
+    return {STAmount{asset, credits.vaultClaimFall}, STAmount{asset, credits.toCover}};
+}
+
+}  // namespace
+
+Number
+loanRecoveryPaid(
+    ReadView const& view,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    LoanRecoveryCredits const& credits)
+{
+    auto const [fall, coverCredit] = recoverySends(vault->at(sfAsset), credits);
+    return loanLineMoveAmount(view, vault->at(sfAccount), fall, true) +
+        loanLineMoveAmount(view, broker->at(sfAccount), coverCredit, true);
+}
+
+/* What is left after a set-off is computed from sfCollateralAmount less what the set-off paid, not
+ * from a record of it, so it is rounded once: down to 16 digits when it stays on the Loan, into
+ * sfCoverAvailable's 16 digits when it goes there, or down to the holding's last digit when it
+ * returns.
+ */
+TER
+loanSettleSetOffRemainder(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::Ref broker,
+    Number const& remaining,
+    bool toCover,
+    beast::Journal j)
+{
+    STAmount const held = loan->at(sfCollateralAmount);
+    Asset const& asset = held.asset();
+    if (toCover)
+    {
+        loanAdjustCover(broker, asset, remaining);
+        loan->at(sfCollateralAmount) = STAmount{asset};
+        return tesSUCCESS;
+    }
+    {
+        NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+        loan->at(sfCollateralAmount) = STAmount{asset, std::max(remaining, kNumZero)};
+    }
+    return loanReturnCollateral(view, loan, broker, j);
+}
+
+/* The Vault receives the fall in sfRecoveryVault through loanLineSend and records the credits that
+ * land AssetsAvailable on its sum with that fall rounded down. A liquidator pays the cover its
+ * credit the same way. A pseudo-account payer pays the Vault from the collateral and moves its
+ * cover share to the cover without a send; the collateral left moves on to the cover, without
+ * lowering sfRecoveryCover, while that claim is positive, and otherwise to the Borrower.
+ */
+TER
+loanMakeRecoveryPayment(
+    ApplyView& view,
+    SLE::Ref loan,
+    SLE::Ref vault,
+    SLE::Ref broker,
+    AccountID const& payer,
+    LoanRecoveryCredits const& credits,
+    beast::Journal j)
+{
+    Asset const asset = vault->at(sfAsset);
+    SLE const& claims = *loan;
+    Number const vaultClaim = claims[~sfRecoveryVault].value_or(kNumZero);
+    Number const coverClaim = claims[~sfRecoveryCover].value_or(kNumZero);
+    auto const& [toVault, toVaultRest, vaultClaimFall, toCover, coverClaimFall, vaultRepaid, coverRepaid] =
+        credits;
+
+    // A credit to AssetsAvailable leaves no balance negative and cannot raise LossUnrealized.
+    // LCOV_EXCL_START
+    if (auto const ter = adjustVaultCash(vault, toVault, j))
+        return ter;
+    // LCOV_EXCL_STOP
+    if (toVaultRest != beast::kZero)
+    {
+        // The totals are stored at 16 digits after the first credit, as a credit of its own would
+        // leave them, before the unit left lands on the sum.
+        vault->at(sfAssetsAvailable) = Number{STAmount{asset, vault->at(sfAssetsAvailable)}};
+        vault->at(sfAssetsTotal) = Number{STAmount{asset, vault->at(sfAssetsTotal)}};
+        // LCOV_EXCL_START
+        if (auto const ter = adjustVaultCash(vault, toVaultRest, j))
+            return ter;
+        // LCOV_EXCL_STOP
+    }
+    loan->at(sfRecoveryVault) = vaultRepaid ? kNumZero : vaultClaim - vaultClaimFall;
+    loan->at(sfRecoveryCover) = coverRepaid ? kNumZero : coverClaim - coverClaimFall;
+
+    AccountID const brokerPseudo = broker->at(sfAccount);
+    AccountID const vaultPseudo = vault->at(sfAccount);
+    auto const [fall, coverCredit] = recoverySends(asset, credits);
+    TER result = tesSUCCESS;
+    if (payer == brokerPseudo)
+    {
+        // The pseudo-account pays from the collateral it holds, the fall on its last digit.
+        auto const paid = loanLineSend(view, brokerPseudo, vaultPseudo, fall, false, j);
+        // LCOV_EXCL_START
+        if (!paid)
+            return paid.error();
+        // LCOV_EXCL_STOP
+        loanAdjustCover(broker, asset, toCover);
+        Number remaining;
+        {
+            NumberRoundModeGuard const mg(Number::RoundingMode::Downward);
+            remaining = Number{STAmount{loan->at(sfCollateralAmount)}} - *paid - toCover;
+        }
+        // Short of both claims the set-off pays all the collateral; what the Vault's grid leaves
+        // goes to the cover while it has a claim.
+        result = loanSettleSetOffRemainder(
+            view,
+            loan,
+            broker,
+            remaining,
+            !coverRepaid && Number{loan->at(sfRecoveryCover)} > beast::kZero,
+            j);
+    }
+    else
+    {
+        // LoanPay::preclaim checked the liquidator holds sfAmount, at least repay.
+        // LCOV_EXCL_START
+        if (auto const paid = loanLineSend(view, vaultPseudo, payer, fall, true, j); !paid)
+            return paid.error();
+        auto const coverPaid = loanLineSend(view, brokerPseudo, payer, coverCredit, true, j);
+        if (!coverPaid)
+            return coverPaid.error();
+        // LCOV_EXCL_STOP
+        loanAdjustCover(broker, asset, *coverPaid);
+        if (coverRepaid)
+            result = loanReturnCollateral(view, loan, broker, j);
+    }
+    // loanReturnCollateral sends only after canReturnCollateral has passed.
+    // LCOV_EXCL_START
+    if (!isTesSuccess(result))
+        return result;
+    // LCOV_EXCL_STOP
+
+    associateAsset(*loan, asset);
+    associateAsset(*broker, asset);
+    associateAsset(*vault, asset);
+    view.update(vault);
+    view.update(broker);
+    view.update(loan);
+    return tesSUCCESS;
+}
+
 }  // namespace xrpl
