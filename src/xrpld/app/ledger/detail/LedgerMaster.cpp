@@ -689,6 +689,28 @@ LedgerMaster::tryFill(std::shared_ptr<Ledger const> ledger)
     std::uint32_t maxHas = seq;
 
     node_store::Database& nodeStore{app_.getNodeStore()};
+
+    // Advertise a walked range as complete. A null backend only holds the
+    // retain window, so clamp the range to it: ledgers below it are not
+    // resident, and advertising them leaves stray entries in
+    // complete_ledgers that doAdvance then keeps trying to fetch.
+    auto const markComplete = [this](std::uint32_t lo, std::uint32_t hi) {
+        if (app_.getSHAMapStore().isNullBackend() && retainWindowSize_ > 0)
+        {
+            std::uint32_t oldest = 0;
+            {
+                std::scoped_lock const ml(mutex_);
+                if (!retainedLedgers_.empty())
+                    oldest = retainedLedgers_.begin()->first;
+            }
+            lo = std::max(lo, oldest);
+        }
+        if (lo > hi)
+            return;
+        std::scoped_lock const cl(completeLock_);
+        completeLedgers_.insert(range(lo, hi));
+    };
+
     while (!app_.getJobQueue().isStopping() && seq > 0)
     {
         {
@@ -707,10 +729,7 @@ LedgerMaster::tryFill(std::shared_ptr<Ledger const> ledger)
             if (app_.isStopping())
                 return;
 
-            {
-                std::scoped_lock const ml(completeLock_);
-                completeLedgers_.insert(range(minHas, maxHas));
-            }
+            markComplete(minHas, maxHas);
             maxHas = minHas;
             ledgerHashes =
                 app_.getRelationalDatabase().getHashesByIndex((seq < 500) ? 0 : (seq - 499), seq);
@@ -740,10 +759,7 @@ LedgerMaster::tryFill(std::shared_ptr<Ledger const> ledger)
         prevHash = it->second.parentHash;
     }
 
-    {
-        std::scoped_lock const ml(completeLock_);
-        completeLedgers_.insert(range(minHas, maxHas));
-    }
+    markComplete(minHas, maxHas);
     {
         std::scoped_lock const ml(mutex_);
         fillInProgress_ = 0;
@@ -870,6 +886,24 @@ LedgerMaster::setFullLedger(
 
     ledger->setValidated();
     ledger->setFull();
+
+    // Null-backend history that sits below a full retain window cannot be
+    // pinned: inserting it would make it the lowest retained entry, and it
+    // would be evicted (and un-advertised) again straight away. Refuse it
+    // here so callers see the sequence as not complete instead of paying
+    // for a pin, a save and an eviction that all cancel out.
+    if (!isCurrent && app_.getSHAMapStore().isNullBackend() && retainWindowSize_ > 0)
+    {
+        std::scoped_lock const ml(mutex_);
+        if (retainedLedgers_.size() >= retainWindowSize_ &&
+            ledger->header().seq < retainedLedgers_.begin()->first)
+        {
+            JLOG(journal_.debug())
+                << "setFullLedger: not pinning RWDB history " << ledger->header().seq
+                << " below retained window starting at " << retainedLedgers_.begin()->first;
+            return;
+        }
+    }
 
     // Disk history reloads from the node store. Null-backend history
     // cannot, so it must sit in ledgerHistory_ or fetchForHistory will
@@ -2014,13 +2048,19 @@ LedgerMaster::fetchForHistory(
             XRPL_ASSERT(seq == missing, "xrpl::LedgerMaster::fetchForHistory : sequence match");
             JLOG(journal_.trace()) << "fetchForHistory acquired " << seq;
             setFullLedger(ledger, false, false);
+            // A null backend cannot keep ledgers below its retain window:
+            // setFullLedger may decline or evict the sequence. Reporting
+            // progress for one that did not stay complete makes doAdvance
+            // find the same hole again and spin, so only count it when the
+            // sequence is actually advertised.
+            bool const stuck = !app_.getSHAMapStore().isNullBackend() || haveLedger(seq);
             int fillInProgress = 0;
             {
                 std::scoped_lock const lock(mutex_);
                 histLedger_ = ledger;
                 fillInProgress = fillInProgress_;
             }
-            if (fillInProgress == 0 &&
+            if (stuck && fillInProgress == 0 &&
                 app_.getRelationalDatabase().getHashByIndex(seq - 1) == ledger->header().parentHash)
             {
                 {
@@ -2031,7 +2071,15 @@ LedgerMaster::fetchForHistory(
                 app_.getJobQueue().addJob(
                     JtAdvance, "TryFill", [this, ledger] { tryFill(ledger); });
             }
-            progress = true;
+            if (stuck)
+            {
+                progress = true;
+            }
+            else
+            {
+                JLOG(journal_.debug())
+                    << "fetchForHistory: " << seq << " did not stay complete; no progress";
+            }
         }
         else
         {
@@ -2078,9 +2126,11 @@ LedgerMaster::fetchForHistory(
             {
                 JLOG(journal_.trace()) << "fetchForHistory acquired " << missing;
                 setFullLedger(ledger, false, false);
+                bool const stuck = haveLedger(missing);
                 std::scoped_lock const lock(mutex_);
                 histLedger_ = ledger;
-                progress = true;
+                // Only count it as progress if the sequence stayed complete.
+                progress = stuck;
             }
             else
             {

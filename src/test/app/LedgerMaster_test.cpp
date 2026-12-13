@@ -471,6 +471,115 @@ public:
     }
 
     void
+    testRWDBHistoryBelowWindowIsNotAdvertised()
+    {
+        testcase("RWDB history below the retain window stays unadvertised");
+
+        using namespace test::jtx;
+        constexpr std::uint32_t kHistory = 8;
+        Env env(*this, envconfig([](std::unique_ptr<Config> cfg) {
+            cfg = enableRWDB(std::move(cfg));
+            cfg->fees.referenceFee = 10;
+            cfg->ledgerHistory = kHistory;
+            return cfg;
+        }));
+
+        Account const alice{"alice"};
+        env.fund(XRP(1000), alice);
+        env.close();
+
+        auto& lm = env.app().getLedgerMaster();
+        std::vector<std::shared_ptr<Ledger const>> closed;
+        for (std::uint32_t i = 0; i < kHistory + 6; ++i)
+        {
+            env(noop(alice));
+            env.close();
+            closed.push_back(std::dynamic_pointer_cast<Ledger const>(env.closed()));
+        }
+
+        auto const last = env.closed()->header().seq;
+        auto const first = last - (kHistory - 1);
+        auto const expected = std::to_string(first) + "-" + std::to_string(last);
+        BEAST_EXPECT(lm.getCompleteLedgers() == expected);
+
+        // The shape fetchForHistory has when doAdvance keeps finding a hole
+        // below the window: re-accept the evicted ledger over and over.
+        // Every attempt must leave the advertised range, and the queued
+        // advance work, exactly as it was, or doAdvance would never settle.
+        auto const jobsBefore = env.app().getJobQueue().getJobCountTotal(JtAdvance);
+        for (int round = 0; round < 25; ++round)
+        {
+            for (auto const& ledger : closed)
+            {
+                if (!ledger || ledger->header().seq >= first)
+                    continue;
+                lm.setFullLedger(ledger, false, false);
+                BEAST_EXPECT(!lm.haveLedger(ledger->header().seq));
+            }
+        }
+        BEAST_EXPECT(lm.getCompleteLedgers() == expected);
+        BEAST_EXPECT(env.app().getJobQueue().getJobCountTotal(JtAdvance) <= jobsBefore);
+
+        // A ledger inside the window is still accepted.
+        for (auto const& ledger : closed)
+        {
+            if (ledger && ledger->header().seq == first)
+            {
+                lm.setFullLedger(ledger, false, false);
+                BEAST_EXPECT(lm.haveLedger(first));
+            }
+        }
+        BEAST_EXPECT(lm.getCompleteLedgers() == expected);
+    }
+
+    void
+    testRWDBCompleteLedgersStaysContiguous()
+    {
+        testcase("RWDB complete_ledgers stays a single range");
+
+        using namespace test::jtx;
+        constexpr std::uint32_t kHistory = 6;
+        Env env(*this, envconfig([](std::unique_ptr<Config> cfg) {
+            cfg = enableRWDB(std::move(cfg));
+            cfg->fees.referenceFee = 10;
+            cfg->ledgerHistory = kHistory;
+            return cfg;
+        }));
+
+        Account const alice{"alice"};
+        env.fund(XRP(1000), alice);
+        env.close();
+
+        auto& lm = env.app().getLedgerMaster();
+        std::vector<std::shared_ptr<Ledger const>> closed;
+        for (std::uint32_t i = 0; i < 3 * kHistory; ++i)
+        {
+            env(noop(alice));
+            env.close();
+            closed.push_back(std::dynamic_pointer_cast<Ledger const>(env.closed()));
+
+            // No stray entries below the window at any point.
+            auto const range = lm.getCompleteLedgers();
+            BEAST_EXPECT(range.find(',') == std::string::npos);
+        }
+
+        // Re-accepting any older ledger, as history backfill does, must not
+        // leave a stray sequence in complete_ledgers either.
+        for (auto const& ledger : closed)
+        {
+            if (!ledger)
+                continue;
+            lm.setFullLedger(ledger, false, false);
+            BEAST_EXPECT(lm.getCompleteLedgers().find(',') == std::string::npos);
+        }
+
+        auto const last = env.closed()->header().seq;
+        BEAST_EXPECT(
+            lm.getCompleteLedgers() ==
+            std::to_string(last - (kHistory - 1)) + "-" + std::to_string(last));
+    }
+
+    void
     testRWDBRetainWindowFollowsOnlineDelete()
     {
         testcase("RWDB retain window follows the larger online_delete");
@@ -554,6 +663,8 @@ public:
         testCloseTimeDoesNotLoadLedger();
         testRWDBCloseTimeFromRelationalHeader();
         testRWDBRetainWindowFollowsHistory();
+        testRWDBHistoryBelowWindowIsNotAdvertised();
+        testRWDBCompleteLedgersStaysContiguous();
         testRWDBRetainWindowFollowsOnlineDelete();
         testRWDBHistoryBackfillMarksComplete();
     }
