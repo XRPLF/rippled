@@ -22,6 +22,8 @@ namespace xrpl::rpc {
 // The Concise Transaction ID provides a way to identify a transaction
 // that includes which network the transaction was submitted to.
 
+inline constexpr uint32_t kMaxCtidNetworkId = 0xFFFF;
+
 /**
  * @brief Encodes ledger sequence, transaction index, and network ID into a CTID
  * string.
@@ -37,9 +39,8 @@ encodeCTID(uint32_t ledgerSeq, uint32_t txnIndex, uint32_t networkID) noexcept
 {
     static constexpr uint32_t kMaxLedgerSeq = 0x0FFF'FFFF;
     static constexpr uint32_t kMaxTxnIndex = 0xFFFF;
-    static constexpr uint32_t kMaxNetworkId = 0xFFFF;
 
-    if (ledgerSeq > kMaxLedgerSeq || txnIndex > kMaxTxnIndex || networkID > kMaxNetworkId)
+    if (ledgerSeq > kMaxLedgerSeq || txnIndex > kMaxTxnIndex || networkID > kMaxCtidNetworkId)
         return std::nullopt;
 
     uint64_t const ctidValue = ((0xC000'0000ULL + static_cast<uint64_t>(ledgerSeq)) << 32) |

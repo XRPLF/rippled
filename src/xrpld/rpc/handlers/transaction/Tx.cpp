@@ -297,11 +297,10 @@ doTxJson(rpc::JsonContext& context)
 
         auto const [lgrSeq, txnIdx, netId] = *ctid;
         uint32_t const serverNetId = context.app.getNetworkIDService().getNetworkID();
-        if (serverNetId > 0xFFFF)
+        if (serverNetId > rpc::kMaxCtidNetworkId)
         {
             return rpc::makeError(
-                RpcNotSupported,
-                "CTIDs are not supported on networks with an ID above 65535.");
+                RpcNotSupported, "CTIDs are not supported on networks with an ID above 65535.");
         }
         if (netId != serverNetId)
         {
