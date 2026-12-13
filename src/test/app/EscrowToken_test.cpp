@@ -360,6 +360,7 @@ struct EscrowToken_test : public beast::unit_test::Suite
             env(pay(alice, carol, STAmount{lpIssue, 100}));
             env.close();
 
+            auto const escrowSeq = env.seq(carol);
             env(escrow::create(carol, bob, STAmount{lpIssue, 50}),
                 escrow::kFinishTime(env.now() + 1s),
                 Fee(baseFee * 150),
@@ -370,6 +371,24 @@ struct EscrowToken_test : public beast::unit_test::Suite
             {
                 auto const sleAMM = env.le(keylet::account(ammAccount));
                 BEAST_EXPECT(sleAMM && sleAMM->isFlag(lsfAllowTrustLineLocking));
+
+                // A pseudo-account owns only what belongs to it, so the escrow of its LP
+                // tokens does not link into its owner directory.
+                auto const escrowKeylet =
+                    keylet::escrow(carol.id(), SeqProxy::rawSequence(escrowSeq));
+                auto const sleEscrow = env.le(escrowKeylet);
+                if (BEAST_EXPECT(sleEscrow))
+                    BEAST_EXPECT(!sleEscrow->isFieldPresent(sfIssuerNode));
+                auto const ammOwned = ownerDirEntries(*env.current(), ammAccount);
+                BEAST_EXPECT(std::ranges::none_of(ammOwned, [&](auto const& sle) {
+                    return sle->key() == escrowKeylet.key;
+                }));
+
+                env(escrow::finish(bob, carol, escrowSeq), Fee(baseFee * 150));
+                env.close();
+                BEAST_EXPECT(!env.le(escrowKeylet));
+                env.memoize(Account{"amm", ammAccount});
+                BEAST_EXPECT(env.balance(bob, lpIssue) == STAmount(lpIssue, 50));
             }
         }
 

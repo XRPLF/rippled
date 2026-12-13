@@ -59,7 +59,6 @@ set(test_modules
 if(NOT WIN32)
     list(APPEND test_modules net)
 endif()
-target_link_libraries(xrpl_tests PRIVATE rs_hello_world_cxxbridge)
 
 foreach(module IN LISTS test_modules)
     # Append the module's sources (${module}/*.cpp and ${module}.cpp, if any).

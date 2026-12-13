@@ -9,7 +9,6 @@
 
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/to_string.h>
-#include <xrpl/ledger/Dir.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/STIssue.h>
@@ -30,15 +29,15 @@ struct Option_test : public beast::unit_test::Suite
     inOwnerDir(ReadView const& view, jtx::Account const& acct, UInt256 const& tid)
     {
         auto const sle = view.read({ltOPTION_OFFER, tid});
-        Dir const ownerDir(view, keylet::ownerDir(acct.id()));
+        auto const ownerDir = jtx::ownerDirEntries(view, acct.id());
+        // NOLINTNEXTLINE(modernize-use-ranges)
         return std::find(ownerDir.begin(), ownerDir.end(), sle) != ownerDir.end();
     }
 
     static std::size_t
     ownerDirCount(ReadView const& view, jtx::Account const& acct)
     {
-        Dir const ownerDir(view, keylet::ownerDir(acct.id()));
-        return std::distance(ownerDir.begin(), ownerDir.end());
+        return jtx::ownerDirEntries(view, acct.id()).size();
     };
 
     static bool

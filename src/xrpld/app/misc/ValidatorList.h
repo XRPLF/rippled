@@ -280,6 +280,10 @@ class ValidatorList
     // never turns off.
     bool uovListsRebuilt_ = false;
 
+    // Whether the rules the last applyLists call received enable featurePasskey: a P-256 key in a
+    // list is accepted only then, as xrplf/p256 has it. The rebuild paths reuse it.
+    bool passkeyListsEnabled_ = false;
+
     // A list from a publisher whose manifest has a uov key, received before QuantumUOV was enabled:
     // the arguments applyList received.
     struct KeptList

@@ -62,6 +62,15 @@ public:
         // The Vault's live exponent.
         int vaultScale = 0;
 
+        // The Vault recognizes interest by its clock (VaultContinuousAccrual).
+        bool accrualVault = false;
+
+        // On an accrual Vault, the Loan's accrual rate before the payment.
+        Number rateBefore;
+
+        // On an accrual Vault, the Loan's interest outstanding before the payment.
+        Number interestOutstandingBefore;
+
         // For a set-off, the exponent of the last digit of the LoanBroker
         // pseudo-account's holding the payment is paid from.
         std::optional<int> payerExponent = std::nullopt;

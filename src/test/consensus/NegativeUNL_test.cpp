@@ -549,6 +549,16 @@ class NegativeUNL_test : public beast::unit_test::Suite
                 ApplyFlags::TapNone,
                 env.journal);
             BEAST_EXPECT(res.ter == (passkey ? TER{tesSUCCESS} : TER{tefFAILURE}));
+
+            // The ledger reads a P-256 key back whatever the rules, as xrplf/p256 has it.
+            accum.apply(*l);
+            BEAST_EXPECT(
+                l->validatorToDisable() ==
+                (passkey ? std::optional<PublicKey>(validator.pk()) : std::nullopt));
+            for (auto i = 0; i < 256; ++i)
+                l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+            l->updateNegativeUNL();
+            BEAST_EXPECT(l->negativeUNL().contains(validator.pk()) == passkey);
         }
     }
 

@@ -9,6 +9,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/entries/LedgerHashesEntry.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -51,10 +52,12 @@ NegativeUNLVote::doVoting(
     HashSet<NodeID> unlNodeIDs;
     HashMap<NodeID, PublicKey> nidToKeyMap;
     // A validator named by a Dilithium key is voted on only with Quantum, and one named by a uov
-    // reference only with QuantumUOV.
+    // reference only with QuantumUOV. A P-256 key is voted on whatever the rules, as xrplf/p256 has
+    // it.
     for (auto const& k : unlKeys)
     {
-        if (!validatorMasterKeyEnabled(k.slice(), prevLedger->rules()))
+        if (!validatorMasterKeyEnabled(k.slice(), prevLedger->rules()) &&
+            publicKeyType(k) != KeyType::P256)
             continue;
         auto nid = calcNodeID(k);
         nidToKeyMap.emplace(nid, k);

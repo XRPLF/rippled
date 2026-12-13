@@ -1,6 +1,8 @@
 #include <xrpl/tx/wasm/HostFuncImpl.h>
 
 #include <xrpl/basics/Slice.h>
+#include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/digest.h>
@@ -36,7 +38,20 @@ WasmHostFunctionsImpl::checkSignature(
     Slice const& signature,
     Slice const& pubkey) const
 {
-    if (!publicKeyType(pubkey))
+    auto const keyType = publicKeyType(pubkey);
+    if (!keyType)
+        return std::unexpected(HostFunctionError::InvalidParams);
+    // A Falcon key is not a valid key type until QuantumFalcon is enabled.
+    if (keyType == KeyType::Falcon && !ctx_.view().rules().enabled(featureQuantumFalcon))
+        return std::unexpected(HostFunctionError::InvalidParams);
+    // A SHRINCS key is not a valid key type until QuantumShrincs is enabled.
+    if (keyType == KeyType::Shrincs && !ctx_.view().rules().enabled(featureQuantumShrincs))
+        return std::unexpected(HostFunctionError::InvalidParams);
+    // A SLH-DSA key is not a valid key type until QuantumSphincs is enabled.
+    if (keyType == KeyType::Sphincs && !ctx_.view().rules().enabled(featureQuantumSphincs))
+        return std::unexpected(HostFunctionError::InvalidParams);
+    // An ML-DSA-65 key is not a valid key type until QuantumMLDSA65 is enabled.
+    if (keyType == KeyType::MLDSA65 && !ctx_.view().rules().enabled(featureQuantumMLDSA65))
         return std::unexpected(HostFunctionError::InvalidParams);
 
     PublicKey const pk(pubkey);

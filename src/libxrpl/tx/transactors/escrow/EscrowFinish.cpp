@@ -421,7 +421,7 @@ EscrowFinish::doApply()
                 return tecINTERNAL;  // LCOV_EXCL_LINE
             }
             escrow->setFieldVL(sfData, makeSlice(*data));
-            escrow.update();
+            escrow.updateInView();
         }
 
         // 0 or negative is a contract-defined reject code, reported as sfVMReturnCode.

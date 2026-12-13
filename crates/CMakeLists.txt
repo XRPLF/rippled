@@ -37,93 +37,18 @@ if(is_macos)
     )
 endif()
 
-function(_unlink_libgcc_s crate)
-    if(NOT (is_linux AND static))
-        return()
-    endif()
-
-    # Corrosion exposes a crate's staticlib as an imported `<crate>-static`
-    # target and puts the native libs in its INTERFACE_LINK_LIBRARIES. If either
-    # of those changes, warn instead of silently letting libgcc_s.so.1 return.
-    set(imported "${crate}-static")
-    if(NOT TARGET ${imported})
-        message(
-            FATAL_ERROR
-            "Corrosion did not create the imported target '${imported}', so "
-            "libgcc_s cannot be removed from the link interface of '${crate}'. "
-            "xrpld will link libgcc_s.so.1 dynamically. Check where Corrosion "
-            "${CORROSION_VERSION} now records `native-static-libs`."
-        )
-        return()
-    endif()
-
-    get_target_property(libs ${imported} INTERFACE_LINK_LIBRARIES)
-    if(NOT "gcc_s" IN_LIST libs)
-        message(
-            WARNING
-            "'gcc_s' was not in the link interface of '${imported}' as "
-            "expected. If the Rust toolchain stopped reporting it this "
-            "workaround is obsolete and can be deleted; otherwise xrpld may "
-            "link libgcc_s.so.1 dynamically. Verify with: "
-            "objdump -p xrpld | grep NEEDED"
-        )
-        return()
-    endif()
-
-    list(REMOVE_ITEM libs gcc_s)
-    set_property(TARGET ${imported} PROPERTY INTERFACE_LINK_LIBRARIES ${libs})
-endfunction()
-
-# rs_xrpl is the one static library of the crates that carry no staticlib of
-# their own. Each of those is an rlib that rs_xrpl links: two Rust static
-# libraries in one binary each carry the Rust standard library and the cxx
-# runtime, and the linker refuses the duplicate symbols. The wasm crates are
-# the exception — they build their own staticlib, which Corrosion imports, and
-# add_xrpl_crate below wires each kind up its own way.
-#
-# `cc` picks its runtime flag from `crt-static` alone, so it compiles a crate's
-# C++ with `-MT`; Debug needs `-MTd` (to match cmake/XrplCompiler.cmake).
-if(is_msvc)
-    corrosion_set_env_vars(rs_xrpl "$<$<CONFIG:Debug>:CXXFLAGS=-MTd>")
-endif()
-_unlink_libgcc_s(rs_xrpl)
-
 function(add_xrpl_crate name)
     cmake_parse_arguments(ARG "" "CRATE" "FILES" ${ARGN})
-    if(TARGET ${ARG_CRATE})
-        # Corrosion imported the crate, so it builds a static library of its
-        # own and already carries the directory corrosion_add_cxxbridge reads.
-        _unlink_libgcc_s(${ARG_CRATE})
-        if(is_msvc)
-            corrosion_set_env_vars(
-                ${ARG_CRATE}
-                "$<$<CONFIG:Debug>:CXXFLAGS=-MTd>"
-            )
-        endif()
-    else()
-        # corrosion_add_cxxbridge reads the crate's directory from the target
-        # named by CRATE, and Corrosion makes no target for an rlib. Crate
-        # rs_<dir> is in crates/<dir>.
-        string(REGEX REPLACE "^rs_" "" directory ${ARG_CRATE})
-        add_library(${ARG_CRATE} INTERFACE)
-        set_target_properties(
-            ${ARG_CRATE}
-            PROPERTIES
-                INTERFACE_COR_PACKAGE_MANIFEST_PATH
-                    "${CMAKE_CURRENT_SOURCE_DIR}/${directory}/Cargo.toml"
-        )
+    # `cc` picks its runtime flag from `crt-static` alone, so it compiles a
+    # crate's C++ with `-MT`; Debug needs `-MTd` (to match cmake/XrplCompiler.cmake).
+    if(is_msvc)
+        corrosion_set_env_vars(${ARG_CRATE} "$<$<CONFIG:Debug>:CXXFLAGS=-MTd>")
     endif()
     corrosion_add_cxxbridge(
         ${name}_cxxbridge
         CRATE ${ARG_CRATE}
         FILES ${ARG_FILES}
     )
-    if(NOT TARGET ${ARG_CRATE}-static)
-        # The rlib's Rust symbols come from rs_xrpl, which links it. This is the
-        # same link cycle that corrosion_add_cxxbridge makes for an imported crate.
-        target_link_libraries(${name}_cxxbridge PRIVATE rs_xrpl-static)
-        target_link_libraries(rs_xrpl-static INTERFACE ${name}_cxxbridge)
-    endif()
     # Generated cxxbridge headers don't exist at configure time; CMake 3.28+
     # validates INTERFACE_SOURCES on consuming targets. Clear it to skip the
     # existence check — build-time ordering is enforced by the custom commands.
@@ -136,9 +61,6 @@ function(add_xrpl_crate name)
     endif()
     add_dependencies(xrpl_crates ${name}_cxxbridge)
 endfunction()
-
-add_xrpl_crate(rs_hello_world CRATE rs_hello_world FILES lib.rs)
-add_xrpl_crate(rs_shrincs CRATE rs_shrincs FILES lib.rs)
 
 add_xrpl_crate(xrpl_wasm_vm_ffi CRATE xrpl_wasm_vm_ffi FILES lib.rs)
 
@@ -160,6 +82,31 @@ target_include_directories(
 )
 
 add_xrpl_crate(xrpl_wasm_testkit CRATE xrpl_wasm_testkit FILES lib.rs)
+
+# rs-shrincs is an rlib in the xrpl_wasm_vm_ffi static library: two Rust static
+# libraries in one binary each carry the Rust standard library and the cxx
+# runtime, and the linker refuses the duplicate symbols. Corrosion makes no
+# target for an rlib, and corrosion_add_cxxbridge reads the crate's directory
+# from the target named by CRATE.
+add_library(rs_shrincs INTERFACE)
+set_target_properties(
+    rs_shrincs
+    PROPERTIES
+        INTERFACE_COR_PACKAGE_MANIFEST_PATH
+            "${CMAKE_CURRENT_SOURCE_DIR}/shrincs/Cargo.toml"
+)
+corrosion_add_cxxbridge(rs_shrincs_cxxbridge CRATE rs_shrincs FILES lib.rs)
+# The same link cycle that corrosion_add_cxxbridge makes for an imported crate.
+target_link_libraries(rs_shrincs_cxxbridge PRIVATE xrpl_wasm_vm_ffi-static)
+target_link_libraries(xrpl_wasm_vm_ffi-static INTERFACE rs_shrincs_cxxbridge)
+set_target_properties(rs_shrincs_cxxbridge PROPERTIES INTERFACE_SOURCES "")
+if(have_no_warn_duplicate_libraries)
+    target_link_options(
+        rs_shrincs_cxxbridge
+        INTERFACE -Wl,-no_warn_duplicate_libraries
+    )
+endif()
+add_dependencies(xrpl_crates rs_shrincs_cxxbridge)
 
 target_include_directories(
     xrpl_wasm_vm_ffi_cxxbridge
