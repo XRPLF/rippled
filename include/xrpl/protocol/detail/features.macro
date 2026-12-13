@@ -163,3 +163,4 @@ XRPL_FEATURE(Repo,                        Supported::No,  VoteBehavior::DefaultN
 XRPL_FEATURE(Firewall,                    Supported::No,  VoteBehavior::DefaultNo)
 // Requires Firewall.
 XRPL_FEATURE(FirewallLimits,              Supported::No,  VoteBehavior::DefaultNo)
+XRPL_FEATURE(ConfidentialVoting,          Supported::Yes, VoteBehavior::DefaultNo)
