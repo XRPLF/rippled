@@ -35,6 +35,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <list>
 #include <map>
 #include <optional>
@@ -1284,13 +1285,15 @@ TEST_P(GetNodeFatCapTest, the_reply_does_not_grow_past_max_nodes)
     ASSERT_TRUE(source.getNodeFat(SHAMapNodeID(), whole, true, kDepth, kMaxNodesPerRequest));
     ASSERT_GT(whole.size(), testCase.maxNodes);
 
-    // Each held node has its own content, which no node of the map has.
+    // Each held node has its own content, which no node of the map has. The content is one byte,
+    // so the count of held nodes must fit in it.
+    ASSERT_LE(testCase.heldNodes, std::numeric_limits<std::uint8_t>::max());
     std::vector<SHAMapNodeData> held;
     held.reserve(testCase.heldNodes);
     for (auto i = 0uz; i < testCase.heldNodes; ++i)
     {
         held.push_back(
-            {.nodeID = SHAMapNodeID{}, .isLeaf = true, .data = Blob{static_cast<std::uint8_t>(i)}});
+            {.nodeID = SHAMapNodeID{}, .isLeaf = true, .data = Blob{unsafeCast<std::uint8_t>(i)}});
     }
 
     auto reply = held;
