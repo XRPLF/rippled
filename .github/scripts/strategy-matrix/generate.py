@@ -110,18 +110,24 @@ GITHUB_EVENTS = (
     Event.WORKFLOW_DISPATCH,
 )
 
-# The labels that select READY_TO_MERGE and MERGE_GROUP on a pull request.
+# The labels that select a pull request's matrix event.
 READY_TO_MERGE_LABEL = "Ready to merge"
 MERGE_GROUP_LABEL = "Merge CI"
+FULL_CI_LABEL = "Full CI"
 
 
 def matrix_event(event: Event, labels: list[str], ref_type: RefType) -> Event:
     """Resolve a GitHub event, the pull request's labels and the ref type to a
     matrix event.
 
-    If a pull request has both labels, "Merge CI" wins.
+    A pull request's labels select, highest precedence first:
+    - "Full CI": WORKFLOW_DISPATCH, whose matrix has every config.
+    - "Merge CI": MERGE_GROUP.
+    - "Ready to merge": READY_TO_MERGE.
     """
     if event == Event.PULL_REQUEST:
+        if FULL_CI_LABEL in labels:
+            return Event.WORKFLOW_DISPATCH
         if MERGE_GROUP_LABEL in labels:
             return Event.MERGE_GROUP
         if READY_TO_MERGE_LABEL in labels:
@@ -218,10 +224,6 @@ class LinuxConfig:
         assert not (self.sanitizers and self.package.variant), (
             f"a config with a sanitizer gets its package variant from its "
             f"compiler, build type and sanitizer; remove {self.package.variant!r}."
-        )
-        assert not (self.sanitizers and "gcc" in self.compiler), (
-            "a gcc sanitizer build cannot be packaged: the package would "
-            "not depend on the sanitizer runtime that CI links."
         )
         assert VALIDATOR_KEYS_ARG in self.extra_cmake_args.split(), (
             f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
@@ -497,21 +499,30 @@ def install_matrix(
 
     @param linux The content of linux.json.
     @param entries The packaging matrix.
-    @return One map per install test, with the format, the package (its name
-            and its sanitizer) and the image.
+    @return One map per install test, with the format, the package (its name,
+            its sanitizer and its build artifact) and the image.
     """
-    packages = sorted({(e.package_type, e.package_name, e.sanitizer) for e in entries})
-    for package_type, _, _ in packages:
+    packages = sorted(
+        {
+            (e.package_type, e.package_name, e.sanitizer, e.xrpld_artifact_name)
+            for e in entries
+        }
+    )
+    for package_type, *_ in packages:
         assert linux.image.install.get(
             package_type
         ), f"no image installs a {package_type}."
     return [
         {
             "package_type": package_type,
-            "package": {"package_name": name, "sanitizer": sanitizer},
+            "package": {
+                "package_name": name,
+                "sanitizer": sanitizer,
+                "xrpld_artifact_name": artifact,
+            },
             "image": image,
         }
-        for package_type, name, sanitizer in packages
+        for package_type, name, sanitizer, artifact in packages
         for image in linux.image.install[package_type]
     ]
 

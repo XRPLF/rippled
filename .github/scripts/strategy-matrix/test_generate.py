@@ -124,19 +124,27 @@ def test_pull_request_labels() -> None:
         event(g.Event.PULL_REQUEST, [g.MERGE_GROUP_LABEL], g.RefType.BRANCH)
         == g.Event.MERGE_GROUP
     )
+    assert (
+        event(g.Event.PULL_REQUEST, [g.FULL_CI_LABEL], g.RefType.BRANCH)
+        == g.Event.WORKFLOW_DISPATCH
+    )
     both = [g.READY_TO_MERGE_LABEL, g.MERGE_GROUP_LABEL]
     assert event(g.Event.PULL_REQUEST, both, g.RefType.BRANCH) == g.Event.MERGE_GROUP
     assert (
         event(g.Event.PULL_REQUEST, both[::-1], g.RefType.BRANCH) == g.Event.MERGE_GROUP
+    )
+    every = [g.READY_TO_MERGE_LABEL, g.FULL_CI_LABEL, g.MERGE_GROUP_LABEL]
+    assert (
+        event(g.Event.PULL_REQUEST, every, g.RefType.BRANCH)
+        == g.Event.WORKFLOW_DISPATCH
     )
 
 
 def test_other_events_ignore_labels() -> None:
     for event in g.GITHUB_EVENTS:
         if event != g.Event.PULL_REQUEST:
-            assert (
-                g.matrix_event(event, [g.MERGE_GROUP_LABEL], g.RefType.BRANCH) == event
-            )
+            for label in (g.MERGE_GROUP_LABEL, g.FULL_CI_LABEL):
+                assert g.matrix_event(event, [label], g.RefType.BRANCH) == event
 
 
 def test_push_of_a_tag() -> None:
@@ -211,13 +219,12 @@ def test_images_name_the_distro() -> None:
 
 def test_sanitizer_build_packages_as_its_own_variant() -> None:
     sanitized = {
-        "compiler": ["clang"],
+        "compiler": ["gcc", "clang"],
         "events": [g.Event.TAG],
         "sanitizers": ["address", "thread"],
         **WITH_VALIDATOR_KEYS,
     }
     assert rejected(package={"variant": "asan"}, **sanitized)
-    assert rejected(package={}, **{**sanitized, "compiler": ["gcc", "clang"]})
     assert rejected(sanitizers=["bogus"])
     linux = g.LinuxFile(
         image=IMAGES,
@@ -225,19 +232,24 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
     )
     entries = g.expand_linux_packaging(linux, g.Event.TAG)
     assert [e.package_name for e in entries] == [
+        "xrpld-gcc-release-asan",
+        "xrpld-gcc-release-tsan",
         "xrpld-clang-release-asan",
         "xrpld-clang-release-tsan",
     ]
-    # The install test reads the sanitizer of a package from this matrix.
+    # The install test reads the sanitizer and the artifact of a package from
+    # this matrix.
     assert g.install_matrix(linux, entries) == [
         {
             "package_type": "deb",
             "package": {
-                "package_name": f"xrpld-clang-release-{sanitizer}",
+                "package_name": f"xrpld-{compiler}-release-{sanitizer}",
                 "sanitizer": sanitizer,
+                "xrpld_artifact_name": f"xrpld-debian-{compiler}-release-amd64-{sanitizer}",
             },
             "image": "debian:tag",
         }
+        for compiler in ("clang", "gcc")
         for sanitizer in ("asan", "tsan")
     ]
 
@@ -268,31 +280,23 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
 
 
 def test_install_test_finds_the_debug_symbols_of_a_sanitizer_package() -> None:
-    # The install test downloads '*-<sanitizer>-pkg-debug', which must match
-    # only the artifact of its package.
+    # The install test downloads the artifact that the package job uploads.
     assert (
         "name: ${{ matrix.xrpld_artifact_name }}-pkg-debug"
         in PACKAGE_WORKFLOW.read_text()
     )
-    install = INSTALL_WORKFLOW.read_text()
-    assert 'pattern: "*-${{ matrix.package.sanitizer }}-pkg-debug"' in install
+    assert (
+        "name: ${{ matrix.package.xrpld_artifact_name }}-pkg-debug"
+        in INSTALL_WORKFLOW.read_text()
+    )
     sanitizer_variants = load_build_pkg().SANITIZER_VARIANTS
     checked = set()
     for event in EVENTS:
-        entries = g.expand_linux_packaging(LINUX, event)
-        for entry in entries:
+        for entry in g.expand_linux_packaging(LINUX, event):
             is_sanitizer_variant = entry.package_variant in sanitizer_variants
             assert bool(entry.sanitizer) == is_sanitizer_variant, (event, entry)
-            if not entry.sanitizer:
-                continue
-            matched = [
-                e
-                for e in entries
-                if e.xrpld_artifact_name.endswith(f"-{entry.sanitizer}")
-            ]
-            assert matched == [entry], (event, entry)
             checked.add(entry.sanitizer)
-    assert checked == {name.lower() for name in sanitizer_variants.values()}
+    assert checked == {"", *(name.lower() for name in sanitizer_variants.values())}
 
 
 def suppression_matches(template: str, text: str) -> bool:

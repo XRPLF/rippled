@@ -24,6 +24,7 @@ SANITIZERS_CMAKE = b.SRC_DIR / "cmake" / "XrplSanitizers.cmake"
 def test_sanitizer_names_are_those_the_build_defines() -> None:
     pattern = r'list\(APPEND sanitizers_list "(\w+)"\)'
     defined = set(re.findall(pattern, SANITIZERS_CMAKE.read_text()))
+    # MemorySanitizer is not packaged.
     assert set(REPORTED.values()) <= defined, f"{SANITIZERS_CMAKE} defines {defined}"
     assert b.SANITIZER_VARIANTS == {
         f"{compiler}-release-{sanitizer}": name

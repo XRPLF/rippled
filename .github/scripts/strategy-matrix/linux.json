@@ -1,6 +1,6 @@
 {
   "image": {
-    "build": "ghcr.io/xrplf/xrpld/nix-{distro}:sha-d3a71b2",
+    "build": "ghcr.io/xrplf/xrpld/nix-{distro}:sha-235164e",
     "package": "ghcr.io/xrplf/xrpld/packaging-{distro}:sha-d3a71b2",
     "install": {
       "deb": [
@@ -83,7 +83,13 @@
         "compiler": ["gcc", "clang"],
         "build_type": ["Debug"],
         "arch": ["amd64"],
-        "events": ["schedule", "workflow_dispatch"],
+        "events": [
+          "ready_to_merge",
+          "merge_group",
+          "push",
+          "schedule",
+          "workflow_dispatch"
+        ],
         "sanitizers": ["address", "undefinedbehavior"]
       },
       {
@@ -194,7 +200,7 @@
         }
       },
       {
-        "compiler": ["clang"],
+        "compiler": ["gcc", "clang"],
         "build_type": ["Release"],
         "arch": ["amd64"],
         "events": [

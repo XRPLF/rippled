@@ -319,17 +319,15 @@ ApplyStateTable::exists(ReadView const& base, Keylet const& k) const
 }
 
 auto
-ApplyStateTable::succ(
-    ReadView const& base,
-    key_type const& key,
-    std::optional<key_type> const& last) const -> std::optional<key_type>
+ApplyStateTable::succ(ReadView const& base, Key const& key, std::optional<Key> const& last) const
+    -> std::optional<Key>
 {
-    std::optional<key_type> next = key;
+    std::optional<Key> next = key;
     ItemsT::const_iterator iter;
 
     // If a run of erased base keys starting at `k` has already been proven and
     // memoized, return its end so the walk can jump past it in one step.
-    auto const skipKnownErasedRun = [this](key_type const& k) -> std::optional<key_type> {
+    auto const skipKnownErasedRun = [this](Key const& k) -> std::optional<Key> {
         if (auto const run = erasedRuns_.find(k); run != erasedRuns_.end())
             return run->second;
         return std::nullopt;
@@ -338,8 +336,8 @@ ApplyStateTable::succ(
     // Find the base successor that is not also deleted in our list. Erased base
     // keys are skipped; a contiguous run of them is memoized in erasedRuns_ so
     // repeated walks over a directory being deleted stay linear, not quadratic.
-    std::optional<key_type> firstErased;
-    std::optional<key_type> lastErased;
+    std::optional<Key> firstErased;
+    std::optional<Key> lastErased;
     [[maybe_unused]] bool memoJumped = false;
     do
     {
@@ -369,7 +367,7 @@ ApplyStateTable::succ(
     // view.
     if (memoJumped)
     {
-        std::optional<key_type> verify = key;
+        std::optional<Key> verify = key;
         do
         {
             verify = base.succ(*verify, last);
@@ -403,7 +401,7 @@ ApplyStateTable::succ(
     return next;
 }
 
-SLE::const_pointer
+SLE::ConstPointer
 ApplyStateTable::read(ReadView const& base, Keylet const& k) const
 {
     auto const iter = items_.find(k.key);
@@ -425,7 +423,7 @@ ApplyStateTable::read(ReadView const& base, Keylet const& k) const
     return sle;
 }
 
-SLE::pointer
+SLE::Pointer
 ApplyStateTable::peek(ReadView const& base, Keylet const& k)
 {
     auto iter = items_.lower_bound(k.key);
@@ -605,7 +603,7 @@ ApplyStateTable::destroyXRP(XRPAmount const& fee)
 void
 ApplyStateTable::threadItem(TxMeta& meta, SLE::Ref sle)
 {
-    key_type prevTxID;
+    Key prevTxID;
     LedgerIndex prevLgrID = 0;
 
     if (!sle->thread(meta.getTxID(), meta.getLgrSeq(), prevTxID, prevLgrID))
@@ -619,7 +617,7 @@ ApplyStateTable::threadItem(TxMeta& meta, SLE::Ref sle)
         {
             XRPL_ASSERT(
                 node.getFieldIndex(sfPreviousTxnLgrSeq) == -1,
-                "xrpl::ApplyStateTable::threadItem : previous ledger is not "
+                "xrpl::detail::ApplyStateTable::threadItem : previous ledger is not "
                 "set");
             node.setFieldH256(sfPreviousTxnID, prevTxID);
             node.setFieldU32(sfPreviousTxnLgrSeq, prevLgrID);
@@ -627,22 +625,23 @@ ApplyStateTable::threadItem(TxMeta& meta, SLE::Ref sle)
 
         XRPL_ASSERT(
             node.getFieldH256(sfPreviousTxnID) == prevTxID,
-            "xrpl::ApplyStateTable::threadItem : previous transaction is a "
+            "xrpl::detail::ApplyStateTable::threadItem : previous transaction is a "
             "match");
         XRPL_ASSERT(
             node.getFieldU32(sfPreviousTxnLgrSeq) == prevLgrID,
-            "xrpl::ApplyStateTable::threadItem : previous ledger is a match");
+            "xrpl::detail::ApplyStateTable::threadItem : previous ledger is a match");
     }
 }
 
-SLE::pointer
-ApplyStateTable::getForMod(ReadView const& base, key_type const& key, Mods& mods, beast::Journal j)
+SLE::Pointer
+ApplyStateTable::getForMod(ReadView const& base, Key const& key, Mods& mods, beast::Journal j)
 {
     {
         auto const miter = mods.find(key);
         if (miter != mods.end())
         {
-            XRPL_ASSERT(miter->second, "xrpl::ApplyStateTable::getForMod : non-null result");
+            XRPL_ASSERT(
+                miter->second, "xrpl::detail::ApplyStateTable::getForMod : non-null result");
             return miter->second;
         }
     }
@@ -699,7 +698,8 @@ ApplyStateTable::threadTx(
     }
     // threadItem only applied to AccountRoot
     XRPL_ASSERT(
-        sle->isThreadedType(base.rules()), "xrpl::ApplyStateTable::threadTx : SLE is threaded");
+        sle->isThreadedType(base.rules()),
+        "xrpl::detail::ApplyStateTable::threadTx : SLE is threaded");
     threadItem(meta, sle);
 }
 

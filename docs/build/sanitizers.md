@@ -1,3 +1,5 @@
+<!-- cspell:words mainfile -->
+
 # Sanitizer Configuration for Xrpld
 
 This document explains how to properly configure and run sanitizers (`AddressSanitizer`,
@@ -50,7 +52,22 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > The profile adds `-O1` ahead of the build type's own flags, so a build type
    > that sets its own optimization level keeps it.
 
-4. Set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
+   > [!NOTE]
+   > With GCC, a single sanitizer links its runtime statically (`-static-libasan` and friends),
+   > so a system GCC needs the static runtime libraries installed.
+   > Combining UBSan with ASan or TSan keeps the shared runtimes.
+
+4. Optionally, set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
+
+   > [!NOTE]
+   > Every executable has the `runtime-*-options.txt` options and the `*.supp` suppressions of its sanitizers compiled in,
+   > through the runtime's `__*_default_options()` and `__*_default_suppressions()` hooks,
+   > so it runs with them without these variables. A variable overrides a compiled-in option.
+
+   > [!WARNING]
+   > Stock GCC before 17 does not call `__ubsan_default_suppressions()`, so its UBSan builds lose the compiled-in suppressions
+   > while still halting on a report. The Nix `.#gcc` toolchain is patched to call it (see [nix.md](./nix.md#choosing-a-different-compiler));
+   > with any other GCC, set `UBSAN_OPTIONS=suppressions=sanitizers/suppressions/ubsan.supp`.
 
 ---
 
@@ -75,31 +92,11 @@ Proceed with the rest of the build instructions as mentioned in [BUILD.md](../..
 
 ## Running Tests with Sanitizers
 
-### Default options
-
-A sanitizer build compiles the options of `sanitizers/suppressions/runtime-<sanitizer>-options.txt`
-and the suppressions of `<sanitizer>.supp` into each executable. A binary thus runs with them when
-no environment variable is set.
-
-- An option in `ASAN_OPTIONS`, `LSAN_OPTIONS`, `TSAN_OPTIONS` or `UBSAN_OPTIONS` replaces the one
-  that is compiled in. A `suppressions=<file>` there adds to the compiled-in suppressions.
-- Only the UBSan runtime of Clang 23 and later reads compiled-in suppressions. With another
-  compiler, a UBSan binary reads `ubsan.supp` from the source tree and stops when the file is not
-  there. `suppressions=<file>` in `UBSAN_OPTIONS` then replaces that file.
-
-The commands below set the same options through the environment, and show how to change one.
-
 ### AddressSanitizer (ASAN)
 
-**IMPORTANT**: ASAN with Boost produces many false positives. Use these options:
-
-```bash
-export ASAN_OPTIONS="include=sanitizers/suppressions/runtime-asan-options.txt:suppressions=sanitizers/suppressions/asan.supp"
-export LSAN_OPTIONS="include=sanitizers/suppressions/runtime-lsan-options.txt:suppressions=sanitizers/suppressions/lsan.supp"
-
-# Run tests
-./xrpld --unittest --unittest-jobs=5
-```
+**IMPORTANT**: ASAN with Boost produces many false positives,
+so `runtime-asan-options.txt` turns some checks off.
+The binary has those options compiled in.
 
 **Why `detect_container_overflow=0`?**
 
@@ -111,13 +108,6 @@ export LSAN_OPTIONS="include=sanitizers/suppressions/runtime-lsan-options.txt:su
 - More such flags are detailed [here](https://github.com/google/sanitizers/wiki/AddressSanitizerFlags)
 
 ### ThreadSanitizer (TSan)
-
-```bash
-export TSAN_OPTIONS="include=sanitizers/suppressions/runtime-tsan-options.txt:suppressions=sanitizers/suppressions/tsan.supp"
-
-# Run tests
-./xrpld --unittest --unittest-jobs=5
-```
 
 More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCppManual).
 
@@ -157,13 +147,6 @@ export ASAN_OPTIONS="detect_leaks=0"
 More details [here](https://github.com/google/sanitizers/wiki/AddressSanitizerLeakSanitizer).
 
 ### UndefinedBehaviorSanitizer (UBSan)
-
-```bash
-export UBSAN_OPTIONS="include=sanitizers/suppressions/runtime-ubsan-options.txt:suppressions=sanitizers/suppressions/ubsan.supp"
-
-# Run tests
-./xrpld --unittest --unittest-jobs=5
-```
 
 More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html).
 
@@ -265,7 +248,7 @@ debug info of the binary and a symbolizer on `PATH`. Without them, a frame of a 
 
 - **Purpose**: Suppress undefinedbehaviorSanitizer errors
 - **Format**: `<error_type>:<pattern>` (e.g., `unsigned-integer-overflow:protobuf`)
-- **Covers**: Intentional overflows in third-party libraries (protobuf, gRPC, abseil, stdlib, and C libraries such as OpenSSL, secp256k1, ed25519, c-ares, xxHash, lz4, sqlite3)
+- **Covers**: Unsigned overflows in every Conan package (one pattern for the Conan home), in OpenSSL and in the standard library, and a few other findings in third-party libraries
 - More info [UBSan suppressions](https://clang.llvm.org/docs/SanitizerSpecialCaseList.html).
 
 ### [`tsan.supp`](../../sanitizers/suppressions/tsan.supp)

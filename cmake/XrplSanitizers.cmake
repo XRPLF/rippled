@@ -9,9 +9,6 @@
    - SANITIZERS_LINKER_FLAGS:   Space-separated linker flags.
 
    The flags are applied to the 'common' interface library which is linked to all targets in the project.
-
-   The module also compiles the default runtime options and the suppressions of each active
-   sanitizer into every executable.
 #]===================================================================]
 
 include_guard(GLOBAL)
@@ -58,13 +55,13 @@ target_compile_options(
 )
 target_link_options(common INTERFACE ${sanitizers_linker_flags})
 
-set(sanitizer_source_dir "${CMAKE_SOURCE_DIR}/sanitizers/suppressions")
-
 # This module appends -fsanitize-ignorelist=<path> for Clang builds.
-# The ignorelist path contains CMAKE_SOURCE_DIR, so it must be set here, rather than in the Conan profile.
+# The ignorelist path contains PROJECT_SOURCE_DIR, so it must be set here, rather than in the Conan profile.
 # GCC does not support -fsanitize-ignorelist.
 if(is_any_clang)
-    set(ignorelist_path "${sanitizer_source_dir}/sanitizer-ignorelist.txt")
+    set(ignorelist_path
+        "${PROJECT_SOURCE_DIR}/sanitizers/suppressions/sanitizer-ignorelist.txt"
+    )
     if(NOT EXISTS "${ignorelist_path}")
         message(
             FATAL_ERROR
@@ -109,57 +106,47 @@ if(sanitizers_list)
     target_compile_definitions(common INTERFACE SANITIZERS=${sanitizers_str})
 endif()
 
-# Only the UBSan runtime of Clang 23 and later has a suppressions hook. The
-# others read the file of the source tree, which is single-quoted in the option.
-set(ubsan_suppressions_option "")
-if(
-    NOT (
-        CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
-        AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 23
-    )
-)
-    if(sanitizer_source_dir MATCHES "'")
-        message(
-            FATAL_ERROR
-            "The source directory cannot contain a single quote: ${sanitizer_source_dir}"
-        )
-    endif()
-    set(ubsan_suppressions_option
-        "suppressions='${sanitizer_source_dir}/ubsan.supp'"
-    )
+# Compile the runtime options and suppressions of each active sanitizer into
+# every executable through the runtime's default hooks, so that an installed
+# binary needs no files and no *SAN_OPTIONS. The variables still override them.
+set(hook_names)
+if(enable_asan)
+    list(APPEND hook_names asan lsan)
+endif()
+if(enable_tsan)
+    list(APPEND hook_names tsan)
+endif()
+if(enable_ubsan)
+    list(APPEND hook_names ubsan)
 endif()
 
-foreach(name IN ITEMS asan lsan tsan ubsan)
-    set(options_file "${sanitizer_source_dir}/runtime-${name}-options.txt")
-    set(suppressions_file "${sanitizer_source_dir}/${name}.supp")
+set(suppressions_dir "${PROJECT_SOURCE_DIR}/sanitizers/suppressions")
+foreach(name IN LISTS hook_names)
+    set(options_file "${suppressions_dir}/runtime-${name}-options.txt")
+    set(suppressions_file "${suppressions_dir}/${name}.supp")
     set_property(
         DIRECTORY
         APPEND
         PROPERTY
             CMAKE_CONFIGURE_DEPENDS "${options_file}" "${suppressions_file}"
     )
-    file(READ "${options_file}" ${name}_options)
-    file(READ "${suppressions_file}" ${name}_suppressions)
-    # Each becomes a raw string literal.
-    if("${${name}_options}${${name}_suppressions}" MATCHES "\\)xrpl\"")
-        message(
-            FATAL_ERROR
-            "${options_file} and ${suppressions_file} cannot contain )xrpl\"."
-        )
+    file(STRINGS "${options_file}" options)
+    if(name STREQUAL "asan" AND is_gcc)
+        list(APPEND options "alloc_dealloc_mismatch=0")
     endif()
-endforeach()
+    list(JOIN options ":" options)
+    file(READ "${suppressions_file}" suppressions)
 
-set(sanitizer_defaults_source
-    "${CMAKE_BINARY_DIR}/generated/SanitizerDefaults.cpp"
-)
-configure_file(
-    "${CMAKE_CURRENT_LIST_DIR}/SanitizerDefaults.cpp.in"
-    "${sanitizer_defaults_source}"
-    @ONLY
-)
-# Every target links 'common', but only an executable gets the hooks.
-target_sources(
-    common
-    INTERFACE
-        "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:${sanitizer_defaults_source}>"
-)
+    set(hooks_file "${PROJECT_BINARY_DIR}/sanitizer_hooks_${name}.cpp")
+    configure_file(
+        "${CMAKE_CURRENT_LIST_DIR}/SanitizerHooks.cpp.in"
+        "${hooks_file}"
+        @ONLY
+    )
+    target_sources(
+        common
+        INTERFACE
+            "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:${hooks_file}>"
+    )
+endforeach()
+message(STATUS "  Default options and suppressions: ${hook_names}")
