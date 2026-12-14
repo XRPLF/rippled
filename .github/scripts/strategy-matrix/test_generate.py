@@ -374,11 +374,10 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
             assert any(e.package_type == package_type for e in entries), event
 
 
-def test_tag_packages_what_push_publishes() -> None:
-    tag = {e.package_name for e in g.expand_linux_packaging(LINUX, g.Event.TAG)}
-    push = {e.package_name for e in g.expand_linux_packaging(LINUX, g.Event.PUSH)}
-    assert tag
-    assert tag == push
+def test_tag_publishes_what_develop_publishes() -> None:
+    develop = published(g.Event.PUSH) | published(g.Event.SCHEDULE)
+    assert develop
+    assert published(g.Event.TAG) == develop
 
 
 def main() -> int:
