@@ -42,9 +42,6 @@
 #include <string>
 #include <string_view>
 
-// VFALCO Shouldn't we have to include the OpenSSL
-// headers or something for SSL_get_finished?
-
 namespace xrpl {
 
 std::optional<std::string>
@@ -126,7 +123,8 @@ makeFeaturesResponseHeader(
  *            message. This can be either:
  *            - `SSL_get_finished` or
  *            - `SSL_get_peer_finished`.
- * @return `true` if successful, `false` otherwise.
+ * @return The SHA-512 hash of the message, or `std::nullopt` if the message
+ *         is too short.
  *
  * @note This construct is non-standard. There are potential "standard"
  *       alternatives that should be considered. For a discussion, on
@@ -346,16 +344,14 @@ verifyHandshake(
         if (ec)
             throw std::runtime_error("Invalid Remote-IP");
 
-        if (beast::ip::isPublic(remote) && !beast::ip::isUnspecified(publicIp))
+        // We know our public IP and peer reports our connection came
+        // from some other IP.
+        if (beast::ip::isPublic(remote) && !beast::ip::isUnspecified(publicIp) &&
+            remoteIp != publicIp)
         {
-            // We know our public IP and peer reports our connection came
-            // from some other IP.
-            if (remoteIp != publicIp)
-            {
-                throw std::runtime_error(
-                    "Incorrect Remote-IP: " + publicIp.to_string() + " instead of " +
-                    remoteIp.to_string());
-            }
+            throw std::runtime_error(
+                "Incorrect Remote-IP: " + publicIp.to_string() + " instead of " +
+                remoteIp.to_string());
         }
     }
 

@@ -3,11 +3,15 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/json/json_forwards.h>
 
+#include <concepts>
+#include <cstddef>
 #include <cstring>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 /**
@@ -86,7 +90,7 @@ operator==(StaticString x, std::string const& y)
 }
 
 /**
- * @brief Represents a <a HREF="http://www.json.org">JSON</a> value.
+ * @brief Represents a [JSON](https://www.json.org) value.
  *
  * This class is a discriminated union wrapper that can represent a:
  * - signed integer [range: Value::kMinInt - Value::kMaxInt]
@@ -119,8 +123,8 @@ class Value
 
 public:
     using Members = std::vector<std::string>;
-    using iterator = ValueIterator;
-    using const_iterator = ValueConstIterator;
+    using Iterator = ValueIterator;
+    using ConstIterator = ValueConstIterator;
     using UInt = json::UInt;
     using Int = json::Int;
     using ArrayIndex = UInt;
@@ -184,6 +188,7 @@ public:
     Value(double value);
     Value(char const* value);
     Value(xrpl::Number const& value);
+
     /**
      * @brief Constructs a value from a static string.
      *
@@ -197,7 +202,26 @@ public:
      * @endcode
      */
     Value(StaticString const& value);
+
+    /**
+     * @brief Constructs a value from a string.
+     *
+     * The characters are copied, so the string need not outlive the call.
+     *
+     * @param value The characters to copy.
+     */
     Value(std::string const& value);
+
+    /**
+     * @brief Constructs a value from a string view.
+     *
+     * The characters are copied, so the view need not outlive the call and need
+     * not end in a null character.
+     *
+     * @param value The characters to copy.
+     */
+    Value(std::string_view value);
+
     Value(bool value);
     Value(Value const& other);
     ~Value();
@@ -240,10 +264,8 @@ public:
     [[nodiscard]] UInt
     asAbsUInt() const;
 
-    // TODO: What is the "empty()" method this docstring mentions?
     /**
-     * isNull() tests to see if this field is null.  Don't use this method to
-     * test for emptiness: use empty().
+     * isNull() tests to see if this field is null.
      */
     [[nodiscard]] bool
     isNull() const;
@@ -430,14 +452,14 @@ public:
     [[nodiscard]] std::string
     toStyledString() const;
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     begin() const;
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     end() const;
 
-    iterator
+    Iterator
     begin();
-    iterator
+    Iterator
     end();
 
     friend bool
@@ -471,6 +493,45 @@ toJson(xrpl::Number const& number)
 
 bool
 operator==(Value const&, Value const&);
+
+/**
+ * Compares a value with the characters of a string, in place.
+ *
+ * Any right-hand side that converts to a string view takes this path: a
+ * literal, a `char const*`, a `std::string` or a view. Deduction matches each
+ * exactly, ahead of its conversion to a Value. A `0` deduces as `int`, which no
+ * view accepts, and `nullptr` is excluded, so both compare through Value like
+ * every other type.
+ *
+ * @tparam T A type that converts to `std::string_view`, except
+ *           `std::nullptr_t`.
+ * @param value The value to compare.
+ * @param text The characters to compare it against. A null pointer reads as
+ *             empty text.
+ * @return Whether `value` is a string whose characters, up to its first null
+ *         character, are exactly `text`.
+ */
+template <class T>
+    requires std::convertible_to<T const&, std::string_view> && (!std::same_as<T, std::nullptr_t>)
+bool
+operator==(Value const& value, T const& text)
+{
+    if (!value.isString())
+        return false;
+
+    // A string value holding a null pointer equals no text, not even the empty one.
+    char const* const s = value.asCString();
+    if (s == nullptr)
+        return false;
+
+    // A null pointer names no characters, as it does when it builds a Value.
+    if constexpr (std::is_pointer_v<T>)
+    {
+        if (text == nullptr)
+            return std::string_view{s}.empty();
+    }
+    return std::string_view{s} == std::string_view{text};
+}
 
 bool
 operator<(Value const&, Value const&);
@@ -525,9 +586,9 @@ public:
 class ValueIteratorBase
 {
 public:
-    using iterator_category = std::bidirectional_iterator_tag;
+    using IteratorCategory = std::bidirectional_iterator_tag;
     using SizeT = unsigned int;
-    using difference_type = int;
+    using DifferenceType = int;
     using SelfType = ValueIteratorBase;
 
     ValueIteratorBase();
@@ -570,7 +631,7 @@ protected:
     void
     decrement();
 
-    [[nodiscard]] difference_type
+    [[nodiscard]] DifferenceType
     computeDistance(SelfType const& other) const;
 
     [[nodiscard]] bool
@@ -594,10 +655,16 @@ class ValueConstIterator : public ValueIteratorBase
 
 public:
     using SizeT = unsigned int;
-    using difference_type = int;
-    using value_type = Value const;
-    using reference = Value const&;
-    using pointer = Value const*;
+    using DifferenceType = int;
+    using ValueType = Value const;
+    using Reference = Value const&;
+    using Pointer = Value const*;
+
+    // Required by std::iterator_traits.
+    // NOLINTBEGIN(readability-identifier-naming)
+    using difference_type = DifferenceType;
+    using value_type = ValueType;
+    // NOLINTEND(readability-identifier-naming)
     using SelfType = ValueConstIterator;
 
     ValueConstIterator() = default;
@@ -643,7 +710,7 @@ public:
         return *this;
     }
 
-    reference
+    Reference
     operator*() const
     {
         return deref();
@@ -659,10 +726,16 @@ class ValueIterator : public ValueIteratorBase
 
 public:
     using SizeT = unsigned int;
-    using difference_type = int;
-    using value_type = Value;
-    using reference = Value&;
-    using pointer = Value*;
+    using DifferenceType = int;
+    using ValueType = Value;
+    using Reference = Value&;
+    using Pointer = Value*;
+
+    // Required by std::iterator_traits.
+    // NOLINTBEGIN(readability-identifier-naming)
+    using difference_type = DifferenceType;
+    using value_type = ValueType;
+    // NOLINTEND(readability-identifier-naming)
     using SelfType = ValueIterator;
 
     ValueIterator() = default;
@@ -709,7 +782,7 @@ public:
         return *this;
     }
 
-    reference
+    Reference
     operator*() const
     {
         return deref();

@@ -33,7 +33,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
-#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -80,7 +80,7 @@ struct Peer
             return proposal_.getJson();
         }
 
-        static std::string
+        static std::string_view
         render()
         {
             return "";
@@ -157,7 +157,7 @@ struct Peer
         {
         }
 
-        [[nodiscard]] NetClock::time_point
+        [[nodiscard]] NetClock::TimePoint
         now() const
         {
             return p_.now();
@@ -464,11 +464,8 @@ struct Peer
 
         // Don't retry if we already are acquiring it and haven't timed out
         auto const aIt = acquiringLedgers.find(ledgerID);
-        if (aIt != acquiringLedgers.end())
-        {
-            if (scheduler.now() < aIt->second)
-                return nullptr;
-        }
+        if (aIt != acquiringLedgers.end() && scheduler.now() < aIt->second)
+            return nullptr;
 
         using namespace std::chrono_literals;
         SimDuration minDuration{10s};
@@ -509,11 +506,8 @@ struct Peer
 
         // Don't retry if we already are acquiring it and haven't timed out
         auto const aIt = acquiringTxSets.find(setId);
-        if (aIt != acquiringTxSets.end())
-        {
-            if (scheduler.now() < aIt->second)
-                return nullptr;
-        }
+        if (aIt != acquiringTxSets.end() && scheduler.now() < aIt->second)
+            return nullptr;
 
         using namespace std::chrono_literals;
         SimDuration minDuration{10s};
@@ -557,7 +551,7 @@ struct Peer
     }
 
     Result
-    onClose(Ledger const& prevLedger, NetClock::time_point closeTime, ConsensusMode mode)
+    onClose(Ledger const& prevLedger, NetClock::TimePoint closeTime, ConsensusMode mode)
     {
         issue(CloseLedger{.prevLedger = prevLedger, .txs = openTxs});
 
@@ -571,7 +565,7 @@ struct Peer
     onForceAccept(
         Result const& result,
         Ledger const& prevLedger,
-        NetClock::duration const& closeResolution,
+        NetClock::Duration const& closeResolution,
         ConsensusCloseTimes const& rawCloseTimes,
         ConsensusMode const& mode,
         json::Value const& consensusJson)
@@ -584,7 +578,7 @@ struct Peer
     onAccept(
         Result const& result,
         Ledger const& prevLedger,
-        NetClock::duration const& closeResolution,
+        NetClock::Duration const& closeResolution,
         ConsensusCloseTimes const& rawCloseTimes,
         ConsensusMode const& mode,
         json::Value const& consensusJson,
@@ -880,17 +874,17 @@ struct Peer
         return earliestAllowedSeq();
     }
 
-    std::pair<std::size_t, HashSet<NodeKeyT>>
+    std::pair<std::size_t, HashSet<NodeIDT>>
     getQuorumKeys()
     {
-        HashSet<NodeKeyT> keys;
+        HashSet<NodeIDT> nodes;
         for (auto const p : trustGraph.trustedPeers(this))
-            keys.insert(p->key);
-        return {quorum, keys};
+            nodes.insert(p->id);
+        return {quorum, nodes};
     }
 
     std::size_t
-    laggards(Ledger::Seq const seq, HashSet<NodeKeyT>& trusted)
+    getLaggards(Ledger::Seq const seq, HashSet<NodeIDT>& trusted)
     {
         return validations.laggards(seq, trusted);
     }
@@ -967,17 +961,17 @@ struct Peer
         startRound();
     }
 
-    NetClock::time_point
+    NetClock::TimePoint
     now() const
     {
         // We don't care about the actual epochs, but do want the
         // generated NetClock time to be well past its epoch to ensure
-        // any subtractions of two NetClock::time_point in the consensus
+        // any subtractions of two NetClock::TimePoint in the consensus
         // code are positive. (e.g. proposeFRESHNESS)
         using namespace std::chrono;
         using namespace std::chrono_literals;
-        return NetClock::time_point(
-            duration_cast<NetClock::duration>(
+        return NetClock::TimePoint(
+            duration_cast<NetClock::Duration>(
                 scheduler.now().time_since_epoch() + 86400s + clockSkew));
     }
 

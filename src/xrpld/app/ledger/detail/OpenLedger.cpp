@@ -2,7 +2,6 @@
 
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/TxQ.h>
-#include <xrpld/core/TimeKeeper.h>
 #include <xrpld/overlay/Overlay.h>
 
 #include <xrpl/basics/Log.h>
@@ -135,7 +134,7 @@ OpenLedger::accept(
         {
             XRPL_ASSERT(
                 txpair.second && txpair.second->isFieldPresent(sfParentBatchID),
-                "Inner Batch transaction missing sfParentBatchID");
+                "xrpl::OpenLedger::accept : inner Batch transaction has sfParentBatchID");
             continue;
         }
         // LCOV_EXCL_STOP
@@ -149,8 +148,7 @@ OpenLedger::accept(
             tx->add(s);
             msg.set_rawtransaction(s.data(), s.size());
             msg.set_status(protocol::tsNEW);
-            msg.set_receivetimestamp(app.getTimeKeeper().now().time_since_epoch().count());
-            app.getOverlay().relay(txId, msg, *toSkip);
+            app.getOverlay().relay(*tx, msg, *toSkip);
         }
     }
 
