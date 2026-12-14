@@ -103,4 +103,36 @@ TEST(MPTAmountTest, boundaries_without_fix)
     expectBoundariesDoNotThrow();
 }
 
+TEST(MPTAmountTest, mul_ratio_throws_above_the_maximum)
+{
+    MPTAmount const big(5'000'000'000'000'000'000);
+    EXPECT_THROW((void)mulRatio(big, 2, 1, true), std::overflow_error);
+    EXPECT_FALSE(tryMulRatio(big, 2, 1, true));
+}
+
+TEST(MPTAmountTest, mul_ratio_throws_below_the_minimum)
+{
+    MPTAmount const bigNeg(-5'000'000'000'000'000'000);
+    EXPECT_THROW((void)mulRatio(bigNeg, 2, 1, true), std::overflow_error);
+    EXPECT_THROW((void)mulRatio(bigNeg, 2, 1, false), std::overflow_error);
+    EXPECT_FALSE(tryMulRatio(bigNeg, 2, 1, true));
+}
+
+TEST(MPTAmountTest, mul_ratio_keeps_the_extremes)
+{
+    EXPECT_EQ(mulRatio(MPTAmount(kMaxMpt), 1, 1, true), MPTAmount(kMaxMpt));
+    EXPECT_EQ(mulRatio(MPTAmount(kMinMpt), 1, 1, false), MPTAmount(kMinMpt));
+    EXPECT_EQ(tryMulRatio(MPTAmount(kMinMpt), 3, 3, false), MPTAmount(kMinMpt));
+}
+
+// Times 5/4 this truncates to the minimum with a remainder, so rounding down
+// is the only step that leaves the range.
+TEST(MPTAmountTest, mul_ratio_throws_when_rounding_down_leaves_the_range)
+{
+    MPTAmount const amt(-7'378'697'629'483'820'647);
+    EXPECT_EQ(mulRatio(amt, 5, 4, true), MPTAmount(kMinMpt));
+    EXPECT_THROW((void)mulRatio(amt, 5, 4, false), std::overflow_error);
+    EXPECT_FALSE(tryMulRatio(amt, 5, 4, false));
+}
+
 }  // namespace xrpl

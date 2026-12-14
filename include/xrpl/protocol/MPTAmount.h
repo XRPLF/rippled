@@ -170,7 +170,8 @@ mulRatio(MPTAmount const& amt, std::uint32_t num, std::uint32_t den, bool roundU
         if (neg && !roundUp)
             r -= 1;
     }
-    if (r > std::numeric_limits<MPTAmount::ValueType>::max())
+    if (r > std::numeric_limits<MPTAmount::ValueType>::max() ||
+        r < std::numeric_limits<MPTAmount::ValueType>::min())
         Throw<std::overflow_error>("MPT mulRatio overflow");
     return MPTAmount(r.convert_to<MPTAmount::ValueType>());
 }
