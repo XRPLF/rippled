@@ -37,7 +37,7 @@ namespace xrpl {
 namespace credentials {
 
 bool
-checkExpired(CredentialEntryR const& sleCredential, NetClock::time_point const& closed)
+checkExpired(CredentialEntryR const& sleCredential, NetClock::TimePoint const& closed)
 {
     std::uint32_t const exp =
         sleCredential->at(~sfExpiration).value_or(std::numeric_limits<std::uint32_t>::max());
@@ -64,7 +64,7 @@ removeExpired(ApplyView& view, STVector256 const& arr, beast::Journal const j)
         {
             JLOG(j.trace()) << "Credentials are expired. Cred: " << sleCred->getText();
             // delete expired credentials even if the transaction failed
-            auto const err = deleteSLE(view, sleCred, j);
+            auto const err = deleteSLE(view, sleCred, j, {.eraseMode = EraseMode::Persistent});
             if (view.rules().enabled(fixCleanup3_1_3) && !isTesSuccess(err))
                 return std::unexpected(err);
             foundExpired = true;
@@ -75,7 +75,11 @@ removeExpired(ApplyView& view, STVector256 const& arr, beast::Journal const j)
 }
 
 TER
-deleteSLE(ApplyView& view, CredentialEntryW& sleCredential, beast::Journal j)
+deleteSLE(
+    ApplyView& view,
+    CredentialEntryW& sleCredential,
+    beast::Journal j,
+    DeleteSLEOptions options)
 {
     if (!sleCredential)
         return tecNO_ENTRY;
@@ -123,7 +127,10 @@ deleteSLE(ApplyView& view, CredentialEntryW& sleCredential, beast::Journal j)
     }
 
     // Remove object from ledger
-    sleCredential.eraseFromView();
+    if (options.eraseMode == EraseMode::Persistent)
+        view.erasePersistent(sleCredential.mutableRawSle());
+    else
+        sleCredential.eraseFromView();
 
     return tesSUCCESS;
 }
@@ -384,15 +391,12 @@ checkDepositPreauth(
 
     if (sleDst && ((sleDst->getFlags() & lsfDepositAuth) != 0u))
     {
-        if (src != dst)
+        if (src != dst && !DepositPreauthEntryR(dst, src, view))
         {
-            if (!DepositPreauthEntryR(dst, src, view))
-            {
-                return !tx.isFieldPresent(sfCredentialIDs)
-                    ? tecNO_PERMISSION
-                    : credentials::authorizedDepositPreauth(
-                          view, tx.getFieldV256(sfCredentialIDs), dst);
-            }
+            return !tx.isFieldPresent(sfCredentialIDs)
+                ? tecNO_PERMISSION
+                : credentials::authorizedDepositPreauth(
+                      view, tx.getFieldV256(sfCredentialIDs), dst);
         }
     }
 
