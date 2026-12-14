@@ -909,6 +909,49 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
         }
     }
 
+    // The submitter requires a destination tag. A VaultWithdraw to self needs
+    // one. With the fix so does a LoanBrokerCoverWithdraw to self; without it,
+    // that payout succeeds with no tag.
+    void
+    testSelfDestinationTag()
+    {
+        using namespace test::jtx;
+
+        for (bool const fix : {true, false})
+        {
+            for (auto const payout : {Payout::Vault, Payout::Cover})
+            {
+                for (bool const named : {false, true})
+                {
+                    testcase << payoutName(payout) << " self destination" << (named ? " named" : "")
+                             << ", tag required" << fixSuffix(fix);
+
+                    Env env{*this, featuresWith(fix)};
+                    Accounts const a;
+                    PrettyAsset const asset = setupAsset(env, AssetKind::Iou, a, {});
+                    Source const src = setupSource(env, payout, a, asset);
+                    env(fset(src.submitter, asfRequireDest));
+                    env.close();
+
+                    Number const sourceBefore = sourceBalance(env, src);
+                    bool const tagNeeded = fix || payout == Payout::Vault;
+                    env(selfPayoutTx(src, 10, named),
+                        Ter(tagNeeded ? TER{tecDST_TAG_NEEDED} : TER{tesSUCCESS}));
+                    env.close();
+                    Number const paid = tagNeeded ? Number{0} : asset(10).number();
+                    BEAST_EXPECT(sourceBalance(env, src) == sourceBefore - paid);
+
+                    auto tx = selfPayoutTx(src, 10, named);
+                    tx[sfDestinationTag] = 7;
+                    env(tx);
+                    env.close();
+                    BEAST_EXPECT(
+                        sourceBalance(env, src) == sourceBefore - paid - asset(10).number());
+                }
+            }
+        }
+    }
+
 public:
     void
     run() override
@@ -924,6 +967,7 @@ public:
         testDestinationOwesIssuer();
         testPayoutBelowRequest();
         testSelfExpiredCredential();
+        testSelfDestinationTag();
     }
 };
 
