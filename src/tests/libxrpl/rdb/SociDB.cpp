@@ -3,13 +3,11 @@
 #include <xrpl/basics/FileUtilities.h>
 #include <xrpl/beast/insight/NullCollector.h>
 #include <xrpl/beast/utility/Journal.h>
-#include <xrpl/core/Job.h>
 #include <xrpl/core/JobQueue.h>
-#include <xrpl/core/PerfLog.h>
-#include <xrpl/json/json_value.h>
 
 #include <gtest/gtest.h>
 #include <helpers/CaptureSink.h>
+#include <helpers/PerfLogStub.h>
 #include <helpers/TestServiceRegistry.h>
 #include <soci/blob.h>
 #include <soci/into.h>
@@ -29,7 +27,6 @@
 #include <optional>
 #include <regex>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace xrpl::test {
@@ -45,65 +42,6 @@ constexpr int kCheckpointPageCount = 1000;
  * An id that no checkpointer of a `DatabaseCon` has, because those ids count up from 0.
  */
 constexpr std::uintptr_t kUnregisteredId = std::numeric_limits<std::uintptr_t>::max();
-
-/**
- * A performance log that records nothing.
- */
-class NullPerfLog : public perf::PerfLog
-{
-public:
-    void
-    rpcStart(std::string_view, std::uint64_t) override
-    {
-    }
-
-    void
-    rpcFinish(std::string_view, std::uint64_t) override
-    {
-    }
-
-    void
-    rpcError(std::string_view, std::uint64_t) override
-    {
-    }
-
-    void
-    jobQueue(JobType const) override
-    {
-    }
-
-    void
-    jobStart(JobType const, Microseconds, SteadyTimePoint, int) override
-    {
-    }
-
-    void
-    jobFinish(JobType const, Microseconds, int) override
-    {
-    }
-
-    [[nodiscard]] json::Value
-    countersJson() const override
-    {
-        return {};
-    }
-
-    [[nodiscard]] json::Value
-    currentJson() const override
-    {
-        return {};
-    }
-
-    void
-    resizeJobs(int const) override
-    {
-    }
-
-    void
-    rotate() override
-    {
-    }
-};
 
 /**
  * A service registry whose journals write every message, from trace level up, to one sink.
@@ -204,7 +142,7 @@ protected:
     TempDir tempDir_;
     std::filesystem::path const dbPath_{tempDir_.file("wal.db")};
     CaptureServiceRegistry registry_;
-    NullPerfLog perfLog_;
+    PerfLogStub perfLog_;
     // The queue has no threads, because the tests call `checkpoint()` directly.
     JobQueue jobQueue_{
         0,
