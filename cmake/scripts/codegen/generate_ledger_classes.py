@@ -14,8 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import pyparsing as pp
-
-# Import common utilities
 from macro_parser_common import (
     CppCleaner,
     clear_output_directory,
@@ -111,10 +109,8 @@ def parse_macro_file(file_path: str | Path) -> list[dict[str, Any]]:
     entries = []
 
     for match, _, _ in parser.scan_string(clean_text):
-        # Extract the macro name and arguments
         raw_args = match.args
 
-        # Parse the arguments
         entry_data = parse_ledger_entry_args(raw_args)
         entries.append(entry_data)
 

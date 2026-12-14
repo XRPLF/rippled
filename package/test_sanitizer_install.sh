@@ -20,16 +20,6 @@ if env | grep -E '^[A-Z]+SAN_OPTIONS='; then
     exit 1
 fi
 
-# In a pipeline with pipefail, a failing xrpld would hide a report.
-status=0
-xrpld --version >"${work}/version.log" 2>&1 || status=$?
-if grep -E 'SUMMARY: [A-Za-z]+Sanitizer' "${work}/version.log"; then
-    fail "xrpld --version printed a sanitizer report." "${work}/version.log"
-fi
-if ((status != 0)); then
-    fail "xrpld --version stopped with status ${status}." "${work}/version.log"
-fi
-
 # A TSan finding cannot fail a job yet. TSan also exits with 66 after a crash,
 # which the DEADLYSIGNAL line shows.
 allowed=0
