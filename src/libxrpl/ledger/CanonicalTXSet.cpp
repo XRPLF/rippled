@@ -84,14 +84,14 @@ CanonicalTXSet::popAcctTransaction(std::shared_ptr<STTx const> const& tx)
     return result;
 }
 
-CanonicalTXSet::const_iterator
+CanonicalTXSet::ConstIterator
 CanonicalTXSet::accountBegin(UInt256 const& effectiveAccount) const
 {
     // The smallest key for the account: sequences sort before tickets.
     return map_.lower_bound(Key{effectiveAccount, SeqProxy::rawSequence(0), beast::kZero});
 }
 
-CanonicalTXSet::const_iterator
+CanonicalTXSet::ConstIterator
 CanonicalTXSet::accountEnd(UInt256 const& effectiveAccount) const
 {
     // The largest key for the account: tickets sort after sequences. Searching past it rather
