@@ -252,7 +252,10 @@ class TheoreticalQuality_test : public beast::unit_test::Suite
         std::shared_ptr<ReadView const> closed,
         std::optional<Quality> const& expectedQ = {})
     {
-        PaymentSandbox const sb(closed.get(), TapNone);
+        // Not const: read-only ledger entries peek() through an ApplyView, which
+        // is undefined behavior on a const object (see SLEBase.h).
+        // NOLINTNEXTLINE(misc-const-correctness)
+        PaymentSandbox sb(closed.get(), TapNone);
         AMMContext ammContext(rcp.srcAccount, false);
 
         auto const sendMaxIssue = [&rcp] -> std::optional<Asset> {
@@ -285,7 +288,7 @@ class TheoreticalQuality_test : public beast::unit_test::Suite
 
         // Due to the floating point calculations, theoretical and actual
         // qualities are not expected to always be exactly equal. However, they
-        // should always be very close. This function checks that that two
+        // should always be very close. This function checks that two
         // qualities are "close enough".
         auto const compareClose = [](Quality const& q1, Quality const& q2) {
             // relative diff is fabs(a-b)/min(a,b)
