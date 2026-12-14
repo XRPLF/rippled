@@ -4,12 +4,17 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TER.h>
+
+#include <cstdint>
+#include <optional>
 
 namespace xrpl {
 
@@ -61,6 +66,18 @@ PayChannelEntry<ViewT>::removeFromLedger()
     // Remove PayChan from ledger
     this->eraseFromView();
     return tesSUCCESS;
+}
+
+template <typename ViewT>
+bool
+PayChannelEntry<ViewT>::isExpired(std::optional<std::uint32_t> timeField) const
+{
+    if (!timeField)
+        return false;
+    auto const& view = this->readView();
+    if (view.rules().enabled(fixCleanup3_2_0))
+        return after(view.header().parentCloseTime, *timeField);
+    return view.header().parentCloseTime.time_since_epoch().count() >= *timeField;
 }
 
 template class PayChannelEntry<ReadView>;

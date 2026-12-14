@@ -3,10 +3,8 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
-#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/entries/SLEBase.h>
 #include <xrpl/protocol/AccountID.h>
-#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SeqProxy.h>
@@ -48,15 +46,7 @@ public:
      *                   time; @c false otherwise.
      */
     [[nodiscard]] bool
-    isExpired(std::optional<std::uint32_t> timeField) const
-    {
-        if (!timeField)
-            return false;
-        auto const& view = this->readView();
-        if (view.rules().enabled(fixCleanup3_2_0))
-            return after(view.header().parentCloseTime, *timeField);
-        return view.header().parentCloseTime.time_since_epoch().count() >= *timeField;
-    }
+    isExpired(std::optional<std::uint32_t> timeField) const;
 
     /**
      * Closes this payment channel: returns its remaining funds to the
