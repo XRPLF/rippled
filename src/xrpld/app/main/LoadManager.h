@@ -133,7 +133,7 @@ private:
     bool stop_ = false;
 
     // Detect server stalls
-    Stopwatch::time_point lastHeartbeat_;
+    Stopwatch::TimePoint lastHeartbeat_;
     bool armed_;
 
     friend std::unique_ptr<LoadManager>
