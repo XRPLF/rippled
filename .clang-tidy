@@ -127,7 +127,9 @@ CheckOptions:
   readability-identifier-naming.PublicMemberSuffix: ""
   readability-identifier-naming.GlobalFunctionIgnoredRegexp: "^(to_string|hash_append|tuple_hash)$"
 
-HeaderFilterRegex: '^.*/(tests?|xrpl|xrpld)/.*\.(h|hpp|ipp)$'
+# Start at the folders of the repository, so that the name of the checkout folder
+# cannot match (a checkout named xrpld would select every header below it).
+HeaderFilterRegex: '^.*/(include/xrpl|src/(xrpld|tests?)|modules/[^/]+/(xrpl|xrpld|tests?))/.*\.(h|hpp|ipp)$'
 # Skip headers reached via add_module's symlinks (<build-dir>/modules/xrpl.lib*/...).
 # verify_headers already checks each one under its real path,
 # so reporting it twice would also apply its fixes twice.
