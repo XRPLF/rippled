@@ -797,10 +797,10 @@ Config::loadFromString(std::string const& fileContents)
         // The unsigned parse rejects a negative fee. An XRPAmount holds a
         // signed count of drops, so a larger value is rejected too.
         auto const drops = parseSectionValue<std::uint64_t>(Sections::kFeeDefault, strTemp);
-        if (std::cmp_greater(drops, std::numeric_limits<XRPAmount::value_type>::max()))
+        if (std::cmp_greater(drops, std::numeric_limits<XRPAmount::ValueType>::max()))
             throwInvalidSectionValue(Sections::kFeeDefault, strTemp);
 
-        fees.referenceFee = unsafeCast<XRPAmount::value_type>(drops);
+        fees.referenceFee = unsafeCast<XRPAmount::ValueType>(drops);
     }
 
     if (getSingleSection(secConfig, Sections::kLedgerHistory, strTemp, j_))
