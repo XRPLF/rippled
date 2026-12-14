@@ -120,8 +120,6 @@ ApplyStateTable::apply(
     beast::Journal j)
 {
     // Build metadata and insert
-    auto const sTx = std::make_shared<Serializer>();
-    tx.add(*sTx);
     std::shared_ptr<Serializer> sMeta;
     ApplyOutcome outcome;
     if (!to.open() || isDryRun)
@@ -288,6 +286,8 @@ ApplyStateTable::apply(
 
     if (!isDryRun)
     {
+        auto const sTx = std::make_shared<Serializer>();
+        tx.add(*sTx);
         to.rawTxInsert(tx.getTransactionID(), sTx, sMeta);
         if (isTesSuccess(ter) && tx.getTxnType() == ttBATCH)
             to.addInnerTxCount(tx.getFieldArray(sfRawTransactions).size());
