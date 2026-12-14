@@ -153,16 +153,17 @@ LoanSet::preflight(PreflightContext const& ctx)
         return temINVALID;
     }
 
-    // Copied from preflight2
+    if (auto const brokerID = ctx.tx[~sfLoanBrokerID]; brokerID && *brokerID == beast::kZero)
+        return temINVALID;
+
+    // Copied from preflight2. This must stay the last check: for a simulated transaction the
+    // helper returns tesSUCCESS, which ends preflight here.
     if (counterPartySig)
     {
         if (auto const ret =
                 xrpl::detail::preflightCheckSimulateKeys(ctx.flags, *counterPartySig, ctx.j))
             return *ret;
     }
-
-    if (auto const brokerID = ctx.tx[~sfLoanBrokerID]; brokerID && *brokerID == beast::kZero)
-        return temINVALID;
 
     return tesSUCCESS;
 }

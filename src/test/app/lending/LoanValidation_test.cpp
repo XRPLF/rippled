@@ -176,6 +176,39 @@ private:
                 // test
                 testZeroBrokerID(to_string(UInt256{}), tfFullyCanonicalSig);
             }
+            // zero broker ID under simulate: same result as a submitted transaction, whether
+            // the unsigned CounterpartySignature is for a single signer or for multiple signers
+            {
+                auto const simulate = [&](json::Value const& counterpartySignature,
+                                          bool withCounterparty) {
+                    json::Value params;
+                    params[jss::tx_json] = set(borrower, beast::kZero, debtMaximumRequest);
+                    params[jss::tx_json][sfCounterpartySignature.jsonName] = counterpartySignature;
+                    if (withCounterparty)
+                        params[jss::tx_json][sfCounterparty.jsonName] = lender.human();
+                    auto const result = env.rpc("json", "simulate", to_string(params))[jss::result];
+                    BEAST_EXPECTS(
+                        result[jss::engine_result] == "temINVALID",
+                        result[jss::engine_result].asString());
+                };
+
+                json::Value const single{json::ValueType::Object};
+                json::Value multi{json::ValueType::Object};
+                {
+                    json::Value signer{json::ValueType::Object};
+                    signer[sfAccount.jsonName] = lender.human();
+                    signer[sfSigningPubKey.jsonName] = strHex(lender.pk().slice());
+                    signer[sfTxnSignature.jsonName] = "";
+                    json::Value wrapper{json::ValueType::Object};
+                    wrapper[sfSigner.jsonName] = signer;
+                    multi[sfSigners.jsonName].append(wrapper);
+                }
+                for (bool const withCounterparty : {false, true})
+                {
+                    simulate(single, withCounterparty);
+                    simulate(multi, withCounterparty);
+                }
+            }
 
             // preflightCheckSigningKey() failure:
             // can it happen? the signature is checked before transactor
