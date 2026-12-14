@@ -918,7 +918,7 @@ struct Credentials_test : public beast::unit_test::Suite
                 testcase("deleteSLE fail, bad SLE.");
                 auto const view =
                     std::make_shared<ApplyViewImpl>(env.current().get(), ApplyFlags::TapNone);
-                CredentialEntryW sleCred(UInt256{}, *view);
+                CredentialEntryW sleCred(UInt256(1), *view);
                 auto const ter = xrpl::credentials::deleteSLE(*view, sleCred, env.journal);
                 BEAST_EXPECT(ter == tecNO_ENTRY);
             }
