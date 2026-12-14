@@ -42,7 +42,7 @@ BASE_NAME = "xrpld"
 SANITIZER_VARIANTS = {
     f"{compiler}-release-{sanitizer}": sanitizer.upper()
     for compiler in ("gcc", "clang")
-    for sanitizer in ("asan", "ubsan", "tsan")
+    for sanitizer in ("asan", "ubsan", "tsan", "msan")
 }
 
 # The flavours that can be built, '' being the plain xrpld package. A variant

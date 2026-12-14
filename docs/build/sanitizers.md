@@ -154,12 +154,13 @@ More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html)
 ### MemorySanitizer (MSan)
 
 MSan reports a read of uninitialized memory. It treats memory that uninstrumented code wrote as
-uninitialized, so every library of the program must be instrumented. The `sanitizers` profile instruments the Conan dependencies and
-builds OpenSSL without its assembly. For the C++ standard library, it needs `MSAN_LIBCXX_DIR`: the
-install prefix of a libc++ that is built with MSan.
+uninitialized, so every library of the program must be instrumented. The `sanitizers` profile
+instruments the Conan dependencies, and OpenSSL is built without its assembly.
 
-On Linux, the Nix dev shell `clang-msan` has such a libc++ and sets `MSAN_LIBCXX_DIR` to it (see
-[nix.md](./nix.md#choosing-a-different-compiler)). Install the dependencies in that shell:
+For the C++ standard library, the profile compiles with `msan-clang` and `msan-clang++`. These are
+`clang` and `clang++` with a libc++ that is built with MSan. The Nix dev shell `clang-msan` and the
+CI images have them (see [nix.md](./nix.md#choosing-a-different-compiler)). Install the
+dependencies in that shell:
 
 ```bash
 nix develop .#clang-msan
@@ -167,9 +168,8 @@ SANITIZERS=memory conan install .. --output-folder . \
     --build missing --settings build_type=Debug --profile:all sanitizers
 ```
 
-Without Nix, build the `runtimes` directory of the LLVM release of your Clang with
-`LLVM_ENABLE_RUNTIMES="libcxx;libcxxabi;libunwind"`, `LLVM_USE_SANITIZER=MemoryWithOrigins` and
-`LIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON`, because xrpld links the C++ library statically.
+The tools that run during the build, such as `protoc`, are not instrumented. The profile builds
+them with `clang++`.
 
 MSan has no runtime suppressions file, and stops at the first report. To skip instrumenting a file,
 add it under a `[memory]` section of [`sanitizer-ignorelist.txt`](#sanitizer-ignorelisttxt).

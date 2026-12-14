@@ -266,12 +266,11 @@ def test_package_names_are_unique_per_format() -> None:
 def test_build_pkg_accepts_every_generated_variant() -> None:
     build_pkg = load_build_pkg()
     assert g.BASE_NAME == build_pkg.BASE_NAME
-    # MemorySanitizer is not packaged.
-    assert set(build_pkg.SANITIZER_VARIANTS) <= {
+    assert {
         g.sanitizer_variant(compiler, "Release", sanitizer)
         for compiler in ("gcc", "clang")
         for sanitizer in g._SANITIZER_SUFFIX
-    }
+    } == set(build_pkg.SANITIZER_VARIANTS)
     for event in EVENTS:
         for entry in g.expand_linux_packaging(LINUX, event):
             assert entry.package_variant in build_pkg.VARIANTS, (event, entry)

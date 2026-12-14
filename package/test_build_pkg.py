@@ -17,15 +17,14 @@ import build_pkg as b
 
 # What the binary of each sanitizer build appends to its version. Stated here
 # and not read from build_pkg.py, so that a wrong name there fails a test.
-REPORTED = {"asan": "ASAN", "ubsan": "UBSAN", "tsan": "TSAN"}
+REPORTED = {"asan": "ASAN", "ubsan": "UBSAN", "tsan": "TSAN", "msan": "MSAN"}
 SANITIZERS_CMAKE = b.SRC_DIR / "cmake" / "XrplSanitizers.cmake"
 
 
 def test_sanitizer_names_are_those_the_build_defines() -> None:
     pattern = r'list\(APPEND sanitizers_list "(\w+)"\)'
     defined = set(re.findall(pattern, SANITIZERS_CMAKE.read_text()))
-    # MemorySanitizer is not packaged.
-    assert set(REPORTED.values()) <= defined, f"{SANITIZERS_CMAKE} defines {defined}"
+    assert defined == set(REPORTED.values()), f"{SANITIZERS_CMAKE} defines {defined}"
     assert b.SANITIZER_VARIANTS == {
         f"{compiler}-release-{sanitizer}": name
         for compiler in ("gcc", "clang")

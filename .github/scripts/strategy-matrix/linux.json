@@ -108,7 +108,7 @@
       },
       {
         "compiler": ["clang"],
-        "build_type": ["Debug", "Release"],
+        "build_type": ["Debug"],
         "arch": ["amd64"],
         "events": [
           "ready_to_merge",
@@ -212,6 +212,22 @@
           "workflow_dispatch"
         ],
         "sanitizers": ["address", "undefinedbehavior"],
+        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
+        "package": {}
+      },
+      {
+        "compiler": ["clang"],
+        "build_type": ["Release"],
+        "arch": ["amd64"],
+        "events": [
+          "ready_to_merge",
+          "merge_group",
+          "push",
+          "schedule",
+          "tag",
+          "workflow_dispatch"
+        ],
+        "sanitizers": ["memory"],
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
         "package": {}
       },

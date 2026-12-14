@@ -167,22 +167,18 @@ else()
         )
     endif()
 
-    # Move the -stdlib flag from the compile commands to the link commands.
-    #
-    # Conan puts the flag of `compiler.libcxx` in CMAKE_CXX_FLAGS, for both steps. The
-    # Nixpkgs Clang wrapper and a MemorySanitizer build (-nostdinc++) supply the C++
-    # include paths themselves, so the compile step does not use the flag, which Clang
-    # rejects under -Werror. The link step needs it to select the C++ runtime.
+    # Move the -stdlib flag of Conan to the link step. The Nixpkgs Clang wrapper does not
+    # use it at compile time, which -Werror rejects.
     string(
         REGEX MATCH "-stdlib=(libstdc\\+\\+|libc\\+\\+)"
         cxx_stdlib_flag
         "${CMAKE_CXX_FLAGS}"
     )
     if(
-        is_linux
+        is_nix_compiler
+        AND is_linux
         AND is_any_clang
         AND cxx_stdlib_flag
-        AND (is_nix_compiler OR CMAKE_CXX_FLAGS MATCHES "-nostdinc\\+\\+")
     )
         string(
             REPLACE "${cxx_stdlib_flag}"

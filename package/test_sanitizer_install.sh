@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Test the installed package of a sanitizer build.
-# Usage: test_sanitizer_install.sh <asan|ubsan|tsan>
+# Usage: test_sanitizer_install.sh <asan|msan|tsan|ubsan>
 
 sanitizer="$1"
 work="$(mktemp -d)"
@@ -61,6 +61,8 @@ source_file=src/xrpld/app/main/SanitizerSelfTest.cpp
 show_stack=()
 case "${sanitizer}" in
     asan) function=sanitizerSelfTestLeak type=leak variable=LSAN_OPTIONS ;;
+    # MSan has no suppressions.
+    msan) function=sanitizerSelfTestUninitialized type='' ;;
     tsan) function=sanitizerSelfTestRace type=race variable=TSAN_OPTIONS ;;
     ubsan)
         function=sanitizerSelfTestOverflow type=signed-integer-overflow variable=UBSAN_OPTIONS
@@ -69,7 +71,7 @@ case "${sanitizer}" in
         ;;
 esac
 
-# The pattern matches "#1 0x1 in f() /a.cpp:1" (ASan, UBSan) and
+# The pattern matches "#1 0x1 in f() /a.cpp:1" (ASan, MSan, UBSan) and
 # "#1 f() /a.cpp:1 (xrpld+0x1)" (TSan).
 frame="^ +#[0-9]+ .*${function}.* /[^ ]*${source_file}:[0-9]+"
 # TSan can miss the race, so retry twice.
@@ -84,6 +86,10 @@ for attempt in 1 2 3; do
 done
 if [[ "${found}" == false ]]; then
     fail "The report does not name ${function} with ${source_file}." "${work}/report.log"
+fi
+
+if [[ -z "${type}" ]]; then
+    exit 0
 fi
 
 for template in "${function}" "${source_file}"; do

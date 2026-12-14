@@ -150,6 +150,7 @@ The name of a package starts with `xrpld-gcc-release` or `xrpld-clang-release`, 
 | -------- | ---------- | -------------------------- | --------------------------------- |
 | `-asan`  | gcc, clang | AddressSanitizer           | memory errors and leaks           |
 | `-ubsan` | gcc, clang | UndefinedBehaviorSanitizer | undefined behavior                |
+| `-msan`  | clang      | MemorySanitizer            | reads of uninitialized memory     |
 | `-tsan`  | clang      | ThreadSanitizer            | data races, lock order inversions |
 
 Each installs the same files as `xrpld` and replaces it, in the same way as `xrpld-assert`:

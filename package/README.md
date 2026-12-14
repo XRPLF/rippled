@@ -91,6 +91,7 @@ in `linux.json` (all Release builds with asserts on):
 | `xrpld-gcc-release-ubsan`   | gcc      | UBSan     | yes       |
 | `xrpld-clang-release-asan`  | clang    | ASan      | yes       |
 | `xrpld-clang-release-ubsan` | clang    | UBSan     | yes       |
+| `xrpld-clang-release-msan`  | clang    | MSan      | yes       |
 | `xrpld-clang-release-tsan`  | clang    | TSan      | yes       |
 
 The variants are built on every event that builds the plain DEB package, and
