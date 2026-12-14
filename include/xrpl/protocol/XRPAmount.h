@@ -2,13 +2,11 @@
 
 #include <xrpl/basics/MathUtilities.h>
 #include <xrpl/basics/Number.h>
-#include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/Units.h>
 
-#include <boost/multiprecision/cpp_int.hpp>
 #include <boost/operators.hpp>
 
 #include <cstdint>
@@ -16,7 +14,6 @@
 #include <limits>
 #include <optional>
 #include <ostream>
-#include <stdexcept>
 #include <string>
 #include <type_traits>
 
@@ -266,28 +263,16 @@ to_string(XRPAmount const& amount)
     return std::to_string(amount.drops());
 }
 
-inline XRPAmount
-mulRatio(XRPAmount const& amt, std::uint32_t num, std::uint32_t den, bool roundUp)
-{
-    using namespace boost::multiprecision;
-
-    if (den == 0u)
-        Throw<std::runtime_error>("division by zero");
-
-    int128_t const amt128(amt.drops());
-    auto const neg = amt.drops() < 0;
-    auto const m = amt128 * num;
-    auto r = m / den;
-    if (m % den)
-    {
-        if (!neg && roundUp)
-            r += 1;
-        if (neg && !roundUp)
-            r -= 1;
-    }
-    if (r > std::numeric_limits<XRPAmount::value_type>::max())
-        Throw<std::overflow_error>("XRP mulRatio overflow");
-    return XRPAmount(r.convert_to<XRPAmount::value_type>());
-}
+/**
+ * Returns amt * num / den, computed exactly and rounded as requested.
+ *
+ * @throws std::runtime_error if den is zero.
+ * @throws std::overflow_error if the result is above the largest XRPAmount,
+ *     or, with fixLendingProtocolV1_2, below the smallest. Without the
+ *     amendment a result below the smallest XRPAmount is returned as the
+ *     smallest.
+ */
+XRPAmount
+mulRatio(XRPAmount const& amt, std::uint32_t num, std::uint32_t den, bool roundUp);
 
 }  // namespace xrpl
