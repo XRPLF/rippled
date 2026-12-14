@@ -22,6 +22,14 @@ namespace xrpl::rpc {
  * The request is parsed by `::rpc::spec::handlers::get_aggregate_price`, which on xrpld defers
  * the error of a bad `oracles` element, so that it is reported here, after the ledger is
  * resolved, with the ledger fields.
+ *
+ * The request fields are:
+ * - `oracles`: array of `{account, oracle_document_id}`.
+ * - `base_asset`: the asset to be priced.
+ * - `quote_asset`: the denomination in which the prices are expressed.
+ * - `trim` (optional): the percentage of outliers to trim.
+ * - `time_threshold` (optional): the range of prices to include, based on their timestamps:
+ *   `{most recent, most recent - time_threshold}`.
  */
 class GetAggregatePriceHandler
     : public HandlerFor<::rpc::spec::handlers::get_aggregate_price::Input>

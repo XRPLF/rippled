@@ -48,6 +48,13 @@ toIso8601(NetClock::time_point tp)
             system_clock::time_point{tp.time_since_epoch() + kEpochOffset}));
 }
 
+/**
+ * Tells whether the request sent a deferred field, whether or not its value parsed.
+ *
+ * @param field The deferred field to check.
+ * @return True if the field holds a value or failed to parse, false if the request did not send
+ *         it.
+ */
 template <typename T>
 bool
 isPresent(::rpc::spec::Deferred<T> const& field)
@@ -74,15 +81,15 @@ AMMInfoHandler::process(Input const& input) const
     }
     auto const& ledger = output.ledger;
 
-    auto const fail = [&output](ErrorCodeI code) {
-        output.error = code;
+    auto const fail = [&output](::rpc::Status status) {
+        output.error = std::move(status);
         return output;
     };
 
     bool const invalid = (isPresent(input.asset1) != isPresent(input.asset2)) ||
         (isPresent(input.asset1) == isPresent(input.ammAccount));
 
-    // NOTE, identical check for apVersion >= 3 below
+    // NOTE, identical check for apiVersion >= 3 below
     if (context.apiVersion < 3 && invalid)
         return fail(RpcInvalidParams);
 
@@ -113,7 +120,7 @@ AMMInfoHandler::process(Input const& input) const
         accountID = *input.accountID;
     }
 
-    // NOTE, identical check for apVersion < 3 above
+    // NOTE, identical check for apiVersion < 3 above
     if (context.apiVersion >= 3 && invalid)
         return fail(RpcInvalidParams);
 

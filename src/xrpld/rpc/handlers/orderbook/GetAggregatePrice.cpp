@@ -9,6 +9,7 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/safe_cast.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
@@ -58,6 +59,11 @@ using Prices = bimap<multiset_of<std::uint32_t, std::greater<>>, multiset_of<STA
 /**
  * Calls callback "f" on the ledger-object sle and up to three previous
  * metadata objects. Stops early if the callback returns true.
+ *
+ * @param context The context of the request, used to read earlier ledgers.
+ * @param sle The `PriceOracle` ledger object to start from, or null to do nothing.
+ * @param f The callback to call on each object with an `sfPriceDataSeries` field. It returns true
+ *          to stop the iteration.
  */
 void
 iteratePriceData(
@@ -133,7 +139,14 @@ iteratePriceData(
     }
 }
 
-// Return avg, sd, data set size
+/**
+ * Computes the statistics of a range of prices.
+ *
+ * @param begin The first price of the range.
+ * @param end One past the last price of the range.
+ * @return The mean, the sample standard deviation (0 if the range has fewer than two prices) and
+ *         the number of prices in the range.
+ */
 std::tuple<STAmount, Number, std::uint16_t>
 getStats(Prices::right_const_iterator const& begin, Prices::right_const_iterator const& end)
 {
@@ -159,14 +172,6 @@ GetAggregatePriceHandler::GetAggregatePriceHandler(JsonContext& context) : conte
 {
 }
 
-/**
- * oracles: array of {account, oracle_document_id}
- * base_asset: is the asset to be priced
- * quote_asset: is the denomination in which the prices are expressed
- * trim : percentage of outliers to trim [optional]
- * time_threshold : defines a range of prices to include based on the timestamp
- *   range - {most recent, most recent - time_threshold} [optional]
- */
 std::expected<GetAggregatePriceHandler::Output, ::rpc::Status>
 GetAggregatePriceHandler::process(Input const& input) const
 {
@@ -187,11 +192,17 @@ GetAggregatePriceHandler::process(Input const& input) const
 
     if (!input.oracles)
     {
+        // The spec marks `oracles` as required, so a missing field fails the parse.
+        XRPL_ASSERT(
+            input.oracles.error() != ::rpc::spec::DeferredError::Missing,
+            "xrpl::rpc::GetAggregatePriceHandler::process : oracles is present");
         return fail(
             input.oracles.error() == ::rpc::spec::DeferredError::Malformed ? RpcOracleMalformed
                                                                            : RpcInvalidParams);
     }
 
+    // A currency matches only if the request gives it as its canonical text, for example `USD`
+    // and not its hex form. Any other form gets `objectNotFound`.
     auto const& params = context.params;
     if (to_string(input.baseAsset) != params[jss::base_asset].asString() ||
         to_string(input.quoteAsset) != params[jss::quote_asset].asString())
