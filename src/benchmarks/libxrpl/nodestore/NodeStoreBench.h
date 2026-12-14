@@ -35,8 +35,9 @@
 // Shared helpers for the NodeStore benchmarks.
 namespace xrpl::node_store {
 
-// One in every kMissEvery fetches of the Mixed workloads targets a missing key,
-// giving an 80% hit / 20% miss blend.
+// One in every kMissEvery fetches of the Mixed workloads targets a missing key.
+// The Backend and Database benchmarks share it, so their Mixed results use the
+// same hit/miss blend and can be compared.
 constexpr std::size_t kMissEvery = 5;
 
 // Fill `bytes` of memory at `buffer` with random bits drawn from `g`.
@@ -222,8 +223,10 @@ sliceFixedBatches(Batch const& pool, std::size_t batchSize)
         return {};
     return std::views::iota(0uz, pool.size() / batchSize)  //
         | std::views::transform([&](auto i) {
-               auto const first = pool.begin() + static_cast<std::ptrdiff_t>(i * batchSize);
-               return Batch(first, first + static_cast<std::ptrdiff_t>(batchSize));
+               // i < pool.size() / batchSize, so both offsets are at most pool.size(),
+               // which fits in std::ptrdiff_t.
+               auto const first = pool.begin() + unsafeCast<std::ptrdiff_t>(i * batchSize);
+               return Batch(first, first + unsafeCast<std::ptrdiff_t>(batchSize));
            })  //
         | std::ranges::to<std::vector>();
 }
@@ -250,15 +253,15 @@ struct BackendHarness
         backend->open();
     }
 
-    BackendHarness(BackendHarness const&) = delete;
-    BackendHarness&
-    operator=(BackendHarness const&) = delete;
-
     ~BackendHarness()
     {
         if (backend)
             backend->close();
     }
+
+    BackendHarness(BackendHarness const&) = delete;
+    BackendHarness&
+    operator=(BackendHarness const&) = delete;
 };
 
 /**
@@ -280,15 +283,15 @@ struct DatabaseHarness
             megabytes(std::size_t{4}), scheduler, readThreads, config, journal);
     }
 
-    DatabaseHarness(DatabaseHarness const&) = delete;
-    DatabaseHarness&
-    operator=(DatabaseHarness const&) = delete;
-
     ~DatabaseHarness()
     {
         if (db)
             db->stop();
     }
+
+    DatabaseHarness(DatabaseHarness const&) = delete;
+    DatabaseHarness&
+    operator=(DatabaseHarness const&) = delete;
 };
 
 /**
