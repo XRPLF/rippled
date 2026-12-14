@@ -83,9 +83,9 @@ If `nix develop` fails with an error like:
 
 ```
 error:
-       … while fetching the input 'git+file:///path/to/rippled'
+       … while fetching the input 'git+file:///path/to/xrpld'
 
-       error: opening Git repository "/path/to/rippled": unsupported extension name extensions.relativeworktrees (libgit2 error code = 6)
+       error: opening Git repository "/path/to/xrpld": unsupported extension name extensions.relativeworktrees (libgit2 error code = 6)
 ```
 
 then your Nix is linked against a libgit2 older than **1.9.4**. Git 2.48+ writes
