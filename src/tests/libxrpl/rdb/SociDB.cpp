@@ -145,32 +145,66 @@ removeWalHook(sqlite3* conn)
 }
 
 /**
+ * The name of the soci backend of every session of the tests.
+ */
+constexpr char const* kSqliteBackend = "sqlite";
+
+/**
+ * An open session on an in-memory SQLite database, for the blob conversions.
+ */
+struct SociDbBlob : ::testing::Test
+{
+    soci::session session;
+
+    /**
+     * Open the session.
+     */
+    SociDbBlob()
+    {
+        open(session, kSqliteBackend, ":memory:");
+    }
+};
+
+/**
  * A SQLite database in WAL mode in a temporary directory, with what a checkpointer needs.
  */
-class SociDBWal : public ::testing::Test
+struct SociDbWal : ::testing::Test
 {
-protected:
-    TempDir tempDir_;
-    std::filesystem::path const dbPath_{tempDir_.file("wal.db")};
-    CaptureServiceRegistry registry_;
-    PerfLogStub perfLog_;
+    TempDir tempDir;
+    std::filesystem::path const dbPath{tempDir.file("wal.db")};
+    CaptureServiceRegistry registry;
+    PerfLogStub perfLog;
     // The queue has no threads, because the tests call `checkpoint()` directly.
-    JobQueue jobQueue_{
+    JobQueue jobQueue{
         0,
         beast::insight::NullCollector::make(),
-        registry_.getJournal("JobQueue"),
-        registry_.getLogs(),
-        perfLog_};
-    std::shared_ptr<soci::session> session_ = std::make_shared<soci::session>();
+        registry.getJournal("JobQueue"),
+        registry.getLogs(),
+        perfLog};
+    std::shared_ptr<soci::session> session = std::make_shared<soci::session>();
 
-    void
-    SetUp() override
+    /**
+     * Open the database in WAL mode and create the table of the tests.
+     */
+    SociDbWal()
     {
-        open(*session_, "sqlite", dbPath_.string());
+        openWalDatabase();
+    }
+
+    /**
+     * Open the database, set WAL mode and create the table of the tests.
+     *
+     * @note A constructor cannot use `ASSERT_*`, so this check is in a function. gtest does not
+     *       run a test after a fatal failure in the constructor of its fixture.
+     */
+    void
+    openWalDatabase()
+    {
+        open(*session, kSqliteBackend, dbPath.string());
         std::string mode;
-        *session_ << "PRAGMA journal_mode=WAL;", soci::into(mode);
+        *session << "PRAGMA journal_mode=WAL;", soci::into(mode);
         ASSERT_EQ(mode, "wal");
-        *session_ << "CREATE TABLE Data (Id INTEGER PRIMARY KEY, Value TEXT NOT NULL);";
+        *session << "CREATE TABLE Data (Id INTEGER PRIMARY KEY, Value TEXT NOT NULL);";
     }
 
     /**
@@ -180,12 +214,12 @@ protected:
      * @param valueSize The size of the text value of each row, in bytes.
      */
     void
-    insertRows(std::size_t rows, std::size_t valueSize)
+    insertRows(std::size_t rows, std::size_t valueSize) const
     {
         std::string const value(valueSize, 'x');
-        soci::transaction tr(*session_);
+        soci::transaction tr(*session);
         for (auto i = 0uz; i < rows; ++i)
-            *session_ << "INSERT INTO Data (Value) VALUES (:value);", soci::use(value);
+            *session << "INSERT INTO Data (Value) VALUES (:value);", soci::use(value);
         tr.commit();
     }
 
@@ -195,23 +229,20 @@ protected:
      * @return The size in bytes.
      */
     std::uintmax_t
-    fullDatabaseSize()
+    fullDatabaseSize() const
     {
         std::uintmax_t pageCount = 0;
         std::uintmax_t pageSize = 0;
-        *session_ << "PRAGMA page_count;", soci::into(pageCount);
-        *session_ << "PRAGMA page_size;", soci::into(pageSize);
+        *session << "PRAGMA page_count;", soci::into(pageCount);
+        *session << "PRAGMA page_size;", soci::into(pageSize);
         return pageCount * pageSize;
     }
 };
 
 }  // namespace
 
-TEST(SociDB, blob_vector_round_trip)
+TEST_F(SociDbBlob, vector_round_trip)
 {
-    soci::session session;
-    open(session, "sqlite", ":memory:");
-
     // The bytes include 0x00 and 0xFF.
     std::vector<std::uint8_t> bytes(256);
     std::ranges::iota(bytes, std::uint8_t{0});
@@ -229,11 +260,8 @@ TEST(SociDB, blob_vector_round_trip)
     EXPECT_EQ(stringResult, std::string(bytes.begin(), bytes.end()));
 }
 
-TEST(SociDB, blob_string_round_trip)
+TEST_F(SociDbBlob, string_round_trip)
 {
-    soci::session session;
-    open(session, "sqlite", ":memory:");
-
     using namespace std::string_literals;
     std::string const text = "first\0second\xff"s;
 
@@ -250,11 +278,8 @@ TEST(SociDB, blob_string_round_trip)
     EXPECT_EQ(vectorResult, std::vector<std::uint8_t>(text.begin(), text.end()));
 }
 
-TEST(SociDB, blob_empty_input_trims_the_blob)
+TEST_F(SociDbBlob, empty_input_trims_the_blob)
 {
-    soci::session session;
-    open(session, "sqlite", ":memory:");
-
     std::vector<std::uint8_t> const bytes{1, 2, 3};
     // The results start with content, to show that an empty blob clears them.
     std::vector<std::uint8_t> vectorResult{9};
@@ -277,11 +302,8 @@ TEST(SociDB, blob_empty_input_trims_the_blob)
     EXPECT_TRUE(stringResult.empty());
 }
 
-TEST(SociDB, blob_shorter_input_keeps_the_remaining_bytes)
+TEST_F(SociDbBlob, shorter_input_keeps_the_remaining_bytes)
 {
-    soci::session session;
-    open(session, "sqlite", ":memory:");
-
     soci::blob vectorBlob(session);
     convert(std::vector<std::uint8_t>{1, 2, 3, 4}, vectorBlob);
     convert(std::vector<std::uint8_t>{8, 9}, vectorBlob);
@@ -297,58 +319,58 @@ TEST(SociDB, blob_shorter_input_keeps_the_remaining_bytes)
     EXPECT_EQ(stringResult, "yzcd");
 }
 
-TEST_F(SociDBWal, checkpoint_writes_the_wal_frames_to_the_database)
+TEST_F(SociDbWal, checkpoint_writes_the_wal_frames_to_the_database)
 {
-    auto const checkpointer = makeCheckpointer(kUnregisteredId, session_, jobQueue_, registry_);
+    auto const checkpointer = makeCheckpointer(kUnregisteredId, session, jobQueue, registry);
     insertRows(kRowCount, kRowValueSize);
 
     // All the pages are in the WAL, so the database file is not complete.
     auto const fullSize = fullDatabaseSize();
-    auto const sizeBefore = std::filesystem::file_size(dbPath_);
+    auto const sizeBefore = std::filesystem::file_size(dbPath);
     ASSERT_LT(sizeBefore, fullSize);
-    ASSERT_FALSE(parseCheckpointLog(registry_.messages()));
+    ASSERT_FALSE(parseCheckpointLog(registry.messages()));
 
     checkpointer->checkpoint();
 
-    EXPECT_EQ(std::filesystem::file_size(dbPath_), fullSize);
+    EXPECT_EQ(std::filesystem::file_size(dbPath), fullSize);
 
-    auto const log = parseCheckpointLog(registry_.messages());
-    ASSERT_TRUE(log.has_value()) << registry_.messages();
+    auto const log = parseCheckpointLog(registry.messages());
+    ASSERT_TRUE(log.has_value()) << registry.messages();
     // NOLINTNEXTLINE(bugprone-unchecked-optional-access) has_value() is asserted above.
     auto const& entry = *log;
     EXPECT_GT(entry.frames, 0);
     EXPECT_EQ(entry.written, entry.frames);
     // SQLite reports the path with its symbolic links resolved.
-    EXPECT_EQ(std::filesystem::weakly_canonical(entry.file), std::filesystem::canonical(dbPath_));
+    EXPECT_EQ(std::filesystem::weakly_canonical(entry.file), std::filesystem::canonical(dbPath));
 }
 
-TEST_F(SociDBWal, checkpoint_without_session_does_nothing)
+TEST_F(SociDbWal, checkpoint_without_session_does_nothing)
 {
-    auto const checkpointer = makeCheckpointer(kUnregisteredId, session_, jobQueue_, registry_);
+    auto const checkpointer = makeCheckpointer(kUnregisteredId, session, jobQueue, registry);
     insertRows(kRowCount, kRowValueSize);
-    auto const sizeBefore = std::filesystem::file_size(dbPath_);
-    auto const walPath = dbPath_.string() + "-wal";
+    auto const sizeBefore = std::filesystem::file_size(dbPath);
+    auto const walPath = std::filesystem::path{dbPath}.concat("-wal");
     ASSERT_GT(std::filesystem::file_size(walPath), 0u);
 
     // A second connection keeps the WAL file on disk when the session closes.
     soci::session reader;
-    open(reader, "sqlite", dbPath_.string());
+    open(reader, kSqliteBackend, dbPath.string());
     std::size_t rows = 0;
     reader << "SELECT COUNT(*) FROM Data;", soci::into(rows);
     ASSERT_EQ(rows, kRowCount);
 
-    session_.reset();
-    auto const messagesBefore = registry_.messages();
+    session.reset();
+    auto const messagesBefore = registry.messages();
     checkpointer->checkpoint();
 
-    EXPECT_EQ(std::filesystem::file_size(dbPath_), sizeBefore);
-    EXPECT_EQ(registry_.messages(), messagesBefore);
+    EXPECT_EQ(std::filesystem::file_size(dbPath), sizeBefore);
+    EXPECT_EQ(registry.messages(), messagesBefore);
 }
 
-TEST_F(SociDBWal, wal_hook_stays_below_the_page_count)
+TEST_F(SociDbWal, wal_hook_stays_below_the_page_count)
 {
-    auto const checkpointer = makeCheckpointer(kUnregisteredId, session_, jobQueue_, registry_);
-    auto* const conn = getConnection(*session_);
+    auto const checkpointer = makeCheckpointer(kUnregisteredId, session, jobQueue, registry);
+    auto* const conn = getConnection(*session);
     ASSERT_NE(conn, nullptr);
 
     insertRows(10, kRowValueSize);
@@ -363,11 +385,11 @@ TEST_F(SociDBWal, wal_hook_stays_below_the_page_count)
     EXPECT_EQ(removeWalHook(conn), kUnregisteredId);
 }
 
-TEST_F(SociDBWal, wal_hook_without_checkpointer_removes_itself)
+TEST_F(SociDbWal, wal_hook_without_checkpointer_removes_itself)
 {
     // No checkpointer has this id in the collection that the hook searches.
-    auto const checkpointer = makeCheckpointer(kUnregisteredId, session_, jobQueue_, registry_);
-    auto* const conn = getConnection(*session_);
+    auto const checkpointer = makeCheckpointer(kUnregisteredId, session, jobQueue, registry);
+    auto* const conn = getConnection(*session);
     ASSERT_NE(conn, nullptr);
 
     // Each row needs more than one page, so one commit puts enough pages in the WAL.
