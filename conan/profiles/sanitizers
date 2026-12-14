@@ -1,3 +1,4 @@
+{# cspell:words sharedlinkflags #}
 include(default)
 {% set compiler, version, compiler_exe = detect_api.detect_default_compiler() %}
 {% set arch = detect_api.detect_arch() %}
@@ -85,6 +86,18 @@ include(default)
     {% set _ = relocation_flags.append(fsanitize) %}
 
     {% set sanitizer_linker_flags = relocation_flags %}
+
+    {# Link a lone runtime statically, as clang does. #}
+    {# Combined with ASan/TSan, a static UBSan would reset their flags, so those stay shared. #}
+    {% if not (enable_ubsan and (enable_asan or enable_tsan)) %}
+        {% if enable_asan %}
+            {% set _ = sanitizer_linker_flags.append("-static-libasan") %}
+        {% elif enable_tsan %}
+            {% set _ = sanitizer_linker_flags.append("-static-libtsan") %}
+        {% elif enable_ubsan %}
+            {% set _ = sanitizer_linker_flags.append("-static-libubsan") %}
+        {% endif %}
+    {% endif %}
 {% elif compiler == "clang" or compiler == "apple-clang" %}
     {% set fsanitize = "-fsanitize=" ~ ",".join(sanitizer_types) %}
     {% set _ = sanitizer_compiler_flags.append(fsanitize) %}

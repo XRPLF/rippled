@@ -1,3 +1,4 @@
+# cspell:words minrate mirrorlist
 # Install each package on every distro family that its format targets, one job
 # per package and image, and run the binaries there. Called by
 # reusable-package.yml with the install matrix of the generator.
@@ -54,8 +55,7 @@ jobs:
         if: ${{ matrix.package.sanitizer != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "*-${{ matrix.package.sanitizer }}-pkg-debug"
-          merge-multiple: true
+          name: ${{ matrix.package.xrpld_artifact_name }}-pkg-debug
           path: ${{ env.PACKAGE_DIR }}
 
       - name: Find the package
@@ -141,8 +141,18 @@ jobs:
           PACKAGE: ${{ steps.find.outputs.package }}
         run: dnf install -y --setopt=minrate=1M --setopt=timeout=10 "./${PACKAGE}"
 
+      # No *SAN_OPTIONS is set here, so a sanitizer package runs on the options
+      # and suppressions compiled into it, and must print no report.
       - name: Run xrpld
-        run: xrpld --version
+        run: |
+          status=0
+          output="$(xrpld --version 2>&1)" || status=$?
+          echo "${output}"
+          if grep -E 'runtime error:|SUMMARY: [A-Za-z]+Sanitizer' <<<"${output}"; then
+              echo "xrpld --version printed a sanitizer report." >&2
+              exit 1
+          fi
+          exit "${status}"
 
       - name: Test a sanitizer package
         if: ${{ matrix.package.sanitizer != '' }}
