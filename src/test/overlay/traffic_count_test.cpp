@@ -79,7 +79,7 @@ public:
     struct TestCase
     {
         std::string name;
-        int size;
+        std::size_t size;
         bool inbound;
         int messageCount;
         std::uint64_t expectedBytesIn;

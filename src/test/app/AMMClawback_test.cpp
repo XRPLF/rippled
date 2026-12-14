@@ -572,8 +572,7 @@ class AMMClawback_test : public beast::unit_test::Suite
             env.require(Balance(alice, usd(2000)));
 
             // Alice's initial balance for EUR is 6000 EUR. Alice deposited 5000
-            // EUR into the pool, 1250 EUR was withdrawn proportionally. So she
-            // has 2500 EUR now.
+            // EUR into the pool, 1250 EUR was withdrawn proportionally.
             env.require(Balance(alice, eur(2250)));
 
             // 1000 USD and 1250 EUR was withdrawn from the AMM pool, so the
@@ -1418,8 +1417,6 @@ class AMMClawback_test : public beast::unit_test::Suite
             "issuer");
         using namespace jtx;
 
-        // Test AMMClawback for USD/EUR pool. The assets are issued by different
-        // issuer. Claw back all the USD for different users.
         Env env(*this, features);
         Account const gw{"gateway"};
         Account const alice{"alice"};
@@ -1552,8 +1549,6 @@ class AMMClawback_test : public beast::unit_test::Suite
             "currency, but from different issuer");
         using namespace jtx;
 
-        // Test AMMClawback for USD/EUR pool. The assets are issued by different
-        // issuer. Claw back all the USD for different users.
         Env env(*this, features);
         Account const gw{"gateway"};
         Account const gw2{"gateway2"};

@@ -1,5 +1,6 @@
 #include <xrpld/overlay/Compression.h>
 #include <xrpld/overlay/Message.h>
+#include <xrpld/overlay/detail/MessageRejection.h>
 #include <xrpld/overlay/detail/ProtocolMessage.h>
 
 #include <xrpl/beast/unit_test/suite.h>
@@ -39,9 +40,15 @@ class ProtocolMessage_test : public beast::unit_test::Suite
         }
 
         void
-        onMessageUnknown(std::uint16_t type)
+        onMessageUnknown(std::uint16_t type, std::size_t)
         {
             ++unknownCount;
+            lastType = type;
+        }
+
+        void
+        onMessageRejected(std::uint16_t type, RejectedSize const&, MessageRejection)
+        {
             lastType = type;
         }
 
@@ -74,6 +81,12 @@ class ProtocolMessage_test : public beast::unit_test::Suite
         maxManifestsMessageSize()
         {
             return std::numeric_limits<std::size_t>::max();
+        }
+
+        [[nodiscard]] static bool
+        cluster()
+        {
+            return false;
         }
     };
 
@@ -155,8 +168,7 @@ class ProtocolMessage_test : public beast::unit_test::Suite
     invoke(std::vector<std::uint8_t> const& buffer, TestHandler& handler)
     {
         auto const seq = std::array<boost::asio::const_buffer, 1>{boost::asio::buffer(buffer)};
-        auto hint = 0uz;
-        return invokeProtocolMessage(seq, handler, hint);
+        return invokeProtocolMessage(seq, handler);
     }
 
     void
