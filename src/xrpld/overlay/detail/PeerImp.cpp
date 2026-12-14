@@ -38,6 +38,7 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/basics/random.h>
 #include <xrpl/basics/safe_cast.h>
 #include <xrpl/basics/scope.h>
@@ -60,6 +61,7 @@
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -117,6 +119,7 @@
 #include <shared_mutex>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1818,8 +1821,16 @@ PeerImp::handleTransaction(
 
     try
     {
-        auto const stx = std::make_shared<STTx const>(sit);
-        UInt256 const txID = stx->getTransactionID();
+        // Parse the blob as a plain object first, so that the inner batch
+        // flag is tested before the STTx constructor hashes the transaction
+        // and builds every inner transaction of a Batch. The length bounds
+        // are the ones the STTx constructor applies to a SerialIter.
+        auto const length = m->rawtransaction().size();
+        if (length < kTxMinSizeBytes || length > kTxMaxSizeBytes)
+            Throw<std::runtime_error>("Transaction length invalid");
+
+        STObject txObject(sfTransaction);
+        txObject.set(sit);
 
         // Charge strongly for attempting to relay a txn with tfInnerBatchTxn
         // LCOV_EXCL_START
@@ -1839,7 +1850,7 @@ PeerImp::handleTransaction(
            since we _need_ to check it when the amendment is enabled, we may as
            well drop it if the flag is set regardless.
         */
-        if (stx->isFlag(tfInnerBatchTxn))
+        if (txObject.isFlag(tfInnerBatchTxn))
         {
             JLOG(pJournal_.warn()) << "Ignoring Network relayed Tx containing "
                                       "tfInnerBatchTxn (handleTransaction).";
@@ -1847,6 +1858,9 @@ PeerImp::handleTransaction(
             return;
         }
         // LCOV_EXCL_STOP
+
+        auto const stx = std::make_shared<STTx const>(std::move(txObject));
+        UInt256 const txID = stx->getTransactionID();
 
         HashRouterFlags flags = HashRouterFlags::UNDEFINED;
         static constexpr std::chrono::seconds kTxInterval = 10s;
