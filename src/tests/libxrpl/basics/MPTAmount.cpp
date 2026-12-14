@@ -5,6 +5,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Rules.h>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <limits>
@@ -106,14 +107,18 @@ TEST(MPTAmountTest, boundaries_without_fix)
 TEST(MPTAmountTest, mul_ratio_throws_above_the_maximum)
 {
     MPTAmount const big(5'000'000'000'000'000'000);
-    EXPECT_THROW((void)mulRatio(big, 2, 1, true), std::overflow_error);
+    EXPECT_THAT(
+        [&] { (void)mulRatio(big, 2, 1, true); },
+        ::testing::ThrowsMessage<std::overflow_error>("MPT mulRatio overflow"));
     EXPECT_FALSE(tryMulRatio(big, 2, 1, true));
 }
 
 TEST(MPTAmountTest, mul_ratio_throws_below_the_minimum)
 {
     MPTAmount const bigNeg(-5'000'000'000'000'000'000);
-    EXPECT_THROW((void)mulRatio(bigNeg, 2, 1, true), std::overflow_error);
+    EXPECT_THAT(
+        [&] { (void)mulRatio(bigNeg, 2, 1, true); },
+        ::testing::ThrowsMessage<std::overflow_error>("MPT mulRatio underflow"));
     EXPECT_THROW((void)mulRatio(bigNeg, 2, 1, false), std::overflow_error);
     EXPECT_FALSE(tryMulRatio(bigNeg, 2, 1, true));
 }
