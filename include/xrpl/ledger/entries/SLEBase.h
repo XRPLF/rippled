@@ -486,6 +486,30 @@ public:
 
 protected:
     /**
+     * Tag selecting the constructor that builds a brand-new entry without
+     * looking the key up in the view.
+     */
+    struct NewEntryTag
+    {
+    };
+
+    /**
+     * Constructor for an entry the caller knows does not exist yet: holds a
+     * fresh SLE for @p key, as newSle() would, and skips the view lookup.
+     *
+     * Protected so that only an entry type that can guarantee the key is
+     * unused exposes it, through a factory such as TicketEntry::makeNew().
+     */
+    SLEBase(NewEntryTag, Keylet const& key, ApplyView& view, beast::Journal j)
+        requires kIsWritable
+        : view_(&view), key_(key), sle_(std::make_shared<SLE>(key)), j_(j)
+    {
+        XRPL_ASSERT(
+            !kIsTyped || key.type == kEntryType,
+            "xrpl::SLEBase::SLEBase(NewEntryTag) : keylet matches bound entry type");
+    }
+
+    /**
      * Returns the underlying SLE, for derived entries to call member
      * functions on without spelling out `(*this)->`:
      * `this->sleRef().getFieldX(...)` reads like an ordinary method call.

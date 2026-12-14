@@ -98,8 +98,7 @@ TicketCreate::doApply()
     for (std::uint32_t i = 0; i < ticketCount; ++i)
     {
         std::uint32_t const curTicketSeq = firstTicketSeq + i;
-        TicketEntryW ticket(accountID_, SeqProxy::rawTicket(curTicketSeq), view());
-        ticket.newSle();
+        auto ticket = TicketEntryW::makeNew(accountID_, SeqProxy::rawTicket(curTicketSeq), view());
 
         ticket->setAccountID(sfAccount, accountID_);
         ticket->setFieldU32(sfTicketSequence, curTicketSeq);

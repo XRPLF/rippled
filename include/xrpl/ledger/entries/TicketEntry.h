@@ -38,6 +38,36 @@ public:
         : Base(keylet::ticket(ticketID), view, j)
     {
     }
+
+    /**
+     * Builds an entry for a ticket that does not exist yet, holding a fresh
+     * SLE, without looking the key up in the view. Insert it with
+     * insertIntoView().
+     *
+     * @pre The ticket for (@p id, @p ticketSeq) is not in @p view. Callers
+     *      use sequences that the transaction has just consumed.
+     */
+    [[nodiscard]] static TicketEntry
+    makeNew(
+        AccountID const& id,
+        SeqProxy const& ticketSeq,
+        ApplyView& view,
+        beast::Journal j = beast::Journal{beast::Journal::getNullSink()})
+        requires Base::kIsWritable
+    {
+        return TicketEntry(typename Base::NewEntryTag{}, keylet::ticket(id, ticketSeq), view, j);
+    }
+
+private:
+    TicketEntry(
+        typename Base::NewEntryTag tag,
+        Keylet const& key,
+        ApplyView& view,
+        beast::Journal j)
+        requires Base::kIsWritable
+        : Base(tag, key, view, j)
+    {
+    }
 };
 
 using TicketEntryR = TicketEntry<ReadView>;
