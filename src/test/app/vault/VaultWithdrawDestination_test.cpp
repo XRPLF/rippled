@@ -227,6 +227,13 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
         return tx;
     }
 
+    // A payout to the submitter, with Destination naming it when named is set.
+    static json::Value
+    selfPayoutTx(Source const& src, Number const& amount, bool named)
+    {
+        return named ? payoutTx(src, amount, src.submitter) : payoutTx(src, amount);
+    }
+
     // What the payout is drawn from: the broker's CoverAvailable or the vault's
     // AssetsTotal.
     static Number
@@ -393,7 +400,6 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
     testExpiredCredentialKept()
     {
         using namespace test::jtx;
-        using namespace std::chrono_literals;
 
         for (bool const fix : {true, false})
         {
@@ -409,17 +415,7 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
                     PrettyAsset const asset = setupAsset(env, kind, a, {});
                     Source const src = setupSource(env, payout, a, asset);
 
-                    std::string const credType = "expiring";
-                    auto jv = credentials::create(src.submitter, a.credIssuer, credType);
-                    jv[sfExpiration.jsonName] =
-                        env.current()->header().parentCloseTime.time_since_epoch().count() + 100;
-                    env(jv);
-                    env(credentials::accept(src.submitter, a.credIssuer, credType));
-                    env.close();
-                    env.close(150s);
-
-                    Keylet const credKeylet =
-                        credentials::keylet(src.submitter, a.credIssuer, credType);
+                    Keylet const credKeylet = expiredCredential(env, src.submitter, a.credIssuer);
                     BEAST_EXPECT(env.le(credKeylet));
 
                     Number const sourceBefore = sourceBalance(env, src);
@@ -869,6 +865,50 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
         }
     }
 
+    // A payout to the submitter that presents an expired credential, with and
+    // without Destination naming the submitter. With the fix it fails with
+    // tecEXPIRED and deletes the credential, as a payout to the issuer does.
+    // Without it the expired credential is ignored and stays.
+    void
+    testSelfExpiredCredential()
+    {
+        using namespace test::jtx;
+
+        for (bool const fix : {true, false})
+        {
+            for (auto const kind : kAssetKinds)
+            {
+                for (auto const payout : {Payout::Vault, Payout::Cover})
+                {
+                    for (bool const named : {false, true})
+                    {
+                        testcase << payoutName(payout) << " " << getAssetKindName(kind)
+                                 << " self destination" << (named ? " named" : "")
+                                 << ", expired credential" << fixSuffix(fix);
+
+                        Env env{*this, featuresWith(fix)};
+                        Accounts const a;
+                        PrettyAsset const asset = setupAsset(env, kind, a, {});
+                        Source const src = setupSource(env, payout, a, asset);
+
+                        Keylet const credKeylet =
+                            expiredCredential(env, src.submitter, a.credIssuer);
+                        BEAST_EXPECT(env.le(credKeylet));
+
+                        Number const sourceBefore = sourceBalance(env, src);
+                        env(selfPayoutTx(src, 10, named),
+                            credentials::Ids({to_string(credKeylet.key)}),
+                            Ter(fix ? TER{tecEXPIRED} : TER{tesSUCCESS}));
+                        env.close();
+                        Number const paid = fix ? Number{0} : asset(10).number();
+                        BEAST_EXPECT(sourceBalance(env, src) == sourceBefore - paid);
+                        BEAST_EXPECT(static_cast<bool>(env.le(credKeylet)) == !fix);
+                    }
+                }
+            }
+        }
+    }
+
 public:
     void
     run() override
@@ -883,6 +923,7 @@ public:
         testPrivateVaultLostAccess();
         testDestinationOwesIssuer();
         testPayoutBelowRequest();
+        testSelfExpiredCredential();
     }
 };
 

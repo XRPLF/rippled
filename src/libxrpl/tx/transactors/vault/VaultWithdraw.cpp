@@ -646,9 +646,13 @@ VaultWithdraw::doApply()
 
     associateAsset(*vault, vaultAsset);
 
-    // A dust exit pays nothing: do not send a zero amount or create a holding for it.
+    // A dust exit pays nothing: do not send a zero amount or create a holding for it. It still
+    // checks the credentials it presents, as doWithdraw does.
     if (dustExit)
-        return tesSUCCESS;
+    {
+        return verifyWithdrawDestination(
+            view(), ctx_.tx, accountID_, dstAcct, view().read(keylet::account(dstAcct)), j_);
+    }
 
     return doWithdraw(
         applyViewContext,

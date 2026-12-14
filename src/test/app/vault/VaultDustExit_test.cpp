@@ -4,6 +4,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/credentials.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
 #include <test/jtx/mpt.h>
@@ -788,6 +789,42 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         BEAST_EXPECT(w.shares(holder) == held);
     }
 
+    // A dust exit that presents an expired credential. With fixLendingProtocolV1_2 it fails with
+    // tecEXPIRED and deletes the credential, as any withdrawal to self does, and the holder can
+    // then leave without it. Without the fix there is no dust exit: the withdrawal fails with
+    // tecPRECISION_LOSS, as in testWithoutFix, and the expired credential is ignored.
+    void
+    testDustExitExpiredCredential(bool fix)
+    {
+        using namespace test::jtx;
+        testcase(
+            std::string{"Dust exit with an expired credential"} +
+            (fix ? "" : " without fixLendingProtocolV1_2"));
+
+        Scenario s = integralScenario(VaultVersion::FixedPrecision, AssetType::MPT);
+        s.fix = fix;
+        Env env{*this, featuresFor(s.version, fix)};
+        World const w = setup(env, s);
+        auto const& holder = w.holders[0];
+        Number const held = w.shares(holder);
+        Keylet const credKeylet = expiredCredential(env, holder, w.issuer);
+        BEAST_EXPECT(env.le(credKeylet));
+
+        env(Vault::withdraw({
+                .depositor = holder,
+                .id = w.vaultKeylet.key,
+                .amount = STAmount{w.share(), held},
+            }),
+            credentials::Ids({to_string(credKeylet.key)}),
+            Ter(fix ? TER{tecEXPIRED} : TER{tecPRECISION_LOSS}));
+        env.close();
+        BEAST_EXPECT(w.shares(holder) == held);
+        BEAST_EXPECT(static_cast<bool>(env.le(credKeylet)) == !fix);
+
+        if (fix)
+            expectDustExit(w, holder, [&] { return withdrawAll(w, holder); });
+    }
+
     // Two holders of 1000 each, one loan of all 2000 with no cover, impaired: LossUnrealized is
     // the vault's whole total, so shares priced net of the loss are worth nothing. Each share
     // still claims its part of the loan should it recover. A closed-ended vault is taken to its
@@ -956,6 +993,8 @@ public:
         testWithoutFix(VaultVersion::FixedPrecision);
         testWithoutFix(VaultVersion::CashBasis);
         testWithoutFix(VaultVersion::Legacy);
+        testDustExitExpiredCredential(true);
+        testDustExitExpiredCredential(false);
         for (auto const version :
              {VaultVersion::FixedPrecision, VaultVersion::CashBasis, VaultVersion::Legacy})
         {

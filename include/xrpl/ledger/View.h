@@ -298,6 +298,26 @@ canWithdraw(
 canWithdraw(ReadView const& view, STTx const& tx);
 
 /**
+ * Applies the credential and deposit authorization checks of a withdrawal
+ * from a vault or loan broker pseudo-account, in doApply.
+ *
+ *    - To another account, runs verifyDepositPreauth: deletes the expired
+ *      credentials in sfCredentialIDs and returns tecEXPIRED, then checks
+ *      deposit authorization.
+ *    - To the sender, post-fixLendingProtocolV1_2, deletes the expired
+ *      credentials in sfCredentialIDs and returns tecEXPIRED. Otherwise
+ *      succeeds.
+ */
+[[nodiscard]] TER
+verifyWithdrawDestination(
+    ApplyView& view,
+    STTx const& tx,
+    AccountID const& sender,
+    AccountID const& dst,
+    SLE::ConstRef dstSle,
+    beast::Journal j);
+
+/**
  * Pays out a withdrawal from a vault or loan broker pseudo-account.
  *
  * `sourceAmount` leaves `sourceAcct` and `destinationAmount` reaches `dstAcct`.
