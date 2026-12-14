@@ -2182,7 +2182,7 @@ protected:
         env(set(lender, badKeylet.key, principalRequest),
             Sig(sfCounterpartySignature, evan),
             loanSetFee,
-            Ter(temBAD_SIGNER));
+            Ter(env.enabled(fixLendingProtocolV1_2) ? TER{tecNO_ENTRY} : TER{temBAD_SIGNER}));
         // not a LoanBroker object, counterparty is valid
         env(set(lender, badKeylet.key, principalRequest),
             kCounterparty(borrower),

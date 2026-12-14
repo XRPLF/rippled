@@ -186,7 +186,14 @@ LoanSet::checkSign(PreclaimContext const& ctx)
         return std::nullopt;
     }();
     if (!counterSigner)
+    {
+        // No Counterparty and no LoanBroker to take the owner from, so there is no account to
+        // check the CounterpartySignature against. That depends on the ledger and is not a
+        // malformed transaction: preclaim reports the missing LoanBroker.
+        if (ctx.view.rules().enabled(fixLendingProtocolV1_2))
+            return tesSUCCESS;
         return temBAD_SIGNER;
+    }
 
     // Counterparty signature is optional. Presence is checked in preflight.
     if (!ctx.tx.isFieldPresent(sfCounterpartySignature))
@@ -307,8 +314,8 @@ LoanSet::preclaim(PreclaimContext const& ctx)
     auto const brokerSle = ctx.view.read(keylet::loanBroker(brokerID));
     if (!brokerSle)
     {
-        // This can only be hit if there's a counterparty specified, otherwise
-        // it'll fail in the signature check
+        // Before fixLendingProtocolV1_2 this can only be hit if there's a counterparty
+        // specified, otherwise it fails in the signature check.
         JLOG(ctx.j.warn()) << "LoanBroker does not exist.";
         return tecNO_ENTRY;
     }
