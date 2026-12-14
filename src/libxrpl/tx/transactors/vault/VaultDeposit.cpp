@@ -378,6 +378,13 @@ VaultDeposit::doApply()
             << " scale=" << (int)vault->at(sfScale).value()  //
             << ", assetsTotal=" << vault->at(sfAssetsTotal).value()
             << ", sharesTotal=" << sleIssuance->at(sfOutstandingAmount) << ", amount=" << amount;
+        // The shares are priced before the Open-limit check below, so an amount far above the
+        // limit overflows first. Report the limit, as for an amount just above it.
+        if (fixLending12OnFixedPrecision(view().rules(), vault))
+        {
+            if (auto const ter = checkOptionalVaultInflow(vault, amount); !isTesSuccess(ter))
+                return ter;
+        }
         return tecPATH_DRY;
     }
 
