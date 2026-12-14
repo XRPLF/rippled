@@ -78,8 +78,9 @@ vptr:boost
 
 # Conan packages. An unsigned wraparound is defined behavior, and third-party code uses it by
 # design (hashes, CRCs, bit masks). The sources and the headers of every package are in a `p/`
-# folder of the Conan home.
-unsigned-integer-overflow:.conan2*/p/
+# folder of the Conan home. The pattern has no wildcard, because the runtime writes to a wildcard
+# pattern while it matches, without a lock, so a match can fail when two threads report at once.
+unsigned-integer-overflow:.conan2/p/
 
 # Google protobuf
 undefined:protobuf
