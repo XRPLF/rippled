@@ -1,6 +1,7 @@
 #include <xrpl/rdb/SociDB.h>
 
 #include <xrpl/basics/FileUtilities.h>
+#include <xrpl/beast/core/LexicalCast.h>
 #include <xrpl/beast/insight/NullCollector.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/JobQueue.h>
@@ -35,8 +36,20 @@ namespace {
 
 /**
  * An id that no checkpointer of a `DatabaseCon` has, because those ids count up from 0.
+ *
+ * It has the type of the `id` parameter of `makeCheckpointer`, which SQLite keeps in a `void*`.
  */
 constexpr std::uintptr_t kUnregisteredId = std::numeric_limits<std::uintptr_t>::max();
+
+/**
+ * The number of rows that a test inserts to put a few frames in the WAL.
+ */
+constexpr std::size_t kRowCount = 100;
+
+/**
+ * The size of the text value of each of those rows, in bytes.
+ */
+constexpr std::size_t kRowValueSize = 100;
 
 /**
  * A service registry whose journals write every message, from trace level up, to one sink.
@@ -53,9 +66,8 @@ public:
      * @return The journal.
      */
     beast::Journal
-    getJournal(std::string const& name) override
+    getJournal([[maybe_unused]] std::string const& name) override
     {
-        (void)name;
         return beast::Journal{sink_};
     }
 
@@ -85,7 +97,8 @@ struct CheckpointLog
  * Parse the message that a successful checkpoint logs.
  *
  * @param messages The captured log messages.
- * @return The values of the message, or nullopt if there is no such message.
+ * @return The values of the message, or nullopt if there is no such message or if one of its
+ *         numbers does not fit in an `int`.
  */
 std::optional<CheckpointLog>
 parseCheckpointLog(std::string const& messages)
@@ -94,11 +107,11 @@ parseCheckpointLog(std::string const& messages)
     std::smatch match;
     if (!std::regex_search(messages, match, kPattern))
         return std::nullopt;
-    return CheckpointLog{
-        .file = match[1].str(),
-        .frames = std::stoi(match[2].str()),
-        .written = std::stoi(match[3].str()),
-    };
+    CheckpointLog log{.file = match[1].str()};
+    if (!beast::lexicalCastChecked(log.frames, match[2].str()) ||
+        !beast::lexicalCastChecked(log.written, match[3].str()))
+        return std::nullopt;
+    return log;
 }
 
 /**
@@ -106,6 +119,9 @@ parseCheckpointLog(std::string const& messages)
  *
  * @param session The session, which must be open on the SQLite backend.
  * @return The connection handle, or nullptr if the session has no SQLite backend.
+ * @note soci declares the handle as an opaque `sqlite_api::sqlite3`, a type that is not related
+ *       to the `sqlite3` of `<sqlite3.h>` but names the same C struct. Only `reinterpret_cast`
+ *       converts between pointers to them.
  */
 sqlite3*
 getConnection(soci::session& session)
@@ -164,11 +180,11 @@ protected:
      * @param valueSize The size of the text value of each row, in bytes.
      */
     void
-    insertRows(int rows, std::size_t valueSize)
+    insertRows(std::size_t rows, std::size_t valueSize)
     {
         std::string const value(valueSize, 'x');
         soci::transaction tr(*session_);
-        for (int i = 0; i < rows; ++i)
+        for (auto i = 0uz; i < rows; ++i)
             *session_ << "INSERT INTO Data (Value) VALUES (:value);", soci::use(value);
         tr.commit();
     }
@@ -284,7 +300,7 @@ TEST(SociDB, blob_shorter_input_keeps_the_remaining_bytes)
 TEST_F(SociDBWal, checkpoint_writes_the_wal_frames_to_the_database)
 {
     auto const checkpointer = makeCheckpointer(kUnregisteredId, session_, jobQueue_, registry_);
-    insertRows(100, 100);
+    insertRows(kRowCount, kRowValueSize);
 
     // All the pages are in the WAL, so the database file is not complete.
     auto const fullSize = fullDatabaseSize();
@@ -309,7 +325,7 @@ TEST_F(SociDBWal, checkpoint_writes_the_wal_frames_to_the_database)
 TEST_F(SociDBWal, checkpoint_without_session_does_nothing)
 {
     auto const checkpointer = makeCheckpointer(kUnregisteredId, session_, jobQueue_, registry_);
-    insertRows(100, 100);
+    insertRows(kRowCount, kRowValueSize);
     auto const sizeBefore = std::filesystem::file_size(dbPath_);
     auto const walPath = dbPath_.string() + "-wal";
     ASSERT_GT(std::filesystem::file_size(walPath), 0u);
@@ -317,9 +333,9 @@ TEST_F(SociDBWal, checkpoint_without_session_does_nothing)
     // A second connection keeps the WAL file on disk when the session closes.
     soci::session reader;
     open(reader, "sqlite", dbPath_.string());
-    int rows = 0;
+    std::size_t rows = 0;
     reader << "SELECT COUNT(*) FROM Data;", soci::into(rows);
-    ASSERT_EQ(rows, 100);
+    ASSERT_EQ(rows, kRowCount);
 
     session_.reset();
     auto const messagesBefore = registry_.messages();
@@ -335,7 +351,7 @@ TEST_F(SociDBWal, wal_hook_stays_below_the_page_count)
     auto* const conn = getConnection(*session_);
     ASSERT_NE(conn, nullptr);
 
-    insertRows(10, 100);
+    insertRows(10, kRowValueSize);
 
     int frames = 0;
     ASSERT_EQ(
@@ -355,7 +371,8 @@ TEST_F(SociDBWal, wal_hook_without_checkpointer_removes_itself)
     ASSERT_NE(conn, nullptr);
 
     // Each row needs more than one page, so one commit puts enough pages in the WAL.
-    insertRows(kCheckpointPageCount, 5000);
+    // The braces make the compiler reject a page count that does not fit in the row count.
+    insertRows(std::size_t{kCheckpointPageCount}, 5000);
 
     int frames = 0;
     ASSERT_EQ(
