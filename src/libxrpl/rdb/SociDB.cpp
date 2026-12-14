@@ -27,6 +27,8 @@
 
 #include <soci/sqlite3/soci-sqlite3.h>  // IWYU pragma: keep
 
+#include <sqlite3.h>
+
 #include <format>
 #include <memory>
 
@@ -106,13 +108,22 @@ open(soci::session& s, std::string const& beName, std::string const& connectionS
     }
 }
 
-static sqlite_api::sqlite3*
+/**
+ * Get the SQLite connection handle of a soci session.
+ *
+ * @param s The soci session, which must use the SQLite backend.
+ * @return The SQLite connection handle, never null.
+ * @throws std::logic_error if the session has no SQLite connection.
+ * @note soci declares the handle as an opaque `sqlite_api::sqlite3`. It is the same C struct as
+ *       the `sqlite3` that `<sqlite3.h>` declares, so this function converts it to that type.
+ */
+static sqlite3*
 getConnection(soci::session& s)
 {
-    sqlite_api::sqlite3* result = nullptr;  // NOLINT(misc-const-correctness)
+    sqlite3* result = nullptr;  // NOLINT(misc-const-correctness)
     auto be = s.get_backend();
     if (auto b = dynamic_cast<soci::sqlite3_session_backend*>(be))
-        result = b->conn_;
+        result = reinterpret_cast<sqlite3*>(b->conn_);
 
     if (result == nullptr)
         Throw<std::logic_error>("Didn't get a database connection.");
@@ -125,7 +136,7 @@ getKBUsedAll(soci::session& s)
 {
     if (getConnection(s) == nullptr)
         Throw<std::logic_error>("No connection found.");
-    return static_cast<size_t>(sqlite_api::sqlite3_memory_used() / kilobytes(1));
+    return static_cast<size_t>(sqlite3_memory_used() / kilobytes(1));
 }
 
 std::uint32_t
@@ -135,7 +146,7 @@ getKBUsedDB(soci::session& s)
     if (auto conn = getConnection(s))
     {
         int cur = 0, hiw = 0;
-        sqlite_api::sqlite3_db_status(conn, SQLITE_DBSTATUS_CACHE_USED, &cur, &hiw, 0);
+        sqlite3_db_status(conn, SQLITE_DBSTATUS_CACHE_USED, &cur, &hiw, 0);
         return cur / kilobytes(1);
     }
     Throw<std::logic_error>("");
@@ -148,7 +159,7 @@ convert(soci::blob& from, std::vector<std::uint8_t>& to)
     to.resize(from.get_len());
     if (to.empty())
         return;
-    from.read(0, reinterpret_cast<char*>(&to[0]), from.get_len());
+    from.read_from_start(to.data(), to.size());
 }
 
 void
@@ -164,7 +175,7 @@ convert(std::vector<std::uint8_t> const& from, soci::blob& to)
 {
     if (!from.empty())
     {
-        to.write(0, reinterpret_cast<char const*>(&from[0]), from.size());
+        to.write_from_start(from.data(), from.size());
     }
     else
     {
@@ -177,7 +188,7 @@ convert(std::string const& from, soci::blob& to)
 {
     if (!from.empty())
     {
-        to.write(0, from.data(), from.size());
+        to.write_from_start(from.data(), from.size());
     }
     else
     {
@@ -200,6 +211,14 @@ namespace {
 class WALCheckpointer : public Checkpointer
 {
 public:
+    /**
+     * Create a checkpointer and install its WAL hook on the session's connection.
+     *
+     * @param id The id that identifies this checkpointer to the SQLite WAL hook.
+     * @param session The session to checkpoint. The checkpointer does not own it.
+     * @param q The job queue that runs the checkpoints.
+     * @param registry The service registry that provides the journal.
+     */
     WALCheckpointer(
         std::uintptr_t id,
         std::weak_ptr<soci::session> session,
@@ -219,11 +238,18 @@ public:
             // through sqlite's void* user-data requires an integer-to-pointer
             // cast.
             // NOLINTNEXTLINE(performance-no-int-to-ptr)
-            sqlite_api::sqlite3_wal_hook(conn, &sqliteWALHook, reinterpret_cast<void*>(id_));
+            sqlite3_wal_hook(conn, &sqliteWALHook, reinterpret_cast<void*>(id_));
         }
     }
 
-    std::pair<sqlite_api::sqlite3*, std::shared_ptr<soci::session>>
+    /**
+     * Get the SQLite connection of the session, if the session still exists.
+     *
+     * @return The connection and a reference that keeps the session alive, or a null connection
+     *         and an empty reference if the session is gone.
+     * @throws std::logic_error if the session exists but has no SQLite connection.
+     */
+    std::pair<sqlite3*, std::shared_ptr<soci::session>>
     getConnection() const
     {
         if (auto const p = session_.lock())
@@ -279,10 +305,10 @@ public:
             return;
 
         int log = 0, ckpt = 0;
-        int const ret = sqlite_api::sqlite3_wal_checkpoint_v2(
-            conn, nullptr, SQLITE_CHECKPOINT_PASSIVE, &log, &ckpt);
+        int const ret =
+            sqlite3_wal_checkpoint_v2(conn, nullptr, SQLITE_CHECKPOINT_PASSIVE, &log, &ckpt);
 
-        auto fname = sqlite_api::sqlite3_db_filename(conn, "main");
+        auto fname = sqlite3_db_filename(conn, "main");
         if (ret != SQLITE_OK)
         {
             auto const jm = (ret == SQLITE_LOCKED) ? j_.trace() : j_.warn();
@@ -309,8 +335,18 @@ protected:
     bool running_ = false;
     beast::Journal const j_;
 
+    /**
+     * Schedule a checkpoint once the WAL is large enough. SQLite calls this hook after each commit.
+     *
+     * @param cpId The checkpointer id, passed through SQLite's user-data pointer.
+     * @param conn The connection that committed.
+     * @param dbName The name of the database that committed. Not used.
+     * @param walSize The number of pages in the WAL.
+     * @return `SQLITE_OK`, always.
+     * @note If no checkpointer has the id anymore, it removes the hook from the connection.
+     */
     static int
-    sqliteWALHook(void* cpId, sqlite_api::sqlite3* conn, char const* dbName, int walSize)
+    sqliteWALHook(void* cpId, sqlite3* conn, char const* dbName, int walSize)
     {
         if (walSize >= gCheckpointPageCount)
         {
@@ -321,7 +357,7 @@ protected:
             }
             else
             {
-                sqlite_api::sqlite3_wal_hook(conn, nullptr, nullptr);
+                sqlite3_wal_hook(conn, nullptr, nullptr);
             }
         }
         return SQLITE_OK;

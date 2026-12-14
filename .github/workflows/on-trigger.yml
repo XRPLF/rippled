@@ -17,10 +17,13 @@ on:
 
       # Keep the paths below in sync with those in `on-pr.yml`.
       - ".github/actions/build-deps/**"
+      - ".github/actions/cargo-cache/**"
       - ".github/actions/release-info/**"
+      - ".github/actions/set-compiler-env/**"
       - ".github/actions/setup-conan/**"
       - ".github/actions/setup-nix-env/**"
       - ".github/scripts/strategy-matrix/**"
+      - ".github/scripts/verify-instrumentation.sh"
       - ".github/workflows/reusable-build-test-config.yml"
       - ".github/workflows/reusable-build-test.yml"
       - ".github/workflows/reusable-check-autogen.yml"
@@ -33,7 +36,7 @@ on:
       - ".github/workflows/reusable-upload-recipe.yml"
       - ".clang-tidy"
       - ".codecov.yml"
-      - "bin/check-tools.sh"
+      - "bin/filter-clang-tidy.py"
       - "bin/nix/**"
       - "cfg/**"
       - "cmake/**"
@@ -41,6 +44,7 @@ on:
       - "crates/**"
       - "external/**"
       - "include/**"
+      - "sanitizers/**"
       - "src/**"
       - "tests/**"
       - "CMakeLists.txt"
@@ -52,6 +56,10 @@ on:
       - "LICENSE.md"
       - "package/**"
       - "README.md"
+      - "rust-toolchain.toml"
+
+      # Markdown files below the repository root are documentation. No build reads them.
+      - "!*/**/*.md"
 
   # Run at 06:32 UTC on every day of the week from Monday through Friday. This
   # will force all dependencies to be rebuilt, which is useful to verify that
