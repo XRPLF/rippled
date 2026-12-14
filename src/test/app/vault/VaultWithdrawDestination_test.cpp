@@ -786,6 +786,49 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
         }
     }
 
+    // The destination owes the issuer: its trust line has a limit of 100 and a
+    // balance of -10. The trust-limit check skips a line with a negative
+    // balance, so without the fix a payout far past the limit succeeds.
+    void
+    testDestinationOwesIssuer()
+    {
+        using namespace test::jtx;
+
+        for (bool const fix : {true, false})
+        {
+            for (auto const payout : {Payout::Vault, Payout::Cover})
+            {
+                testcase << payoutName(payout) << " destination owes the issuer" << fixSuffix(fix);
+
+                Env env{*this, featuresWith(fix)};
+                Accounts const a;
+                PrettyAsset const asset = setupAsset(env, AssetKind::Iou, a, {});
+                Source const src = setupSource(env, payout, a, asset);
+
+                Account const debtor{"debtor"};
+                env.fund(XRP(1'000), debtor);
+                env.close();
+                env(trust(debtor, asset(100)));
+                env(trust(a.issuer, debtor["USD"](1'000)));
+                env.close();
+                env(pay(debtor, a.issuer, debtor["USD"](10)));
+                env.close();
+                BEAST_EXPECT(balance(env, debtor, asset) == Number{-10});
+
+                // The line can take at most 110.
+                Number const sourceBefore = sourceBalance(env, src);
+                TER const expected = thirdPartyResult(fix, tesSUCCESS);
+                env(payoutTx(src, 500, debtor), Ter(expected));
+                env.close();
+                Number const paid = isTesSuccess(expected) ? asset(500).number() : Number{0};
+                BEAST_EXPECT(sourceBalance(env, src) == sourceBefore - paid);
+                BEAST_EXPECT(balance(env, debtor, asset) == Number{-10} + paid);
+
+                expectIssuerReturn(env, src, a);
+            }
+        }
+    }
+
 public:
     void
     run() override
@@ -798,6 +841,7 @@ public:
         testSelfDestination();
         testSubmitterCannotHold();
         testPrivateVaultLostAccess();
+        testDestinationOwesIssuer();
     }
 };
 
