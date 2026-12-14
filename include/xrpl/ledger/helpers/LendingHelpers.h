@@ -88,10 +88,7 @@ roundToPosteriorBrokerCoverScale(
  * magnitude leaving CoverAvailable. Negates so the posterior is computed for
  * CoverAvailable minus amount, then negates the result back to a
  * non-negative magnitude, per roundToPosteriorBrokerCoverScale's outflow
- * rationale above. Magnitude in, magnitude out -- unlike the vault-side
- * outflow dispatcher (clampVaultOutflow), which takes and returns a negative
- * delta; callers on each side already hold the value in that side's native
- * form.
+ * rationale above.
  */
 [[nodiscard]] STAmount
 debitToPosteriorBrokerCoverScale(
@@ -404,7 +401,7 @@ Number
 computeFullPaymentInterest(
     Number const& theoreticalPrincipalOutstanding,
     Number const& periodicRate,
-    NetClock::time_point parentCloseTime,
+    NetClock::TimePoint parentCloseTime,
     std::uint32_t paymentInterval,
     std::uint32_t prevPaymentDate,
     std::uint32_t startDate,
@@ -673,14 +670,14 @@ Number
 loanLatePaymentInterest(
     Number const& principalOutstanding,
     TenthBips32 lateInterestRate,
-    NetClock::time_point parentCloseTime,
+    NetClock::TimePoint parentCloseTime,
     std::uint32_t nextPaymentDueDate);
 
 Number
 loanAccruedInterest(
     Number const& principalOutstanding,
     Number const& periodicRate,
-    NetClock::time_point parentCloseTime,
+    NetClock::TimePoint parentCloseTime,
     std::uint32_t startDate,
     std::uint32_t prevPaymentDate,
     std::uint32_t paymentInterval);
