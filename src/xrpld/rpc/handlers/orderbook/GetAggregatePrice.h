@@ -34,6 +34,8 @@ namespace xrpl::rpc {
 class GetAggregatePriceHandler
     : public HandlerFor<::rpc::spec::handlers::get_aggregate_price::Input>
 {
+    std::reference_wrapper<JsonContext> context_;
+
 public:
     /**
      * @brief The data a `get_aggregate_price` request produces, written out by writeResult().
@@ -69,9 +71,6 @@ public:
      */
     void
     writeResult(json::Value& value, Output const& output) const;
-
-private:
-    std::reference_wrapper<JsonContext> context_;
 };
 
 }  // namespace xrpl::rpc

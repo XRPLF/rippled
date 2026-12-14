@@ -22,6 +22,8 @@ namespace xrpl::rpc {
  */
 class BookOffersHandler : public HandlerFor<::rpc::spec::handlers::book_offers::Input>
 {
+    std::reference_wrapper<JsonContext> context_;
+
 public:
     /**
      * @brief The data a `book_offers` request produces, written out by writeResult().
@@ -56,9 +58,6 @@ public:
      */
     void
     writeResult(json::Value& value, Output const& output) const;
-
-private:
-    std::reference_wrapper<JsonContext> context_;
 };
 
 }  // namespace xrpl::rpc

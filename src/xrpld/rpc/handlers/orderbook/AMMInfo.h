@@ -25,6 +25,8 @@ namespace xrpl::rpc {
  */
 class AMMInfoHandler : public HandlerFor<::rpc::spec::handlers::amm_info::Input>
 {
+    std::reference_wrapper<JsonContext> context_;
+
 public:
     /**
      * @brief The data an `amm_info` request produces, written out by writeResult().
@@ -60,9 +62,6 @@ public:
      */
     void
     writeResult(json::Value& value, Output const& output) const;
-
-private:
-    std::reference_wrapper<JsonContext> context_;
 };
 
 }  // namespace xrpl::rpc
