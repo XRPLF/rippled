@@ -952,6 +952,45 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
         }
     }
 
+    // The issuer of an MPT holds vault shares or broker cover in it, and locks
+    // the MPT. Funds can always go to the issuer, so it can still withdraw to
+    // itself. Without the fix that payout fails with tefINTERNAL. A holder in
+    // the same position is still stopped by the lock.
+    void
+    testIssuerSelfWithdrawLockedMpt()
+    {
+        using namespace test::jtx;
+
+        for (bool const fix : {true, false})
+        {
+            for (auto const payout : {Payout::Vault, Payout::Cover})
+            {
+                testcase << payoutName(payout) << " MPT issuer to itself, MPT locked"
+                         << fixSuffix(fix);
+
+                Env env{*this, featuresWith(fix)};
+                Accounts const a;
+                PrettyAsset const asset = setupAsset(env, AssetKind::Mpt, a, {});
+                Source const issuerSrc = setupSource(env, payout, a, asset, a.issuer);
+                Source const holderSrc = setupSource(env, payout, a, asset);
+
+                MPTTester mpt{env, a.issuer, asset.raw().get<MPTIssue>().getMptID()};
+                mpt.set({.flags = tfMPTLock});
+                env.close();
+
+                Number const issuerBefore = sourceBalance(env, issuerSrc);
+                Number const holderBefore = sourceBalance(env, holderSrc);
+                env(payoutTx(issuerSrc, 10), Ter(fix ? TER{tesSUCCESS} : TER{tefINTERNAL}));
+                env(payoutTx(holderSrc, 10), Ter(tecLOCKED));
+                env.close();
+
+                Number const issuerPaid = fix ? asset(10).number() : Number{0};
+                BEAST_EXPECT(sourceBalance(env, issuerSrc) == issuerBefore - issuerPaid);
+                BEAST_EXPECT(sourceBalance(env, holderSrc) == holderBefore);
+            }
+        }
+    }
+
 public:
     void
     run() override
@@ -968,6 +1007,7 @@ public:
         testPayoutBelowRequest();
         testSelfExpiredCredential();
         testSelfDestinationTag();
+        testIssuerSelfWithdrawLockedMpt();
     }
 };
 
