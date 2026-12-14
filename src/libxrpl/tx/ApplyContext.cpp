@@ -39,6 +39,7 @@ ApplyContext::ApplyContext(
 {
     XRPL_ASSERT(
         parentBatchId.has_value() == ((flags_ & TapBatch) == TapBatch),
+        "xrpl::ApplyContext::ApplyContext : "
         "Parent Batch ID should be set if batch apply flag is set");
 }
 

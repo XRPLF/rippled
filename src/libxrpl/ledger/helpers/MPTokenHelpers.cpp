@@ -409,7 +409,7 @@ requireAuth(
         if (depth >= kMaxAssetCheckDepth)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::MPTokenHelpers::requireAuth : reached asset check depth");
+            UNREACHABLE("xrpl::requireAuth : reached asset check depth");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
@@ -635,7 +635,7 @@ canTransfer(
         if (depth >= kMaxAssetCheckDepth)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::MPTokenHelpers::canTransfer : reached asset check depth");
+            UNREACHABLE("xrpl::canTransfer : reached asset check depth");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
@@ -681,7 +681,7 @@ canTrade(ReadView const& view, Asset const& asset, std::uint8_t depth)
                 if (depth >= kMaxAssetCheckDepth)
                 {
                     // LCOV_EXCL_START
-                    UNREACHABLE("xrpl::MPTokenHelpers::canTrade : reached asset check depth");
+                    UNREACHABLE("xrpl::canTrade : reached asset check depth");
                     return tecINTERNAL;
                     // LCOV_EXCL_STOP
                 }

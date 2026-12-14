@@ -81,7 +81,7 @@ protected:
     // resolved once so that each offer only checks its owner's authorization.
     std::expected<std::optional<std::pair<Asset, Asset>>, TER> const lpTokenIn_;
     std::expected<std::optional<std::pair<Asset, Asset>>, TER> const lpTokenOut_;
-    NetClock::time_point const expire_;
+    NetClock::TimePoint const expire_;
     BookTip tip_;
     TOffer<TIn, TOut> offer_;
     std::optional<TOut> ownerFunds_;
@@ -107,7 +107,7 @@ public:
         ApplyView& view,
         ApplyView& cancelView,
         Book const& book,
-        NetClock::time_point when,
+        NetClock::TimePoint when,
         StepCounter& counter,
         beast::Journal journal);
 
