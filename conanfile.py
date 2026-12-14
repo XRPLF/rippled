@@ -35,16 +35,16 @@ class Xrpl(ConanFile):
     requires = [
         "corrosion/0.6.1",
         "ed25519/2015.03",
-        "fast_float/8.2.10",
-        "grpc/1.81.1",
+        "fast_float/8.4.0",
+        "grpc/1.86.0",
         "nudb/2.0.9",
-        "openssl/3.6.3",
-        "soci/4.0.3",
-        "zlib/1.3.2",
+        "openssl/4.1.1",
+        "soci/4.1.4",
+        "zlib/1.4",
     ]
 
     test_requires = [
-        "gtest/1.17.0",
+        "gtest/1.18.0",
     ]
 
     tool_requires = [
@@ -65,47 +65,33 @@ class Xrpl(ConanFile):
         "unity": False,
         "xrpld": False,
         "boost/*:without_cobalt": True,
-        "boost/*:without_context": False,
         "boost/*:without_coroutine": True,
-        "boost/*:without_coroutine2": False,
         "date/*:header_only": True,
-        "ed25519/*:shared": False,
-        "grpc/*:shared": False,
         "grpc/*:secure": True,
-        "grpc/*:codegen": True,
-        "grpc/*:cpp_plugin": True,
-        "grpc/*:csharp_ext": False,
         "grpc/*:csharp_plugin": False,
         "grpc/*:node_plugin": False,
         "grpc/*:objective_c_plugin": False,
         "grpc/*:php_plugin": False,
         "grpc/*:python_plugin": False,
         "grpc/*:ruby_plugin": False,
-        "grpc/*:otel_plugin": False,
-        "lz4/*:shared": False,
-        "openssl/*:no_dtls": True,
-        "openssl/*:no_ssl": True,
-        "openssl/*:no_ssl3": True,
-        "openssl/*:no_tls1": True,
-        "openssl/*:no_tls1_1": True,
-        "openssl/*:shared": False,
-        "openssl/*:tls_security_level": 2,
-        "protobuf/*:shared": False,
-        "protobuf/*:with_zlib": True,
-        "rocksdb/*:enable_sse": False,
-        "rocksdb/*:lite": False,
-        "rocksdb/*:shared": False,
+        # The OpenSSL 4 recipe takes the protocols to disable and the security
+        # level as Configure arguments. OpenSSL 4 no longer has SSLv3. Level 2
+        # is the OpenSSL 4 default, but it is set explicitly because level 3
+        # rejects the 2048-bit RSA keys of the self-signed peer certificates.
+        "openssl/*:extra_build_opts": ",".join(
+            [
+                "no-dtls",
+                "no-tls1",
+                "no-tls1_1",
+                "-DOPENSSL_TLS_SECURITY_LEVEL=2",
+            ]
+        ),
         "rocksdb/*:use_rtti": True,
-        "rocksdb/*:with_jemalloc": False,
         "rocksdb/*:with_lz4": True,
         "rocksdb/*:with_snappy": True,
-        "secp256k1/*:shared": False,
-        "snappy/*:shared": False,
-        "soci/*:shared": False,
         "soci/*:with_sqlite3": True,
         "soci/*:with_boost": True,
         "xrpl-rpc-spec/*:server": "xrpld",
-        "xxhash/*:shared": False,
     }
 
     # default_options only reach the host context;
@@ -116,29 +102,38 @@ class Xrpl(ConanFile):
         self.version = self.version or DEV_VERSION
 
     def configure(self):
+        """Set the dependency options that depend on the settings or on our own options."""
         if self.settings.compiler == "apple-clang":
             self.options["boost"].visibility = "global"
-        if self.settings.compiler in ["clang", "gcc"]:
-            self.options["boost"].without_cobalt = True
+        if self.settings.os == "Macos":
+            # Without a prefix, jemalloc replaces malloc only in our own code on macOS, so memory
+            # that a system library allocates gets freed by jemalloc. With a prefix, jemalloc
+            # registers as the default malloc zone and serves the whole process, RocksDB
+            # included. RocksDB's own jemalloc support does not compile with a prefix.
+            self.options["jemalloc"].prefix = "je_"
+        else:
+            # RocksDB uses jemalloc only when we do.
+            self.options["rocksdb"].with_jemalloc = self.options.jemalloc
 
     def requirements(self):
         if self.options.benchmark:
-            self.requires("benchmark/1.9.5")
+            self.requires("benchmark/1.10.0")
         self.requires("boost/1.91.0", force=True, transitive_headers=True)
-        self.requires("date/3.0.4", transitive_headers=True)
+        self.requires("date/3.0.5", transitive_headers=True)
         if self.options.jemalloc:
-            self.requires("jemalloc/5.3.1")
-        self.requires("lz4/1.10.0", force=True)
-        self.requires("mpt-crypto/1.0.2", transitive_headers=True)
-        self.requires("protobuf/6.33.5", force=True)
+            # Forced, as the RocksDB recipe requires an older jemalloc.
+            self.requires("jemalloc/5.4.0", force=True)
+        self.requires("lz4/1.11.1", force=True)
+        self.requires("mpt-crypto/1.0.5", transitive_headers=True)
+        self.requires("protobuf/7.36.2", force=True)
         if self.options.rocksdb:
-            self.requires("rocksdb/10.5.1")
-        self.requires("secp256k1/0.7.1", transitive_headers=True)
-        self.requires("sqlite3/3.53.0", force=True)
+            self.requires("rocksdb/11.1.1")
+        self.requires("secp256k1/0.8.0", transitive_headers=True)
+        self.requires("sqlite3/3.54.1", force=True)
         # Only the xrpld executable uses it, not libxrpl. Keep it private, so
         # libxrpl consumers neither get it nor conflict with their own version.
         self.requires("xrpl-rpc-spec/0.1.29", visible=False)
-        self.requires("xxhash/0.8.3", transitive_headers=True)
+        self.requires("xxhash/0.8.4", transitive_headers=True)
 
     exports_sources = (
         "bin/nix/default-loader-path.sh",
