@@ -2,10 +2,10 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/Sandbox.h>
 #include <xrpl/ledger/entries/AMMEntry.h>
-#include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/protocol/AMMCore.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/MPTIssue.h>
@@ -34,14 +34,14 @@ AMMDelete::preflight(PreflightContext const& ctx)
 TER
 AMMDelete::preclaim(PreclaimContext const& ctx)
 {
-    AMMEntryR const ammSle(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view);
-    if (!ammSle)
+    AMMEntryR const ammEntry(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view);
+    if (!ammEntry)
     {
         JLOG(ctx.j.debug()) << "AMM Delete: Invalid asset pair.";
         return terNO_AMM;
     }
 
-    auto const lpTokensBalance = ammSle->at(sfLPTokenBalance);
+    auto const lpTokensBalance = ammEntry->at(sfLPTokenBalance);
     if (lpTokensBalance != beast::kZero)
         return tecAMM_NOT_EMPTY;
 
@@ -55,7 +55,16 @@ AMMDelete::doApply()
     // as we go on processing transactions.
     Sandbox sb(&ctx_.view());
 
-    auto const ter = deleteAMMAccount(sb, ctx_.tx[sfAsset], ctx_.tx[sfAsset2], j_);
+    AMMEntryW ammEntry(ctx_.tx[sfAsset], ctx_.tx[sfAsset2], sb, j_);
+    if (!ammEntry)
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::AMMDelete::doApply : AMM object does not exist");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
+
+    auto const ter = ammEntry.deleteAccount();
     if (isTesSuccess(ter) || ter == tecINCOMPLETE)
         sb.apply(ctx_.rawView());
 
