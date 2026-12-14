@@ -216,7 +216,7 @@ private:
 
         env.close();
 
-        auto const startDate = env.current()->header().parentCloseTime;
+        auto const startDate = expectedStartDate(env);
 
         // Loan is successfully created
         {

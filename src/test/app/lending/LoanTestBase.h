@@ -205,6 +205,16 @@ protected:
     // for those fields. Tests that specifically exercise the amendment opt
     // it back in explicitly (e.g. `all_ | featureLendingProtocolV1_1`).
     FeatureBitset const all_{jtx::testableAmendments() - featureLendingProtocolV1_1};
+
+    // The StartDate of a loan whose LoanSet went into the ledger that was closed last. With
+    // fixLendingProtocolV1_2 it is the close time of that ledger's parent, the clock LoanPay
+    // accrues to; before, it is that ledger's own close time.
+    static NetClock::time_point
+    expectedStartDate(jtx::Env& env)
+    {
+        auto const& closed = env.closed()->header();
+        return env.enabled(fixLendingProtocolV1_2) ? closed.parentCloseTime : closed.closeTime;
+    }
     std::string const iouCurrency_{"IOU"};
 
     struct BrokerParameters
@@ -1678,7 +1688,7 @@ protected:
 
         env.close();
 
-        auto const startDate = env.current()->header().parentCloseTime.time_since_epoch().count();
+        auto const startDate = expectedStartDate(env).time_since_epoch().count();
 
         if (auto const brokerSle = env.le(keylet::loanBroker(broker.brokerID));
             BEAST_EXPECT(brokerSle))
@@ -2869,7 +2879,10 @@ protected:
 
                 env.close(state.startDate + 20s);
                 auto const loanAge = (env.now() - state.startDate).count();
-                BEAST_EXPECT(loanAge == 30);
+                // With fixLendingProtocolV1_2 the loan starts one ledger interval earlier. The
+                // close time asked for is then that of the ledger closed just above, so this
+                // ledger closes one second after it.
+                BEAST_EXPECT(loanAge == (env.enabled(fixLendingProtocolV1_2) ? 31 : 30));
 
                 // Periodic payment amount will consist of
                 // 1. principal outstanding (1000)

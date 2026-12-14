@@ -951,9 +951,7 @@ private:
             env.close();
             closeToTime(env, Tp{D{sub}} + getLedgerTimeResolution(env));
 
-            // LoanSet takes StartDate from the clock of the closing ledger, which is one
-            // resolution after its parent's close time.
-            std::uint32_t const startDate = getClosingLedgerTime(env).time_since_epoch().count();
+            std::uint32_t const startDate = getLoanStartDate(env).time_since_epoch().count();
             std::uint32_t const dueDate = red - requiredGap;
             env(loan::set(borrower, brokerKeylet.key, XRP(60).value()),
                 loan::kInterestRate(TenthBips32(0)),

@@ -248,12 +248,22 @@ LoanSet::getValueFields()
 // Returns the StartDate of a loan created in the given view. preclaim and
 // doApply both call this, so preclaim checks the schedule that doApply stores.
 //
-// The open ledger still carries its parent's close time, while a ledger being
-// built adds one close time resolution to it. A schedule within one resolution
-// of a limit can therefore succeed in the open ledger and fail when it closes.
+// With fixLendingProtocolV1_2 the StartDate is the close time of the parent
+// ledger, the clock LoanPay and LoanManage use for interest, lateness and
+// default. The loan then accrues interest from the ledger it is created in.
+//
+// Before the fix it is the close time in the header of the ledger being
+// applied to, which no payment can accrue from: the next ledger's parent close
+// time is that same value, so the last ledger interval before a payment was
+// never charged. That header value also differs between views. The open ledger
+// still carries its parent's close time, while a ledger being built adds one
+// close time resolution to it. A schedule within one resolution of a limit can
+// therefore succeed in the open ledger and fail when it closes.
 static std::uint32_t
 getStartDate(ReadView const& view)
 {
+    if (view.rules().enabled(fixLendingProtocolV1_2))
+        return view.parentCloseTime().time_since_epoch().count();
     return view.header().closeTime.time_since_epoch().count();
 }
 

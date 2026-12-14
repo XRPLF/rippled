@@ -5069,10 +5069,106 @@ public:
         BEAST_EXPECTS(vaultReceived == Number{1'900}, to_string(vaultReceived));
     }
 
+    // A loan's StartDate and the time a payment accrues interest to have to be on the same
+    // clock. Before fixLendingProtocolV1_2 the StartDate was the close time of the loan's own
+    // ledger, while a payment counts time up to the close of the previous ledger, so a loan
+    // paid off in the next ledger accrued nothing, and a loan rolled over every ledger never
+    // paid interest.
+    void
+    testLoanRolledOverEveryLedger(bool fixEnabled)
+    {
+        testcase(
+            std::string("Loan rolled over every ledger, fixLendingProtocolV1_2 ") +
+            (fixEnabled ? "enabled" : "disabled"));
+        using namespace test::jtx;
+        using namespace loan;
+
+        Env env{*this, fixEnabled ? features() : features() - fixLendingProtocolV1_2};
+        Account const owner{"owner"};
+        Account const depositor{"depositor"};
+        env.fund(XRP(100'000'000), owner, depositor);
+        env.close();
+
+        // An XRP vault with 10,000,000 XRP and a 30-year investment window. Broker without
+        // fees.
+        PrettyAsset const asset{xrpIssue()};
+        auto const fixture = setupLendingVault(
+            env,
+            owner,
+            depositor,
+            asset,
+            Number{10'000'000'000'000LL},
+            std::chrono::seconds{946'000'000});
+        Number const vaultBefore = snapshotVault(env, fixture.vaultKeylet, asset).available;
+
+        // 1,000,000 XRP at 10% in 12 payments 30 days apart, no CloseInterestRate and no
+        // ClosePaymentFee.
+        Number const principal{1'000'000'000'000LL};
+        std::uint32_t const interval = 30 * 24 * 60 * 60;
+        auto const openLoan = [&] {
+            Keylet const loanKeylet = nextLoanKeylet(env, fixture);
+            env(set(depositor, fixture.brokerKeylet.key, principal),
+                kInterestRate(TenthBips32(10'000)),
+                kPaymentTotal(12),
+                kPaymentInterval(interval),
+                kGracePeriod(60),
+                Sig(sfCounterpartySignature, owner),
+                Fee(env.current()->fees().base * 2));
+            return loanKeylet;
+        };
+        Keylet current = openLoan();
+        env.close();
+        auto const& loanLedger = env.closed()->header();
+        std::uint32_t const closeTime = loanLedger.closeTime.time_since_epoch().count();
+        std::uint32_t const parentCloseTime = loanLedger.parentCloseTime.time_since_epoch().count();
+        if (auto const loanSle = env.le(current); BEAST_EXPECT(loanSle))
+        {
+            BEAST_EXPECT(loanSle->at(sfStartDate) == (fixEnabled ? parentCloseTime : closeTime));
+            BEAST_EXPECT(loanSle->at(sfNextPaymentDueDate) == loanSle->at(sfStartDate) + interval);
+        }
+
+        // In each of the next 10 ledgers the borrower pays the loan off and takes a new one on
+        // the same terms. Then it pays the last loan off.
+        int const rollovers = 10;
+        for (int i = 0; i < rollovers; ++i)
+        {
+            env(pay(depositor, current.key, asset(principal * 2), tfLoanFullPayment));
+            current = openLoan();
+            env.close();
+        }
+        env(pay(depositor, current.key, asset(principal * 2), tfLoanFullPayment));
+        env.close();
+        if (auto const loanSle = env.le(current); BEAST_EXPECT(loanSle))
+            BEAST_EXPECT(loanSle->at(sfPaymentRemaining) == 0);
+
+        // The borrower held 1,000,000 XRP for 11 ledger intervals. At 10% a year that is about
+        // 348,807 drops.
+        std::uint32_t const held =
+            env.closed()->header().closeTime.time_since_epoch().count() - closeTime;
+        Number const vaultGain =
+            snapshotVault(env, fixture.vaultKeylet, asset).available - vaultBefore;
+        Number const heldInterest = principal * Number{1, -1} *
+            Number{static_cast<std::int64_t>(held)} / Number{365 * 24 * 60 * 60};
+        if (fixEnabled)
+        {
+            // Each payoff rounds its interest up, by under one drop.
+            BEAST_EXPECTS(
+                vaultGain >= heldInterest && vaultGain <= heldInterest + Number{rollovers + 1},
+                "vault gain " + to_string(vaultGain) + " drops over " + std::to_string(held) +
+                    " seconds, interest for that time " + to_string(heldInterest));
+        }
+        else
+        {
+            BEAST_EXPECTS(vaultGain == Number{0}, "vault gain " + to_string(vaultGain));
+        }
+    }
+
     void
     run() override
     {
         testLendingAssetsDeployedPayments();
+        testLoanRolledOverEveryLedger(false);
+        testLoanRolledOverEveryLedger(true);
         testLendingAssetsDeployedInterestPayoff();
         testLendingAssetsDeployedOverpayment();
         testLendingAssetsDeployedEarlyFullPayoff();
