@@ -388,8 +388,23 @@ VaultDeposit::doApply()
         sharesCreated.asset() != assetsDeposited.asset(),
         "xrpl::VaultDeposit::doApply : assets are not shares");
 
-    if (auto const ter = adjustVaultCash(vault, assetsDeposited, j_); !isTesSuccess(ter))
-        return ter;  // LCOV_EXCL_LINE
+    if (getVaultVersion(vault) == VaultVersion::FixedPrecision)
+    {
+        if (auto const ter = adjustVaultBalances(vault, {.cash = assetsDeposited}, j_);
+            !isTesSuccess(ter))
+            return ter;  // LCOV_EXCL_LINE
+    }
+    else
+    {
+        // The stored AssetsTotal counts what is lent out, so the deposit can
+        // take it past the largest amount the asset is able to hold.
+        // Pre-fixLendingProtocolV1_2 that throws later, as tefEXCEPTION.
+        if (view().rules().enabled(fixLendingProtocolV1_2) &&
+            !isRepresentable(vaultAsset, *vault->at(sfAssetsTotal) + assetsDeposited))
+            return tecLIMIT_EXCEEDED;
+        vault->at(sfAssetsTotal) += assetsDeposited;
+        vault->at(sfAssetsAvailable) += assetsDeposited;
+    }
     view().update(vault);
 
     // A deposit must not push the vault over its limit.

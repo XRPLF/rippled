@@ -452,7 +452,8 @@ isRepresentable(Asset const& asset, Number const& value)
     try
     {
         // Out-of-range values throw std::overflow_error from Number or
-        // IOUAmount, or std::runtime_error from STAmount::canonicalize.
+        // IOUAmount, or AmountOutOfRange from STAmount::canonicalize. Both
+        // derive from std::runtime_error.
         [[maybe_unused]] STAmount const amount{asset, value};
         return true;
     }
@@ -830,10 +831,10 @@ STAmount::canonicalize()
 
         // log(cMaxNativeN, 10) == 17
         if (native() && offset_ > 17)
-            Throw<std::runtime_error>("Native currency amount out of range");
+            Throw<AmountOutOfRange>("Native currency amount out of range");
         // log(maxMPTokenAmount, 10) ~ 18.96
         if (asset_.holds<MPTIssue>() && offset_ > 18)
-            Throw<std::runtime_error>("MPT amount out of range");
+            Throw<AmountOutOfRange>("MPT amount out of range");
 
         Number const num(isNegative_, value_, offset_, Number::Unchecked{});
         auto const set = [&](auto const& val) {
@@ -857,11 +858,13 @@ STAmount::canonicalize()
 
         if (native() && value_ > kMaxNativeN)
         {
-            Throw<std::runtime_error>("Native currency amount out of range");
+            Throw<AmountOutOfRange>("Native currency amount out of range");
         }
         if (!native() && value_ > kMaxMpTokenAmount)
         {
-            Throw<std::runtime_error>("MPT amount out of range");
+            // kMaxMpTokenAmount is the std::int64_t limit, so the MPTAmount
+            // conversion above throws first.
+            Throw<AmountOutOfRange>("MPT amount out of range");  // LCOV_EXCL_LINE
         }
 
         return;
@@ -1297,10 +1300,10 @@ multiply(STAmount const& v1, STAmount const& v2, Asset const& asset)
         std::uint64_t const maxV = std::max(getSNValue(v1), getSNValue(v2));
 
         if (minV > 3000000000ull)  // sqrt(cMaxNative)
-            Throw<std::runtime_error>("Native value overflow");
+            Throw<AmountOutOfRange>("Native value overflow");
 
         if (((maxV >> 32) * minV) > 2095475792ull)  // cMaxNative / 2^32
-            Throw<std::runtime_error>("Native value overflow");
+            Throw<AmountOutOfRange>("Native value overflow");
 
         return STAmount(v1.getFName(), minV * maxV);
     }
@@ -1310,10 +1313,10 @@ multiply(STAmount const& v1, STAmount const& v2, Asset const& asset)
         std::uint64_t const maxV = std::max(getMPTValue(v1), getMPTValue(v2));
 
         if (minV > 3037000499ull)  // sqrt(maxMPTokenAmount) ~ 3037000499.98
-            Throw<std::runtime_error>("MPT value overflow");
+            Throw<AmountOutOfRange>("MPT value overflow");
 
         if (((maxV >> 32) * minV) > 2147483648ull)  // maxMPTokenAmount / 2^32
-            Throw<std::runtime_error>("MPT value overflow");
+            Throw<AmountOutOfRange>("MPT value overflow");
 
         return STAmount(asset, minV * maxV);
     }
@@ -1534,10 +1537,10 @@ mulRoundImpl(STAmount const& v1, STAmount const& v2, Asset const& asset, bool ro
         std::uint64_t const maxV = std::max(getSNValue(v1), getSNValue(v2));
 
         if (minV > 3000000000ull)  // sqrt(cMaxNative)
-            Throw<std::runtime_error>("Native value overflow");
+            Throw<AmountOutOfRange>("Native value overflow");
 
         if (((maxV >> 32) * minV) > 2095475792ull)  // cMaxNative / 2^32
-            Throw<std::runtime_error>("Native value overflow");
+            Throw<AmountOutOfRange>("Native value overflow");
 
         return STAmount(v1.getFName(), minV * maxV);
     }
@@ -1548,10 +1551,10 @@ mulRoundImpl(STAmount const& v1, STAmount const& v2, Asset const& asset, bool ro
         std::uint64_t const maxV = std::max(getMPTValue(v1), getMPTValue(v2));
 
         if (minV > 3037000499ull)  // sqrt(maxMPTokenAmount) ~ 3037000499.98
-            Throw<std::runtime_error>("MPT value overflow");
+            Throw<AmountOutOfRange>("MPT value overflow");
 
         if (((maxV >> 32) * minV) > 2147483648ull)  // maxMPTokenAmount / 2^32
-            Throw<std::runtime_error>("MPT value overflow");
+            Throw<AmountOutOfRange>("MPT value overflow");
 
         return STAmount(asset, minV * maxV);
     }

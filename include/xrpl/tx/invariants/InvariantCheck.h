@@ -470,6 +470,7 @@ using InvariantChecks = std::tuple<
     NFTokenCountTracking,
     ValidClawback,
     ValidMPTIssuance,
+    ValidMPTIssuanceReferenceCount,
     ValidPermissionedDomain,
     ValidPermissionedDEX,
     ValidBookDirectory,

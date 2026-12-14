@@ -3683,6 +3683,134 @@ class LoanBroker_test : public beast::unit_test::Suite
         }
     }
 
+    // Creates a closed-ended FixedPrecision vault for the asset with 1,000
+    // units from owner, and a broker with the given cover. Returns the
+    // broker's keylet.
+    static Keylet
+    createFixedPrecisionBrokerWithCover(
+        jtx::Env& env,
+        jtx::Account const& owner,
+        jtx::PrettyAsset const& asset,
+        STAmount const& cover)
+    {
+        using namespace jtx;
+        using namespace loan_broker;
+
+        Vault const vault{env};
+        [[maybe_unused]] auto [createTx, vaultKeylet, subscriptionDate] =
+            vault.createClosedEnded({.owner = owner, .asset = asset});
+        env(createTx);
+        env(vault.deposit({.depositor = owner, .id = vaultKeylet.key, .amount = asset(1'000)}));
+        env.close();
+        vault.closePastSubscription(subscriptionDate);
+
+        Keylet const brokerKeylet =
+            keylet::loanBroker(owner.id(), SeqProxy::rawSequence(env.seq(owner)));
+        env(set(owner, vaultKeylet.key));
+        env(coverDeposit(owner, brokerKeylet.key, cover));
+        env.close();
+        return brokerKeylet;
+    }
+
+    // LoanBrokerCoverDeposit checks the deposit against the Open limit before
+    // it checks the depositor's balance, so CoverAvailable plus the deposit
+    // can pass the largest XRP amount, 10^17 drops. The check cannot build
+    // such a sum as an XRP amount.
+    //
+    // Pre-fixLendingProtocolV1_2: the exception escapes the transactor and the
+    // transaction fails with tefEXCEPTION.
+    // Post-fixLendingProtocolV1_2: the transaction fails with tecLIMIT_EXCEEDED, the
+    // same result as a deposit that is only above the Open limit.
+    void
+    testFixedPrecisionCoverDepositAboveXrpRange()
+    {
+        using namespace jtx;
+        using namespace loan_broker;
+
+        auto const runScenario = [this](FeatureBitset const& features, TER expected) {
+            // Arrange: an XRP vault and a broker with a cover of 1 drop.
+            Env env{*this, features};
+            Account const alice{"alice"};
+            env.fund(XRP(10'000'000), alice);
+            env.close();
+            PrettyAsset const xrp{xrpIssue()};
+            Keylet const brokerKeylet =
+                createFixedPrecisionBrokerWithCover(env, alice, xrp, drops(1));
+
+            // Act and Assert: a deposit that takes the cover to 10^17 drops
+            // is above the Open limit, with and without the amendment.
+            env(coverDeposit(alice, brokerKeylet.key, drops(99'999'999'999'999'999)),
+                Ter(tecLIMIT_EXCEEDED));
+            // One drop more takes the cover to 10^17 + 1 drops.
+            env(coverDeposit(alice, brokerKeylet.key, drops(100'000'000'000'000'000)),
+                Ter(expected));
+            BEAST_EXPECT(env.le(brokerKeylet)->at(sfCoverAvailable) == Number{1});
+        };
+
+        FeatureBitset const fixedPrecision =
+            all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_3;
+        testcase(
+            "LoanBrokerCoverDeposit cover above the largest XRP amount "
+            "(pre-fixLendingProtocolV1_2)");
+        runScenario(fixedPrecision - fixLendingProtocolV1_2, tefEXCEPTION);
+        testcase(
+            "LoanBrokerCoverDeposit cover above the largest XRP amount "
+            "(post-fixLendingProtocolV1_2)");
+        runScenario(fixedPrecision, tecLIMIT_EXCEEDED);
+    }
+
+    // The MPT counterpart of testFixedPrecisionCoverDepositAboveXrpRange. The
+    // largest MPT amount is 2^63 - 1, and a cover above it overflows the
+    // conversion to an MPT amount.
+    //
+    // Pre-fixLendingProtocolV1_2: the transaction fails with tefEXCEPTION.
+    // Post-fixLendingProtocolV1_2: the transaction fails with tecLIMIT_EXCEEDED.
+    void
+    testFixedPrecisionCoverDepositAboveMptRange()
+    {
+        using namespace jtx;
+        using namespace loan_broker;
+
+        auto const runScenario = [this](FeatureBitset const& features, TER expected) {
+            // Arrange: an MPT vault and a broker with a cover of 2 units.
+            Env env{*this, features};
+            Account const issuer{"issuer"};
+            Account const alice{"alice"};
+            env.fund(XRP(100'000), issuer, alice);
+            env.close();
+            MPT const mpt = MPTTester({
+                .env = env,
+                .issuer = issuer,
+                .holders = {alice},
+                .pay = 20'000,
+                .flags = tfMPTCanTransfer,
+            });
+            PrettyAsset const asset{mpt};
+            Keylet const brokerKeylet =
+                createFixedPrecisionBrokerWithCover(env, alice, asset, asset(2));
+
+            // Act and Assert: a deposit that takes the cover to 2^63 - 1
+            // units is above the Open limit, with and without the amendment.
+            STAmount const toLargest{asset.raw(), std::uint64_t{9'223'372'036'854'775'805ULL}};
+            env(coverDeposit(alice, brokerKeylet.key, toLargest), Ter(tecLIMIT_EXCEEDED));
+            // Two units more take the cover to 2^63 + 1 units.
+            STAmount const pastLargest{asset.raw(), std::uint64_t{9'223'372'036'854'775'807ULL}};
+            env(coverDeposit(alice, brokerKeylet.key, pastLargest), Ter(expected));
+            BEAST_EXPECT(env.le(brokerKeylet)->at(sfCoverAvailable) == Number{2});
+        };
+
+        FeatureBitset const fixedPrecision =
+            all_ | featureLendingProtocolV1_1 | featureLendingProtocolV1_3;
+        testcase(
+            "LoanBrokerCoverDeposit cover above the largest MPT amount "
+            "(pre-fixLendingProtocolV1_2)");
+        runScenario(fixedPrecision - fixLendingProtocolV1_2, tefEXCEPTION);
+        testcase(
+            "LoanBrokerCoverDeposit cover above the largest MPT amount "
+            "(post-fixLendingProtocolV1_2)");
+        runScenario(fixedPrecision, tecLIMIT_EXCEEDED);
+    }
+
     // Exercises canApplyToBrokerCover (fixCleanup3_2_0): a deposit, withdraw,
     // or clawback whose amount rounds to zero at sfCoverAvailable's precision
     // scale must be rejected with tecPRECISION_LOSS once the amendment is on,
@@ -4207,6 +4335,8 @@ public:
         testFixedPrecisionCover();
         testFixedPrecisionCoverThirdPartyRounded();
         testFixedPrecisionCoverExactAtGridBoundaries();
+        testFixedPrecisionCoverDepositAboveXrpRange();
+        testFixedPrecisionCoverDepositAboveMptRange();
         testCoverPrecisionGuard();
 
         testLoanBrokerSetDebtMaximum();

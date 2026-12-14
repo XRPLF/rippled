@@ -33,6 +33,25 @@
 
 namespace xrpl {
 
+/**
+ * Thrown when a value exceeds an asset's protocol limit (e.g., XRP above
+ * `STAmount::kMaxNativeN`, or an MPT with an exponent above 18).
+ *
+ * Unlike `std::overflow_error` (which signals arithmetic or `std::int64_t`
+ * conversion overflow), this exception enforces asset-specific bounds.
+ * However, because `std::int64_t` conversions often run before protocol range
+ * checks, an out-of-range value may throw either exception depending on which
+ * check triggers first (for example, `kMaxMpTokenAmount` equals `INT64_MAX`).
+ *
+ * Callers catching all out-of-range asset values should catch both
+ * `AmountOutOfRange` and `std::overflow_error` (or `std::runtime_error`).
+ */
+class AmountOutOfRange : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
+
 // Internal form:
 // 1: If amount is zero, then value is zero and offset is -100
 // 2: Otherwise:
@@ -809,8 +828,8 @@ roundToAsset(
  * of a given Asset without exceeding the asset's range.
  *
  * Use this before `roundToAsset` or `STAmount{asset, value}` on unchecked
- * input, since those throw for out-of-range values, e.g. XRP above
- * `STAmount::kMaxNativeN`.
+ * input, since those throw for out-of-range values, e.g. `AmountOutOfRange`
+ * for XRP above `STAmount::kMaxNativeN`.
  *
  * @param asset The relevant asset
  * @param value The value to be checked

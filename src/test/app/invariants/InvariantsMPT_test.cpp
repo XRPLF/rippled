@@ -1,9 +1,12 @@
 #include <test/app/invariants/InvariantsBase.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/fee.h>
 #include <test/jtx/mpt.h>
 #include <test/jtx/pay.h>
+#include <test/jtx/sig.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/vault.h>
 
@@ -14,6 +17,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
@@ -31,6 +35,7 @@
 #include <xrpl/tx/ApplyContext.h>
 #include <xrpl/tx/applySteps.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -48,6 +53,24 @@ namespace xrpl::test {
 class InvariantsMPT_test : public InvariantsBase
 {
     FeatureBitset const all_{test::jtx::testableAmendments()};
+
+    // Returns a Precheck that inserts a new MPTokenIssuance of the first
+    // account, after setFields has filled it in.
+    static Precheck
+    makeIssuanceCreator(std::function<void(SLE&)> setFields)
+    {
+        return [setFields = std::move(setFields)](
+                   test::jtx::Account const& a1, test::jtx::Account const&, ApplyContext& ac) {
+            auto const sleAcct = ac.view().peek(keylet::account(a1.id()));
+            if (!sleAcct)
+                return false;
+            MPTIssue const mpt{makeMptID(sleAcct->getFieldU32(sfSequence), a1)};
+            auto const sleNew = std::make_shared<SLE>(keylet::mptokenIssuance(mpt.getMptID()));
+            setFields(*sleNew);
+            ac.view().insert(sleNew);
+            return true;
+        };
+    }
 
     void
     testMPT()
@@ -1052,16 +1075,8 @@ class InvariantsMPT_test : public InvariantsBase
                     "non-VaultCreate transaction",
                 },
             },
-            [](Account const& a1, Account const&, ApplyContext& ac) {
-                auto const sleAcct = ac.view().peek(keylet::account(a1.id()));
-                if (!sleAcct)
-                    return false;
-                MPTIssue const mpt{makeMptID(sleAcct->getFieldU32(sfSequence), a1)};
-                auto const sleNew = std::make_shared<SLE>(keylet::mptokenIssuance(mpt.getMptID()));
-                sleNew->setFieldH256(sfReferenceHolding, UInt256{1});
-                ac.view().insert(sleNew);
-                return true;
-            },
+            makeIssuanceCreator(
+                [](SLE& issuance) { issuance.setFieldH256(sfReferenceHolding, UInt256{1}); }),
             XRPAmount{},
             STTx{ttACCOUNT_SET, [](STObject&) {}});
 
@@ -1832,6 +1847,296 @@ class InvariantsMPT_test : public InvariantsBase
             setupSingle);
     }
 
+    // sfReferenceCount counts the Loans denominated in an MPT that have payments remaining.
+    // Only LoanSet adds one, for a new Loan in that MPT. Only LoanPay and LoanManage take
+    // one off, for a Loan in that MPT that is paid off or defaulted.
+    void
+    testReferenceCount()
+    {
+        using namespace test::jtx;
+        testcase << "MPT issuance reference count";
+
+        // An MPT and the broker that lends it. The broker's loans are numbered from 1.
+        struct LentMPT
+        {
+            MPTID id;
+            UInt256 brokerID;
+        };
+        // Filled in by the Preclose: mptA has two loans, mptB has one and mptC has none.
+        LentMPT mptA{};
+        LentMPT mptB{};
+        LentMPT mptC{};
+        // mptD has one loan in a FixedPrecision vault, which is counted, and one in a
+        // CashBasis vault, which is not. The two share the issuance and differ in the broker.
+        LentMPT mptD{};
+        LentMPT mptDCashBasis{};
+        std::uint32_t const unusedLoanSeq = 3;
+
+        Preclose const createCountedLoans = [&](Account const& a1, Account const& a2, Env& env) {
+            Account const issuer{"issuer"};
+            env.fund(XRP(10'000), issuer);
+            // a1 owns five vaults and brokers, which need more reserve than it starts with.
+            env(pay(env.master, a1, XRP(10'000)));
+            env.close();
+
+            // Creates a vault of the MPT with a broker that has made loanCount loans.
+            auto const lend = [&](MPTID const& id, std::uint32_t loanCount, bool cashBasis) {
+                PrettyAsset const asset = id;
+                env(pay(issuer, a1, asset(1'000)));
+                // A vault created without fixCleanup3_4_0 is CashBasis and stays CashBasis.
+                if (cashBasis)
+                    env.disableFeature(fixCleanup3_4_0);
+                env.close();
+
+                // A broker needs a closed-ended vault, which takes deposits up
+                // to its SubscriptionDate and lends after it.
+                Vault const vault{env};
+                auto [tx, vaultKeylet, subscriptionDate] =
+                    vault.createClosedEnded({.owner = a1, .asset = asset});
+                env(tx);
+                env(vault.deposit(
+                    {.depositor = a1, .id = vaultKeylet.key, .amount = asset(1'000)}));
+                if (cashBasis)
+                {
+                    env.close();
+                    env.enableFeature(fixCleanup3_4_0);
+                }
+                vault.closePastSubscription(subscriptionDate);
+                auto const brokerKeylet =
+                    keylet::loanBroker(a1.id(), SeqProxy::rawSequence(env.seq(a1)));
+                env(loan_broker::set(a1, vaultKeylet.key));
+                for (std::uint32_t i = 0; i < loanCount; ++i)
+                {
+                    env(loan::set(a2, brokerKeylet.key, 100),
+                        Sig(sfCounterpartySignature, a1),
+                        Fee(env.current()->fees().base * 2));
+                }
+                env.close();
+                return LentMPT{.id = id, .brokerID = brokerKeylet.key};
+            };
+            auto const lendMPT = [&](std::uint32_t loanCount) {
+                MPTTester mptt{env, issuer, kMptInitNoFund};
+                mptt.create({.flags = tfMPTCanTransfer});
+                mptt.authorize({.account = a1});
+                return lend(mptt.issuanceID(), loanCount, false);
+            };
+
+            mptA = lendMPT(2);
+            mptB = lendMPT(1);
+            mptC = lendMPT(0);
+            mptD = lendMPT(1);
+            mptDCashBasis = lend(mptD.id, 1, true);
+            auto const issuanceD = env.le(keylet::mptokenIssuance(mptD.id));
+            return issuanceD && issuanceD->at(sfReferenceCount) == 1 &&
+                env.le(keylet::loan(mptDCashBasis.brokerID, SeqProxy::rawSequence(1))) != nullptr;
+        };
+
+        // Each Precheck changes the ledger the way a faulty transactor would.
+        auto const setCount = [](LentMPT const& mpt, std::uint64_t newCount) -> Precheck {
+            return [&mpt, newCount](Account const&, Account const&, ApplyContext& ac) {
+                auto const sleIssuance = ac.view().peek(keylet::mptokenIssuance(mpt.id));
+                if (!sleIssuance)
+                    return false;
+                sleIssuance->at(sfReferenceCount) = newCount;
+                ac.view().update(sleIssuance);
+                return true;
+            };
+        };
+        auto const eraseIssuance = [](LentMPT const& mpt) -> Precheck {
+            return [&mpt](Account const&, Account const&, ApplyContext& ac) {
+                auto const sleIssuance = ac.view().peek(keylet::mptokenIssuance(mpt.id));
+                if (!sleIssuance)
+                    return false;
+                ac.view().erase(sleIssuance);
+                return true;
+            };
+        };
+        Precheck const createIssuanceWithCount =
+            makeIssuanceCreator([](SLE& issuance) { issuance.at(sfReferenceCount) = 1; });
+        // Ends the first loan of the broker the way its last payment or a default does.
+        auto const endLoan = [](LentMPT const& mpt) -> Precheck {
+            return [&mpt](Account const&, Account const&, ApplyContext& ac) {
+                auto const sleLoan =
+                    ac.view().peek(keylet::loan(mpt.brokerID, SeqProxy::rawSequence(1)));
+                if (!sleLoan)
+                    return false;
+                sleLoan->at(sfPaymentRemaining) = 0;
+                sleLoan->at(sfPrincipalOutstanding) = Number(0);
+                sleLoan->at(sfTotalValueOutstanding) = Number(0);
+                sleLoan->at(sfManagementFeeOutstanding) = Number(0);
+                ac.view().update(sleLoan);
+                return true;
+            };
+        };
+        auto const createLoan = [](LentMPT const& mpt) -> Precheck {
+            return [&mpt](Account const&, Account const& a2, ApplyContext& ac) {
+                ac.view().insert(makeLoanSle(mpt.brokerID, unusedLoanSeq, a2.id()));
+                return true;
+            };
+        };
+        auto const applyAll = [](std::vector<Precheck> steps) -> Precheck {
+            return
+                [steps = std::move(steps)](Account const& a1, Account const& a2, ApplyContext& ac) {
+                    return std::ranges::all_of(
+                        steps, [&](Precheck const& step) { return step(a1, a2, ac); });
+                };
+        };
+
+        struct Case
+        {
+            std::string expected;
+            Precheck precheck;
+            TxType txType;
+        };
+        std::string const decreasedByOther =
+            "ReferenceCount decreased by something other than a single LoanPay or LoanManage";
+        std::string const decreasesDoNotMatch =
+            "ReferenceCount decreases do not match the MPT Loans paid off or defaulted";
+        auto const cases = std::to_array<Case>({
+            {
+                .expected = "new MPTokenIssuance has a ReferenceCount",
+                .precheck = createIssuanceWithCount,
+                .txType = ttMPTOKEN_ISSUANCE_CREATE,
+            },
+            {
+                .expected = "MPTokenIssuance ReferenceCount changed by more than one",
+                .precheck = setCount(mptA, 4),
+                .txType = ttLOAN_SET,
+            },
+            {
+                .expected = "MPTokenIssuance ReferenceCount changed by more than one",
+                .precheck = setCount(mptA, 0),
+                .txType = ttLOAN_PAY,
+            },
+            {
+                .expected = "MPTokenIssuance deleted with a non-zero ReferenceCount",
+                .precheck = eraseIssuance(mptA),
+                .txType = ttMPTOKEN_ISSUANCE_DESTROY,
+            },
+            // Clearing the count first does not make the delete acceptable.
+            {
+                .expected = "MPTokenIssuance deleted with a non-zero ReferenceCount",
+                .precheck = applyAll({setCount(mptA, 0), eraseIssuance(mptA)}),
+                .txType = ttMPTOKEN_ISSUANCE_DESTROY,
+            },
+            // An issuance without a count is not deleted with one either.
+            {
+                .expected = "MPTokenIssuance deleted with a non-zero ReferenceCount",
+                .precheck = applyAll({setCount(mptC, 1), eraseIssuance(mptC)}),
+                .txType = ttMPTOKEN_ISSUANCE_DESTROY,
+            },
+            {
+                .expected = "ReferenceCount increased by something other than a single LoanSet",
+                .precheck = setCount(mptA, 3),
+                .txType = ttACCOUNT_SET,
+            },
+            {
+                .expected = decreasedByOther,
+                .precheck = setCount(mptA, 1),
+                .txType = ttACCOUNT_SET,
+            },
+            // LoanDelete does not move the count: the loan it deletes has ended already.
+            {
+                .expected = decreasedByOther,
+                .precheck = setCount(mptA, 1),
+                .txType = ttLOAN_DELETE,
+            },
+            // A matching loan does not make the other lending transaction acceptable.
+            {
+                .expected = "ReferenceCount increased by something other than a single LoanSet",
+                .precheck = applyAll({createLoan(mptA), setCount(mptA, 3)}),
+                .txType = ttLOAN_PAY,
+            },
+            {
+                .expected = decreasedByOther,
+                .precheck = applyAll({endLoan(mptA), setCount(mptA, 1)}),
+                .txType = ttLOAN_SET,
+            },
+            // Two issuances move, each matched by a loan in its own MPT.
+            {
+                .expected = "ReferenceCount increased by something other than a single LoanSet",
+                .precheck = applyAll(
+                    {createLoan(mptA), setCount(mptA, 3), createLoan(mptB), setCount(mptB, 2)}),
+                .txType = ttLOAN_SET,
+            },
+            {
+                .expected = decreasedByOther,
+                .precheck =
+                    applyAll({endLoan(mptA), setCount(mptA, 1), endLoan(mptB), setCount(mptB, 0)}),
+                .txType = ttLOAN_PAY,
+            },
+            // The count moves, but no loan is created or ended to account for it.
+            {
+                .expected = "ReferenceCount increases do not match the MPT Loans created",
+                .precheck = setCount(mptA, 3),
+                .txType = ttLOAN_SET,
+            },
+            {
+                .expected = decreasesDoNotMatch,
+                .precheck = setCount(mptA, 1),
+                .txType = ttLOAN_PAY,
+            },
+            // A counted loan is created or ended, but the count does not move.
+            {
+                .expected = "ReferenceCount increases do not match the MPT Loans created",
+                .precheck = createLoan(mptA),
+                .txType = ttLOAN_SET,
+            },
+            {
+                .expected = decreasesDoNotMatch,
+                .precheck = endLoan(mptA),
+                .txType = ttLOAN_PAY,
+            },
+            {
+                .expected = decreasesDoNotMatch,
+                .precheck = endLoan(mptA),
+                .txType = ttLOAN_MANAGE,
+            },
+            // A loan is created or ended in one MPT, but the count of another moves.
+            {
+                .expected = "ReferenceCount increases do not match the MPT Loans created",
+                .precheck = applyAll({createLoan(mptA), setCount(mptB, 2)}),
+                .txType = ttLOAN_SET,
+            },
+            {
+                .expected = decreasesDoNotMatch,
+                .precheck = applyAll({endLoan(mptA), setCount(mptB, 0)}),
+                .txType = ttLOAN_PAY,
+            },
+            // A loan that is not counted is created or ended, and the count of its MPT moves.
+            // The decrease would release the counted loan of the FixedPrecision vault.
+            {
+                .expected = "ReferenceCount increases do not match the MPT Loans created",
+                .precheck = applyAll({createLoan(mptDCashBasis), setCount(mptD, 2)}),
+                .txType = ttLOAN_SET,
+            },
+            {
+                .expected = decreasesDoNotMatch,
+                .precheck = applyAll({endLoan(mptDCashBasis), setCount(mptD, 0)}),
+                .txType = ttLOAN_PAY,
+            },
+            {
+                .expected = decreasesDoNotMatch,
+                .precheck = applyAll({endLoan(mptDCashBasis), setCount(mptD, 0)}),
+                .txType = ttLOAN_MANAGE,
+            },
+        });
+
+        // all_ holds every amendment, so the vaults are FixedPrecision, except the one that
+        // the Preclose creates without fixCleanup3_4_0.
+        for (auto const& c : cases)
+        {
+            doInvariantCheck(
+                makeEnv(all_),
+                {c.expected},
+                c.precheck,
+                XRPAmount{},
+                STTx{c.txType, [](STObject&) {}},
+                {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+                createCountedLoans);
+        }
+    }
+
 public:
     void
     run() override
@@ -1839,6 +2144,7 @@ public:
         testConfidentialMPTTransfer();
         testMPT();
         testDeleteWithBalanceTwoHolders();
+        testReferenceCount();
     }
 };
 

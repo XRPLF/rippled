@@ -260,6 +260,8 @@ private:
         auto const startDateSeconds =
             static_cast<std::uint32_t>(state.startDate.time_since_epoch().count());
 
+        // The full payment interest rounds up with fixLendingProtocolV1_2, down otherwise.
+        bool const roundUp = env.current()->rules().enabled(fixLendingProtocolV1_2);
         Number const fullPaymentInterest = computeFullPaymentInterest(
             env.current()->rules(),
             rawLoanState.principalOutstanding,
@@ -271,7 +273,10 @@ private:
             closeInterestRateValue);
 
         Number const roundedFullInterestAmount = roundToAsset(
-            broker.asset, fullPaymentInterest, state.loanScale, Number::RoundingMode::Downward);
+            broker.asset,
+            fullPaymentInterest,
+            state.loanScale,
+            roundUp ? Number::RoundingMode::Upward : Number::RoundingMode::Downward);
         Number const roundedFullManagementFee = computeManagementFee(
             env.current()->rules(),
             broker.asset,

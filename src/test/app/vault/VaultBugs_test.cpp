@@ -3224,6 +3224,65 @@ private:
         }
     }
 
+    // Withdrawing more than 1e17 shares of an XRP vault converts to more drops
+    // than XRP can hold. Pre-fixLendingProtocolV1_2 the conversion throws
+    // AmountOutOfRange, which VaultWithdraw does not catch: tefEXCEPTION.
+    // Post-fix it throws std::overflow_error, which is caught: tecPATH_DRY.
+    void
+    testBugShareWithdrawAboveXrpRange()
+    {
+        using namespace test::jtx;
+
+        auto const runScenario = [this](FeatureBitset features, TER expected) {
+            std::string logs;
+            {
+                Env env(*this, features, std::make_unique<test::CaptureLogs>(&logs));
+                Account const owner{"owner"};
+                Account const depositor{"depositor"};
+                env.fund(XRP(10'000), owner, depositor);
+                env.close();
+
+                Vault const vault{env};
+                auto [tx, keylet] = vault.create({.owner = owner, .asset = xrpIssue()});
+                env(tx);
+                env.close();
+                env(vault.deposit(
+                    {.depositor = depositor, .id = keylet.key, .amount = XRP(1'000)}));
+                env.close();
+
+                auto const vaultSle = env.le(keylet);
+                env.memoize(Account("vault", vaultSle->at(sfAccount)));
+                MPTIssue const share{vaultSle->at(sfShareMPTID)};
+                auto const sharesBefore = env.balance(depositor, share);
+                Number const assetsTotalBefore = vaultSle->at(sfAssetsTotal);
+                std::int64_t const aboveXrpRange =
+                    static_cast<std::int64_t>(STAmount::kMaxNativeN) + 1;
+
+                env(vault.withdraw({
+                        .depositor = depositor,
+                        .id = keylet.key,
+                        .amount = STAmount{share, aboveXrpRange},
+                    }),
+                    Ter(expected));
+                env.close();
+
+                BEAST_EXPECT(env.balance(depositor, share) == sharesBefore);
+                BEAST_EXPECT(Number(env.le(keylet)->at(sfAssetsTotal)) == assetsTotalBefore);
+            }
+            bool const escaped = logs.contains("Native currency amount out of range");
+            BEAST_EXPECT(escaped == (expected == tefEXCEPTION));
+        };
+
+        testcase(
+            "bug: VaultWithdraw of more shares than XRP can represent escapes as "
+            "tefEXCEPTION (pre-fixLendingProtocolV1_2)");
+        runScenario(all_ - fixLendingProtocolV1_2, tefEXCEPTION);
+        testcase(
+            "bug: VaultWithdraw of more shares than XRP can represent fails as "
+            "tecPATH_DRY (post-fixLendingProtocolV1_2)");
+        runScenario(all_, tecPATH_DRY);
+    }
+
 public:
     void
     run() override
@@ -3255,6 +3314,7 @@ public:
         testBugDepositUnderchargesAtFractionalSharePrice();
         testZeroPayoutBelowOneUnitSharePrice();
         testBugDepositDustFromPowerOfTenBalance();
+        testBugShareWithdrawAboveXrpRange();
     }
 };
 

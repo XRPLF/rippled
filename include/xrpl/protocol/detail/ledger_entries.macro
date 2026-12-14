@@ -419,6 +419,7 @@ LEDGER_ENTRY(ltMPTOKEN_ISSUANCE, 0x007e, MPTokenIssuance, mpt_issuance, ({
     {sfAuditorKeyEpoch,          SoeOptional},
     {sfInitialIssuerEncryptionKey, SoeOptional},
     {sfConfidentialOutstandingAmount, SoeDefault},
+    {sfReferenceCount,           SoeDefault},
 }))
 
 /** A ledger object which tracks MPToken

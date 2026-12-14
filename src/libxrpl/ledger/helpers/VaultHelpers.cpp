@@ -322,6 +322,19 @@ adjustVaultBalances(SLE::Ref vault, VaultBalanceChange const& change, beast::Jou
     if (lossUnrealizedAfter > assetsDeployedAfter)
         return tecLIMIT_EXCEEDED;
 
+    // AssetsTotal counts the principal that is lent out on top of the cash the
+    // Vault holds, so it can pass the largest amount the asset is able to hold
+    // while each balance still fits. Only LoanPay can reach this, by paying
+    // interest, late interest included: VaultDeposit is refused in
+    // checkOptionalVaultInflow, LoanSet moves cash to AssetsDeployed, and
+    // default, impair, withdraw and clawback do not raise the total. Checked
+    // in the rounding mode syncAssetsTotal stores the total in.
+    {
+        NumberRoundModeGuard const rg(Number::RoundingMode::Downward);
+        if (!isRepresentable(asset, Number(availableAfter) + assetsDeployedAfter))
+            return tecLIMIT_EXCEEDED;
+    }
+
     // Every caller derives principal from a Loan's own PrincipalOutstanding so the new total must
     // stay representable at the asset's own 16-digit precision too.
     XRPL_ASSERT(
@@ -457,6 +470,15 @@ checkOptionalVaultInflow(SLE::ConstRef vault, STAmount const& amount)
     STAmount const rounded =
         roundToPosteriorVaultScale(vault, amount, Number::RoundingMode::TowardsZero);
     int const baseScale = getVaultBaseScale(vault);
+    // AssetsTotal counts the principal that is lent out, so AssetsTotal plus
+    // the amount can pass the largest amount an XRP or MPT asset is able to
+    // hold, which is above the Open limit. Checked in the rounding mode
+    // getPosteriorVaultScale adds the two in, since it throws on such a sum.
+    {
+        NumberRoundModeGuard const rg(Number::RoundingMode::ToNearest);
+        if (!isRepresentable(vault->at(sfAsset), getAssetsTotal(vault) + Number(rounded)))
+            return tecLIMIT_EXCEEDED;
+    }
     // Keep this explicit even though a non-negative YieldUnrealized makes the
     // Open-zone capacity ceiling reject every coarsening transition too. The
     // protocol defines both conditions independently.

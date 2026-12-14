@@ -92,6 +92,62 @@ public:
 };
 
 /**
+ * @brief Invariants: an MPTokenIssuance counts the Loans denominated in it
+ *
+ * Enforced from fixLendingProtocolV1_2. A new issuance has no ReferenceCount, and an
+ * issuance is not deleted if its count is non-zero before or after the transaction.
+ *
+ * The count is the number of counted Loans in that MPT that still have payments
+ * remaining. A Loan is counted when its Vault is FixedPrecision and holds an MPT, see
+ * loanCountedIssue(). Only LoanSet raises a count, and only LoanPay and LoanManage lower
+ * one, by 1 and on a single issuance. It goes up if and only if a counted Loan in that MPT
+ * is created, and down if and only if one is paid off or defaulted (its PaymentRemaining
+ * reaches zero). A Loan that is not counted never moves a count.
+ */
+class ValidMPTIssuanceReferenceCount
+{
+    // Keys of the MPTokenIssuances whose ReferenceCount went up by exactly one.
+    std::vector<UInt256> increasedIssuances_;
+    // Keys of the MPTokenIssuances whose ReferenceCount went down by exactly one.
+    std::vector<UInt256> decreasedIssuances_;
+    std::vector<SLE::const_pointer> createdLoans_;
+    // Loans whose PaymentRemaining went from above zero to zero.
+    std::vector<SLE::const_pointer> endedLoans_;
+    bool countSetOnCreate_ = false;
+    bool countChangedByMoreThanOne_ = false;
+    bool referencedIssuanceDeleted_ = false;
+
+public:
+    /**
+     * @brief Track ReferenceCount changes and the Loans created or ended.
+     *
+     * @param isDelete Whether the ledger entry is being deleted.
+     * @param before The ledger entry before transaction application.
+     * @param after The ledger entry after transaction application.
+     */
+    void
+    visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after);
+
+    /**
+     * @brief Verify that every ReferenceCount change matches a Loan in that MPT.
+     *
+     * @param tx The transaction being checked.
+     * @param result The transaction result code.
+     * @param fee The fee charged by the transaction.
+     * @param view The ledger view after transaction application.
+     * @param j Journal used for diagnostics.
+     * @return true if the invariant checks pass, otherwise false.
+     */
+    [[nodiscard]] bool
+    finalize(
+        STTx const& tx,
+        TER const result,
+        XRPAmount const fee,
+        ReadView const& view,
+        beast::Journal const& j);
+};
+
+/**
  * @brief Verify public MPT amount and outstanding amount accounting.
  *
  * Checks that OutstandingAmount does not exceed MaximumAmount and that
