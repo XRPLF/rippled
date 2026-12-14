@@ -92,7 +92,6 @@ class Event(StrEnum):
     TAG = "tag"
     # The events that a workflow passes in place of its GitHub event.
     WEEKLY = "weekly"
-    TAG_SANITIZERS = "tag_sanitizers"
 
 
 class RefType(StrEnum):
@@ -160,9 +159,6 @@ def _check_disabled(disabled: object) -> None:
 # Every config lists in 'events' the matrix events that build it, drawn from
 # Event. No event implies another. Every config lists 'workflow_dispatch' and
 # either 'schedule' or 'weekly', so each config has one scheduled run.
-#
-# on-tag.yml has one chain of jobs for 'tag' and one for 'tag_sanitizers'. No
-# config lists both.
 #
 # Configs may also opt into 'benchmark' to smoke-run the benchmarks, or carry a
 # 'package' map to be packaged as well. Either applies to every entry a config
@@ -413,10 +409,9 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
 def publishes(cfg: LinuxConfig, event: Event) -> bool:
     """Tell whether 'event' can publish the package of a packaged config.
 
-    A push and both chains of a tag can publish each package that they build.
-    The nightly run builds every package, but can publish only those that no
-    push builds, so that it does not publish a package again that a push
-    published already.
+    A push and a tag can publish each package that they build. The nightly run
+    builds every package, but can publish only those that no push builds, so
+    that it does not publish a package again that a push published already.
     For every other event the publish job is a dry run.
 
     The calling workflow decides if the run publishes at all.
@@ -427,7 +422,7 @@ def publishes(cfg: LinuxConfig, event: Event) -> bool:
     """
     if event == Event.SCHEDULE:
         return Event.PUSH not in cfg.events
-    return event in (Event.PUSH, Event.TAG, Event.TAG_SANITIZERS)
+    return event in (Event.PUSH, Event.TAG)
 
 
 def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntry]:
@@ -527,15 +522,6 @@ def install_matrix(
     ]
 
 
-def packages_plain_deb(entries: list[PackagingEntry]) -> bool:
-    """Tell if 'entries' has the plain DEB, which the Docker images are built from.
-
-    @param entries The packaging matrix.
-    @return True if the matrix packages the plain DEB.
-    """
-    return any(e.package_type == "deb" and e.package_name == BASE_NAME for e in entries)
-
-
 def expand_platform_matrix(pf: PlatformFile, event: Event) -> list[MatrixEntry]:
     """Expand a PlatformFile (macOS or Windows) into the matrix 'event' builds.
 
@@ -613,7 +599,7 @@ if __name__ == "__main__":
         help="The GitHub event that triggered the run (github.event_name), or "
         "the event that the calling workflow passes in its place.",
         type=Event,
-        choices=(*GITHUB_EVENTS, Event.WEEKLY, Event.TAG_SANITIZERS),
+        choices=(*GITHUB_EVENTS, Event.WEEKLY),
         required=True,
     )
     parser.add_argument(
@@ -639,7 +625,6 @@ if __name__ == "__main__":
         linux = LinuxFile.load(config_file(LINUX))
         entries = expand_linux_packaging(linux, event)
         print(f"install={json.dumps({'include': install_matrix(linux, entries)})}")
-        print(f"docker={json.dumps(packages_plain_deb(entries))}")
         # An unlabeled pull request packages nothing, and GitHub Actions fails a
         # job whose strategy matrix has no entries, so the package job reads this
         # count and skips on zero.

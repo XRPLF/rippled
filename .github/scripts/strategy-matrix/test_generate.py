@@ -21,8 +21,6 @@ LINUX = g.LinuxFile.load(g.config_file(g.LINUX))
 PLATFORMS = [g.PlatformFile.load(g.config_file(p)) for p in (g.MACOS, g.WINDOWS)]
 EVENTS = tuple(g.Event)
 MERGE_EVENTS = (g.Event.READY_TO_MERGE, g.Event.MERGE_GROUP, g.Event.PUSH)
-# The release chain and the sanitizer chain of a tag, which run in one workflow run.
-TAG_EVENTS = (g.Event.TAG, g.Event.TAG_SANITIZERS)
 CONFIGS = [c for cfgs in LINUX.configs.values() for c in cfgs] + [
     c for pf in PLATFORMS for c in pf.configs
 ]
@@ -429,55 +427,16 @@ def test_each_package_is_published_by_a_push_or_by_the_nightly_run() -> None:
 
     assert published(g.Event.PUSH) == names(g.Event.PUSH)
     assert published(g.Event.SCHEDULE) == names(g.Event.SCHEDULE) - names(g.Event.PUSH)
-    publishing = (g.Event.PUSH, g.Event.SCHEDULE, *TAG_EVENTS)
     for event in EVENTS:
         assert names(event) <= names(g.Event.SCHEDULE), event
-        if event not in publishing:
+        if event not in (g.Event.PUSH, g.Event.TAG, g.Event.SCHEDULE):
             assert not published(event), event
 
 
 def test_tag_builds_only_what_it_publishes() -> None:
-    entries = packaged(g.Event.TAG)
-    assert all(e.publish for e in entries)
-    names = {e.xrpld_artifact_name.removeprefix("xrpld-") for e in entries}
-    assert set(build_names(g.Event.TAG)) == names | downloaded_by_name()
-
-
-def test_tag_builds_and_packages_no_sanitizer_config() -> None:
-    # A sanitizer build is slow and can fail, so it is not in the release chain.
-    matrix = g.expand_linux_matrix(LINUX, g.Event.TAG)
-    assert matrix
-    assert not [e.config_name for e in matrix if e.sanitizers]
-    assert not [e.package_name for e in packaged(g.Event.TAG) if e.sanitizer]
-
-
-def test_tag_sanitizers_builds_and_publishes_the_packaged_sanitizer_configs() -> None:
-    # The nightly run packages every package, so it names every sanitizer package.
-    sanitizer = [e for e in packaged(g.Event.SCHEDULE) if e.sanitizer]
-    assert sanitizer
-    entries = packaged(g.Event.TAG_SANITIZERS)
-    assert entries == [dataclasses.replace(e, publish=True) for e in sanitizer]
-    assert set(build_names(g.Event.TAG_SANITIZERS)) == {
-        e.xrpld_artifact_name.removeprefix("xrpld-") for e in entries
-    }
-
-
-def test_tag_chains_share_no_artifact_and_no_package() -> None:
-    # Both chains are in one run and share its artifacts, so a config or a
-    # package in both would be uploaded or published twice.
-    release, sanitizers = TAG_EVENTS
-    assert not set(build_names(release)) & set(build_names(sanitizers))
-    names = [
-        {(e.package_type, e.package_name) for e in packaged(event)}
-        for event in TAG_EVENTS
-    ]
-    assert not names[0] & names[1]
-
-
-def test_tag_chains_publish_what_develop_publishes() -> None:
-    develop = published(g.Event.PUSH) | published(g.Event.SCHEDULE)
-    assert develop
-    assert published(g.Event.TAG) | published(g.Event.TAG_SANITIZERS) == develop
+    entries = g.expand_linux_packaging(LINUX, g.Event.TAG)
+    packaged = {e.xrpld_artifact_name.removeprefix("xrpld-") for e in entries}
+    assert set(build_names(g.Event.TAG)) == packaged | downloaded_by_name()
 
 
 def test_packaging_consumes_what_the_same_event_builds() -> None:
@@ -492,15 +451,35 @@ def test_packaging_consumes_what_the_same_event_builds() -> None:
             assert entry.package_type in g.PACKAGE_TYPES.values()
 
 
-def test_docker_job_finds_its_downloads() -> None:
-    # The Docker job downloads these artifacts whether or not their config is
+def test_packaging_events_build_what_the_workflow_downloads() -> None:
+    # The packaging workflow runs on every event that packages something, and
+    # its Docker job downloads these artifacts whether or not their config is
     # disabled, so disabling one of them needs a workflow change as well.
     for event in EVENTS:
-        if g.packages_plain_deb(packaged(event)):
+        if g.expand_linux_packaging(LINUX, event):
             assert downloaded_by_name() <= set(build_names(event)), event
-        elif packaged(event):
-            assert event == g.Event.TAG_SANITIZERS, event
-    assert g.packages_plain_deb(packaged(g.Event.TAG))
+
+
+def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
+    # The Docker job copies only the plain xrpld deb into its image context, and
+    # the install-test job of a format fails on an empty package list, so every
+    # event that packages anything packages the plain deb and at least one
+    # package of every format.
+    for event in EVENTS:
+        entries = g.expand_linux_packaging(LINUX, event)
+        if not entries:
+            continue
+        assert any(
+            e.package_type == "deb" and not e.package_variant for e in entries
+        ), event
+        for package_type in g.PACKAGE_TYPES.values():
+            assert any(e.package_type == package_type for e in entries), event
+
+
+def test_tag_publishes_what_develop_publishes() -> None:
+    develop = published(g.Event.PUSH) | published(g.Event.SCHEDULE)
+    assert develop
+    assert published(g.Event.TAG) == develop
 
 
 def main() -> int:
