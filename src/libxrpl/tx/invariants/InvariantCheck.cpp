@@ -161,7 +161,7 @@ XRPNotCreated::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef aft
                 {
                     XRPL_ASSERT(
                         isXRP((*before)[sfFeeAmount]),
-                        "XRPNotCreated::visitEntry : Sponsorship.FeeAmount is XRP");
+                        "xrpl::XRPNotCreated::visitEntry : before Sponsorship.FeeAmount is XRP");
                     drops_ -= (*before)[sfFeeAmount].xrp().drops();
                 }
                 break;
@@ -195,7 +195,7 @@ XRPNotCreated::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef aft
             {
                 XRPL_ASSERT(
                     isXRP((*after)[sfFeeAmount]),
-                    "XRPNotCreated::visitEntry : Sponsorship.FeeAmount is XRP");
+                    "xrpl::XRPNotCreated::visitEntry : after Sponsorship.FeeAmount is XRP");
                 drops_ += (*after)[sfFeeAmount].xrp().drops();
             }
             break;
@@ -816,7 +816,7 @@ ValidNewAccountRoot::finalize(
 
 static std::optional<STAmount>
 clawbackTrustLineBalanceInHolderTerms(
-    SLE::const_pointer const& sle,
+    SLE::ConstPointer const& sle,
     AccountID const& holder,
     AccountID const& issuer,
     Currency const& currency)
@@ -1275,10 +1275,8 @@ NoModifiedUnmodifiableFields::finalize(
         }
         return changed;
     };
-    for (auto const& slePair : changedEntries_)
+    for (auto const& [before, after] : changedEntries_)
     {
-        auto const& before = slePair.first;
-        auto const& after = slePair.second;
         auto const type = after->getType();
         // featureLendingProtocol gates enforcement, not detection: changes are
         // always logged, but the transaction is only failed once the amendment

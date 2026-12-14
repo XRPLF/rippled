@@ -124,13 +124,13 @@ private:
                 maxIn_.emplace(*max);
         }
 
-        if (AMMEntryR const ammSle(in, out, ctx.view);
-            ammSle && ammSle->at(sfLPTokenBalance) != beast::kZero)
+        if (AMMEntryR const ammEntry(in, out, ctx.view);
+            ammEntry && ammEntry->at(sfLPTokenBalance) != beast::kZero)
         {
             ammLiquidity_.emplace(
                 ctx.view,
-                ammSle->at(sfAccount),
-                ammSle.tradingFee(ctx.ammContext.account()),
+                ammEntry->at(sfAccount),
+                ammEntry.tradingFee(ctx.ammContext.account()),
                 in,
                 out,
                 ctx.ammContext,
@@ -1848,7 +1848,7 @@ bookStepEqual(Step const& step, xrpl::Book const& book)
             else
             {
                 // LCOV_EXCL_START
-                UNREACHABLE("xrpl::bookStepEqual : invalid book step");
+                UNREACHABLE("xrpl::test::bookStepEqual : invalid book step");
                 return false;
                 // LCOV_EXCL_STOP
             }

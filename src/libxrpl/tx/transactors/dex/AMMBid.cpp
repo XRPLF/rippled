@@ -100,14 +100,14 @@ AMMBid::preflight(PreflightContext const& ctx)
 TER
 AMMBid::preclaim(PreclaimContext const& ctx)
 {
-    AMMEntryR const ammSle(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view, ctx.j);
-    if (!ammSle)
+    AMMEntryR const ammEntry(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view, ctx.j);
+    if (!ammEntry)
     {
         JLOG(ctx.j.debug()) << "AMM Bid: Invalid asset pair.";
         return terNO_AMM;
     }
 
-    auto const lpTokensBalance = ammSle->at(sfLPTokenBalance);
+    auto const lpTokensBalance = ammEntry->at(sfLPTokenBalance);
     if (lpTokensBalance == beast::kZero)
         return tecAMM_EMPTY;
 
@@ -123,7 +123,7 @@ AMMBid::preclaim(PreclaimContext const& ctx)
         }
     }
 
-    auto const lpTokens = ammSle.lpHolds(ctx.tx[sfAccount]);
+    auto const lpTokens = ammEntry.lpHolds(ctx.tx[sfAccount]);
     // Not LP
     if (lpTokens == beast::kZero)
     {
@@ -189,21 +189,21 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
 {
     using namespace std::chrono;
     bool const fix350Enabled = ctx.view().rules().enabled(fixCleanup3_5_0);
-    AMMEntryW ammSle(ctx.tx[sfAsset], ctx.tx[sfAsset2], sb, j);
-    if (!ammSle)
+    AMMEntryW ammEntry(ctx.tx[sfAsset], ctx.tx[sfAsset2], sb, j);
+    if (!ammEntry)
         return {tecINTERNAL, false};
-    STAmount const lptAMMBalance = ammSle->at(sfLPTokenBalance);
-    auto const lpTokens = ammSle.lpHolds(account);
+    STAmount const lptAMMBalance = ammEntry->at(sfLPTokenBalance);
+    auto const lpTokens = ammEntry.lpHolds(account);
 
-    XRPL_ASSERT(ammSle->isFieldPresent(sfAuctionSlot), "xrpl::applyBid : has auction slot");
-    if (!ammSle->isFieldPresent(sfAuctionSlot))
+    XRPL_ASSERT(ammEntry->isFieldPresent(sfAuctionSlot), "xrpl::applyBid : has auction slot");
+    if (!ammEntry->isFieldPresent(sfAuctionSlot))
         return {tecINTERNAL, false};
 
-    auto& auctionSlot = ammSle->peekFieldObject(sfAuctionSlot);
+    auto& auctionSlot = ammEntry->peekFieldObject(sfAuctionSlot);
     auto const current =
         duration_cast<seconds>(ctx.view().header().parentCloseTime.time_since_epoch()).count();
     // Auction slot discounted fee
-    auto const ammTradingFee = ammSle->at(sfTradingFee);
+    auto const ammTradingFee = ammEntry->at(sfTradingFee);
     auto const discountedFee = ammTradingFee / kAuctionSlotDiscountedFeeFraction;
     // Min price
     auto const minSlotPrice = ammAuctionMinSlotPrice(lptAMMBalance, ammTradingFee);
@@ -269,9 +269,9 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
         {
             if (auto const ter = checkLPTokenFloor(
                     sb,
-                    ammSle->at(sfAccount),
-                    ammSle->at(sfAsset),
-                    ammSle->at(sfAsset2),
+                    ammEntry->at(sfAccount),
+                    ammEntry->at(sfAsset),
+                    ammEntry->at(sfAsset2),
                     lptAMMBalance - saBurn,
                     ctx.journal);
                 !isTesSuccess(ter))
@@ -287,8 +287,8 @@ applyBid(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Journa
             JLOG(ctx.journal.debug()) << "AMM Bid: failed to redeem.";
             return res;
         }
-        ammSle->setFieldAmount(sfLPTokenBalance, lptAMMBalance - saBurn);
-        ammSle.updateInView();
+        ammEntry->setFieldAmount(sfLPTokenBalance, lptAMMBalance - saBurn);
+        ammEntry.updateInView();
         return tesSUCCESS;
     };
 

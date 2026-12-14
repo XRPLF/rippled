@@ -62,7 +62,7 @@ private:
      * asset2's amount will be calculated according to the current proportion.
      * Since it is two-asset withdrawal, tfee is omitted.
      * @param view
-     * @param ammSle AMM ledger entry
+     * @param ammEntry AMM ledger entry
      * @param holder LP account whose LP tokens are clawed back
      * @param ammAccount current AMM account
      * @param amountBalance current AMM asset1 balance
@@ -76,7 +76,7 @@ private:
     std::tuple<TER, STAmount, STAmount, std::optional<STAmount>>
     equalWithdrawMatchingOneAmount(
         Sandbox& view,
-        AMMEntryR const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& holder,
         AccountID const& ammAccount,
         STAmount const& amountBalance,
