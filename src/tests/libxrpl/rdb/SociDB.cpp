@@ -327,10 +327,11 @@ TEST_F(SociDBWal, checkpoint_without_session_does_nothing)
     ASSERT_EQ(rows, 100);
 
     session_.reset();
+    auto const messagesBefore = registry_.messages();
     checkpointer->checkpoint();
 
     EXPECT_EQ(std::filesystem::file_size(dbPath_), sizeBefore);
-    EXPECT_FALSE(parseCheckpointLog(registry_.messages()));
+    EXPECT_EQ(registry_.messages(), messagesBefore);
 }
 
 TEST_F(SociDBWal, wal_hook_stays_below_the_page_count)
