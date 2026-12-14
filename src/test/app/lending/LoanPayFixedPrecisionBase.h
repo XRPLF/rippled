@@ -128,6 +128,9 @@ protected:
         std::uint32_t paymentInterval = 24 * 60 * 60;
         std::uint32_t paymentTotal = 5;
         std::optional<Number> payment = std::nullopt;
+        // The close interest of a coarsening loan that is paid in full. LoanSet refuses a loan
+        // whose principal and close interest together pass the size limit.
+        TenthBips32 closeInterestRate = lending::kMaxCloseInterestRate;
     };
 
     void
@@ -270,7 +273,7 @@ protected:
             }
             else if (i == 0)
             {
-                submit(kCloseInterestRate(kMaxCloseInterestRate));
+                submit(kCloseInterestRate(params.closeInterestRate));
             }
             else
             {

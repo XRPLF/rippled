@@ -623,10 +623,12 @@ LoanSet::doApply()
     // fixLendingProtocolV1_2: LoanSet and LoanPay hold every payment to fitsAtLoanScale.
     if (view.rules().enabled(fixLendingProtocolV1_2))
     {
-        // A fixed fee must not push one payment past the size limit. Only fixed amounts are
-        // bounded here. Interest that depends on time, such as the accrued interest of a full
-        // payment or late interest, is not, and can push a payment slightly past the limit. That
-        // only costs rounding.
+        // A payment must not be pushed past the size limit by amounts that are fixed when the
+        // loan is created: the fees and the close interest. Interest that depends on time, such
+        // as the accrued interest of a full payment or late interest, is not bounded here. For an
+        // IOU it can push a payment slightly past the limit, which only costs rounding. For XRP
+        // and MPT a late payment that late interest pushes past the largest amount of the asset
+        // can not be made, and the loan can then only be defaulted.
         auto const serviceFee = tx[~sfLoanServiceFee].value_or(Number{});
         auto const lateFee = tx[~sfLatePaymentFee].value_or(Number{});
         auto const closeFee = tx[~sfClosePaymentFee].value_or(Number{});
@@ -648,9 +650,10 @@ LoanSet::doApply()
             return tecPRECISION_LOSS;
         }
 
-        // A full payment carries the principal, the close interest and the close fee. A loan with
-        // a single installment can not be paid in full, so its close fee is never charged.
-        if (closeFee != beast::kZero && paymentTotal > 1)
+        // A full payment carries the principal, the close interest and the close fee. The close
+        // interest counts with or without a close fee. A loan with a single installment can not
+        // be paid in full, so neither is ever charged.
+        if (paymentTotal > 1)
         {
             TenthBips32 const closeInterestRate{tx[~sfCloseInterestRate].value_or(0)};
             if (!fitsAtLoanScale(
@@ -659,7 +662,8 @@ LoanSet::doApply()
                         closeFee,
                     properties.loanScale))
             {
-                JLOG(j_.warn()) << "ClosePaymentFee is too large for the loan.";
+                JLOG(j_.warn())
+                    << "ClosePaymentFee and the close interest are too large for the loan.";
                 return tecPRECISION_LOSS;
             }
         }

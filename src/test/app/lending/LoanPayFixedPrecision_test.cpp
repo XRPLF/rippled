@@ -2714,10 +2714,14 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             setupLendingVault(env, owner, depositor, asset, deposit, investmentWindow, scale);
         auto const loanKeylet = nextLoanKeylet(env, fixture);
         std::uint32_t const gracePeriod = 60;
+        // LoanSet holds the principal plus the close interest to sixteen digits. At 66.6% they
+        // stay just inside, and the interest accrued over five days takes the full payment
+        // past them.
+        TenthBips32 const closeInterestRate{late ? 0u : 66'600u};
         env(set(depositor, fixture.brokerKeylet.key, principal),
             kInterestRate(late ? TenthBips32{0} : percentageToTenthBips(10)),
             kLateInterestRate(lending::kMaxLateInterestRate),
-            kCloseInterestRate(lending::kMaxCloseInterestRate),
+            kCloseInterestRate(closeInterestRate),
             kGracePeriod(gracePeriod),
             kPaymentInterval(paymentInterval),
             kPaymentTotal(3),
@@ -2729,7 +2733,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             return;
 
         // Late: two years past the grace period, so late interest alone is twice the principal.
-        // Close: five days in, so the 100% close interest about doubles what is owed.
+        // Close: five days in, so the close interest and the accrued interest are both owed.
         std::uint32_t const payAt = late
             ? loanSle->at(sfNextPaymentDueDate) + gracePeriod + (730 * day)
             : loanSle->at(sfStartDate) + (5 * day);
@@ -2777,10 +2781,11 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
     };
 
     // An IOU vault at Scale 0 (Open limit 9e15) with a 10% management fee. A zero-interest loan
-    // for most of the deposit with 100% close interest is paid in full five days in, so the close
-    // interest lifts AssetsTotal to 16,199,999,999,999,890: past the Open limit, onto the posterior
-    // grid of 10. smallLoans, borrowed by small with a 10-day interval, are originated first,
-    // because a coarsened vault refuses LoanSet.
+    // for most of the deposit with 24.99% close interest is paid in full five days in, so the
+    // close interest lifts AssetsTotal to 10,799,279,999,999,900: past the Open limit, onto the
+    // posterior grid of 10. The close interest is the largest that LoanSet accepts for this
+    // principal, as the two together have to fit in sixteen digits. smallLoans, borrowed by small
+    // with a 10-day interval, are originated first, because a coarsened vault refuses LoanSet.
     std::optional<ScaleZeroCoarsened>
     coarsenScaleZeroVault(test::jtx::Env& env, std::vector<ExtraLoan> smallLoans)
     {
@@ -2818,6 +2823,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
                 .paymentInterval = 30 * day,
                 .paymentTotal = 2,
                 .payment = Number{16, 15},
+                .closeInterestRate = TenthBips32{24'990},
             });
 
         for (auto const& loan : coarsened.loanKeylets)
@@ -2837,9 +2843,9 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         };
     }
 
-    // At Scale 0 the full payment's vault credit needs 17 digits. It used to abort a debug
-    // build. It is credited on the posterior grid of 10, leaves the vault past its Open limit
-    // with nothing deployed, and the vault then refuses new loans.
+    // At Scale 0 the full payment takes AssetsTotal to 17 digits. It is credited on the
+    // posterior grid of 10, leaves the vault past its Open limit with nothing deployed, and the
+    // vault then refuses new loans.
     void
     testScaleZeroFullPaymentPastOpenLimit()
     {
@@ -2856,7 +2862,7 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
             return;
         auto const& fixture = coarsened->coarsened.fixture;
 
-        Number const expected{16'199'999'999'999'890LL};
+        Number const expected{10'799'279'999'999'900LL};
         auto const after = snapshotVault(env, fixture.vaultKeylet, coarsened->accounts.asset);
         BEAST_EXPECT(after.available == expected);
         BEAST_EXPECT(after.total == expected);
@@ -4187,6 +4193,22 @@ public:
                     .closeFee = max,
                 },
             };
+            // The close interest counts without a close fee as well. A FixedPrecision vault
+            // holds at most 9 * 10^15, so a principal this large only fits the other vaults.
+            if (!fixed)
+            {
+                cases.push_back({
+                    .name = "close interest at the limit, no close fee",
+                    .principal = Number{46, 17},
+                    .closeInterestRate = TenthBips32{100'000},
+                });
+                cases.push_back({
+                    .name = "close interest over the limit, no close fee",
+                    .principal = Number{5, 18},
+                    .closeInterestRate = TenthBips32{100'000},
+                    .ter = tecPRECISION_LOSS,
+                });
+            }
         }
         else
         {
@@ -4278,6 +4300,25 @@ public:
                     .paymentTotal = 1,
                     .serviceFee = Number{1, -2},
                     .lateFee = Number{1, -2},
+                },
+                // The close interest counts without a close fee as well: 6 * 10^13 at 66.666%
+                // stays below 10^14, and at 66.667% passes it.
+                {
+                    .name = "close interest at the limit, no close fee",
+                    .principal = Number{6, 13},
+                    .closeInterestRate = TenthBips32{66'666},
+                },
+                {
+                    .name = "close interest over the limit, no close fee",
+                    .principal = Number{6, 13},
+                    .closeInterestRate = TenthBips32{66'667},
+                    .ter = tecPRECISION_LOSS,
+                },
+                {
+                    .name = "single installment, close interest past the limit, no close fee",
+                    .principal = Number{6, 13},
+                    .paymentTotal = 1,
+                    .closeInterestRate = TenthBips32{100'000},
                 },
                 {
                     .name = "no close fee on a loan just under the limit",
