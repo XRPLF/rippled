@@ -1929,7 +1929,7 @@ r.ripple.com:51235
     {
         testcase("invalid value names the section");
 
-        constexpr std::uint64_t kMaxDrops = std::numeric_limits<XRPAmount::value_type>::max();
+        constexpr std::uint64_t kMaxDrops = std::numeric_limits<XRPAmount::ValueType>::max();
         constexpr std::uint64_t kWrappedInterval = (std::uint64_t{1} << 32) + 60;
 
         // A value that does not parse throws std::runtime_error, which names
@@ -2044,7 +2044,7 @@ r.ripple.com:51235
         BEAST_EXPECT(single(Sections::kNetworkQuorum, "5").networkQuorum == 5);
 
         // The largest count of drops that an XRPAmount holds is accepted.
-        constexpr auto kMaxDrops = std::numeric_limits<XRPAmount::value_type>::max();
+        constexpr auto kMaxDrops = std::numeric_limits<XRPAmount::ValueType>::max();
         BEAST_EXPECT(
             single(Sections::kFeeDefault, std::to_string(kMaxDrops)).fees.referenceFee ==
             XRPAmount{kMaxDrops});
