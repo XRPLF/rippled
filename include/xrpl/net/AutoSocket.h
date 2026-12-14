@@ -19,7 +19,6 @@
 // Socket wrapper that supports both SSL and non-SSL connections.
 // Generally, handle it as you would an SSL connection.
 // To force a non-SSL connection, just don't call async_handshake.
-// To force SSL only inbound, call setSSLOnly.
 
 class AutoSocket
 {

@@ -115,19 +115,27 @@ def test_pull_request_labels() -> None:
         event(g.Event.PULL_REQUEST, [g.MERGE_GROUP_LABEL], g.RefType.BRANCH)
         == g.Event.MERGE_GROUP
     )
+    assert (
+        event(g.Event.PULL_REQUEST, [g.FULL_CI_LABEL], g.RefType.BRANCH)
+        == g.Event.WORKFLOW_DISPATCH
+    )
     both = [g.READY_TO_MERGE_LABEL, g.MERGE_GROUP_LABEL]
     assert event(g.Event.PULL_REQUEST, both, g.RefType.BRANCH) == g.Event.MERGE_GROUP
     assert (
         event(g.Event.PULL_REQUEST, both[::-1], g.RefType.BRANCH) == g.Event.MERGE_GROUP
+    )
+    every = [g.READY_TO_MERGE_LABEL, g.FULL_CI_LABEL, g.MERGE_GROUP_LABEL]
+    assert (
+        event(g.Event.PULL_REQUEST, every, g.RefType.BRANCH)
+        == g.Event.WORKFLOW_DISPATCH
     )
 
 
 def test_other_events_ignore_labels() -> None:
     for event in g.GITHUB_EVENTS:
         if event != g.Event.PULL_REQUEST:
-            assert (
-                g.matrix_event(event, [g.MERGE_GROUP_LABEL], g.RefType.BRANCH) == event
-            )
+            for label in (g.MERGE_GROUP_LABEL, g.FULL_CI_LABEL):
+                assert g.matrix_event(event, [label], g.RefType.BRANCH) == event
 
 
 def test_push_of_a_tag() -> None:
@@ -202,19 +210,20 @@ def test_images_name_the_distro() -> None:
 
 def test_sanitizer_build_packages_as_its_own_variant() -> None:
     sanitized = {
-        "compiler": ["clang"],
+        "compiler": ["gcc", "clang"],
         "events": [g.Event.TAG],
         "sanitizers": ["address", "thread"],
         **WITH_VALIDATOR_KEYS,
     }
     assert rejected(package={"variant": "asan"}, **sanitized)
-    assert rejected(package={}, **{**sanitized, "compiler": ["gcc", "clang"]})
     assert rejected(sanitizers=["bogus"])
     linux = g.LinuxFile(
         image=IMAGES,
         configs={"debian": [linux_config(package={}, **sanitized)]},
     )
     assert [e.package_name for e in g.expand_linux_packaging(linux, g.Event.TAG)] == [
+        "xrpld-gcc-release-asan",
+        "xrpld-gcc-release-tsan",
         "xrpld-clang-release-asan",
         "xrpld-clang-release-tsan",
     ]
@@ -324,7 +333,6 @@ def test_each_package_is_published_by_a_push_or_by_the_nightly_run() -> None:
 
 def test_tag_builds_only_what_it_publishes() -> None:
     entries = g.expand_linux_packaging(LINUX, g.Event.TAG)
-    assert all(e.publish for e in entries)
     packaged = {e.xrpld_artifact_name.removeprefix("xrpld-") for e in entries}
     assert set(build_names(g.Event.TAG)) == packaged | downloaded_by_name()
 
@@ -368,9 +376,9 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
 
 def test_tag_packages_what_push_publishes() -> None:
     tag = {e.package_name for e in g.expand_linux_packaging(LINUX, g.Event.TAG)}
-    push = g.expand_linux_packaging(LINUX, g.Event.PUSH)
+    push = {e.package_name for e in g.expand_linux_packaging(LINUX, g.Event.PUSH)}
     assert tag
-    assert tag == {e.package_name for e in push if e.publish}
+    assert tag == push
 
 
 def main() -> int:

@@ -1,3 +1,5 @@
+<!-- cspell:words conffiles seccomp -->
+
 # Linux Packaging
 
 This directory contains all files needed to build RPM and Debian packages for
@@ -79,22 +81,34 @@ apt-get install xrpld-assert # apt removes the plain package itself
 dnf swap xrpld xrpld-VARIANT # 'dnf install' alone stops at the conflict
 ```
 
-Only the DEB packages carry a variant today, each from a `debian` config:
-`xrpld-assert` from the `-Dassert=ON` build, and `xrpld-clang-release-asan`,
-`xrpld-clang-release-ubsan` and `xrpld-clang-release-tsan` from the clang
-Release builds with one sanitizer each and asserts on. A sanitizer variant
-names the compiler, the build type and the sanitizer of its build, because a
-different compiler or build type reports different findings. There is no call
-for them on RHEL-based distributions, but the RPM side works the same way if
-one is added. The ASan and UBSan packages are built and published wherever the
-plain packages are. The TSan package, the slowest CI job by far, is built only
-on the Trigger workflow's weekday schedule and on a manual run of it.
+Only the DEB packages carry a variant today, each built by a `debian` config
+in `linux.json` (all Release builds with asserts on):
 
-A sanitizer binary has the options and the suppressions of
-[`sanitizers/suppressions`](../sanitizers/suppressions) compiled in, so its
-package installs no file for them. The install test runs
-[`test_sanitizer_install.sh`](test_sanitizer_install.sh) on each sanitizer
-package.
+| Package                     | Compiler | Sanitizer | Published |
+| --------------------------- | -------- | --------- | --------- |
+| `xrpld-assert`              | gcc      | none      | yes       |
+| `xrpld-gcc-release-asan`    | gcc      | ASan      | yes       |
+| `xrpld-gcc-release-ubsan`   | gcc      | UBSan     | yes       |
+| `xrpld-clang-release-asan`  | clang    | ASan      | yes       |
+| `xrpld-clang-release-ubsan` | clang    | UBSan     | yes       |
+| `xrpld-clang-release-tsan`  | clang    | TSan      | nightly   |
+
+The variants with `yes` are built on every event that builds the plain DEB
+package, and published with it. The TSan package, the slowest CI job by far, is
+built only on the Trigger workflow's weekday schedule, which publishes it, and
+on a manual run of it, which does not.
+
+A sanitizer variant names the compiler, the build type and the sanitizer of its
+build, because a different compiler or build type reports different findings.
+There is no call for variants on RHEL-based distributions, but the RPM side
+works the same way if one is added.
+
+A sanitizer binary has the runtime options and the suppressions that CI runs
+its tests with compiled in (see `cmake/XrplSanitizers.cmake`), so an installed
+package needs no extra files or environment. Its install test fails on any
+sanitizer report from `xrpld --version`, and then runs
+[`test_sanitizer_install.sh`](test_sanitizer_install.sh), which starts the
+server.
 
 `docs/build/sanitizers.md` describes what the binaries report and how to read
 it. A TSan binary re-executes itself with ASLR disabled when the kernel's address

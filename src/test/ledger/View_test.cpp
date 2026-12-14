@@ -62,7 +62,7 @@ class View_test : public beast::unit_test::Suite
     }
 
     // Create SLE with key and payload
-    static SLE::pointer
+    static SLE::Pointer
     sle(std::uint64_t id, std::uint32_t seq = 1)
     {
         auto const le = std::make_shared<SLE>(k(id));
@@ -289,8 +289,8 @@ class View_test : public beast::unit_test::Suite
         using Sandbox::Sandbox;
         mutable std::size_t succCalls = 0;
 
-        std::optional<key_type>
-        succ(key_type const& key, std::optional<key_type> const& last = std::nullopt) const override
+        std::optional<Key>
+        succ(Key const& key, std::optional<Key> const& last = std::nullopt) const override
         {
             ++succCalls;
             return Sandbox::succ(key, last);
@@ -562,7 +562,7 @@ class View_test : public beast::unit_test::Suite
             OpenView v0(open.get());
             BEAST_EXPECT(v0.seq() != 98);
             BEAST_EXPECT(v0.seq() == open->seq());
-            BEAST_EXPECT(v0.parentCloseTime() != NetClock::time_point{99s});
+            BEAST_EXPECT(v0.parentCloseTime() != NetClock::TimePoint{99s});
             BEAST_EXPECT(v0.parentCloseTime() == open->parentCloseTime());
             {
                 // shallow copy
@@ -1172,8 +1172,6 @@ class View_test : public beast::unit_test::Suite
         eA.close();
         auto const rdViewA4 = eA.closed();
 
-        // The two Env's can't share the same ports, so modify the config
-        // of the second Env to use higher port numbers
         Env eB{*this, envconfig(), nullptr, beast::Severity::Disabled};
 
         // Make ledgers that are incompatible with the first ledgers.  Note
@@ -1296,7 +1294,7 @@ class GetAmendments_test : public beast::unit_test::Suite
                 break;
         }
 
-        // There should be at least 3 amendments.  Don't do exact comparison
+        // Don't do exact comparison
         // to avoid maintenance as more amendments are added in the future.
         BEAST_EXPECT(i == 254);
         BEAST_EXPECT(majorities.size() >= 2);

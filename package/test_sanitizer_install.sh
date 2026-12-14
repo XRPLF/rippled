@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Test the installed package of a sanitizer build.
+# Start the server of the installed package of a sanitizer build.
 # Usage: test_sanitizer_install.sh <asan|ubsan|tsan>
 
 sanitizer="$1"
@@ -9,19 +9,6 @@ sanitizer="$1"
 # The package must work with the options and suppressions that are compiled in.
 if env | grep -E '^[A-Z]+SAN_OPTIONS='; then
     echo "A sanitizer variable is set, so this does not test the package." >&2
-    exit 1
-fi
-
-# In a pipeline with pipefail, a failing xrpld would hide a report.
-status=0
-version="$(xrpld --version 2>&1)" || status=$?
-echo "${version}"
-if grep -E 'SUMMARY: [A-Za-z]+Sanitizer' <<<"${version}"; then
-    echo "xrpld --version printed a sanitizer report." >&2
-    exit 1
-fi
-if ((status != 0)); then
-    echo "xrpld --version stopped with status ${status}." >&2
     exit 1
 fi
 
