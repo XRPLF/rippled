@@ -91,12 +91,12 @@ in `linux.json` (all Release builds with asserts on):
 | `xrpld-gcc-release-ubsan`   | gcc      | UBSan     | yes       |
 | `xrpld-clang-release-asan`  | clang    | ASan      | yes       |
 | `xrpld-clang-release-ubsan` | clang    | UBSan     | yes       |
-| `xrpld-clang-release-tsan`  | clang    | TSan      | nightly   |
+| `xrpld-clang-release-tsan`  | clang    | TSan      | yes       |
 
-The variants with `yes` are built on every event that builds the plain DEB
-package, and published with it. The TSan package, the slowest CI job by far, is
-built only on the Trigger workflow's weekday schedule, which publishes it, and
-on a manual run of it, which does not.
+The variants are built on every event that builds the plain DEB package, and
+published with it, except the TSan package. That one, the slowest CI job by
+far, is built only on a tag and on the Trigger workflow's weekday schedule,
+which both publish it, and on a manual run of that workflow, which does not.
 
 A sanitizer variant names the compiler, the build type and the sanitizer of its
 build, because a different compiler or build type reports different findings.
