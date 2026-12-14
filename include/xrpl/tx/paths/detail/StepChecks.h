@@ -66,11 +66,11 @@ checkFreeze(
         if (auto const sleDst = view.read(keylet::account(dst));
             sleDst && sleDst->isFieldPresent(sfAMMID))
         {
-            AMMEntryR const sleAmm(sleDst->at(sfAMMID), view);
-            if (!sleAmm)
+            AMMEntryR const ammEntry(sleDst->at(sfAMMID), view);
+            if (!ammEntry)
                 return tecINTERNAL;  // LCOV_EXCL_LINE
 
-            if (isLPTokenFrozen(view, src, sleAmm->at(sfAsset), sleAmm->at(sfAsset2)))
+            if (isLPTokenFrozen(view, src, ammEntry->at(sfAsset), ammEntry->at(sfAsset2)))
             {
                 return terNO_LINE;
             }
