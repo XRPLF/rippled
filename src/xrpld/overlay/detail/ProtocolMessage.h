@@ -24,6 +24,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -322,7 +323,8 @@ parseMessageContent(MessageHeader const& header, Buffers const& buffers)
         if (!skipHeader(scan))
             return std::unexpected{ParseFailure{}};  // LCOV_EXCL_LINE
         auto in = google::protobuf::io::CodedInputStream{&scan};
-        in.PushLimit(unsafeCast<int>(header.payloadWireSize));
+        // The limit holds for the life of this stream, so nothing pops it.
+        std::ignore = in.PushLimit(unsafeCast<int>(header.payloadWireSize));
         if (auto const checked = MessageLimitsBase::checkLimits<T>(in); !checked)
             return std::unexpected{checked.error()};
 
