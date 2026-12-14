@@ -56,6 +56,7 @@ isClosedEnded(std::optional<std::uint8_t> const& vaultKind)
 [[nodiscard]] Number
 impairedPrincipal(SLE const& loan)
 {
+    XRPL_ASSERT(loan.getType() == ltLOAN, "xrpl::impairedPrincipal : Loan object");
     return loan.isFlag(lsfLoanImpaired) ? Number(loan.at(sfPrincipalOutstanding)) : Number{};
 }
 
