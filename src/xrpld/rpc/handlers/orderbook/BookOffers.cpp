@@ -57,8 +57,13 @@ BookOffersHandler::process(Input const& input) const
     if (input.domain.has_value())
     {
         domain.emplace();
-        [[maybe_unused]] bool const parsed = domain->parseHex(*input.domain);
-        XRPL_ASSERT(parsed, "xrpl::rpc::BookOffersHandler::process : domain is hex");
+        if (!domain->parseHex(*input.domain))
+        {
+            // LCOV_EXCL_START
+            UNREACHABLE("xrpl::rpc::BookOffersHandler::process : domain validated by the spec");
+            return std::unexpected{::rpc::Status{RpcDomainMalformed, "Unable to parse domain."}};
+            // LCOV_EXCL_STOP
+        }
     }
 
     if (input.takerPays == input.takerGets)
