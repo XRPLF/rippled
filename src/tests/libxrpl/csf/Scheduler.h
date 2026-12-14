@@ -104,6 +104,9 @@ private:
 
         explicit QueueType(boost::container::pmr::monotonic_buffer_resource* alloc);
 
+        /**
+         * Destroy every event in the queue.
+         */
         ~QueueType();
 
         [[nodiscard]] bool
@@ -271,13 +274,11 @@ inline Scheduler::QueueType::QueueType(boost::container::pmr::monotonic_buffer_r
 
 inline Scheduler::QueueType::~QueueType()
 {
-    for (auto iter = byWhen_.begin(); iter != byWhen_.end();)
-    {
-        auto e = &*iter;
-        ++iter;
+    // Unlink each event before its destruction.
+    byWhen_.clear_and_dispose([this](Event* e) {
         e->~Event();
         alloc_->deallocate(e, sizeof(e));  // NOLINT(bugprone-sizeof-expression)
-    }
+    });
 }
 
 inline bool
