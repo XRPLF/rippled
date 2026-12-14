@@ -205,7 +205,6 @@ namespace test {
 class MultiRunnerParent : private detail::MultiRunnerBase</*IsParent*/ true>
 {
 private:
-    // message_queue_ is used to collect log messages from the children
     std::ostream& os_;
     std::atomic<bool> continueMessageQueue_{true};
     std::thread messageQueueThread_;

@@ -219,12 +219,12 @@ private:
         /**
          * When the latest request's timeout runs out.
          */
-        Stopwatch::time_point expires;
+        Stopwatch::TimePoint expires;
 
         /**
          * When the requests stop being kept, one timeout after they expire.
          */
-        Stopwatch::time_point forgotten;
+        Stopwatch::TimePoint forgotten;
     };
 
     using Map = HardenedHashMap<Key, Kept>;
@@ -243,7 +243,7 @@ private:
     record(
         Map& requests,
         Key const& key,
-        Stopwatch::time_point now,
+        Stopwatch::TimePoint now,
         std::chrono::seconds timeout,
         std::uint32_t maxReplies = std::numeric_limits<std::uint32_t>::max())
     {
@@ -263,7 +263,7 @@ private:
      * @return What the reply answers.
      */
     static Answer
-    consume(Map& requests, Key const& key, Stopwatch::time_point now)
+    consume(Map& requests, Key const& key, Stopwatch::TimePoint now)
     {
         auto const replies{requests.find(key)};
         if (replies == requests.end())
@@ -282,7 +282,7 @@ private:
      * @param now The time now.
      */
     static void
-    dropForgotten(Map& requests, Stopwatch::time_point now)
+    dropForgotten(Map& requests, Stopwatch::TimePoint now)
     {
         std::erase_if(
             requests, [&now](auto const& request) { return now > request.second.forgotten; });

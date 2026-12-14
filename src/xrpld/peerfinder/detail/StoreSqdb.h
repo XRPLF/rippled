@@ -43,7 +43,6 @@ public:
     }
 
     // Loads the bootstrap cache, calling the callback for each entry
-    //
     std::size_t
     load(LoadCallback const& cb) override
     {
@@ -67,7 +66,6 @@ public:
     }
 
     // Overwrites the stored bootstrap cache with the specified array.
-    //
     void
     save(std::vector<Entry> const& v) override
     {

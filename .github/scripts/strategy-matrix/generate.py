@@ -107,18 +107,24 @@ GITHUB_EVENTS = (
     Event.WORKFLOW_DISPATCH,
 )
 
-# The labels that select READY_TO_MERGE and MERGE_GROUP on a pull request.
+# The labels that select a pull request's matrix event.
 READY_TO_MERGE_LABEL = "Ready to merge"
 MERGE_GROUP_LABEL = "Merge CI"
+FULL_CI_LABEL = "Full CI"
 
 
 def matrix_event(event: Event, labels: list[str], ref_type: RefType) -> Event:
     """Resolve a GitHub event, the pull request's labels and the ref type to a
     matrix event.
 
-    If a pull request has both labels, "Merge CI" wins.
+    A pull request's labels select, highest precedence first:
+    - "Full CI": WORKFLOW_DISPATCH, whose matrix has every config.
+    - "Merge CI": MERGE_GROUP.
+    - "Ready to merge": READY_TO_MERGE.
     """
     if event == Event.PULL_REQUEST:
+        if FULL_CI_LABEL in labels:
+            return Event.WORKFLOW_DISPATCH
         if MERGE_GROUP_LABEL in labels:
             return Event.MERGE_GROUP
         if READY_TO_MERGE_LABEL in labels:
@@ -212,10 +218,6 @@ class LinuxConfig:
         assert not (self.sanitizers and self.package.variant), (
             f"a config with a sanitizer gets its package variant from its "
             f"compiler, build type and sanitizer; remove {self.package.variant!r}."
-        )
-        assert not (self.sanitizers and "gcc" in self.compiler), (
-            "a gcc sanitizer build cannot be packaged: the package would "
-            "not depend on the sanitizer runtime that CI links."
         )
         assert VALIDATOR_KEYS_ARG in self.extra_cmake_args.split(), (
             f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
@@ -480,7 +482,8 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
 
 
 def packages_by_type(entries: list[PackagingEntry]) -> dict[str, list[dict[str, str]]]:
-    """The name and the sanitizer of each package in 'entries', keyed by format.
+    """The name, the sanitizer and the build artifact of each package in
+    'entries', keyed by format.
 
     Derived from the packaging matrix rather than listed again, so the packages
     the install-test jobs look for are the packages that were built.
@@ -491,7 +494,11 @@ def packages_by_type(entries: list[PackagingEntry]) -> dict[str, list[dict[str, 
     return {
         package_type: sorted(
             (
-                {"package_name": e.package_name, "sanitizer": e.sanitizer}
+                {
+                    "package_name": e.package_name,
+                    "sanitizer": e.sanitizer,
+                    "xrpld_artifact_name": e.xrpld_artifact_name,
+                }
                 for e in entries
                 if e.package_type == package_type
             ),

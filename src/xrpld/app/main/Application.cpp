@@ -402,7 +402,6 @@ public:
 
         // VFALCO NOTE must come before NetworkOPs to prevent a crash due
         //             to dependencies in the destructor.
-        //
         , inboundLedgers_(makeInboundLedgers(*this, stopwatch(), collectorManager_->collector()))
         , inboundTransactions_(makeInboundTransactions(
               *this,
@@ -807,7 +806,7 @@ public:
     Overlay&
     getOverlay() override
     {
-        XRPL_ASSERT(overlay_, "xrpl::ApplicationImp::overlay : non-null overlay");
+        XRPL_ASSERT(overlay_, "xrpl::ApplicationImp::getOverlay : non-null overlay");
         return *overlay_;  // NOLINT(bugprone-unchecked-optional-access) assert above
     }
 
@@ -1436,7 +1435,6 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
         }
 
         // VFALCO NOTE the state timer resets the deadlock detector.
-        //
         networkOPs_->setStateTimer();
     }
     else
@@ -1547,7 +1545,6 @@ ApplicationImp::run()
         // VFALCO NOTE This seems unnecessary. If we properly refactor the load
         //             manager then the stall detector can just always be
         //             "armed"
-        //
         getLoadManager().activateStallDetector();
     }
 
@@ -1825,7 +1822,7 @@ ApplicationImp::loadLedgerFromFile(std::string const& name)
 
             if (ledger.get().isMember("close_time"))
             {
-                using Tp = NetClock::time_point;
+                using Tp = NetClock::TimePoint;
                 using D = Tp::duration;
                 closeTime = Tp{D{ledger.get()["close_time"].asUInt()}};
             }
@@ -2031,7 +2028,7 @@ ApplicationImp::loadOldLedger(
         }
         using namespace std::chrono_literals;
         using namespace date;
-        static constexpr NetClock::time_point kLedgerWarnTimePoint{
+        static constexpr NetClock::TimePoint kLedgerWarnTimePoint{
             sys_days{January / 1 / 2018} - sys_days{January / 1 / 2000}};
         if (loadLedger->header().closeTime < kLedgerWarnTimePoint)
         {
