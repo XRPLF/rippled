@@ -69,6 +69,10 @@ jobs:
         id: changes
         uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
         with:
+          # Report a rename as a deletion of the old path plus an addition of the new one, so moving a build input into an ignored path still builds.
+          output_renamed_files_as_deleted_and_added: true
+          # An unreadable diff must fail the job, not look like an empty change set.
+          fail_on_initial_diff_error: true
           files: |
             # These paths are unique to `on-pr.yml`.
             .github/scripts/levelization/**
@@ -79,10 +83,13 @@ jobs:
 
             # Keep the paths below in sync with those in `on-trigger.yml`.
             .github/actions/build-deps/**
+            .github/actions/cargo-cache/**
             .github/actions/release-info/**
+            .github/actions/set-compiler-env/**
             .github/actions/setup-conan/**
             .github/actions/setup-nix-env/**
             .github/scripts/strategy-matrix/**
+            .github/scripts/verify-instrumentation.sh
             .github/workflows/reusable-build-test-config.yml
             .github/workflows/reusable-build-test.yml
             .github/workflows/reusable-check-autogen.yml
@@ -95,7 +102,7 @@ jobs:
             .github/workflows/reusable-upload-recipe.yml
             .clang-tidy
             .codecov.yml
-            bin/check-tools.sh
+            bin/filter-clang-tidy.py
             bin/nix/**
             cfg/**
             cmake/**
@@ -103,6 +110,7 @@ jobs:
             crates/**
             external/**
             include/**
+            sanitizers/**
             src/**
             tests/**
             CMakeLists.txt
@@ -114,25 +122,31 @@ jobs:
             LICENSE.md
             package/**
             README.md
+            rust-toolchain.toml
+          # Markdown files below the repository root are documentation. No build reads them.
+          files_ignore: |
+            */**/*.md
 
       - name: Check whether to run
         # This step determines whether the rest of the workflow should
         # run. The rest of the workflow will run if this job runs AND at
         # least one of:
-        # * Any of the files checked in the `changes` step were modified
-        # * The PR is NOT a draft and is labeled "Ready to merge"
+        # * Any of the files checked in the `changes` step were added,
+        #   modified, deleted, or had their type changed (`any_changed` and
+        #   `any_modified` ignore type changes)
         # * The PR is labeled "Merge CI" or "Full CI" (draft or not)
         # * The workflow is running from the merge queue
+        # A change that touches none of those files builds nothing, even with
+        # the "Ready to merge" label. The skipped jobs count as passed, so
+        # such a change still merges.
         id: go
         env:
-          FILES: ${{ steps.changes.outputs.any_changed }}
-          DRAFT: ${{ github.event.pull_request.draft }}
-          READY: ${{ contains(github.event.pull_request.labels.*.name, 'Ready to merge') }}
+          FILES: ${{ steps.changes.outputs.all_changed_and_modified_files_count }}
           MERGE_CI: ${{ contains(github.event.pull_request.labels.*.name, 'Merge CI') }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'Full CI') }}
           MERGE: ${{ github.event_name == 'merge_group' }}
         run: |
-          echo "go=${{ (env.DRAFT != 'true' && env.READY == 'true') || env.MERGE_CI == 'true' || env.FULL_CI == 'true' || env.FILES == 'true' || env.MERGE == 'true' }}" >>"${GITHUB_OUTPUT}"
+          echo "go=${{ env.MERGE_CI == 'true' || env.FULL_CI == 'true' || env.FILES != '0' || env.MERGE == 'true' }}" >>"${GITHUB_OUTPUT}"
           cat "${GITHUB_OUTPUT}"
     outputs:
       go: ${{ steps.go.outputs.go == 'true' }}
@@ -147,9 +161,11 @@ jobs:
     if: ${{ needs.should-run.outputs.go == 'true' }}
     uses: ./.github/workflows/reusable-check-levelization.yml
 
+  # Runs regardless of the changed files, because `docs.sh` also checks
+  # Markdown files. Still skipped when `should-run` is, e.g. for a draft PR.
   check-rename:
     needs: should-run
-    if: ${{ needs.should-run.outputs.go == 'true' }}
+    if: ${{ needs.should-run.result == 'success' }}
     uses: ./.github/workflows/reusable-check-rename.yml
 
   clang-tidy:

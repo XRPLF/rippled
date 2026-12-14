@@ -94,9 +94,9 @@ struct ValidationParms
 template <class Seq>
 class SeqEnforcer
 {
-    using time_point = std::chrono::steady_clock::time_point;
+    using TimePoint = std::chrono::steady_clock::time_point;
     Seq seq_{0};
-    time_point when_;
+    TimePoint when_;
 
 public:
     /**
@@ -108,7 +108,7 @@ public:
      *         `cutoff`
      */
     [[nodiscard]] bool
-    expired(time_point cutoff) const
+    expired(TimePoint cutoff) const
     {
         return when_ < cutoff;
     }
@@ -131,7 +131,7 @@ public:
      * @return Whether the validation satisfies the invariant
      */
     bool
-    operator()(time_point now, Seq seq, ValidationParms const& params)
+    operator()(TimePoint now, Seq seq, ValidationParms const& params)
     {
         if (expired(now - params.validationSetExpires))
             seq_ = Seq{0};
@@ -164,9 +164,9 @@ public:
 inline bool
 isCurrent(
     ValidationParms const& p,
-    NetClock::time_point now,
-    NetClock::time_point signTime,
-    NetClock::time_point seenTime)
+    NetClock::TimePoint now,
+    NetClock::TimePoint signTime,
+    NetClock::TimePoint seenTime)
 {
     // Because this can be called on untrusted, possibly
     // malicious validations, we do our math in a way
@@ -177,7 +177,7 @@ isCurrent(
 
     return (signTime > (now - p.validationCurrentEarly)) &&
         (signTime < (now + p.validationCurrentWall)) &&
-        ((seenTime == NetClock::time_point{}) || (seenTime < (now + p.validationCurrentLocal)));
+        ((seenTime == NetClock::TimePoint{}) || (seenTime < (now + p.validationCurrentLocal)));
 }
 
 /**
@@ -263,10 +263,10 @@ to_string(ValStatus m)
  *     Ledger::Seq seq() const
  *
  *     // When the validation was signed
- *     NetClock::time_point signTime() const;
+ *     NetClock::TimePoint signTime() const;
  *
  *     // When the validation was first observed by this node
- *     NetClock::time_point seenTime() const;
+ *     NetClock::TimePoint seenTime() const;
  *
  *     // Whether the publishing node was trusted at the time the validation
  *     // arrived
@@ -298,7 +298,7 @@ to_string(ValStatus m)
  *     using Ledger = Ledger;
  *
  *     // Return the current network time (used to determine staleness)
- *     NetClock::time_point now() const;
+ *     NetClock::TimePoint now() const;
  *
  *     // Attempt to acquire a specific ledger.
  *     std::optional<Ledger> acquire(Ledger::ID const & ledgerID);
@@ -552,7 +552,7 @@ private:
     void
     current(std::scoped_lock<Mutex> const& lock, Pre&& pre, F&& f)
     {
-        NetClock::time_point const t = adaptor_.now();
+        NetClock::TimePoint const t = adaptor_.now();
         pre(current_.size());
         auto it = current_.begin();
         while (it != current_.end())

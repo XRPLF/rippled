@@ -178,10 +178,6 @@ class PackageConfig:
     # because the compiler, the build type and the sanitizer of an entry name
     # its variant.
     variant: str = ""
-    # If false, the publish job only lists the uploads it would make, on every
-    # event. Such a config cannot list 'tag', which builds only what it
-    # publishes.
-    publish: bool = True
 
 
 @dataclasses.dataclass
@@ -227,9 +223,6 @@ class LinuxConfig:
             f"a config with a 'package' map must pass {VALIDATOR_KEYS_ARG}; "
             f"got {self.extra_cmake_args!r}."
         )
-        assert (
-            self.package.publish or Event.TAG not in self.events
-        ), "a config whose package is not published cannot list 'tag'."
 
 
 @dataclasses.dataclass
@@ -347,7 +340,6 @@ class PackagingEntry:
     package_type: str  # A value of PACKAGE_TYPES; drives the format-specific steps.
     package_variant: str  # Passed to build_pkg.py --variant; empty for xrpld.
     package_name: str  # The name it builds under, which the artifact globs use.
-    publish: bool  # If false, the publish job is a dry run on every event.
 
 
 # ---------------------------------------------------------------------------
@@ -454,7 +446,6 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
                     package_type=PACKAGE_TYPES[distro],
                     package_variant=variant,
                     package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
-                    publish=cfg.package.publish,
                 )
                 key = (entry.package_type, entry.package_name)
                 assert key not in built_by, (
