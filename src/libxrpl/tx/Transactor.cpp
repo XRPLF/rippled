@@ -1620,14 +1620,17 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
             case ltNFTOKEN_OFFER:
                 nft::deleteTokenOffer(view(), sle);
                 break;
-            case ltCREDENTIAL:
-                if (auto const ter = credentials::deleteSLE(view(), sle, viewJ); !isTesSuccess(ter))
+            case ltCREDENTIAL: {
+                CredentialEntryW cred(sle->key(), view(), viewJ);
+                if (auto const ter = credentials::deleteSLE(view(), cred, viewJ);
+                    !isTesSuccess(ter))
                 {
                     JLOG(viewJ.error()) << "replayPersistentDeletes: failed to delete "
                                            "expired credential. Err: "
                                         << transToken(ter);
                 }
                 break;
+            }
             case ltRIPPLE_STATE:
                 if (!isTesSuccess(deleteAMMTrustLine(view(), sle, std::nullopt, viewJ)))
                 {
