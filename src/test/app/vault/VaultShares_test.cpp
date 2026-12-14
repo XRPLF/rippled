@@ -922,6 +922,152 @@ private:
         }
     }
 
+    enum class NoRippleOn {
+        // The issuer sets NoRipple on its lines with the sender and the recipient.
+        BothLines,
+        // The issuer sets NoRipple on the sender's line only.
+        SenderLine,
+        // The issuer sets NoRipple on the recipient's line only.
+        RecipientLine,
+        // The issuer sets NoRipple on the sender's line and clears DefaultRipple; the recipient
+        // has no trust line.
+        SenderLineNoDefaultRipple,
+    };
+
+    void
+    sharePaymentNoRipple(
+        FeatureBitset features,
+        std::string const& name,
+        NoRippleOn block,
+        TER expected)
+    {
+        testcase("share Payment with NoRipple on the vault's IOU: " + name);
+        using namespace test::jtx;
+
+        Env env{*this, features};
+        Account const issuer{"issuer"};
+        Account const owner{"owner"};
+        Account const sender{"sender"};
+        Account const recipient{"recipient"};
+        env.fund(XRP(1'000'000), issuer, owner, sender, recipient);
+        env(fset(issuer, asfDefaultRipple));
+        env.close();
+
+        PrettyAsset const usd = issuer["USD"];
+        bool const recipientLine = block != NoRippleOn::SenderLineNoDefaultRipple;
+        env(trust(sender, usd(1'000)));
+        env(trust(owner, usd(1'000)));
+        if (recipientLine)
+            env(trust(recipient, usd(1'000)));
+        env.close();
+        env(pay(issuer, sender, usd(100)));
+        env.close();
+
+        // The sender deposits all of its IOU and the recipient opens its share MPToken.
+        Vault const vault{env};
+        auto const [create, vaultKeylet] = vault.create({.owner = owner, .asset = usd});
+        env(create);
+        env.close();
+        env(vault.deposit({.depositor = sender, .id = vaultKeylet.key, .amount = usd(100)}));
+        env.close();
+        auto const sleVault = env.le(vaultKeylet);
+        if (!BEAST_EXPECT(sleVault))
+            return;
+        MPTIssue const share{sleVault->at(sfShareMPTID)};
+        env(MPTTester::authorizeJV({.account = recipient, .id = share.getMptID()}));
+        env.close();
+
+        // The issuer can set NoRipple only while the line's balance is zero, so the sender gets
+        // the IOU for the control payment afterwards.
+        if (block != NoRippleOn::RecipientLine)
+            env(trust(issuer, sender["USD"](0), tfSetNoRipple));
+        if (block == NoRippleOn::BothLines || block == NoRippleOn::RecipientLine)
+            env(trust(issuer, recipient["USD"](0), tfSetNoRipple));
+        if (block == NoRippleOn::SenderLineNoDefaultRipple)
+            env(fclear(issuer, asfDefaultRipple));
+        env.close();
+        env(pay(issuer, sender, usd(100)));
+        env.close();
+
+        // A tec or tes result uses a sequence number and pays the fee; a ter result does
+        // neither. The repeated Payment gets the same result.
+        STAmount const shares{share, Number{10}};
+        bool const claimed = isTesSuccess(expected) || isTecClaim(expected);
+        auto const seqBefore = env.seq(sender);
+        auto const xrpBefore = env.balance(sender, XRP);
+        auto const baseFee = env.current()->fees().base;
+        env(pay(sender, recipient, shares), Ter(expected));
+        env.close();
+        env(pay(sender, recipient, shares), Ter(expected));
+        env.close();
+        BEAST_EXPECT(env.seq(sender) == seqBefore + (claimed ? 2u : 0u));
+        BEAST_EXPECT(
+            env.balance(sender, XRP) == xrpBefore - (claimed ? drops(2 * baseFee) : drops(0)));
+
+        // Control: the vault's IOU itself moves, or is refused with tecPATH_DRY, under every
+        // set of rules.
+        if (recipientLine)
+        {
+            env(pay(sender, recipient, usd(1)),
+                Ter(block == NoRippleOn::BothLines ? TER{tecPATH_DRY} : TER{tesSUCCESS}));
+            env.close();
+        }
+    }
+
+    // A vault share inherits the transferability of the vault's asset. When rippling of an IOU
+    // asset is disabled for both parties, the share Payment is refused with a tec code, as the
+    // Payment of the IOU itself is.
+    void
+    testSharePaymentNoRipple()
+    {
+        using namespace test::jtx;
+
+        // Without MPTokensV2 a direct MPT Payment does not go through the payment engine.
+        FeatureBitset const fixed = testableAmendments() - featureMPTokensV2;
+        FeatureBitset const notFixed = fixed - fixLendingProtocolV1_2;
+        FeatureBitset const v2 = testableAmendments() | featureMPTokensV2;
+        FeatureBitset const v2NotFixed = v2 - fixLendingProtocolV1_2;
+
+        sharePaymentNoRipple(fixed, "both lines", NoRippleOn::BothLines, tecPATH_DRY);
+        sharePaymentNoRipple(
+            fixed,
+            "sender line, no DefaultRipple, recipient has no line",
+            NoRippleOn::SenderLineNoDefaultRipple,
+            tecPATH_DRY);
+        sharePaymentNoRipple(fixed, "sender line only", NoRippleOn::SenderLine, tesSUCCESS);
+        sharePaymentNoRipple(fixed, "recipient line only", NoRippleOn::RecipientLine, tesSUCCESS);
+
+        // Without the amendment the code stays as it is.
+        sharePaymentNoRipple(
+            notFixed, "both lines, no fixLendingProtocolV1_2", NoRippleOn::BothLines, terNO_RIPPLE);
+        sharePaymentNoRipple(
+            notFixed,
+            "sender line, no DefaultRipple, recipient has no line, no fixLendingProtocolV1_2",
+            NoRippleOn::SenderLineNoDefaultRipple,
+            terNO_RIPPLE);
+
+        // With MPTokensV2 the payment engine already returns tecPATH_DRY.
+        sharePaymentNoRipple(v2, "both lines, MPTokensV2", NoRippleOn::BothLines, tecPATH_DRY);
+        sharePaymentNoRipple(
+            v2,
+            "sender line, no DefaultRipple, recipient has no line, MPTokensV2",
+            NoRippleOn::SenderLineNoDefaultRipple,
+            tecPATH_DRY);
+        sharePaymentNoRipple(
+            v2NotFixed,
+            "sender line, no DefaultRipple, recipient has no line, MPTokensV2, no "
+            "fixLendingProtocolV1_2",
+            NoRippleOn::SenderLineNoDefaultRipple,
+            tecPATH_DRY);
+        sharePaymentNoRipple(
+            v2, "sender line only, MPTokensV2", NoRippleOn::SenderLine, tesSUCCESS);
+        sharePaymentNoRipple(
+            v2NotFixed,
+            "both lines, MPTokensV2, no fixLendingProtocolV1_2",
+            NoRippleOn::BothLines,
+            tecPATH_DRY);
+    }
+
 public:
     void
     run() override
@@ -934,6 +1080,7 @@ public:
         testRemoveEmptyHoldingConfidentialBalances();
         testReferenceHolding();
         testHoldingDeletionBlocked();
+        testSharePaymentNoRipple();
     }
 };
 
