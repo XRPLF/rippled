@@ -36,7 +36,8 @@ public:
      * Call newSLE() and set the DID fields first.
      *
      * @param owner The account that owns the DID
-     * @return tesSUCCESS, or tecINSUFFICIENT_RESERVE / tecDIR_FULL on failure
+     * @return tesSUCCESS, or tecINSUFFICIENT_RESERVE / tecDIR_FULL /
+     *         tefINTERNAL on failure
      */
     [[nodiscard]] TER
     addToLedger(AccountID const& owner)
