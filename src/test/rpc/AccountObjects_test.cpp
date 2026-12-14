@@ -1856,20 +1856,23 @@ public:
         env(ticket::create(borrower, 1));
         env.close();
 
-        auto const objectTypes = [&](Account const& acct, char const* type = nullptr) {
+        auto const objectTypes = [&](Account const& acct,
+                                     std::optional<std::string> const& type = std::nullopt) {
             json::Value params;
             params[jss::account] = acct.human();
             params[jss::deletion_blockers_only] = true;
             params[jss::ledger_index] = "validated";
-            if (type != nullptr)
-                params[jss::type] = type;
+            if (type)
+                params[jss::type] = *type;
             auto const resp = env.rpc("json", "account_objects", to_string(params));
             std::vector<std::string> types;
             auto const& aobjs = resp[jss::result][jss::account_objects];
             if (BEAST_EXPECT(aobjs.isArray()))
             {
-                for (auto const& obj : aobjs)
-                    types.push_back(obj[sfLedgerEntryType.jsonName].asString());
+                std::ranges::transform(
+                    aobjs, std::back_inserter(types), [](json::Value const& obj) {
+                        return obj[sfLedgerEntryType.jsonName].asString();
+                    });
             }
             return types;
         };
