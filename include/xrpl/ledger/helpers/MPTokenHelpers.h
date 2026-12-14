@@ -34,6 +34,13 @@ isGlobalFrozen(ReadView const& view, MPTIssue const& mptIssue);
 isGlobalFrozen(MPTokenIssuanceEntryR const& issuanceSle);
 
 /**
+ * Same as the entry overload, for a caller that holds only the raw
+ * MPTokenIssuance SLE.
+ */
+[[nodiscard]] bool
+isGlobalFrozen(SLE const& issuanceSle);
+
+/**
  * Returns true if @p account's MPToken for @p mptIssue carries the
  * individual-lock flag (lsfMPTLocked).
  *
@@ -181,6 +188,13 @@ enforceMPTokenAuthorization(
  */
 [[nodiscard]] Asset
 assetOfHolding(MPTokenIssuanceEntryR const& sleShareIssuance, SLE const& sleHolding);
+
+/**
+ * Same as the entry overload, for a caller that holds only the raw
+ * MPTokenIssuance SLE.
+ */
+[[nodiscard]] Asset
+assetOfHolding(SLE const& sleShareIssuance, SLE const& sleHolding);
 
 /**
  * Check whether @p to may receive the given MPT from @p from.

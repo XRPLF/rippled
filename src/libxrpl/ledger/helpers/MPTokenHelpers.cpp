@@ -50,10 +50,16 @@ isGlobalFrozen(ReadView const& view, MPTIssue const& mptIssue)
 bool
 isGlobalFrozen(MPTokenIssuanceEntryR const& issuanceSle)
 {
-    XRPL_ASSERT(
-        issuanceSle->getType() == ltMPTOKEN_ISSUANCE, "xrpl::isGlobalFrozen : MPTokenIssuance SLE");
+    return isGlobalFrozen(*issuanceSle);
+}
 
-    return issuanceSle->isFlag(lsfMPTLocked);
+bool
+isGlobalFrozen(SLE const& issuanceSle)
+{
+    XRPL_ASSERT(
+        issuanceSle.getType() == ltMPTOKEN_ISSUANCE, "xrpl::isGlobalFrozen : MPTokenIssuance SLE");
+
+    return issuanceSle.isFlag(lsfMPTLocked);
 }
 
 bool
@@ -106,12 +112,9 @@ isFrozen(ReadView const& view, AccountID const& account, SLE const& sle, std::ui
         return isVaultPseudoAccountFrozen(view, account, MPTIssue{mptID}, depth);
     }
 
-    // Non-owning pointer (aliasing constructor): the caller owns sle for the
-    // whole call, so this avoids copying the SLE.
-    MPTokenIssuanceEntryR const issuanceSle(SLE::const_pointer(SLE::const_pointer{}, &sle), view);
     MPTIssue const mptIssue{sle[sfSequence], sle[sfIssuer]};
-    return isGlobalFrozen(issuanceSle) || isIndividualFrozen(view, account, mptIssue) ||
-        isVaultPseudoAccountFrozen(view, account, issuanceSle, depth);
+    return isGlobalFrozen(sle) || isIndividualFrozen(view, account, mptIssue) ||
+        isVaultPseudoAccountFrozen(view, account, sle, depth);
 }
 
 [[nodiscard]] bool
@@ -584,16 +587,22 @@ enforceMPTokenAuthorization(
 [[nodiscard]] Asset
 assetOfHolding(MPTokenIssuanceEntryR const& sleShareIssuance, SLE const& sleHolding)
 {
+    XRPL_ASSERT_PARTS(sleShareIssuance.exists(), "xrpl::assetOfHolding", "not SLE MPTokenIssuance");
+    return assetOfHolding(*sleShareIssuance, sleHolding);
+}
+
+[[nodiscard]] Asset
+assetOfHolding(SLE const& sleShareIssuance, SLE const& sleHolding)
+{
     XRPL_ASSERT_PARTS(
         sleHolding.getType() == ltRIPPLE_STATE || sleHolding.getType() == ltMPTOKEN,
         "xrpl::assetOfHolding",
         "unexpected holding type");
-    XRPL_ASSERT_PARTS(sleShareIssuance.exists(), "xrpl::assetOfHolding", "not SLE MPTokenIssuance");
 
     if (sleHolding.getType() == ltMPTOKEN)
         return MPTIssue{sleHolding.getFieldH192(sfMPTokenIssuanceID)};
 
-    auto const vaultPseudo = sleShareIssuance->at(sfIssuer);
+    auto const vaultPseudo = sleShareIssuance.at(sfIssuer);
     auto const lowLimit = sleHolding.getFieldAmount(sfLowLimit);
     auto const highLimit = sleHolding.getFieldAmount(sfHighLimit);
     auto const& iouIssuer =

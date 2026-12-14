@@ -89,6 +89,15 @@ isVaultPseudoAccountFrozen(
     MPTokenIssuanceEntryR const& issuanceSle,
     std::uint8_t depth);
 
+// Same as the entry overload, for a caller that holds only the raw
+// MPTokenIssuance SLE.
+[[nodiscard]] bool
+isVaultPseudoAccountFrozen(
+    ReadView const& view,
+    AccountID const& account,
+    SLE const& issuanceSle,
+    std::uint8_t depth);
+
 [[nodiscard]] bool
 isLPTokenFrozen(
     ReadView const& view,
