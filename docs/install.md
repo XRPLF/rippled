@@ -152,8 +152,6 @@ The name of a package starts with `xrpld-gcc-release` or `xrpld-clang-release`, 
 | `-ubsan` | gcc, clang | UndefinedBehaviorSanitizer | undefined behavior                |
 | `-tsan`  | clang      | ThreadSanitizer            | data races, lock order inversions |
 
-Only the `develop` channel carries the ThreadSanitizer package.
-
 Each installs the same files as `xrpld` and replaces it, in the same way as `xrpld-assert`:
 
 ```bash
