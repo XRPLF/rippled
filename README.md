@@ -1,4 +1,4 @@
-[![codecov](https://codecov.io/gh/XRPLF/rippled/graph/badge.svg?token=WyFr5ajq3O)](https://codecov.io/gh/XRPLF/rippled)
+[![codecov](https://codecov.io/gh/XRPLF/xrpld/graph/badge.svg?token=WyFr5ajq3O)](https://codecov.io/gh/XRPLF/xrpld)
 
 # The XRP Ledger
 
@@ -17,7 +17,7 @@ If you are interested in running an **API Server** (including a **Full History S
 ### Build from Source
 
 - [Read the build instructions in `BUILD.md`](BUILD.md)
-- If you encounter any issues, please [open an issue](https://github.com/XRPLF/rippled/issues)
+- If you encounter any issues, please [open an issue](https://github.com/XRPLF/xrpld/issues)
 
 ## Key Features of the XRP Ledger
 
@@ -63,7 +63,7 @@ git-subtree. See those directories' README files for more details.
 
 - [XRP Ledger Dev Portal](https://xrpl.org/)
 - [Setup and Installation](https://xrpl.org/install-rippled.html)
-- [Source Documentation (Doxygen)](https://xrplf.github.io/rippled/)
+- [Source Documentation (Doxygen)](https://xrplf.github.io/xrpld/)
 
 ## See Also
 

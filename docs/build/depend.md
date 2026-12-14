@@ -63,7 +63,7 @@ We still recommend using [Conan][] to download, build, and connect dependencies.
 ```
 # Add the project as a Git submodule.
 mkdir submodules
-git submodule add https://github.com/XRPLF/rippled.git submodules/rippled
+git submodule add https://github.com/XRPLF/xrpld.git submodules/rippled
 ```
 
 ```cmake
@@ -90,6 +90,6 @@ cmake --build . --parallel
 
 [add_subdirectory]: https://cmake.org/cmake/help/latest/command/add_subdirectory.html
 [submodule]: https://git-scm.com/book/en/v2/Git-Tools-Submodules
-[xrpld]: https://github.com/XRPLF/rippled
+[xrpld]: https://github.com/XRPLF/xrpld
 [Conan]: https://docs.conan.io/
 [CMake]: https://cmake.org/cmake/help/latest/
