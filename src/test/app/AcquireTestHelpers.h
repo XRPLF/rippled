@@ -4,10 +4,13 @@
 
 #include <xrpld/app/ledger/ConsensusTransSetSF.h>
 #include <xrpld/overlay/Peer.h>
+#include <xrpld/overlay/PeerRequests.h>
 #include <xrpld/overlay/PeerSet.h>
+#include <xrpld/overlay/detail/Tuning.h>
 
 #include <xrpl/basics/SHAMapHash.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/chrono.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/resource/Charge.h>
 #include <xrpl/shamap/SHAMapAddNode.h>
@@ -95,6 +98,32 @@ public:
         return true;
     }
 
+    // Kept as a real peer keeps them, so a reply to a request counts as one.
+    void
+    addLedgerDataRequest(UInt256 const& ledgerHash) override
+    {
+        ledgerDataRequests_.addUpTo(
+            ledgerHash, tuning::kMaxAwaitedRepliesPerHash, tuning::kLedgerDataRequestTimeout);
+    }
+
+    [[nodiscard]] PeerRequests<UInt256>::Answer
+    takeLedgerDataRequest(UInt256 const& ledgerHash) override
+    {
+        return ledgerDataRequests_.take(ledgerHash);
+    }
+
+    void
+    addTxSetRequest(UInt256 const& setHash) override
+    {
+        txSetRequests_.addUpTo(setHash, tuning::kMaxAwaitedRepliesPerHash);
+    }
+
+    [[nodiscard]] PeerRequests<UInt256>::Answer
+    takeTxSetRequest(UInt256 const& setHash) override
+    {
+        return txSetRequests_.take(setHash);
+    }
+
 private:
     /**
      * The next id to hand out, distinct per instance because
@@ -112,12 +141,15 @@ private:
 
     std::vector<resource::Charge> charges_;
     bool hasTxSet_;
+    TestStopwatch clock_;
+    PeerRequests<UInt256> ledgerDataRequests_{clock_};
+    PeerRequests<UInt256> txSetRequests_{clock_};
 };
 
 /**
  * A peer set that counts the requests an acquisition makes through it. Offers
- * peers to a hasItem/onPeerAdded callback pair, hard-filtered by hasItem (which
- * only scores in the real peer set) and deduped by tracked id.
+ * peers to a hasItem/onPeerAdded callback pair, always filtered by hasItem (the
+ * real peer set filters only when asked to) and deduped by tracked id.
  *
  * A count is a call, not a delivery: a request naming no peer reaches nobody
  * while this set tracks none. requests() and broadcasts() are counted apart.
@@ -142,14 +174,15 @@ public:
      * peers the overlay is tracking.
      *
      * @param limit The most peers to add, recorded for firstLimit().
-     * @param hasItem Hard-filters the candidates worth asking, where the real
-     *        peer set only scores with it.
+     * @param hasItem Filters the candidates worth asking.
+     * @param candidates Ignored: this set always filters by hasItem.
      * @param onPeerAdded Called for each selected candidate.
      */
     void
     addPeers(
         std::size_t limit,
         std::function<bool(std::shared_ptr<Peer> const&)> hasItem,
+        Candidates candidates,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) override
     {
         std::vector<std::shared_ptr<Peer>> selected;
@@ -235,7 +268,7 @@ public:
 
     /**
      * The limit the first addPeers() call asked for, which is init()'s, since
-     * onTimer() keeps calling addPeers(1) for as long as an acquisition runs.
+     * onTimer() keeps calling addPeers() for as long as an acquisition runs.
      *
      * @return The limit, or nullopt if addPeers() has not been called.
      */
