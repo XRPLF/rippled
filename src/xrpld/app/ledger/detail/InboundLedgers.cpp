@@ -1,3 +1,4 @@
+// cspell:words callgraph
 #include <xrpld/app/ledger/InboundLedgers.h>
 
 #include <xrpld/app/ledger/InboundLedger.h>
@@ -168,17 +169,6 @@ public:
         return ret;
     }
 
-    /*
-    This gets called when
-        "We got some data from an inbound ledger"
-
-    inboundLedgerTrigger:
-      "What do we do with this partial data?"
-      Figures out what to do with the responses to our requests for information.
-
-    */
-    // means "We got some data from an inbound ledger"
-
     // VFALCO TODO Remove the dependency on the Peer object.
     bool
     gotLedgerData(
@@ -243,7 +233,7 @@ public:
         return 60 * fetchRate_.value(clock_.now());
     }
 
-    // Should only be called with an inboundledger that has
+    // Should only be called with an InboundLedger that has
     // a reason of history
     void
     onLedgerFetched() override
