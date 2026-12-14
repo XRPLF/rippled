@@ -136,6 +136,11 @@ convert(std::vector<std::uint8_t> const& from, soci::blob& to);
 void
 convert(std::string const& from, soci::blob& to);
 
+/**
+ * The number of pages in the WAL at which a checkpointer schedules a checkpoint.
+ */
+inline constexpr int kCheckpointPageCount = 1000;
+
 class Checkpointer : public std::enable_shared_from_this<Checkpointer>
 {
 public:

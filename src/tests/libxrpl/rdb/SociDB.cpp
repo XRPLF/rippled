@@ -34,11 +34,6 @@ namespace xrpl::test {
 namespace {
 
 /**
- * The number of WAL pages at which the WAL hook of a checkpointer acts.
- */
-constexpr int kCheckpointPageCount = 1000;
-
-/**
  * An id that no checkpointer of a `DatabaseCon` has, because those ids count up from 0.
  */
 constexpr std::uintptr_t kUnregisteredId = std::numeric_limits<std::uintptr_t>::max();
