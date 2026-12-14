@@ -84,7 +84,7 @@ DelegateSet::doApply()
         if (permissions.empty())
         {
             // if permissions array is empty, delete the ledger object.
-            return entry.removeFromLedger(accountID_);
+            return entry.removeFromLedger();
         }
 
         entry->setFieldArray(sfPermissions, permissions);

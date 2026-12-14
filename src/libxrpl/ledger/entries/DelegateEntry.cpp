@@ -63,7 +63,7 @@ DelegateEntry<ViewT>::granularPermission(TxType const& type) const
 
 template <typename ViewT>
 TER
-DelegateEntry<ViewT>::removeFromLedger(AccountID const&)
+DelegateEntry<ViewT>::removeFromLedger()
     requires Base::kIsWritable
 {
     if (!this->exists())

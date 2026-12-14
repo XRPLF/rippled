@@ -178,13 +178,13 @@ TER
 removeDelegateFromLedger(
     ServiceRegistry&,
     ApplyView& view,
-    AccountID const& account,
+    AccountID const&,
     UInt256 const& delIndex,
     SLE::Ref,
     beast::Journal j)
 {
     DelegateEntryW entry(Keylet(ltDELEGATE, delIndex), view, j);
-    return entry.removeFromLedger(account);
+    return entry.removeFromLedger();
 }
 
 // Return nullptr if the LedgerEntryType represents an obligation that can't
