@@ -829,6 +829,46 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
         }
     }
 
+    // Shares round down, so a vault payout can be smaller than the request. The
+    // destination's trust limit fits the payout but not the request. Without
+    // the fix the limit is checked against the request, so the payout fails
+    // with tecNO_LINE.
+    void
+    testPayoutBelowRequest()
+    {
+        using namespace test::jtx;
+
+        for (bool const fix : {true, false})
+        {
+            testcase << "VaultWithdraw payout below the request" << fixSuffix(fix);
+
+            Env env{*this, featuresWith(fix)};
+            Accounts const a;
+            PrettyAsset const asset = setupAsset(env, AssetKind::Iou, a, {});
+            Source const src = setupSource(env, Payout::Vault, a, asset);
+
+            Account const capped{"capped"};
+            env.fund(XRP(1'000), capped);
+            env.close();
+            env(trust(capped, asset(10)));
+            env.close();
+
+            // At the vault's Scale of 6, 10.0000005 is half a share above 10.
+            Number const request{100'000'005, -7};
+            env(payoutTx(src, request, capped), Ter(thirdPartyResult(fix, tecNO_LINE)));
+            env.close();
+            BEAST_EXPECT(balance(env, capped, asset) == Number{0});
+
+            // The same request pays the submitter 10.
+            Number const submitterBefore = balance(env, src.submitter, asset);
+            env(payoutTx(src, request));
+            env.close();
+            BEAST_EXPECT(balance(env, src.submitter, asset) == submitterBefore + Number{10});
+
+            expectIssuerReturn(env, src, a);
+        }
+    }
+
 public:
     void
     run() override
@@ -842,6 +882,7 @@ public:
         testSubmitterCannotHold();
         testPrivateVaultLostAccess();
         testDestinationOwesIssuer();
+        testPayoutBelowRequest();
     }
 };
 
