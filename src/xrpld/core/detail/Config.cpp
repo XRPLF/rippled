@@ -417,30 +417,24 @@ Config::setup(std::string const& strConf, bool bQuiet, bool bSilent, bool bStand
         }
     }
 
-    // Read the config file, which updates the default values. A file that is
-    // there but cannot be read throws, so getting past this means the file was
-    // read. The rest of this function still runs when the search found none,
-    // so that the command line RPC client gets the defaults and the SSL
-    // context. The caller decides whether that is fatal.
-    bool const configRead = configFile.has_value();
-
-    if (configRead)
+    // A file that is there but cannot be read throws, so getting past the load
+    // means the file was read. The rest of this function still runs when the
+    // search found none, so that the command line RPC client gets the defaults
+    // and the SSL context. The caller decides whether that is fatal.
+    if (configFile)
+    {
+        // Read the config file, which updates the default values.
         load(*configFile);
 
-    // Only a config file that was read can name a data directory.
-    if (configRead)
-    {
+        // Only a config file that was read can name a data directory.
+        std::string const dbPath(legacy(Sections::kDatabasePath));
+        if (!dbPath.empty())
         {
-            // The config file can name another data directory.
-            std::string const dbPath(legacy(Sections::kDatabasePath));
-            if (!dbPath.empty())
-            {
-                dataDir = std::filesystem::path(dbPath);
-            }
-            else if (runStandalone_)
-            {
-                dataDir.clear();
-            }
+            dataDir = std::filesystem::path(dbPath);
+        }
+        else if (runStandalone_)
+        {
+            dataDir.clear();
         }
 
         if (!dataDir.empty())
@@ -469,7 +463,7 @@ Config::setup(std::string const& strConf, bool bQuiet, bool bSilent, bool bStand
     Section const& nodeDbSection{section(Sections::kNodeDatabase)};
     getIfExists(nodeDbSection, Keys::kFastLoad, fastLoad);
 
-    return configRead;
+    return configFile.has_value();
 }
 
 // 0 ports are allowed for unit tests, but still not allowed to be present in
@@ -1328,7 +1322,7 @@ setupFeeVote(Section const& section)
     {
         std::uint64_t temp = 0;
         if (set(temp, Keys::kReferenceFee, section) &&
-            temp <= std::numeric_limits<XRPAmount::value_type>::max())
+            temp <= std::numeric_limits<XRPAmount::ValueType>::max())
             setup.referenceFee = temp;
     }
     {
