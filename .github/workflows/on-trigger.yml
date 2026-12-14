@@ -124,7 +124,7 @@ jobs:
     uses: ./.github/workflows/reusable-package.yml
     with:
       # Packages are built on every trigger; only develop pushes in XRPLF/xrpld
-      # (formerly XRPLF/rippled) publish them, matching upload-recipe above.
+      # publish them, matching upload-recipe above.
       publish: ${{ (github.repository == 'XRPLF/rippled' || github.repository == 'XRPLF/xrpld') && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
     secrets:
       remote_username: ${{ secrets.NEXUS_REMOTE_USERNAME }}
