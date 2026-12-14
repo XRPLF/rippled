@@ -991,6 +991,24 @@ public:
             BEAST_EXPECT(acctObjsIsSize(acctObjs(amm.ammAccount(), jss::offer), 0));
             // gw account doesn't own AMM object
             BEAST_EXPECT(acctObjsIsSize(acctObjs(gw, jss::amm), 0));
+            // The AMM object blocks AccountDelete; as do its trust lines.
+            auto const blockers = [&](std::optional<json::StaticString> const& type) {
+                json::Value params;
+                params[jss::account] = to_string(amm.ammAccount());
+                params[jss::deletion_blockers_only] = true;
+                params[jss::ledger_index] = "validated";
+                if (type)
+                    params[jss::type] = *type;
+                return env.rpc("json", "account_objects", to_string(params));
+            };
+            BEAST_EXPECT(expectObjects(
+                blockers(std::nullopt),
+                {jss::AMM.cStr(),
+                 jss::RippleState.cStr(),
+                 jss::RippleState.cStr(),
+                 jss::RippleState.cStr()}));
+            BEAST_EXPECT(expectObjects(blockers(jss::amm), {jss::AMM.cStr()}));
+            BEAST_EXPECT(acctObjsIsSize(blockers(jss::state), 3));
         }
 
         // we still expect invalid field type reported for the following types
