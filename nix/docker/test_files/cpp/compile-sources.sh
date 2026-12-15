@@ -76,9 +76,12 @@ echo "=== Linking with msan-clang++ and --target=${target} ==="
 msan-clang++ --target="${target}" -std=c++23 -pthread -fsanitize=memory -fPIC -pie \
     "${src_dir}/regular.cpp" -o "$(mktemp)"
 
-# The clang runtimes name a source line only with llvm-symbolizer.
+# The clang runtimes name a source line only with llvm-symbolizer. The program keeps
+# its Nix loader, so that it runs in this stage.
 echo "=== Checking that a clang ASan report names its source lines ==="
-report="$("${dst_dir}/asan-clang++" 2>&1 || true)"
+symbolized="$(mktemp)"
+clang++ -std=c++23 -O1 -g -pthread -fsanitize=address "${src_dir}/asan.cpp" -o "${symbolized}"
+report="$("${symbolized}" 2>&1 || true)"
 grep 'asan.cpp:[0-9]' <<<"${report}"
 
 echo "=== All binaries compiled ==="
