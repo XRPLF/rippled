@@ -182,12 +182,7 @@ public:
         requires Base::kIsWritable;
 
     /**
-     * Create pseudo-account, storing pseudoOwnerKey into ownerField.
-     *
-     * The list of valid ownerField is maintained in AccountRootHelpers.cpp and
-     * the caller to this function must perform necessary amendment check(s)
-     * before using a field. The amendment check is **not** performed in
-     * createPseudoAccount.
+     * Create a pseudo-account, storing pseudoOwnerKey into ownerField.
      *
      * @param view The ledger view to create the pseudo-account in
      * @param pseudoOwnerKey The key of the object that owns the pseudo-account,
@@ -195,6 +190,9 @@ public:
      * @param ownerField The field linking the pseudo-account to its owner
      * @return The newly created pseudo-account, or tecDUPLICATE if an account
      *         already exists at the derived pseudo-account address
+     * @note The list of valid ownerField values is maintained in AccountRootHelpers.cpp. The caller
+     *       must check the necessary amendments before using a field. createPseudoAccount does
+     *       **not** check them.
      */
     [[nodiscard]] static std::expected<AccountRootEntry<ApplyView>, TER>
     createPseudoAccount(ApplyView& view, UInt256 const& pseudoOwnerKey, SField const& ownerField)
