@@ -70,7 +70,7 @@ TicketCreate::preclaim(PreclaimContext const& ctx)
 TER
 TicketCreate::doApply()
 {
-    auto sleAccountRoot = AccountRootEntryW(accountID_, view(), j_);
+    AccountRootEntryW sleAccountRoot(accountID_, view(), j_);
     if (!sleAccountRoot)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

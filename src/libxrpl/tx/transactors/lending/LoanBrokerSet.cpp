@@ -310,7 +310,7 @@ LoanBrokerSet::doApply()
         auto const vaultAsset = sleVault->at(sfAsset);
         auto const sequence = tx.getSeqProxy();
 
-        auto owner = AccountRootEntryW(accountID_, view, j_);
+        AccountRootEntryW owner(accountID_, view, j_);
         if (!owner)
         {
             // This should be impossible

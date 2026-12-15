@@ -376,7 +376,7 @@ NFTokenAcceptOffer::transferNFToken(
         !isTesSuccess(ret))
         return ret;
 
-    auto const sleBuyer = AccountRootEntryW(buyer, view(), j_);
+    AccountRootEntryW const sleBuyer(buyer, view(), j_);
     if (!sleBuyer)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
