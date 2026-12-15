@@ -260,6 +260,10 @@ getPseudoAccountFields();
 
 /**
  * Convenience overload that reads the account from the view.
+ *
+ * @param view The ledger view to read from
+ * @param accountId The account ID to check
+ * @return true if and only if the account exists and is a pseudo-account of any kind
  */
 [[nodiscard]] inline bool
 isPseudoAccount(ReadView const& view, AccountID const& accountId)
