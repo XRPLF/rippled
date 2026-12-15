@@ -1,16 +1,11 @@
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 
-#include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
-#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
-#include <xrpl/ledger/Sandbox.h>
-#include <xrpl/ledger/View.h>
-#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -23,16 +18,13 @@
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
-#include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
-#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/TER.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -498,207 +490,6 @@ ammAccountHolds(ReadView const& view, AccountID const& ammAccountID, Asset const
         });
 }
 
-static TER
-deleteAMMTrustLines(
-    Sandbox& sb,
-    AccountID const& ammAccountID,
-    std::uint16_t maxTrustlinesToDelete,
-    beast::Journal j)
-{
-    return cleanupOnAccountDelete(
-        sb,
-        keylet::ownerDir(ammAccountID),
-        [&](LedgerEntryType nodeType,
-            UInt256 const&,
-            SLE::pointer& sleItem) -> std::pair<TER, SkipEntry> {
-            // Skip AMM and MPToken
-            if (nodeType == ltAMM || nodeType == ltMPTOKEN)
-                return {tesSUCCESS, SkipEntry::Yes};
-
-            if (nodeType == ltRIPPLE_STATE)
-            {
-                // Trustlines must have zero balance
-                if (sleItem->getFieldAmount(sfBalance) != beast::kZero)
-                {
-                    // LCOV_EXCL_START
-                    JLOG(j.error()) << "deleteAMMObjects: deleting trustline with "
-                                       "non-zero balance.";
-                    return {tecINTERNAL, SkipEntry::No};
-                    // LCOV_EXCL_STOP
-                }
-
-                return {
-                    deleteAMMTrustLine(
-                        sb, sleItem, ammAccountID, j, {.eraseMode = EraseMode::Persistent}),
-                    SkipEntry::No};
-            }
-            // LCOV_EXCL_START
-            JLOG(j.error()) << "deleteAMMObjects: deleting non-trustline or non-MPT " << nodeType;
-            return {tecINTERNAL, SkipEntry::No};
-            // LCOV_EXCL_STOP
-        },
-        j,
-        maxTrustlinesToDelete);
-}
-
-static TER
-deleteAMMMPTokens(Sandbox& sb, AccountID const& ammAccountID, beast::Journal j)
-{
-    return cleanupOnAccountDelete(
-        sb,
-        keylet::ownerDir(ammAccountID),
-        [&](LedgerEntryType nodeType,
-            UInt256 const&,
-            SLE::pointer& sleItem) -> std::pair<TER, SkipEntry> {
-            // Skip AMM
-            if (nodeType == ltAMM)
-                return {tesSUCCESS, SkipEntry::Yes};
-
-            if (nodeType == ltMPTOKEN)
-            {
-                // MPT must have zero balance
-                if (sleItem->getFieldU64(sfMPTAmount) != 0 ||
-                    (*sleItem)[~sfLockedAmount].valueOr(0) != 0)
-                {
-                    // LCOV_EXCL_START
-                    JLOG(j.error()) << "deleteAMMObjects: deleting MPT with "
-                                       "non-zero balance.";
-                    return {tecINTERNAL, SkipEntry::No};
-                    // LCOV_EXCL_STOP
-                }
-
-                return {deleteAMMMPToken(sb, sleItem, ammAccountID, j), SkipEntry::No};
-            }
-            if (nodeType == ltRIPPLE_STATE)
-            {
-                // Trustlines should have been deleted
-                // LCOV_EXCL_START
-                JLOG(j.error()) << "deleteAMMObjects: trustlines should have been deleted";
-                return {tecINTERNAL, SkipEntry::No};
-                // LCOV_EXCL_STOP
-            }
-            // LCOV_EXCL_START
-            JLOG(j.error()) << "deleteAMMObjects: deleting non-trustline or non-MPT " << nodeType;
-            return {tecINTERNAL, SkipEntry::No};
-            // LCOV_EXCL_STOP
-        },
-        j,
-        3);  // At most two MPToken plus AMM object
-}
-
-TER
-deleteAMMAccount(Sandbox& sb, Asset const& asset, Asset const& asset2, beast::Journal j)
-{
-    AMMEntryW ammSle(asset, asset2, sb, j);
-    if (!ammSle)
-    {
-        // LCOV_EXCL_START
-        JLOG(j.error()) << "deleteAMMAccount: AMM object does not exist " << asset << " " << asset2;
-        return tecINTERNAL;
-        // LCOV_EXCL_STOP
-    }
-
-    auto const ammAccountID = ammSle->at(sfAccount);
-    auto const sleAMMRoot = sb.peek(keylet::account(ammAccountID));
-    if (!sleAMMRoot)
-    {
-        // LCOV_EXCL_START
-        JLOG(j.error()) << "deleteAMMAccount: AMM account does not exist "
-                        << to_string(ammAccountID);
-        return tecINTERNAL;
-        // LCOV_EXCL_STOP
-    }
-
-    if (auto const ter = deleteAMMTrustLines(sb, ammAccountID, kMaxDeletableAmmTrustLines, j);
-        !isTesSuccess(ter))
-        return ter;
-
-    // Delete AMM's MPTokens only if all trustlines are deleted. If trustlines
-    // are not deleted then AMM can be re-created with Deposit and
-    // AMM's MPToken(s) must exist.
-    if (auto const ter = deleteAMMMPTokens(sb, ammAccountID, j); !isTesSuccess(ter))
-        return ter;
-
-    auto const ownerDirKeylet = keylet::ownerDir(ammAccountID);
-    if (!sb.dirRemove(ownerDirKeylet, ammSle->at(sfOwnerNode), ammSle->key(), false))
-    {
-        // LCOV_EXCL_START
-        JLOG(j.error()) << "deleteAMMAccount: failed to remove dir link";
-        return tecINTERNAL;
-        // LCOV_EXCL_STOP
-    }
-    if (sb.exists(ownerDirKeylet) && !sb.emptyDirDelete(ownerDirKeylet))
-    {
-        // LCOV_EXCL_START
-        JLOG(j.error()) << "deleteAMMAccount: cannot delete root dir node of "
-                        << toBase58(ammAccountID);
-        return tecINTERNAL;
-        // LCOV_EXCL_STOP
-    }
-
-    ammSle.eraseFromView();
-    sb.erase(sleAMMRoot);
-
-    return tesSUCCESS;
-}
-
-void
-initializeFeeAuctionVote(
-    ApplyView const& view,
-    AMMEntryW& ammSle,
-    AccountID const& account,
-    Asset const& lptAsset,
-    std::uint16_t tfee)
-{
-    auto const& rules = view.rules();
-    // AMM creator gets the voting slot.
-    STArray voteSlots;
-    STObject voteEntry = STObject::makeInnerObject(sfVoteEntry);
-    if (tfee != 0)
-        voteEntry.setFieldU16(sfTradingFee, tfee);
-    voteEntry.setFieldU32(sfVoteWeight, kVoteWeightScaleFactor);
-    voteEntry.setAccountID(sfAccount, account);
-    voteSlots.pushBack(voteEntry);
-    ammSle->setFieldArray(sfVoteSlots, voteSlots);
-    // AMM creator gets the auction slot for free.
-    // AuctionSlot is created on AMMCreate and updated on AMMDeposit
-    // when AMM is in an empty state
-    if (!ammSle->isFieldPresent(sfAuctionSlot))
-    {
-        STObject auctionSlot = STObject::makeInnerObject(sfAuctionSlot);
-        ammSle->set(std::move(auctionSlot));
-    }
-    STObject& auctionSlot = ammSle->peekFieldObject(sfAuctionSlot);
-    auctionSlot.setAccountID(sfAccount, account);
-    // current + sec in 24h
-    auto const expiration = std::chrono::duration_cast<std::chrono::seconds>(
-                                view.header().parentCloseTime.time_since_epoch())
-                                .count() +
-        kTotalTimeSlotSecs;
-    auctionSlot.setFieldU32(sfExpiration, expiration);
-    auctionSlot.setFieldAmount(sfPrice, STAmount{lptAsset, 0});
-    // Set the fee
-    if (tfee != 0)
-    {
-        ammSle->setFieldU16(sfTradingFee, tfee);
-    }
-    else if (ammSle->isFieldPresent(sfTradingFee))
-    {
-        ammSle->makeFieldAbsent(sfTradingFee);  // LCOV_EXCL_LINE
-    }
-    if (auto const dfee = tfee / kAuctionSlotDiscountedFeeFraction)
-    {
-        auctionSlot.setFieldU16(sfDiscountedFee, dfee);
-    }
-    else if (auctionSlot.isFieldPresent(sfDiscountedFee))
-    {
-        auctionSlot.makeFieldAbsent(sfDiscountedFee);  // LCOV_EXCL_LINE
-    }
-    // Clear stale auth accounts from any previous auction slot holder.
-    if (rules.enabled(fixCleanup3_2_0) && auctionSlot.isFieldPresent(sfAuthAccounts))
-        auctionSlot.makeFieldAbsent(sfAuthAccounts);
-}
-
 std::expected<bool, TER>
 isOnlyLiquidityProvider(ReadView const& view, Issue const& ammIssue, AccountID const& lpAccount)
 {
@@ -797,31 +588,6 @@ isOnlyLiquidityProvider(ReadView const& view, Issue const& ammIssue, AccountID c
         currentIndex = keylet::page(root, uNodeNext);
     }
     return std::unexpected<TER>(tecINTERNAL);  // LCOV_EXCL_LINE
-}
-
-std::expected<bool, TER>
-verifyAndAdjustLPTokenBalance(AMMEntryW& ammSle, STAmount const& lpTokens, AccountID const& account)
-{
-    auto const res = isOnlyLiquidityProvider(ammSle.readView(), lpTokens.get<Issue>(), account);
-    if (!res.has_value())
-    {
-        return std::unexpected<TER>(res.error());
-    }
-
-    if (res.value())
-    {
-        if (withinRelativeDistance(
-                lpTokens, ammSle->getFieldAmount(sfLPTokenBalance), Number{1, -3}))
-        {
-            ammSle->setFieldAmount(sfLPTokenBalance, lpTokens);
-            ammSle.updateInView();
-        }
-        else
-        {
-            return std::unexpected<TER>(tecAMM_INVALID_TOKENS);  // LCOV_EXCL_LINE
-        }
-    }
-    return true;
 }
 
 }  // namespace xrpl

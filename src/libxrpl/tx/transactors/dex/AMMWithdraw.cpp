@@ -183,8 +183,8 @@ AMMWithdraw::preclaim(PreclaimContext const& ctx)
 {
     auto const accountID = ctx.tx[sfAccount];
 
-    AMMEntryR const ammSle(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view, ctx.j);
-    if (!ammSle)
+    AMMEntryR const ammEntry(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view, ctx.j);
+    if (!ammEntry)
     {
         JLOG(ctx.j.debug()) << "AMM Withdraw: Invalid asset pair.";
         return terNO_AMM;
@@ -193,7 +193,7 @@ AMMWithdraw::preclaim(PreclaimContext const& ctx)
     auto const amount = ctx.tx[~sfAmount];
     auto const amount2 = ctx.tx[~sfAmount2];
 
-    auto const expected = ammSle.holds(
+    auto const expected = ammEntry.holds(
         amount ? amount->asset() : std::optional<Asset>{},
         amount2 ? amount2->asset() : std::optional<Asset>{},
         FreezeHandling::IgnoreFreeze,
@@ -212,7 +212,7 @@ AMMWithdraw::preclaim(PreclaimContext const& ctx)
         // LCOV_EXCL_STOP
     }
 
-    auto const ammAccountID = ammSle->at(sfAccount);
+    auto const ammAccountID = ammEntry->at(sfAccount);
 
     auto const checkAmount = [&](std::optional<STAmount> const& amount,
                                  auto const& balance) -> TER {
@@ -273,7 +273,7 @@ AMMWithdraw::preclaim(PreclaimContext const& ctx)
     if (auto const ter = checkAmount(amount2, amount2Balance))
         return ter;
 
-    auto const lpTokens = ammSle.lpHolds(ctx.tx[sfAccount]);
+    auto const lpTokens = ammEntry.lpHolds(ctx.tx[sfAccount]);
     auto const lpTokensWithdraw = tokensWithdraw(lpTokens, ctx.tx[~sfLPTokenIn], ctx.tx.getFlags());
 
     if (lpTokens <= beast::kZero)
@@ -336,27 +336,27 @@ AMMWithdraw::applyGuts(Sandbox& sb)
     auto const amount = ctx_.tx[~sfAmount];
     auto const amount2 = ctx_.tx[~sfAmount2];
     auto const ePrice = ctx_.tx[~sfEPrice];
-    AMMEntryW ammSle(ctx_.tx[sfAsset], ctx_.tx[sfAsset2], sb, j_);
-    if (!ammSle)
+    AMMEntryW ammEntry(ctx_.tx[sfAsset], ctx_.tx[sfAsset2], sb, j_);
+    if (!ammEntry)
         return {tecINTERNAL, false};  // LCOV_EXCL_LINE
-    auto const ammAccountID = ammSle->at(sfAccount);
+    auto const ammAccountID = ammEntry->at(sfAccount);
     auto const accountSle = sb.read(keylet::account(ammAccountID));
     if (!accountSle)
         return {tecINTERNAL, false};  // LCOV_EXCL_LINE
-    auto const lpTokens = ammSle.lpHolds(ctx_.tx[sfAccount]);
+    auto const lpTokens = ammEntry.lpHolds(ctx_.tx[sfAccount]);
     auto const lpTokensWithdraw =
         tokensWithdraw(lpTokens, ctx_.tx[~sfLPTokenIn], ctx_.tx.getFlags());
 
     // Due to rounding, the LPTokenBalance of the last LP
     // might not match the LP's trustline balance
-    if (auto const res = verifyAndAdjustLPTokenBalance(ammSle, lpTokens, accountID_); !res)
+    if (auto const res = ammEntry.verifyAndAdjustLPTokenBalance(lpTokens, accountID_); !res)
         return {res.error(), false};  // LCOV_EXCL_LINE
 
-    auto const tfee = ammSle.tradingFee(accountID_);
+    auto const tfee = ammEntry.tradingFee(accountID_);
 
     auto const freezeHandling = issuerFreezeHandling();
 
-    auto const expected = ammSle.holds(
+    auto const expected = ammEntry.holds(
         amount ? amount->asset() : std::optional<Asset>{},
         amount2 ? amount2->asset() : std::optional<Asset>{},
         freezeHandling,
@@ -374,7 +374,7 @@ AMMWithdraw::applyGuts(Sandbox& sb)
         {
             return equalWithdrawLimit(
                 sb,
-                ammSle,
+                ammEntry,
                 ammAccountID,
                 amountBalance,
                 amount2Balance,
@@ -387,7 +387,7 @@ AMMWithdraw::applyGuts(Sandbox& sb)
         {
             return singleWithdrawTokens(
                 sb,
-                ammSle,
+                ammEntry,
                 ammAccountID,
                 amountBalance,
                 lptAMMBalance,
@@ -398,18 +398,18 @@ AMMWithdraw::applyGuts(Sandbox& sb)
         if (subTxType & tfLimitLPToken)
         {
             return singleWithdrawEPrice(
-                sb, ammSle, ammAccountID, amountBalance, lptAMMBalance, *amount, *ePrice, tfee);
+                sb, ammEntry, ammAccountID, amountBalance, lptAMMBalance, *amount, *ePrice, tfee);
         }
         if (subTxType & tfSingleAsset)
         {
             return singleWithdraw(
-                sb, ammSle, ammAccountID, amountBalance, lptAMMBalance, *amount, tfee);
+                sb, ammEntry, ammAccountID, amountBalance, lptAMMBalance, *amount, tfee);
         }
         if (subTxType & tfLPToken || subTxType & tfWithdrawAll)
         {
             return equalWithdrawTokens(
                 sb,
-                ammSle,
+                ammEntry,
                 ammAccountID,
                 amountBalance,
                 amount2Balance,
@@ -461,8 +461,7 @@ AMMWithdraw::applyGuts(Sandbox& sb)
         }
     }
 
-    auto const res = deleteAMMAccountIfEmpty(
-        sb, ammSle, newLPTokenBalance, ctx_.tx[sfAsset], ctx_.tx[sfAsset2], j_);
+    auto const res = deleteAMMAccountIfEmpty(ammEntry, newLPTokenBalance);
     // LCOV_EXCL_START
     if (!res.second)
         return {res.first, false};
@@ -492,7 +491,7 @@ AMMWithdraw::doApply()
 std::pair<TER, STAmount>
 AMMWithdraw::withdraw(
     Sandbox& view,
-    AMMEntryR const& ammSle,
+    AMMEntryR const& ammEntry,
     AccountID const& ammAccount,
     STAmount const& amountBalance,
     STAmount const& amountWithdraw,
@@ -503,9 +502,10 @@ AMMWithdraw::withdraw(
 {
     TER ter;
     STAmount newLPTokenBalance;
+    // NOLINTNEXTLINE(modernize-use-structured-binding) unused elements; use _ in C++26
     std::tie(ter, newLPTokenBalance, std::ignore, std::ignore) = withdraw(
         view,
-        ammSle,
+        ammEntry,
         ammAccount,
         std::nullopt,
         accountID_,
@@ -527,7 +527,7 @@ AMMWithdraw::withdraw(
 std::tuple<TER, STAmount, STAmount, std::optional<STAmount>>
 AMMWithdraw::withdraw(
     Sandbox& view,
-    AMMEntryR const& ammSle,
+    AMMEntryR const& ammEntry,
     AccountID const& ammAccount,
     std::optional<AccountID> const& clawbackIssuer,
     AccountID const& account,
@@ -544,9 +544,9 @@ AMMWithdraw::withdraw(
     XRPAmount const& priorBalance,
     beast::Journal const& journal)
 {
-    auto const lpTokens = ammSle.lpHolds(account);
+    auto const lpTokens = ammEntry.lpHolds(account);
     auto const expected =
-        ammSle.holds(amountWithdraw.asset(), std::nullopt, freezeHandling, authHandling);
+        ammEntry.holds(amountWithdraw.asset(), std::nullopt, freezeHandling, authHandling);
     // LCOV_EXCL_START
     if (!expected)
         return {expected.error(), STAmount{}, STAmount{}, STAmount{}};
@@ -825,7 +825,7 @@ adjustLPTokensIn(
 std::pair<TER, STAmount>
 AMMWithdraw::equalWithdrawTokens(
     Sandbox& view,
-    AMMEntryR const& ammSle,
+    AMMEntryR const& ammEntry,
     AccountID const& ammAccount,
     STAmount const& amountBalance,
     STAmount const& amount2Balance,
@@ -836,9 +836,10 @@ AMMWithdraw::equalWithdrawTokens(
 {
     TER ter;
     STAmount newLPTokenBalance;
+    // NOLINTNEXTLINE(modernize-use-structured-binding) unused elements; use _ in C++26
     std::tie(ter, newLPTokenBalance, std::ignore, std::ignore) = equalWithdrawTokens(
         view,
-        ammSle,
+        ammEntry,
         accountID_,
         std::nullopt,
         ammAccount,
@@ -858,19 +859,13 @@ AMMWithdraw::equalWithdrawTokens(
 }
 
 std::pair<TER, bool>
-AMMWithdraw::deleteAMMAccountIfEmpty(
-    Sandbox& sb,
-    AMMEntryW& ammSle,
-    STAmount const& lpTokenBalance,
-    Asset const& asset1,
-    Asset const& asset2,
-    beast::Journal const& journal)
+AMMWithdraw::deleteAMMAccountIfEmpty(AMMEntryW& ammEntry, STAmount const& lpTokenBalance)
 {
     TER ter;
     bool updateBalance = true;
     if (lpTokenBalance == beast::kZero)
     {
-        ter = deleteAMMAccount(sb, asset1, asset2, journal);
+        ter = ammEntry.deleteAccount();
         if (!isTesSuccess(ter) && ter != tecINCOMPLETE)
             return {ter, false};  // LCOV_EXCL_LINE
 
@@ -879,8 +874,8 @@ AMMWithdraw::deleteAMMAccountIfEmpty(
 
     if (updateBalance)
     {
-        ammSle->setFieldAmount(sfLPTokenBalance, lpTokenBalance);
-        ammSle.updateInView();
+        ammEntry->setFieldAmount(sfLPTokenBalance, lpTokenBalance);
+        ammEntry.updateInView();
     }
 
     return {ter, true};
@@ -892,7 +887,7 @@ AMMWithdraw::deleteAMMAccountIfEmpty(
 std::tuple<TER, STAmount, STAmount, std::optional<STAmount>>
 AMMWithdraw::equalWithdrawTokens(
     Sandbox& view,
-    AMMEntryR const& ammSle,
+    AMMEntryR const& ammEntry,
     AccountID const account,
     std::optional<AccountID> const& clawbackIssuer,
     AccountID const& ammAccount,
@@ -916,7 +911,7 @@ AMMWithdraw::equalWithdrawTokens(
         {
             return withdraw(
                 view,
-                ammSle,
+                ammEntry,
                 ammAccount,
                 clawbackIssuer,
                 account,
@@ -953,7 +948,7 @@ AMMWithdraw::equalWithdrawTokens(
 
         return withdraw(
             view,
-            ammSle,
+            ammEntry,
             ammAccount,
             clawbackIssuer,
             account,
@@ -1008,7 +1003,7 @@ AMMWithdraw::equalWithdrawTokens(
 std::pair<TER, STAmount>
 AMMWithdraw::equalWithdrawLimit(
     Sandbox& view,
-    AMMEntryR const& ammSle,
+    AMMEntryR const& ammEntry,
     AccountID const& ammAccount,
     STAmount const& amountBalance,
     STAmount const& amount2Balance,
@@ -1028,7 +1023,7 @@ AMMWithdraw::equalWithdrawLimit(
     {
         return withdraw(
             view,
-            ammSle,
+            ammEntry,
             ammAccount,
             amountBalance,
             amount,
@@ -1060,7 +1055,7 @@ AMMWithdraw::equalWithdrawLimit(
     }
     return withdraw(
         view,
-        ammSle,
+        ammEntry,
         ammAccount,
         amountBalance,
         amountWithdraw,
@@ -1079,7 +1074,7 @@ AMMWithdraw::equalWithdrawLimit(
 std::pair<TER, STAmount>
 AMMWithdraw::singleWithdraw(
     Sandbox& view,
-    AMMEntryR const& ammSle,
+    AMMEntryR const& ammEntry,
     AccountID const& ammAccount,
     STAmount const& amountBalance,
     STAmount const& lptAMMBalance,
@@ -1107,7 +1102,7 @@ AMMWithdraw::singleWithdraw(
         return {tecAMM_INVALID_TOKENS, STAmount{}};  // LCOV_EXCL_LINE
     return withdraw(
         view,
-        ammSle,
+        ammEntry,
         ammAccount,
         amountBalance,
         amountWithdrawAdj,
@@ -1131,7 +1126,7 @@ AMMWithdraw::singleWithdraw(
 std::pair<TER, STAmount>
 AMMWithdraw::singleWithdrawTokens(
     Sandbox& view,
-    AMMEntryR const& ammSle,
+    AMMEntryR const& ammEntry,
     AccountID const& ammAccount,
     STAmount const& amountBalance,
     STAmount const& lptAMMBalance,
@@ -1149,7 +1144,7 @@ AMMWithdraw::singleWithdrawTokens(
     {
         return withdraw(
             view,
-            ammSle,
+            ammEntry,
             ammAccount,
             amountBalance,
             amountWithdraw,
@@ -1185,7 +1180,7 @@ AMMWithdraw::singleWithdrawTokens(
 std::pair<TER, STAmount>
 AMMWithdraw::singleWithdrawEPrice(
     Sandbox& view,
-    AMMEntryR const& ammSle,
+    AMMEntryR const& ammEntry,
     AccountID const& ammAccount,
     STAmount const& amountBalance,
     STAmount const& lptAMMBalance,
@@ -1234,7 +1229,7 @@ AMMWithdraw::singleWithdrawEPrice(
     {
         return withdraw(
             view,
-            ammSle,
+            ammEntry,
             ammAccount,
             amountBalance,
             amountWithdraw,

@@ -86,6 +86,51 @@ public:
      */
     [[nodiscard]] std::uint16_t
     tradingFee(AccountID const& account) const;
+
+    /**
+     * Initialize the auction and voting slots and set the trading and
+     * discounted fees. The caller must still insert or update this entry in
+     * the view.
+     *
+     * @param account The account that gets the first vote slot and the
+     *        auction slot.
+     * @param lptAsset The LP token asset of the AMM.
+     * @param tfee The trading fee in tenths of a basis point (1000 = 1%).
+     */
+    void
+    initializeFeeAuctionVote(AccountID const& account, Asset const& lptAsset, std::uint16_t tfee)
+        requires Base::kIsWritable;
+
+    /**
+     * Due to rounding, the LPTokenBalance of the last LP might not match the
+     * LP's trustline balance. If account is the only LP and lpTokens is
+     * within the tolerance, set LPTokenBalance to lpTokens.
+     *
+     * @param lpTokens The LP token balance of account.
+     * @param account The liquidity provider account.
+     * @return true on success. Otherwise the error from
+     *         isOnlyLiquidityProvider, or tecAMM_INVALID_TOKENS if account is
+     *         the only liquidity provider and lpTokens is not within the
+     *         tolerance of LPTokenBalance.
+     */
+    [[nodiscard]] std::expected<bool, TER>
+    verifyAndAdjustLPTokenBalance(STAmount const& lpTokens, AccountID const& account)
+        requires Base::kIsWritable;
+
+    /**
+     * Delete the AMM account's trust lines. If all of them are deleted, also
+     * delete the AMM account's MPTokens, this entry, and the AMM account.
+     *
+     * @return tesSUCCESS if everything is deleted. tecINCOMPLETE if trust
+     *         lines remain; this entry and the AMM account then still exist.
+     *         tecINTERNAL on an unexpected ledger state.
+     *
+     * @throws If this entry is empty. Callers must check that it holds an
+     *         entry first.
+     */
+    [[nodiscard]] TER
+    deleteAccount()
+        requires Base::kIsWritable;
 };
 
 using AMMEntryR = AMMEntry<ReadView>;
