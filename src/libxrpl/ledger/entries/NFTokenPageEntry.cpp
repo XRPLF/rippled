@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
@@ -40,14 +41,19 @@ TER
 NFTokenPageEntry<ViewT>::changeTokenURI(UInt256 const& id, std::optional<Slice> const& uri)
     requires Base::kIsWritable
 {
-    // Locate the NFT in the page
+    // Locate the NFT in the page.
     STArray& arr = this->sleRef().peekFieldArray(sfNFTokens);
 
-    auto const nftIter =
-        std::ranges::find_if(arr, [&id](STObject const& obj) { return (obj[sfNFTokenID] == id); });
+    auto const nftIter = std::ranges::find_if(
+        arr, [&id](STObject const& obj) { return (obj.at(sfNFTokenID) == id); });
 
     if (nftIter == arr.end())
-        return tecINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::NFTokenPageEntry::changeTokenURI : token is in page");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
     if (uri)
     {

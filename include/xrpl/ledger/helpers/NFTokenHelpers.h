@@ -153,6 +153,17 @@ repairNFTokenDirectoryLinks(ApplyView& view, AccountID const& owner);
 bool
 compareTokens(UInt256 const& a, UInt256 const& b);
 
+/**
+ * Sets or removes the URI of a token in the owner's token directory.
+ *
+ * @param view the ledger view to modify.
+ * @param owner the account that owns the token.
+ * @param nftokenID the ID of the token to update.
+ * @param uri the new URI, or std::nullopt to remove the URI.
+ * @return tesSUCCESS, or tecINTERNAL if @p owner does not hold the token. The
+ *         caller must make sure that @p owner holds the token, so tecINTERNAL
+ *         is not expected.
+ */
 TER
 changeTokenURI(
     ApplyView& view,

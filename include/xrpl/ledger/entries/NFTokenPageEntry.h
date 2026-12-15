@@ -100,7 +100,9 @@ public:
      *
      * @param id the ID of the token to update.
      * @param uri the new URI, or std::nullopt to remove the URI.
-     * @return tesSUCCESS, or tecINTERNAL if this page does not hold the token
+     * @return tesSUCCESS, or tecINTERNAL if this page does not hold the
+     *         token. The caller must make sure that the page holds the token,
+     *         so tecINTERNAL is not expected.
      */
     [[nodiscard]] TER
     changeTokenURI(UInt256 const& id, std::optional<Slice> const& uri)

@@ -272,7 +272,12 @@ changeTokenURI(
 
     // If the page couldn't be found, the given NFT isn't owned by this account
     if (!page)
-        return tecINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::nft::changeTokenURI : page exists");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
     return page.changeTokenURI(nftokenID, uri);
 }
