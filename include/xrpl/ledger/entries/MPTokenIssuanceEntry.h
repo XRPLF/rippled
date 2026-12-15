@@ -159,6 +159,7 @@ public:
      * @param depth Current recursion depth; callers outside the freeze
      *              checks should pass 0.
      * @return true if @p account is frozen through the vault, false otherwise.
+     * @note A missing entry is not an error: it returns false.
      */
     [[nodiscard]] bool
     isVaultPseudoAccountFrozen(AccountID const& account, std::uint8_t depth) const;

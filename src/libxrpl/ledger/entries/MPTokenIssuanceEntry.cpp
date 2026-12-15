@@ -79,15 +79,15 @@ MPTokenIssuanceEntry<ViewT>::isVaultPseudoAccountFrozen(
     {
         // LCOV_EXCL_START
         UNREACHABLE(
-            "xrpl::View::checkVaultPseudoAccountFrozenPreconditions : reached asset check depth");
+            "xrpl::MPTokenIssuanceEntry::isVaultPseudoAccountFrozen : reached asset check depth");
         return true;
         // LCOV_EXCL_STOP
     }
 
     if (!this->exists())
-        return false;  // zero MPToken won't block deletion of MPTokenIssuance
+        return false;  // A zero MPToken won't block deletion of the MPTokenIssuance.
 
-    auto const issuer = this->sleRef().getAccountID(sfIssuer);
+    auto const issuer = this->sleRef().at(sfIssuer);
 
     // Post-fixCleanup3_2_0: vault shares carry sfReferenceHolding pointing
     // to the vault pseudo's MPToken or RippleState for the underlying.
@@ -96,12 +96,13 @@ MPTokenIssuanceEntry<ViewT>::isVaultPseudoAccountFrozen(
     // fall back to the chain lookup below.
     if (this->sleRef().isFieldPresent(sfReferenceHolding))
     {
-        auto const sleHolding =
-            view.read(keylet::unchecked(this->sleRef().getFieldH256(sfReferenceHolding)));
+        auto const sleHolding = view.read(keylet::unchecked(this->sleRef().at(sfReferenceHolding)));
         if (!sleHolding)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : dangling sfReferenceHolding");
+            UNREACHABLE(
+                "xrpl::MPTokenIssuanceEntry::isVaultPseudoAccountFrozen : dangling "
+                "sfReferenceHolding");
             return false;
             // LCOV_EXCL_STOP
         }
@@ -112,18 +113,18 @@ MPTokenIssuanceEntry<ViewT>::isVaultPseudoAccountFrozen(
     if (!mptIssuer)
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : null MPToken issuer");
+        UNREACHABLE("xrpl::MPTokenIssuanceEntry::isVaultPseudoAccountFrozen : null MPToken issuer");
         return false;
         // LCOV_EXCL_STOP
     }
 
     if (!mptIssuer->isFieldPresent(sfVaultID))
-        return false;  // not a Vault pseudo-account, common case
+        return false;  // This is not a Vault pseudo-account, the common case.
 
-    auto const vault = view.read(keylet::vault(mptIssuer->getFieldH256(sfVaultID)));
+    auto const vault = view.read(keylet::vault(mptIssuer->at(sfVaultID)));
     if (vault == nullptr)
     {  // LCOV_EXCL_START
-        UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : null vault");
+        UNREACHABLE("xrpl::MPTokenIssuanceEntry::isVaultPseudoAccountFrozen : null vault");
         return false;
         // LCOV_EXCL_STOP
     }
