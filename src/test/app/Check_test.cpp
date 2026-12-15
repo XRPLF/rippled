@@ -44,6 +44,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -58,10 +59,10 @@ class Check_test : public beast::unit_test::Suite
     }
 
     // Helper function that returns the Checks on an account.
-    static std::vector<SLE::const_pointer>
+    static std::vector<SLE::ConstPointer>
     checksOnAccount(test::jtx::Env& env, test::jtx::Account account)
     {
-        std::vector<SLE::const_pointer> result;
+        std::vector<SLE::ConstPointer> result;
         forEachItem(*env.current(), account, [&result](SLE::ConstRef sle) {
             if (sle && sle->getType() == ltCHECK)
                 result.push_back(sle);
@@ -103,8 +104,6 @@ class Check_test : public beast::unit_test::Suite
         using namespace test::jtx;
         Account const alice{"alice"};
         {
-            // If the Checks amendment is enabled all check-related
-            // facilities should be available.
             Env env{*this, features};
 
             env.fund(XRP(1000), alice);
@@ -359,7 +358,7 @@ class Check_test : public beast::unit_test::Suite
 
         // Bad expiration.
         env(check::create(alice, bob, usd(50)),
-            Expiration(NetClock::time_point{}),
+            Expiration(NetClock::TimePoint{}),
             Ter(temBAD_EXPIRATION));
         env.close();
 
@@ -870,13 +869,6 @@ class Check_test : public beast::unit_test::Suite
             env(trust(gw, bob["USD"](1)), Txflags(tfSetfAuth));
             env.close();
 
-            // Two possible outcomes here depending on whether cashing a
-            // check can build a trust line:
-            //   o If it can't build a trust line, then since bob set his
-            //     limit low, he cashes the check with a DeliverMin and hits
-            //     his trust limit.
-            //  o If it can build a trust line, then the check is allowed to
-            //    exceed the trust limit and bob gets the full transfer.
             env(check::cash(bob, chkId, check::DeliverMin(usd(4))));
             STAmount const bobGot = usd(7);
             verifyDeliveredAmount(env, bobGot);
@@ -1859,7 +1851,6 @@ class Check_test : public beast::unit_test::Suite
     testTrustLineCreation(FeatureBitset features)
     {
         // Explore automatic trust line creation when a check is cashed.
-        //
 
         testcase("Trust Line Creation");
 
@@ -2491,6 +2482,36 @@ class Check_test : public beast::unit_test::Suite
     }
 
     void
+    testCashToIssuerDeliverMin(FeatureBitset features)
+    {
+        bool const withFix = features[fixCleanup3_4_0];
+        testcase(
+            std::format(
+                "Cash IOU check to issuer{}", withFix ? " (fixCleanup3_4_0)" : " (pre-fix)"));
+        using namespace test::jtx;
+        Account const a1{"a1"};
+        Account const a2{"a2"};
+        // Without the fix, the limit waiver goes to the high side of the trust
+        // line. Make the issuer the high account so that the waiver lifts the
+        // issuer's own limit and lets the payment overdraw alice.
+        Account const& gw = (a1.id() > a2.id()) ? a1 : a2;
+        Account const& alice = (gw.id() == a1.id()) ? a2 : a1;
+        auto const usd{gw["USD"]};
+        Env env{*this, features};
+        env.fund(XRP(1'000), gw, alice);
+        env.close();
+        env(trust(alice, usd(1'000)));
+        env(pay(gw, alice, usd(1)));
+        env.close();
+        UInt256 const chkId{getCheckIndex(alice, env.seq(alice))};
+        env(check::create(alice, gw, usd(1'000)));
+        env(check::cash(gw, chkId, check::DeliverMin(usd(0.5))));
+        env.close();
+        auto const aliceExpected = withFix ? usd(0) : usd(-999);
+        BEAST_EXPECT(env.balance(alice, usd) == aliceExpected);
+    }
+
+    void
     testWithFeats(FeatureBitset features)
     {
         testEnabled(features);
@@ -2514,6 +2535,8 @@ public:
     {
         using namespace test::jtx;
         auto const sa = testableAmendments();
+        testCashToIssuerDeliverMin(sa);
+        testCashToIssuerDeliverMin(sa - fixCleanup3_4_0);
         testWithFeats(sa);
         testTrustLineCreation(sa);
     }

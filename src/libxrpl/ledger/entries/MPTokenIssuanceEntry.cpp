@@ -30,9 +30,9 @@ template <typename ViewT>
 Rate
 MPTokenIssuanceEntry<ViewT>::transferRate() const
 {
-    // fee is 0-50,000 (0-50%), rate is 1,000,000,000-2,000,000,000
-    // For example, if transfer fee is 50% then 10,000 * 50,000 = 500,000
-    // which represents 50% of 1,000,000,000
+    // The fee is 0-50,000 (0-50%) and the rate is 1,000,000,000-1,500,000,000.
+    // The rate is 1,000,000,000 + 10,000 * fee. For example, a 50% fee is
+    // 50,000, so the rate is 1,000,000,000 + 500,000,000 = 1,500,000,000.
     if (this->sleRef().isFieldPresent(sfTransferFee))
     {
         auto const fee = this->sleRef().getFieldU16(sfTransferFee);
