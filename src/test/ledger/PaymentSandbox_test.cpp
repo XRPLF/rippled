@@ -20,6 +20,8 @@
 #include <xrpl/ledger/OwnerCounts.h>
 #include <xrpl/ledger/PaymentSandbox.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/Sandbox.h>
+#include <xrpl/ledger/helpers/OfferHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -29,6 +31,7 @@
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/UintTypes.h>
@@ -116,7 +119,7 @@ class PaymentSandbox_test : public beast::unit_test::Suite
 
         env.fund(XRP(10000), alice, gw1, gw2);
 
-        auto j = env.app().getJournal("View");
+        auto const j = env.app().getJournal("View");
 
         auto const usdGw1 = gw1["USD"];
         auto const usdGw2 = gw2["USD"];
@@ -137,7 +140,7 @@ class PaymentSandbox_test : public beast::unit_test::Suite
             auto const startingAmount =
                 accountHolds(av, alice, iss.currency, iss.account, FreezeHandling::IgnoreFreeze, j);
             {
-                auto r = accountSend(av, gw1, alice, toCredit, j);
+                auto const r = accountSend(av, gw1, alice, toCredit, j);
                 BEAST_EXPECT(isTesSuccess(r));
             }
             BEAST_EXPECT(
@@ -145,7 +148,7 @@ class PaymentSandbox_test : public beast::unit_test::Suite
                     av, alice, iss.currency, iss.account, FreezeHandling::IgnoreFreeze, j) ==
                 startingAmount + toCredit);
             {
-                auto r = accountSend(av, alice, gw1, toDebit, j);
+                auto const r = accountSend(av, alice, gw1, toDebit, j);
                 BEAST_EXPECT(isTesSuccess(r));
             }
             BEAST_EXPECT(
@@ -185,7 +188,7 @@ class PaymentSandbox_test : public beast::unit_test::Suite
                 accountHolds(pv, alice, iss.currency, iss.account, FreezeHandling::IgnoreFreeze, j);
 
             {
-                auto r = accountSend(pv, gw1, alice, toCredit, j);
+                auto const r = accountSend(pv, gw1, alice, toCredit, j);
                 BEAST_EXPECT(isTesSuccess(r));
             }
             BEAST_EXPECT(
@@ -194,7 +197,7 @@ class PaymentSandbox_test : public beast::unit_test::Suite
                 startingAmount);
 
             {
-                auto r = accountSend(pv, alice, gw1, toDebit, j);
+                auto const r = accountSend(pv, alice, gw1, toDebit, j);
                 BEAST_EXPECT(isTesSuccess(r));
             }
             BEAST_EXPECT(
@@ -261,7 +264,7 @@ class PaymentSandbox_test : public beast::unit_test::Suite
                 accountHolds(pv, alice, iss.currency, iss.account, FreezeHandling::IgnoreFreeze, j);
 
             {
-                auto r = accountSend(pv, gw1, alice, toCredit, j);
+                auto const r = accountSend(pv, gw1, alice, toCredit, j);
                 BEAST_EXPECT(isTesSuccess(r));
             }
             BEAST_EXPECT(
@@ -276,7 +279,7 @@ class PaymentSandbox_test : public beast::unit_test::Suite
                         pv2, alice, iss.currency, iss.account, FreezeHandling::IgnoreFreeze, j) ==
                     startingAmount);
                 {
-                    auto r = accountSend(pv2, gw1, alice, toCredit, j);
+                    auto const r = accountSend(pv2, gw1, alice, toCredit, j);
                     BEAST_EXPECT(isTesSuccess(r));
                 }
                 BEAST_EXPECT(
@@ -286,7 +289,7 @@ class PaymentSandbox_test : public beast::unit_test::Suite
             }
 
             {
-                auto r = accountSend(pv, alice, gw1, toDebit, j);
+                auto const r = accountSend(pv, alice, gw1, toDebit, j);
                 BEAST_EXPECT(isTesSuccess(r));
             }
             BEAST_EXPECT(
@@ -331,13 +334,13 @@ class PaymentSandbox_test : public beast::unit_test::Suite
         testcase("Reserve");
         using namespace jtx;
 
-        auto accountFundsXRP =
+        auto const accountFundsXRP =
             [](ReadView const& view, AccountID const& id, beast::Journal j) -> XRPAmount {
             return toAmount<XRPAmount>(accountHolds(
                 view, id, xrpCurrency(), xrpAccount(), FreezeHandling::ZeroIfFrozen, j));
         };
 
-        auto reserve = [](jtx::Env& env, std::uint32_t count) -> XRPAmount {
+        auto const reserve = [](jtx::Env& env, std::uint32_t count) -> XRPAmount {
             return env.current()->fees().accountReserve(count, 1);
         };
 
@@ -355,11 +358,11 @@ class PaymentSandbox_test : public beast::unit_test::Suite
             // zero (there was a bug that caused her funds to become negative).
 
             {
-                auto r = accountSend(sb, xrpAccount(), alice, XRP(100), env.journal);
+                auto const r = accountSend(sb, xrpAccount(), alice, XRP(100), env.journal);
                 BEAST_EXPECT(isTesSuccess(r));
             }
             {
-                auto r = accountSend(sb, alice, xrpAccount(), XRP(100), env.journal);
+                auto const r = accountSend(sb, alice, xrpAccount(), XRP(100), env.journal);
                 BEAST_EXPECT(isTesSuccess(r));
             }
             BEAST_EXPECT(accountFundsXRP(sb, alice, env.journal) == beast::kZero);
@@ -495,7 +498,7 @@ class PaymentSandbox_test : public beast::unit_test::Suite
 
         using namespace jtx;
 
-        auto reserve = [](jtx::Env& env, std::uint32_t count) -> XRPAmount {
+        auto const reserve = [](jtx::Env& env, std::uint32_t count) -> XRPAmount {
             return env.current()->fees().accountReserve(count, 1);
         };
 
@@ -507,9 +510,8 @@ class PaymentSandbox_test : public beast::unit_test::Suite
 
         auto const usd = gw["USD"];
 
-        // Fund accounts. Alice starts with exactly enough for base reserve + 2 objects
         env.fund(XRP(10000), gw, bob, sponsor);
-        env.fund(reserve(env, 3) + XRP(100), alice);  // Base + 2 objects + extra for fees
+        env.fund(reserve(env, 3) + XRP(100), alice);
         env.close();
 
         // Verify initial state - no owner count
@@ -610,9 +612,82 @@ class PaymentSandbox_test : public beast::unit_test::Suite
 
 public:
     void
+    testPersistentDeletes()
+    {
+        testcase("persistent deletes");
+        using namespace jtx;
+
+        Env env(*this);
+        beast::Journal const j = env.journal;
+        Account const gw("gw");
+        Account const bob("bob");
+        auto const usd = gw["USD"];
+        env.fund(XRP(10000), gw, bob);
+        env.close();
+        auto const k = keylet::offer(bob, SeqProxy::rawSequence(env.seq(bob)));
+        env(offer(bob, usd(10), XRP(10)));
+        env.close();
+
+        ApplyViewImpl av(&*env.current(), TapNone);
+
+        // A normal erase records nothing.
+        {
+            Sandbox sb(&av);
+            BEAST_EXPECT(isTesSuccess(offerDelete(sb, sb.peek(k), j)));
+            BEAST_EXPECT(sb.persistentKeys().empty());
+        }
+
+        // A persistent erase in a discarded sandbox is not kept.
+        {
+            Sandbox sb(&av);
+            BEAST_EXPECT(
+                isTesSuccess(offerDelete(sb, sb.peek(k), j, {.eraseMode = EraseMode::Persistent})));
+            BEAST_EXPECT(sb.persistentKeys().contains(k.key));
+        }
+        BEAST_EXPECT(av.persistentKeys().empty());
+        BEAST_EXPECT(av.exists(k));
+
+        // A persistent erase in an applied sandbox is kept, through nested
+        // payment sandboxes.
+        {
+            PaymentSandbox outer(&av);
+            {
+                PaymentSandbox inner(&outer);
+                BEAST_EXPECT(isTesSuccess(
+                    offerDelete(inner, inner.peek(k), j, {.eraseMode = EraseMode::Persistent})));
+                inner.apply(outer);
+            }
+            BEAST_EXPECT(outer.persistentKeys().contains(k.key));
+            outer.apply(av);
+        }
+        BEAST_EXPECT(av.persistentKeys().contains(k.key));
+        BEAST_EXPECT(!av.exists(k));
+
+        // A persistent erase in an applied plain sandbox is kept.
+        {
+            ApplyViewImpl av2(&*env.current(), TapNone);
+            {
+                Sandbox sb(&av2);
+                BEAST_EXPECT(isTesSuccess(
+                    offerDelete(sb, sb.peek(k), j, {.eraseMode = EraseMode::Persistent})));
+                sb.apply(av2);
+            }
+            BEAST_EXPECT(av2.persistentKeys().contains(k.key));
+            BEAST_EXPECT(!av2.exists(k));
+        }
+
+        // A key can be recorded after a child view erased the entry.
+        {
+            Sandbox sb(&av);
+            sb.markPersistent(k.key);
+            BEAST_EXPECT(sb.persistentKeys().contains(k.key));
+        }
+    }
+
+    void
     run() override
     {
-        auto testAll = [this](FeatureBitset features) {
+        auto const testAll = [this](FeatureBitset features) {
             testSelfFunding(features);
             testSubtractCredits(features);
             testTinyBalance(features);
@@ -628,6 +703,8 @@ public:
         // Test owner count with transactions
         testOwnerCountWithTransaction(sa - featureSponsor);
         testOwnerCountWithTransaction(sa);
+
+        testPersistentDeletes();
     }
 };
 

@@ -11,6 +11,7 @@
 #include <xrpl/basics/safe_cast.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AMMCore.h>
@@ -21,6 +22,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/IOUAmount.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STArray.h>
@@ -53,6 +55,9 @@ AMM::initialTokens()
 {
     if (!env_.enabled(fixAMMv1_3))
     {
+        // Use the rules, and so the Number mantissa scale, that the ledger uses when it
+        // computes the LP tokens.
+        CurrentTransactionRulesGuard const rulesGuard(env_.current()->rules());
         auto const product = number(asset1_) * number(asset2_);
         return (IOUAmount)(product.mantissa() >= 0 ? root2(product) : root2(-product));
     }
@@ -160,13 +165,7 @@ AMM::create(
     if (flags)
         jv[jss::Flags] = *flags;
     if (fee_ != 0)
-    {
         jv[sfFee] = std::to_string(fee_);
-    }
-    else
-    {
-        jv[jss::Fee] = std::to_string(env_.current()->fees().increment.drops());
-    }
     submit(jv, seq, ter);
 
     if (!ter || env_.ter() == tesSUCCESS)
@@ -258,7 +257,7 @@ AMM::balances(Asset const& asset1, Asset const& asset2, std::optional<AccountID>
             AuthHandling::IgnoreAuth,
             env_.journal);
         auto const lptAMMBalance = account
-            ? ammLPHolds(*env_.current(), *amm, *account, env_.journal)
+            ? AMMEntryR(amm, *env_.current(), env_.journal).lpHolds(*account)
             : amm->getFieldAmount(sfLPTokenBalance);
         return {asset1Balance, asset2Balance, lptAMMBalance};
     }
@@ -297,7 +296,7 @@ AMM::expectLPTokens(AccountID const& account, IOUAmount const& expTokens) const
 {
     if (auto const amm = env_.current()->read(keylet::amm(asset1_.asset(), asset2_.asset())))
     {
-        auto const lptAMMBalance = ammLPHolds(*env_.current(), *amm, account, env_.journal);
+        auto const lptAMMBalance = AMMEntryR(amm, *env_.current(), env_.journal).lpHolds(account);
         return lptAMMBalance == STAmount{expTokens, lptIssue_};
     }
     return false;
@@ -519,15 +518,16 @@ AMM::deposit(
 {
     auto const acct = account ? account : creatorAccount_;
     auto const lpTokens = getLPTokensBalance(acct);
-    json::Value jv = depositJv(
-        {.account = acct,
-         .tokens = tokens ? tokens->tokens(lptIssue_) : tokens,
-         .asset1In = asset1In,
-         .asset2In = asset2In,
-         .maxEP = maxEP,
-         .flags = flags,
-         .assets = assets ? assets : std::make_pair(asset1_.asset(), asset2_.asset()),
-         .tfee = tfee});
+    json::Value jv = depositJv({
+        .account = acct,
+        .tokens = tokens ? tokens->tokens(lptIssue_) : tokens,
+        .asset1In = asset1In,
+        .asset2In = asset2In,
+        .maxEP = maxEP,
+        .flags = flags,
+        .assets = assets ? assets : std::make_pair(asset1_.asset(), asset2_.asset()),
+        .tfee = tfee,
+    });
     if (fee_ != 0)
         jv[jss::Fee] = std::to_string(fee_);
     submit(jv, seq, ter);
@@ -750,7 +750,7 @@ AMM::bid(BidArg const& arg)
     json::Value jv;
     jv[jss::Account] = arg.account ? arg.account->human() : creatorAccount_.human();
     setTokens(jv, arg.assets);
-    auto getBid = [&](auto const& bid) {
+    auto const getBid = [&](auto const& bid) {
         if (std::holds_alternative<int>(bid))
         {
             return STAmount{lptIssue_, std::get<int>(bid)};
@@ -798,7 +798,7 @@ AMM::bid(BidArg const& arg)
 void
 AMM::clawback(ClawbackArg const& arg)
 {
-    auto const& [asset, asset2] = [&]() {
+    auto const& [asset, asset2] = [&] {
         if (arg.assets)
             return *arg.assets;
         return std::make_pair(asset1_.asset(), asset2_.asset());

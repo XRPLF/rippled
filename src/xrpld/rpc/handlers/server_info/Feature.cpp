@@ -20,13 +20,10 @@ namespace xrpl {
 json::Value
 doFeature(rpc::JsonContext& context)
 {
-    if (context.params.isMember(jss::feature))
+    // ensure that the `feature` param is a string
+    if (context.params.isMember(jss::feature) && !context.params[jss::feature].isString())
     {
-        // ensure that the `feature` param is a string
-        if (!context.params[jss::feature].isString())
-        {
-            return rpcError(RpcInvalidParams);
-        }
+        return rpcError(RpcInvalidParams);
     }
 
     bool const isAdmin = context.role == Role::ADMIN;
@@ -64,6 +61,11 @@ doFeature(rpc::JsonContext& context)
         if (!isAdmin)
             return rpcError(RpcNoPermission);
 
+        if (!context.params[jss::vetoed].isBool())
+        {
+            return rpcError(RpcInvalidParams);
+        }
+
         if (context.params[jss::vetoed].asBool())
         {
             table.veto(feature);
@@ -78,7 +80,7 @@ doFeature(rpc::JsonContext& context)
     if (!jvReply)
         return rpcError(RpcBadFeature);
 
-    auto m = majorities.find(feature);
+    auto const m = majorities.find(feature);
     if (m != majorities.end())
         jvReply[jss::majority] = m->second.time_since_epoch().count();
 

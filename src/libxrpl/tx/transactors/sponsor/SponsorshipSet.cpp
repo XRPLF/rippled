@@ -48,8 +48,6 @@ hasSponsorshipBudget(
     std::optional<STAmount> const& feeAmountDelta,
     std::optional<std::int32_t> const& remainingOwnerCountDelta)
 {
-    // sfFeeAmountDelta and sfRemainingOwnerCountDelta must be non-negative when creating a new
-    // Sponsorship object.
     if (!sponsorshipSle)
     {
         if (feeAmountDelta.has_value() && *feeAmountDelta <= beast::kZero)
@@ -212,7 +210,7 @@ deleteSponsorship(ApplyView& view, SLE::Ref sle, beast::Journal j)
 
     // The sponsor owns the Sponsorship object, so deletion releases the
     // sponsor's owner reserve.
-    auto sponsorAccSle = view.peek(keylet::account(sponsorID));
+    auto const sponsorAccSle = view.peek(keylet::account(sponsorID));
     if (!sponsorAccSle)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -260,13 +258,13 @@ SponsorshipSet::createSponsorship(
     bool const hasPositiveFeeAmount = feeAmountDelta.has_value() && *feeAmountDelta > beast::kZero;
 
     // Create a new Sponsorship object between the sponsor and sponsee.
-    auto newSle = std::make_shared<SLE>(sponsorshipKeylet);
+    auto const newSle = std::make_shared<SLE>(sponsorshipKeylet);
     STAmount sponsorBalanceAfterFee = (*sponsorAccSle)[sfBalance];
     // sfFeeAmountDelta must be positive if the sponsorship object doesn't exist. This is
     // checked in preclaim.
     XRPL_ASSERT(
         !feeAmountDelta.has_value() || *feeAmountDelta > beast::kZero,
-        "xrpl::SponsorshipSet::doApply : new sponsorship has positive fee amount");
+        "xrpl::SponsorshipSet::createSponsorship : new sponsorship has positive fee amount");
 
     (*newSle)[sfOwner] = sponsorID;
     (*newSle)[sfSponsee] = sponseeID;
@@ -393,6 +391,7 @@ SponsorshipSet::doApply()
                 sponsorAccSle,
                 (*sponsorAccSle)[sfBalance]->xrp(),
                 *reserveSponsorAccSle,
+                // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
                 {},
                 ctx_.journal,
                 tecUNFUNDED);

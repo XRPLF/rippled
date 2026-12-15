@@ -15,15 +15,19 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/PathAsset.h>
-#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Quality.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STPathSet.h>
 #include <xrpl/protocol/SeqProxy.h>
@@ -61,7 +65,7 @@ namespace xrpl::test::jtx {
 template <
     class SField,
     // NOLINTNEXTLINE(readability-redundant-typename): typename required by MSVC
-    class StoredValue = typename SField::type::value_type,
+    class StoredValue = typename SField::Type::ValueType,
     class OutputValue = StoredValue>
 struct JTxField
 {
@@ -113,11 +117,11 @@ public:
     }
 };
 
-struct TimePointField : public JTxField<SF_UINT32, NetClock::time_point, NetClock::rep>
+struct TimePointField : public JTxField<SF_UINT32, NetClock::TimePoint, NetClock::Rep>
 {
     using SF = SF_UINT32;
-    using SV = NetClock::time_point;
-    using OV = NetClock::rep;
+    using SV = NetClock::TimePoint;
+    using OV = NetClock::Rep;
     using Base = JTxField<SF, SV, OV>;
 
 protected:
@@ -228,7 +232,7 @@ struct ValueUnitField : public JTxField<SField, unit::ValueUnit<UnitTag, ValueTy
     using OV = ValueType;
     using Base = JTxField<SF, SV, OV>;
 
-    static_assert(std::is_same_v<OV, typename SField::type::value_type>);
+    static_assert(std::is_same_v<OV, typename SField::Type::ValueType>);
 
 protected:
     using Base::value_;
@@ -301,11 +305,11 @@ public:
 };
 
 // NOLINTNEXTLINE(readability-redundant-typename): typename required by MSVC
-template <class SField, class UnitTag, class ValueType = typename SField::type::value_type>
+template <class SField, class UnitTag, class ValueType = typename SField::Type::ValueType>
 using ValueUnitWrapper = JTxFieldWrapper<ValueUnitField<SField, UnitTag, ValueType>>;
 
 // NOLINTNEXTLINE(readability-redundant-typename): typename required by MSVC
-template <class SField, class StoredValue = typename SField::type::value_type>
+template <class SField, class StoredValue = typename SField::Type::ValueType>
 using SimpleField = JTxFieldWrapper<JTxField<SField, StoredValue>>;
 
 /**
@@ -363,9 +367,52 @@ getAccountLines(Env& env, AccountID const& acctId, IOU... ious)
 [[nodiscard]] bool
 checkArraySize(json::Value const& val, unsigned int size);
 
+/**
+ * Reports whether @p reply carries the version 2 envelope: `jsonrpc` equal to
+ * rpc::kJsonRpcVersion and `ripplerpc` equal to rpc::kRippleRpcVersion2, both
+ * present.
+ *
+ * @param reply The reply to inspect.
+ * @return True when both members are present with those values.
+ */
+[[nodiscard]]
+inline bool
+hasEnvelope2(json::Value const& reply)
+{
+    return reply.isMember(jss::jsonrpc) && reply[jss::jsonrpc] == rpc::kJsonRpcVersion &&
+        reply.isMember(jss::ripplerpc) && reply[jss::ripplerpc] == rpc::kRippleRpcVersion2;
+}
+
+/**
+ * Sets the version 2 envelope on @p request: `jsonrpc` to rpc::kJsonRpcVersion
+ * and `ripplerpc` to rpc::kRippleRpcVersion2.
+ *
+ * @param request The request to stamp.
+ */
+inline void
+setEnvelope2(json::Value& request)
+{
+    request[jss::jsonrpc] = rpc::kJsonRpcVersion;
+    request[jss::ripplerpc] = rpc::kRippleRpcVersion2;
+}
+
 // Helper function that returns the owner count on an account.
 std::uint32_t
 ownerCount(test::jtx::Env const& env, test::jtx::Account const& account);
+
+/* Token (IOU/MPT) Locking */
+/******************************************************************************/
+uint64_t
+mptEscrowed(jtx::Env const& env, jtx::Account const& account, jtx::MPT const& mpt);
+
+uint64_t
+issuerMPTEscrowed(jtx::Env const& env, jtx::MPT const& mpt);
+
+jtx::PrettyAmount
+issuerBalance(jtx::Env& env, jtx::Account const& account, Issue const& issue);
+
+jtx::PrettyAmount
+issuerEscrowed(jtx::Env& env, jtx::Account const& account, Issue const& issue);
 
 // Helper function that returns the sponsored owner count on an account.
 std::uint32_t
@@ -480,7 +527,7 @@ public:
     waitFor(std::chrono::duration<Rep, Period> const& relTime)
     {
         std::unique_lock<std::mutex> lk(mutex_);
-        auto b = cv_.wait_for(lk, relTime, [this] { return signaled_; });
+        auto const b = cv_.wait_for(lk, relTime, [this] { return signaled_; });
         signaled_ = false;
         return b;
     }
@@ -537,30 +584,36 @@ xrpMinusFee(Env const& env, std::int64_t xrpAmount);
 
 bool
 expectHolding(
-    Env& env,
+    Env const& env,
     AccountID const& account,
     STAmount const& value,
     bool defaultLimits = false);
 
 template <typename... Amts>
 bool
-expectHolding(Env& env, AccountID const& account, STAmount const& value, Amts const&... amts)
+expectHolding(Env const& env, AccountID const& account, STAmount const& value, Amts const&... amts)
 {
     return expectHolding(env, account, value, false) && expectHolding(env, account, amts...);
 }
 
 bool
-expectHolding(Env& env, AccountID const& account, None const& value);
+expectHolding(Env const& env, AccountID const& account, None const& value);
 
 bool
-expectMPT(Env& env, AccountID const& account, STAmount const& value);
+expectMPT(Env const& env, AccountID const& account, STAmount const& value);
 
 bool
 expectOffers(
-    Env& env,
+    Env const& env,
     AccountID const& account,
     std::uint16_t size,
     std::vector<Amounts> const& toMatch = {});
+
+/**
+ * Return the ledger entries in an account's owner directory.
+ */
+std::vector<SLE::ConstPointer>
+ownerDirEntries(ReadView const& view, AccountID const& account);
 
 json::Value
 ledgerEntryRoot(Env& env, Account const& acct);
@@ -582,66 +635,6 @@ accountBalance(Env& env, Account const& acct);
 
 [[nodiscard]] bool
 expectLedgerEntryRoot(Env& env, Account const& acct, STAmount const& expectedValue);
-
-/* Payment Channel */
-/******************************************************************************/
-namespace paychan {
-
-json::Value
-create(
-    AccountID const& account,
-    AccountID const& to,
-    STAmount const& amount,
-    NetClock::duration const& settleDelay,
-    PublicKey const& pk,
-    std::optional<NetClock::time_point> const& cancelAfter = std::nullopt,
-    std::optional<std::uint32_t> const& dstTag = std::nullopt);
-
-inline json::Value
-create(
-    Account const& account,
-    Account const& to,
-    STAmount const& amount,
-    NetClock::duration const& settleDelay,
-    PublicKey const& pk,
-    std::optional<NetClock::time_point> const& cancelAfter = std::nullopt,
-    std::optional<std::uint32_t> const& dstTag = std::nullopt)
-{
-    return create(account.id(), to.id(), amount, settleDelay, pk, cancelAfter, dstTag);
-}
-
-json::Value
-fund(
-    AccountID const& account,
-    UInt256 const& channel,
-    STAmount const& amount,
-    std::optional<NetClock::time_point> const& expiration = std::nullopt);
-
-json::Value
-claim(
-    AccountID const& account,
-    UInt256 const& channel,
-    std::optional<STAmount> const& balance = std::nullopt,
-    std::optional<STAmount> const& amount = std::nullopt,
-    std::optional<Slice> const& signature = std::nullopt,
-    std::optional<PublicKey> const& pk = std::nullopt);
-
-UInt256
-channel(AccountID const& account, AccountID const& dst, std::uint32_t seqProxyValue);
-
-inline UInt256
-channel(Account const& account, Account const& dst, std::uint32_t seqProxyValue)
-{
-    return channel(account.id(), dst.id(), seqProxyValue);
-}
-
-STAmount
-channelBalance(ReadView const& view, UInt256 const& chan);
-
-bool
-channelExists(ReadView const& view, UInt256 const& chan);
-
-}  // namespace paychan
 
 /* Crossing Limits */
 /******************************************************************************/
@@ -903,6 +896,8 @@ auto const kCoverRateLiquidation =
 
 auto const kDestination = JTxFieldWrapper<AccountIdField>(sfDestination);
 
+auto const kDomainId = JTxFieldWrapper<UInt256Field>(sfDomainID);
+
 }  // namespace loan_broker
 
 /* Loan */
@@ -968,7 +963,7 @@ private:
     std::uint32_t const expiry_;
 
 public:
-    explicit Expiration(NetClock::time_point const& expiry)
+    explicit Expiration(NetClock::TimePoint const& expiry)
         : expiry_{expiry.time_since_epoch().count()}
     {
     }

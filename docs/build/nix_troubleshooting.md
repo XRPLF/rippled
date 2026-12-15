@@ -1,3 +1,5 @@
+<!-- cspell:words flakeref relativeworktrees -->
+
 # Troubleshooting Nix problems
 
 Common issues encountered when using the [Nix development shell](./nix.md), and
@@ -81,9 +83,9 @@ If `nix develop` fails with an error like:
 
 ```
 error:
-       … while fetching the input 'git+file:///path/to/rippled'
+       … while fetching the input 'git+file:///path/to/xrpld'
 
-       error: opening Git repository "/path/to/rippled": unsupported extension name extensions.relativeworktrees (libgit2 error code = 6)
+       error: opening Git repository "/path/to/xrpld": unsupported extension name extensions.relativeworktrees (libgit2 error code = 6)
 ```
 
 then your Nix is linked against a libgit2 older than **1.9.4**. Git 2.48+ writes
@@ -178,11 +180,11 @@ A binary stops starting after a `nix flake update`, or after
 dyld[57271]: Library not loaded: /nix/store/…-libresolv-93/lib/libresolv.9.dylib
 ```
 
-[`bin/check-nix-store-refs.sh`](../../bin/check-nix-store-refs.sh) finds the same
-thing without having to run anything, and names the file:
+[`bin/nix/check-nix-store-refs.sh`](../../bin/nix/check-nix-store-refs.sh) finds the
+same thing without having to run anything, and names the file:
 
 ```
-$ bin/check-nix-store-refs.sh ~/.conan2-nix
+$ bin/nix/check-nix-store-refs.sh ~/.conan2-nix
 ::error file=/Users/you/.conan2-nix/p/b/c-area24ded30c388c/p/bin/adig::references the Nix store at run time
 /Users/you/.conan2-nix/p/b/c-area24ded30c388c/p/bin/adig
     /nix/store/p4lp3xq4imd1qzqh08x8vcq2zfhi7rca-libresolv-93/lib/libresolv.9.dylib

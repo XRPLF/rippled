@@ -5,6 +5,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/Sandbox.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
@@ -39,14 +40,8 @@ namespace xrpl {
 bool
 AMMCreate::checkExtraFeatures(PreflightContext const& ctx)
 {
-    if (!ammEnabled(ctx.rules))
-        return false;
-
-    if (!ctx.rules.enabled(featureMPTokensV2) &&
-        (ctx.tx[sfAmount].holds<MPTIssue>() || ctx.tx[sfAmount2].holds<MPTIssue>()))
-        return false;
-
-    return true;
+    return ctx.rules.enabled(featureMPTokensV2) ||
+        (!ctx.tx[sfAmount].holds<MPTIssue>() && !ctx.tx[sfAmount2].holds<MPTIssue>());
 }
 
 NotTEC
@@ -98,7 +93,7 @@ AMMCreate::preclaim(PreclaimContext const& ctx)
 
     // Check if AMM already exists for the token pair
     if (auto const ammKeylet = keylet::amm(amount.asset(), amount2.asset());
-        ctx.view.read(ammKeylet))
+        AMMEntryR(ammKeylet, ctx.view))
     {
         JLOG(ctx.j.debug()) << "AMM Instance: ltAMM already exists.";
         return tecDUPLICATE;
@@ -129,7 +124,7 @@ AMMCreate::preclaim(PreclaimContext const& ctx)
         return ter;
     }
 
-    auto noDefaultRipple = [](ReadView const& view, Asset const& asset) {
+    auto const noDefaultRipple = [](ReadView const& view, Asset const& asset) {
         if (asset.holds<MPTIssue>() || isXRP(asset))
             return false;
 
@@ -154,7 +149,7 @@ AMMCreate::preclaim(PreclaimContext const& ctx)
         return tecINSUF_RESERVE_LINE;
     }
 
-    auto insufficientBalance = [&](STAmount const& amount) {
+    auto const insufficientBalance = [&](STAmount const& amount) {
         if (isXRP(amount))
             return xrpBalance < amount;
         return accountFunds(
@@ -172,7 +167,7 @@ AMMCreate::preclaim(PreclaimContext const& ctx)
         return tecUNFUNDED_AMM;
     }
 
-    auto isLPToken = [&](STAmount const& amount) -> bool {
+    auto const isLPToken = [&](STAmount const& amount) -> bool {
         if (auto const sle = ctx.view.read(keylet::account(amount.asset().getIssuer())))
             return sle->isFieldPresent(sfAMMID);
         return false;
@@ -224,7 +219,7 @@ AMMCreate::preclaim(PreclaimContext const& ctx)
 
     // Disallow AMM if the issuer has clawback enabled when featureAMMClawback
     // is not enabled
-    auto clawbackDisabled = [&](Asset const& asset) -> TER {
+    auto const clawbackDisabled = [&](Asset const& asset) -> TER {
         return asset.visit(
             [&](MPTIssue const& issue) -> TER {
                 auto const sle = ctx.view.read(keylet::mptokenIssuance(issue.getMptID()));
@@ -291,22 +286,23 @@ applyCreate(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Jou
     auto const lpTokens = ammLPTokens(amount, amount2, lptIss);
 
     // Create ltAMM
-    auto ammSle = std::make_shared<SLE>(ammKeylet);
-    ammSle->setAccountID(sfAccount, accountId);
-    ammSle->setFieldAmount(sfLPTokenBalance, lpTokens);
+    AMMEntryW ammEntry(ammKeylet, sb, j);
+    ammEntry.newSle();
+    ammEntry->setAccountID(sfAccount, accountId);
+    ammEntry->setFieldAmount(sfLPTokenBalance, lpTokens);
     auto const& [asset1, asset2] = std::minmax(amount.asset(), amount2.asset());
-    ammSle->setFieldIssue(sfAsset, STIssue{sfAsset, asset1});
-    ammSle->setFieldIssue(sfAsset2, STIssue{sfAsset2, asset2});
+    ammEntry->setFieldIssue(sfAsset, STIssue{sfAsset, asset1});
+    ammEntry->setFieldIssue(sfAsset2, STIssue{sfAsset2, asset2});
     // AMM creator gets the auction slot and the voting slot.
-    initializeFeeAuctionVote(ctx.view(), ammSle, account, lptIss, ctx.tx[sfTradingFee]);
+    ammEntry.initializeFeeAuctionVote(account, lptIss, ctx.tx[sfTradingFee]);
 
     // Add owner directory to link the root account and AMM object.
-    if (auto ter = dirLink(sb, accountId, ammSle); ter)
+    if (auto const ter = dirLink(sb, accountId, ammEntry.mutableRawSle()); ter)
     {
         JLOG(j.debug()) << "AMM Instance: failed to insert owner dir";
         return {ter, false};
     }
-    sb.insert(ammSle);
+    ammEntry.insertIntoView();
 
     // Send LPT to LP.
     auto res = accountSend(sb, accountId, account, lpTokens, ctx.journal);
@@ -316,7 +312,7 @@ applyCreate(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Jou
         return {res, false};
     }
 
-    auto sendAndInitTrustOrMPT = [&](STAmount const& amount) -> TER {
+    auto const sendAndInitTrustOrMPT = [&](STAmount const& amount) -> TER {
         // Authorize MPT
         return amount.asset().visit(
             [&](MPTIssue const& issue) -> TER {
@@ -358,7 +354,7 @@ applyCreate(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Jou
                 // Set AMM flag on AMM trustline
                 if (!isXRP(amount))
                 {
-                    SLE::pointer const sleRippleState =
+                    SLE::Pointer const sleRippleState =
                         sb.peek(keylet::trustLine(accountId, issue));
                     if (!sleRippleState)
                     {
@@ -391,12 +387,13 @@ applyCreate(ApplyContext& ctx, Sandbox& sb, AccountID const& account, beast::Jou
 
     JLOG(j.debug()) << "AMM Instance: success " << accountId << " " << ammKeylet.key << " "
                     << lpTokens << " " << amount << " " << amount2;
-    auto addOrderBook = [&](Asset const& assetIn, Asset const& assetOut, std::uint64_t uRate) {
-        Book const book{assetIn, assetOut, std::nullopt};
-        auto const dir = keylet::quality(keylet::book(book), uRate);
-        if (auto const bookExisted = static_cast<bool>(sb.read(dir)); !bookExisted)
-            ctx.addOrderBook(book);
-    };
+    auto const addOrderBook =
+        [&](Asset const& assetIn, Asset const& assetOut, std::uint64_t uRate) {
+            Book const book{assetIn, assetOut, std::nullopt};
+            auto const dir = keylet::quality(keylet::book(book), uRate);
+            if (auto const bookExisted = static_cast<bool>(sb.read(dir)); !bookExisted)
+                ctx.addOrderBook(book);
+        };
     addOrderBook(amount.asset(), amount2.asset(), getRate(amount2, amount));
     addOrderBook(amount2.asset(), amount.asset(), getRate(amount, amount2));
 

@@ -5,7 +5,6 @@
 #include <xrpld/core/Config.h>
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/Role.h>
-#include <xrpld/rpc/Status.h>
 #include <xrpld/rpc/detail/Handler.h>
 #include <xrpld/rpc/detail/Tuning.h>
 
@@ -18,6 +17,9 @@
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Fees.h>
 
+#include <rpcspec/Errors.hpp>
+
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -124,10 +126,10 @@ fillHandler(JsonContext& context, Handler const*& result)
 
     if (!context.params.isMember(jss::command) && !context.params.isMember(jss::method))
         return RpcCommandMissing;
-    if (context.params.isMember(jss::command) && context.params.isMember(jss::method))
+    if (context.params.isMember(jss::command) && context.params.isMember(jss::method) &&
+        context.params[jss::command].asString() != context.params[jss::method].asString())
     {
-        if (context.params[jss::command].asString() != context.params[jss::method].asString())
-            return RpcUnknownCommand;
+        return RpcUnknownCommand;
     }
 
     std::string const strCommand = context.params.isMember(jss::command)
@@ -144,6 +146,10 @@ fillHandler(JsonContext& context, Handler const*& result)
     if (handler->role == Role::ADMIN && context.role != Role::ADMIN)
         return RpcNoPermission;
 
+    if (context.role != Role::ADMIN &&
+        context.app.config().disabledPublicRpcs().contains(handler->name))
+        return RpcNotSupported;
+
     ErrorCodeI const res = conditionMet(handler->condition, context);
     if (res != RpcSuccess)
     {
@@ -154,7 +160,7 @@ fillHandler(JsonContext& context, Handler const*& result)
     return RpcSuccess;
 }
 
-Status
+::rpc::Status
 callMethod(JsonContext& context, Handler::Method method, std::string_view name, json::Value& result)
 {
     static std::atomic<std::uint64_t> kRequestId{0};
@@ -163,12 +169,12 @@ callMethod(JsonContext& context, Handler::Method method, std::string_view name, 
     try
     {
         perfLog.rpcStart(name, curId);
-        auto v =
+        auto const v =
             context.app.getJobQueue().makeLoadEvent(JtGeneric, std::string{"cmd:"}.append(name));
 
-        auto start = std::chrono::system_clock::now();
+        auto const start = std::chrono::system_clock::now();
         auto ret = method(context, result);
-        auto end = std::chrono::system_clock::now();
+        auto const end = std::chrono::system_clock::now();
 
         JLOG(context.j.debug()) << "RPC call " << name << " completed in "
                                 << ((end - start).count() / 1000000000.0) << "seconds";
@@ -180,8 +186,7 @@ callMethod(JsonContext& context, Handler::Method method, std::string_view name, 
         perfLog.rpcError(name, curId);
         JLOG(context.j.info()) << "Caught throw: " << e.what();
 
-        if (context.loadType == resource::kFeeReferenceRpc)
-            context.loadType = resource::kFeeExceptionRpc;
+        context.loadType = std::max(context.loadType, resource::kFeeExceptionRpc);
 
         injectError(RpcInternal, result);
         return RpcInternal;
@@ -190,11 +195,11 @@ callMethod(JsonContext& context, Handler::Method method, std::string_view name, 
 
 }  // namespace
 
-Status
+::rpc::Status
 doCommand(rpc::JsonContext& context, json::Value& result)
 {
     Handler const* handler = nullptr;
-    if (auto error = fillHandler(context, handler))
+    if (auto const error = fillHandler(context, handler))
     {
         injectError(error, result);
         return error;

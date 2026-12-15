@@ -47,7 +47,7 @@ class STAmount final : public STBase, public CountedObject<STAmount>
 public:
     using MantissaType = std::uint64_t;
     using ExponentType = int;
-    using rep = std::pair<MantissaType, ExponentType>;
+    using Rep = std::pair<MantissaType, ExponentType>;
 
 private:
     Asset asset_;
@@ -56,12 +56,11 @@ private:
     bool isNegative_{};
 
 public:
-    using value_type = STAmount;
+    using ValueType = STAmount;
 
     static constexpr int kMinOffset = -96;
     static constexpr int kMaxOffset = 80;
 
-    // Maximum native value supported by the code
     static constexpr std::uint64_t kMinValue = 1'000'000'000'000'000ull;
     static_assert(isPowerOfTen(kMinValue));
     static constexpr std::uint64_t kMaxValue = (kMinValue * 10) - 1;
@@ -696,6 +695,16 @@ divRound(STAmount const& v1, STAmount const& v2, Asset const& asset, bool roundU
 STAmount
 divRoundStrict(STAmount const& v1, STAmount const& v2, Asset const& asset, bool roundUp);
 
+/**
+ * Returns amt * num / den, rounded in the requested direction.
+ *
+ * Dispatches to the XRPAmount, IOUAmount or MPTAmount overload. XRP and MPT
+ * results are exact; an IOU result is rounded to the 16-digit mantissa in the
+ * requested direction. Only Upward and Downward are supported.
+ */
+[[nodiscard]] STAmount
+mulRatio(STAmount const& amt, std::uint32_t num, std::uint32_t den, Number::RoundingMode rounding);
+
 // Someone is offering X for Y, what is the rate?
 // Rate: smaller is better, the taker wants the most out: in/out
 // VFALCO TODO Return a Quality object
@@ -765,6 +774,21 @@ roundToAsset(
     // so no extra work is needed for those.
     return roundToScale(ret, scale);
 }
+
+/**
+ * Check whether an arbitrary precision Number can be converted to an STAmount
+ * of a given Asset without exceeding the asset's range.
+ *
+ * Use this before `roundToAsset` or `STAmount{asset, value}` on unchecked
+ * input, since those throw for out-of-range values, e.g. XRP above
+ * `STAmount::kMaxNativeN`.
+ *
+ * @param asset The relevant asset
+ * @param value The value to be checked
+ * @return true if the value is in range for the asset; false otherwise.
+ */
+[[nodiscard]] bool
+isRepresentable(Asset const& asset, Number const& value);
 
 //------------------------------------------------------------------------------
 

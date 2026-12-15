@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
@@ -76,14 +77,12 @@ TrustSet::preflight(PreflightContext const& ctx)
     auto& tx = ctx.tx;
     auto& j = ctx.j;
 
-    if (!ctx.rules.enabled(featureDeepFreeze))
+    // Even though the deep freeze flags are included in the
+    // `tfTrustSetMask`, they are not valid if the amendment is not enabled.
+    if (!ctx.rules.enabled(featureDeepFreeze) &&
+        (tx.getFlags() & (tfSetDeepFreeze | tfClearDeepFreeze)) != 0u)
     {
-        // Even though the deep freeze flags are included in the
-        // `tfTrustSetMask`, they are not valid if the amendment is not enabled.
-        if ((tx.getFlags() & (tfSetDeepFreeze | tfClearDeepFreeze)) != 0u)
-        {
-            return temINVALID_FLAG;
-        }
+        return temINVALID_FLAG;
     }
 
     STAmount const saLimitAmount(tx.getFieldAmount(sfLimitAmount));
@@ -179,13 +178,12 @@ TrustSet::preclaim(PreclaimContext const& ctx)
 
     // This might be nullptr
     auto const sleDst = ctx.view.read(keylet::account(uDstAccountID));
-    if ((ammEnabled(ctx.view.rules()) || ctx.view.rules().enabled(featureSingleAssetVault)) &&
-        sleDst == nullptr)
+    if (sleDst == nullptr)
         return tecNO_DST;
 
     // If the destination has opted to disallow incoming trustlines
     // then honour that flag
-    if (sleDst && sleDst->isFlag(lsfDisallowIncomingTrustline) &&
+    if (sleDst->isFlag(lsfDisallowIncomingTrustline) &&
         !ctx.view.exists(keylet::trustLine(id, uDstAccountID, currency)))
     {
         return tecNO_PERMISSION;
@@ -205,9 +203,9 @@ TrustSet::preclaim(PreclaimContext const& ctx)
             {
                 // pass
             }
-            else if (auto const ammSle = ctx.view.read({ltAMM, sleDst->getFieldH256(sfAMMID)}))
+            else if (AMMEntryR const ammEntry(sleDst->at(sfAMMID), ctx.view); ammEntry)
             {
-                auto const lpTokens = ammSle->getFieldAmount(sfLPTokenBalance);
+                auto const lpTokens = ammEntry->at(sfLPTokenBalance);
                 if (lpTokens == beast::kZero)
                 {
                     return tecAMM_EMPTY;
@@ -321,8 +319,8 @@ TrustSet::doApply()
         return sponsorExp.error();  // LCOV_EXCL_LINE
     auto const sponsorSle = *sponsorExp;
 
-    auto getSponsor = [&sponsorSle, this](AccountID const& account) {
-        return (sponsorSle && account == accountID_) ? sponsorSle : SLE::pointer();
+    auto const getSponsor = [&sponsorSle, this](AccountID const& account) {
+        return (sponsorSle && account == accountID_) ? sponsorSle : SLE::Pointer();
     };
 
     // The "free-tier" shortcut (ownerCount < 2) only applies when there is no sponsor.
@@ -348,9 +346,9 @@ TrustSet::doApply()
     bool const bSetDeepFreeze = ctx_.tx.isFlag(tfSetDeepFreeze);
     bool const bClearDeepFreeze = ctx_.tx.isFlag(tfClearDeepFreeze);
 
-    auto viewJ = ctx_.registry.get().getJournal("View");
+    auto const viewJ = ctx_.registry.get().getJournal("View");
 
-    SLE::pointer const sleDst = view().peek(keylet::account(uDstAccountID));
+    SLE::Pointer const sleDst = view().peek(keylet::account(uDstAccountID));
 
     if (!sleDst)
     {
@@ -361,7 +359,7 @@ TrustSet::doApply()
     STAmount saLimitAllow = saLimitAmount;
     saLimitAllow.get<Issue>().account = accountID_;
 
-    SLE::pointer const sleRippleState =
+    SLE::Pointer const sleRippleState =
         view().peek(keylet::trustLine(accountID_, uDstAccountID, currency));
 
     if (sleRippleState)
@@ -530,7 +528,7 @@ TrustSet::doApply()
 
         if (bLowReserveSet && !bLowReserved)
         {
-            SLE::pointer const lowSponsor = getSponsor(uLowAccountID);
+            SLE::Pointer const lowSponsor = getSponsor(uLowAccountID);
 
             if (view().rules().enabled(featureSponsor))
             {
@@ -569,7 +567,7 @@ TrustSet::doApply()
 
         if (bHighReserveSet && !bHighReserved)
         {
-            SLE::pointer const highSponsor = getSponsor(uHighAccountID);
+            SLE::Pointer const highSponsor = getSponsor(uHighAccountID);
 
             // should be checked PreFunded Sponsor before increaseOwnerCount()
             // For PreFunded sponsors, we need to check if there are sufficient reserves before
@@ -628,12 +626,13 @@ TrustSet::doApply()
                     sle,
                     preFeeBalance_,
                     sponsorSle,
+                    // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
                     {},
                     j_,
                     tecINSUF_RESERVE_LINE);
                 !freeTrustLine && bReserveIncrease && !isTesSuccess(ret))
             {
-                JLOG(j_.trace()) << "Delay transaction: Insufficent reserve to "
+                JLOG(j_.trace()) << "Delay transaction: Insufficient reserve to "
                                     "add trust line.";
 
                 // Another transaction could provide XRP to the account and then
@@ -659,7 +658,7 @@ TrustSet::doApply()
             // Reserve is not scaled by load.
             else if (bReserveIncrease && preFeeBalance_ < reserveCreate)
             {
-                JLOG(j_.trace()) << "Delay transaction: Insufficent reserve to "
+                JLOG(j_.trace()) << "Delay transaction: Insufficient reserve to "
                                     "add trust line.";
 
                 // Another transaction could provide XRP to the account and then
@@ -690,7 +689,7 @@ TrustSet::doApply()
     else if (!view().rules().enabled(featureSponsor) && preFeeBalance_ < reserveCreate)
     {
         JLOG(j_.trace()) << "Delay transaction: Line does not exist. "
-                            "Insufficent reserve to create line.";
+                            "Insufficient reserve to create line.";
 
         // Another transaction could create the account and then this
         // transaction would succeed.
@@ -709,7 +708,7 @@ TrustSet::doApply()
         !isTesSuccess(ret))  // Reserve is not scaled by load.
     {
         JLOG(j_.trace()) << "Delay transaction: Line does not exist. "
-                            "Insufficent reserve to create line.";
+                            "Insufficient reserve to create line.";
 
         // Another transaction could create the account and then this
         // transaction would succeed.

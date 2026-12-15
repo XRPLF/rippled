@@ -6,6 +6,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/PaymentSandbox.h>
+#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -116,7 +117,7 @@ private:
     {
         XRPL_ASSERT(
             src_ == mptIssue_.getIssuer() || dst_ == mptIssue_.getIssuer(),
-            "MPTEndpointStep::MPTEndpointStep src or dst must be an issuer");
+            "xrpl::MPTEndpointStep::MPTEndpointStep : src or dst must be an issuer");
     }
 
 public:
@@ -618,7 +619,7 @@ MPTEndpointStep<TDerived>::fwdImp(
     boost::container::flat_set<UInt256>& /*ofrsToRm*/,
     MPTAmount const& in)
 {
-    XRPL_ASSERT(cache_, "MPTEndpointStep<TDerived>::fwdImp : valid cache");
+    XRPL_ASSERT(cache_, "xrpl::MPTEndpointStep::fwdImp : valid cache");
     // NOLINTBEGIN(bugprone-unchecked-optional-access) assert above
 
     auto const [maxSrcToDst, srcDebtDir] = static_cast<TDerived const*>(this)->maxPaymentFlow(sb);
@@ -724,7 +725,7 @@ MPTEndpointStep<TDerived>::validFwd(PaymentSandbox& sb, ApplyView& afView, Eithe
 
     auto const savCache = *cache_;
 
-    XRPL_ASSERT(in.holds<MPTAmount>(), "MPTEndpoint<TDerived>::validFwd : is MPT");
+    XRPL_ASSERT(in.holds<MPTAmount>(), "xrpl::MPTEndpointStep::validFwd : is MPT");
 
     auto const [maxSrcToDst, srcDebtDir] = static_cast<TDerived const*>(this)->maxPaymentFlow(sb);
     (void)srcDebtDir;
@@ -789,7 +790,7 @@ MPTEndpointStep<TDerived>::qualitiesSrcIssues(
 
     XRPL_ASSERT(
         static_cast<TDerived const*>(this)->verifyPrevStepDebtDirection(prevStepDebtDirection),
-        "MPTEndpointStep<TDerived>::qualitiesSrcIssues : verify prev step debt "
+        "xrpl::MPTEndpointStep::qualitiesSrcIssues : verify prev step debt "
         "direction");
 
     std::uint32_t const srcQOut =
@@ -874,15 +875,18 @@ MPTEndpointStep<TDerived>::check(StrandContext const& ctx) const
 
     // pure issue/redeem can't be frozen (issuer/holder)
     // For the first step: check global freeze of the step's own asset.
-    // For the last step: check only the per-holder MPToken lock.
+    // For the last step: check only the per-holder lock.
     // Global freeze of the deliver asset is not checked here
     // because MPT semantics allow issuer<->holder transfers even when globally
     // locked — only holder-to-holder DEX paths are restricted.
+    // For both steps: a vault share inherits the freeze of the vault's
+    // underlying asset.
     if (!(ctx.isLast && ctx.isFirst))
     {
         auto const& account = ctx.isFirst ? src_ : dst_;
         bool const frozen = (ctx.isFirst && isGlobalFrozen(ctx.view, mptIssue_)) ||
-            isIndividualFrozen(ctx.view, account, mptIssue_);
+            isIndividualFrozen(ctx.view, account, mptIssue_) ||
+            isVaultPseudoAccountFrozen(ctx.view, account, mptIssue_, 0);
         if (frozen)
             return terLOCKED;
     }
@@ -893,7 +897,7 @@ MPTEndpointStep<TDerived>::check(StrandContext const& ctx) const
         {
             UNREACHABLE(
                 "xrpl::MPTEndpointStep::check : prev seen book without a "
-                "prev step");
+                "prev step");  // LCOV_EXCL_LINE
             return temBAD_PATH_LOOP;
         }
 

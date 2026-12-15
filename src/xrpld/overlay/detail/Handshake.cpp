@@ -42,9 +42,6 @@
 #include <string>
 #include <string_view>
 
-// VFALCO Shouldn't we have to include the OpenSSL
-// headers or something for SSL_get_finished?
-
 namespace xrpl {
 
 std::optional<std::string>
@@ -126,12 +123,13 @@ makeFeaturesResponseHeader(
  *            message. This can be either:
  *            - `SSL_get_finished` or
  *            - `SSL_get_peer_finished`.
- * @return `true` if successful, `false` otherwise.
+ * @return The SHA-512 hash of the message, or `std::nullopt` if the message
+ *         is too short.
  *
  * @note This construct is non-standard. There are potential "standard"
  *       alternatives that should be considered. For a discussion, on
  *       this topic, see https://github.com/openssl/openssl/issues/5509 and
- *       https://github.com/XRPLF/rippled/issues/2413.
+ *       https://github.com/XRPLF/xrpld/issues/2413.
  */
 static std::optional<BaseUInt<512>>
 hashLastMessage(SSL const* ssl, size_t (*get)(const SSL*, void*, size_t))
@@ -254,7 +252,7 @@ verifyHandshake(
 
     if (auto const iter = headers.find("Network-Time"); iter != headers.end())
     {
-        auto const netTime = [str = iter->value()]() -> TimeKeeper::time_point {
+        auto const netTime = [str = iter->value()] -> TimeKeeper::time_point {
             TimeKeeper::duration::rep val = 0;
 
             if (beast::lexicalCastChecked(val, str))
@@ -273,7 +271,7 @@ verifyHandshake(
         // We can't blindly "return a-b;" because TimeKeeper::time_point
         // uses an unsigned integer for representing durations, which is
         // a problem when trying to subtract time points.
-        auto calculateOffset = [](TimeKeeper::time_point a, TimeKeeper::time_point b) {
+        auto const calculateOffset = [](TimeKeeper::time_point a, TimeKeeper::time_point b) {
             if (a > b)
                 return duration_cast<std::chrono::seconds>(a - b);
             return -duration_cast<std::chrono::seconds>(b - a);
@@ -314,7 +312,7 @@ verifyHandshake(
         if (iter == headers.end())
             throw std::runtime_error("No session signature specified");
 
-        auto sig = base64Decode(iter->value());
+        auto const sig = base64Decode(iter->value());
 
         if (!verifyDigest(publicKey, sharedValue, makeSlice(sig), false))
             throw std::runtime_error("Failed to verify session");
@@ -346,16 +344,14 @@ verifyHandshake(
         if (ec)
             throw std::runtime_error("Invalid Remote-IP");
 
-        if (beast::ip::isPublic(remote) && !beast::ip::isUnspecified(publicIp))
+        // We know our public IP and peer reports our connection came
+        // from some other IP.
+        if (beast::ip::isPublic(remote) && !beast::ip::isUnspecified(publicIp) &&
+            remoteIp != publicIp)
         {
-            // We know our public IP and peer reports our connection came
-            // from some other IP.
-            if (remoteIp != publicIp)
-            {
-                throw std::runtime_error(
-                    "Incorrect Remote-IP: " + publicIp.to_string() + " instead of " +
-                    remoteIp.to_string());
-            }
+            throw std::runtime_error(
+                "Incorrect Remote-IP: " + publicIp.to_string() + " instead of " +
+                remoteIp.to_string());
         }
     }
 

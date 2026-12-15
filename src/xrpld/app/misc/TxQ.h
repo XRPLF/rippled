@@ -167,7 +167,7 @@ public:
         /**
          * Minimum difference between the current ledger sequence and a
          * transaction's `LastLedgerSequence` for the transaction to be
-         * queueable. Decreases the chance a transaction will get queued
+         * queuable. Decreases the chance a transaction will get queued
          * and broadcast only to expire before it gets a chance to be
          * processed.
          */
@@ -327,7 +327,8 @@ public:
      * @return A pair with the `TER` and a `bool` indicating
      *         whether or not the transaction was applied to
      *         the open ledger. If the transaction is queued,
-     *         will return `{ terQUEUED, false }`.
+     *         will return `{ terQUEUED, false }`. If an exception
+     *         is thrown, returns `{ tefEXCEPTION, false }`.
      */
     ApplyResult
     apply(
@@ -467,9 +468,6 @@ private:
          * when fee escalation kicks in.
          */
         FeeLevel64 escalationMultiplier_;
-        /**
-         * Journal
-         */
         beast::Journal const j_;
 
     public:
@@ -482,7 +480,7 @@ private:
             , targetTxnCount_(
                   setup.targetTxnInLedger < minimumTxnCount_ ? minimumTxnCount_
                                                              : setup.targetTxnInLedger)
-            , maximumTxnCount_([&]() -> std::optional<std::size_t> {
+            , maximumTxnCount_([&] -> std::optional<std::size_t> {
                 if (!setup.maximumTxnInLedger)
                     return std::nullopt;
                 return *setup.maximumTxnInLedger < targetTxnCount_ ? targetTxnCount_
@@ -599,7 +597,7 @@ private:
         /**
          * The complete transaction.
          */
-        std::shared_ptr<STTx const> txn;
+        std::shared_ptr<STTx const> const txn;
 
         /**
          * Computed fee level that the transaction will pay.
@@ -610,7 +608,7 @@ private:
          */
         TxID const txID;
         /**
-         * Account submitting the transaction.
+         * Account "owner" of the transaction.
          */
         AccountID const account;
         /**
@@ -690,7 +688,7 @@ private:
          * Constructor
          */
         MaybeTx(
-            std::shared_ptr<STTx const> const&,
+            std::shared_ptr<STTx const> const& txn,
             TxID const& txID,
             FeeLevel64 feeLevel,
             ApplyFlags const flags,
@@ -825,7 +823,7 @@ private:
         [[nodiscard]] bool
         empty() const
         {
-            return getTxnCount() == 0u;
+            return transactions.empty();
         }
 
         /**
@@ -869,9 +867,9 @@ private:
         beast::Journal j);
 
     // Helper function that removes a replaced entry in _byFee.
-    std::optional<TxQAccount::TxMap::iterator>
+    void
     removeFromByFee(
-        std::optional<TxQAccount::TxMap::iterator> const& replacedTxIter,
+        std::optional<TxQAccount::TxMap::const_iterator> const& replacedTxIter,
         std::shared_ptr<STTx const> const& tx);
 
     using FeeHook = boost::intrusive::
@@ -886,9 +884,6 @@ private:
      * Setup parameters used to control the behavior of the queue
      */
     Setup const setup_;
-    /**
-     * Journal
-     */
     beast::Journal const j_;
 
     /**
@@ -950,9 +945,9 @@ private:
         ApplyFlags const,
         OpenView const&,
         SLE::ConstRef sleAccount,
-        AccountMap::iterator const&,
-        std::optional<TxQAccount::TxMap::iterator> const&,
-        std::scoped_lock<std::mutex> const& lock);
+        AccountMap::const_iterator const&,
+        std::optional<TxQAccount::TxMap::const_iterator> const&,
+        std::scoped_lock<std::mutex> const& lock) const;
 
     /**
      * Erase and return the next entry in byFee_ (lower fee level)
@@ -984,13 +979,20 @@ private:
         OpenView& view,
         STTx const& tx,
         AccountMap::iterator const& accountIter,
-        TxQAccount::TxMap::iterator,
+        TxQAccount::TxMap::iterator const& beginTxIter,
         FeeLevel64 feeLevelPaid,
         PreflightResult const& pfResult,
         std::size_t const txExtraCount,
         ApplyFlags flags,
         FeeMetrics::Snapshot const& metricsSnapshot,
         beast::Journal j);
+
+    // accept(...) helper
+    void
+    rebuildQueue(OpenView& view);
+
+    // apply(...) helper
+    friend class TxQApplyImpl;
 };
 
 /**

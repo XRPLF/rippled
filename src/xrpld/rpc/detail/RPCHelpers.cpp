@@ -3,7 +3,6 @@
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/DeliveredAmount.h>
 #include <xrpld/rpc/Role.h>
-#include <xrpld/rpc/Status.h>
 #include <xrpld/rpc/detail/Tuning.h>
 
 #include <xrpl/basics/Log.h>
@@ -30,16 +29,25 @@
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
+#include <xrpl/resource/Charge.h>
+#include <xrpl/resource/Fees.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 
+#include <rpcspec/Errors.hpp>
+
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <format>
 #include <functional>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 
@@ -91,57 +99,152 @@ isOwnerDirNodeField(SField const& field)
 }
 
 bool
+isOnOwnerDirPage(
+    ReadView const& ledger,
+    AccountID const& accountID,
+    UInt256 const& key,
+    std::uint64_t page)
+{
+    auto const dir = keylet::ownerDir(accountID);
+    auto const pageKeylet = keylet::page(dir, page);
+    if (auto const sle = ledger.read(pageKeylet))
+        return std::ranges::contains(sle->getFieldV256(sfIndexes), key);
+    return false;
+}
+
+namespace {
+
+// The page of the account's owner directory holding the entry, or nothing if no page a node field
+// names holds it. getStartHint's page is tried first: it is usually the one, and it is page 0 for
+// an entry whose node field is absent, such as a RippleState without LowNode or HighNode. At most
+// kOwnerDirNodeFields.size() + 1 page reads.
+std::optional<std::uint64_t>
+findOwnerDirPage(ReadView const& ledger, SLE::ConstRef sle, AccountID const& accountID)
+{
+    auto const hint = getStartHint(sle, accountID);
+    if (isOnOwnerDirPage(ledger, accountID, sle->key(), hint))
+        return hint;
+
+    for (auto const* field : kOwnerDirNodeFields)
+    {
+        if (!sle->isFieldPresent(*field))
+            continue;
+
+        auto const page = sle->getFieldU64(*field);
+        if (page != hint && isOnOwnerDirPage(ledger, accountID, sle->key(), page))
+            return page;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+std::uint64_t
+getOwnerDirPage(ReadView const& ledger, SLE::ConstRef sle, AccountID const& accountID)
+{
+    if (auto const page = findOwnerDirPage(ledger, sle, accountID))
+        return *page;
+
+    // LCOV_EXCL_START
+    UNREACHABLE("xrpl::rpc::getOwnerDirPage : entry is not in the owner directory");
+    return 0;
+    // LCOV_EXCL_STOP
+}
+
+resource::Charge
+ownerDirWalkCharge(std::size_t entries)
+{
+    return entries <= tuning::kOwnerDirWalkMediumEntries ? resource::kFeeMediumBurdenRpc
+                                                         : resource::kFeeHeavyBurdenRpc;
+}
+
+std::string
+formatAccountMarker(UInt256 const& key, std::uint64_t page)
+{
+    return std::format("{},{}", to_string(key), page);
+}
+
+std::optional<std::pair<uint256, std::uint64_t>>
+parseAccountMarker(std::string_view marker)
+{
+    auto const comma = marker.find(',');
+    if (comma == std::string_view::npos)
+        return std::nullopt;
+
+    uint256 startAfter;
+    if (!startAfter.parseHex(marker.substr(0, comma)))
+        return std::nullopt;
+
+    auto hint = marker.substr(comma + 1);
+    hint = hint.substr(0, hint.find(','));
+    if (hint.starts_with('+'))
+        hint.remove_prefix(1);
+
+    std::uint64_t startHint = 0;
+    auto const [end, ec] = std::from_chars(hint.data(), hint.data() + hint.size(), startHint);
+    if (ec != std::errc{} || end != hint.data() + hint.size())
+        return std::nullopt;
+
+    return std::pair{startAfter, startHint};
+}
+
+bool
 isRelatedToAccount(ReadView const& ledger, SLE::ConstRef sle, AccountID const& accountID)
 {
     // Marker validator for account_lines / account_offers / account_channels
-    // pagination: probes each owner-directory page-hint field on `sle` and
-    // returns true iff `sle`'s key is present on that page in `accountID`'s
-    // owner directory. Bounded by kOwnerDirNodeFields.size() ledger reads.
-    auto const ownerDir = keylet::ownerDir(accountID);
-
-    auto const pageContainsKey = [&](std::uint64_t node) {
-        auto const page = ledger.read(keylet::page(ownerDir, node));
-        return page && std::ranges::contains(page->getFieldV256(sfIndexes), sle->key());
-    };
-
-    return std::ranges::any_of(kOwnerDirNodeFields, [&](SField const* field) {
-        return sle->isFieldPresent(*field) && pageContainsKey(sle->getFieldU64(*field));
-    });
+    // pagination. It finds the page as getOwnerDirPage does, so a marker built
+    // from an entry whose node field is absent is accepted.
+    return findOwnerDirPage(ledger, sle, accountID).has_value();
 }
 
-HashSet<AccountID>
+HardenedHashSet<AccountID>
 parseAccountIds(json::Value const& jvArray)
 {
-    HashSet<AccountID> result;
+    HardenedHashSet<AccountID> result;
     for (auto const& jv : jvArray)
     {
         if (!jv.isString())
-            return HashSet<AccountID>();
+            return HardenedHashSet<AccountID>();
         auto const id = parseBase58<AccountID>(jv.asString());
         if (!id)
-            return HashSet<AccountID>();
+            return HardenedHashSet<AccountID>();
         result.insert(*id);
     }
     return result;
 }
 
-HashSet<MPTID>
+resource::Charge
+subscriptionListCharge(std::size_t entryCount)
+{
+    auto const units = 1 + (entryCount / tuning::kSubscriptionsPerReferenceFee);
+    return resource::kFeeReferenceRpc * static_cast<resource::Charge::ValueType>(units);
+}
+
+HardenedHashSet<MPTID>
 parseMPTIssuanceIDs(json::Value const& jvArray)
 {
-    HashSet<MPTID> result;
+    HardenedHashSet<MPTID> result;
     for (auto const& jv : jvArray)
     {
         if (!jv.isString())
-            return HashSet<MPTID>();
+            return HardenedHashSet<MPTID>();
 
         auto const mptIssuanceIdStr = jv.asString();
         MPTID mptIssuanceID;
         if (!mptIssuanceID.parseHex(mptIssuanceIdStr))
-            return HashSet<MPTID>();
+            return HardenedHashSet<MPTID>();
 
         result.insert(mptIssuanceID);
     }
     return result;
+}
+
+unsigned int
+clampLimit(unsigned int limit, tuning::LimitRange const& range, Role const& role)
+{
+    if (isUnlimited(role))
+        return limit;
+    return std::clamp(limit, range.rmin, range.rmax);
 }
 
 std::optional<json::Value>
@@ -159,9 +262,7 @@ readLimitField(unsigned int& limit, tuning::LimitRange const& range, JsonContext
     if (limit == 0)
         return rpc::invalidFieldError(jss::limit);
 
-    if (!isUnlimited(context.role))
-        limit = std::max(range.rmin, std::min(range.rmax, limit));
-
+    limit = clampLimit(limit, range, context.role);
     return std::nullopt;
 }
 
@@ -192,12 +293,16 @@ getSeedFromRPC(json::Value const& params, json::Value& error)
     static SeedMatchT const kSeedTypes[]{
         {jss::passphrase.cStr(), [](std::string const& s) { return parseGenericSeed(s); }},
         {jss::seed.cStr(), [](std::string const& s) { return parseBase58<Seed>(s); }},
-        {jss::seed_hex.cStr(), [](std::string const& s) {
-             UInt128 i;
-             if (i.parseHex(s))
-                 return std::optional<Seed>(Slice(i.data(), i.size()));
-             return std::optional<Seed>{};
-         }}};
+        {
+            jss::seed_hex.cStr(),
+            [](std::string const& s) {
+                UInt128 i;
+                if (i.parseHex(s))
+                    return std::optional<Seed>(Slice(i.data(), i.size()));
+                return std::optional<Seed>{};
+            },
+        },
+    };
 
     // Identify which seed type is in use.
     SeedMatchT const* seedType = nullptr;
@@ -245,7 +350,11 @@ keypairForSignature(json::Value const& params, json::Value& error, unsigned int 
 
     // All of the secret types we allow, but only one at a time.
     static char const* const kSecretTypes[]{
-        jss::passphrase.cStr(), jss::secret.cStr(), jss::seed.cStr(), jss::seed_hex.cStr()};
+        jss::passphrase.cStr(),
+        jss::secret.cStr(),
+        jss::seed.cStr(),
+        jss::seed_hex.cStr(),
+    };
 
     // Identify which secret type is in use.
     char const* secretType = nullptr;
@@ -370,10 +479,10 @@ keypairForSignature(json::Value const& params, json::Value& error, unsigned int 
     return generateKeyPair(*keyType, *seed);
 }
 
-std::pair<rpc::Status, LedgerEntryType>
+std::pair<::rpc::Status, LedgerEntryType>
 chooseLedgerEntryType(json::Value const& params)
 {
-    std::pair<rpc::Status, LedgerEntryType> result{rpc::Status::kOK, ltANY};
+    std::pair<::rpc::Status, LedgerEntryType> result{::rpc::Status::kOK, ltANY};
     if (params.isMember(jss::type))
     {
         static constexpr auto kTypes =
@@ -392,10 +501,7 @@ chooseLedgerEntryType(json::Value const& params)
         auto const& p = params[jss::type];
         if (!p.isString())
         {
-            result.first = rpc::Status{RpcInvalidParams, "Invalid field 'type', not string."};
-            XRPL_ASSERT(
-                result.first.type() == rpc::Status::Type::ErrorCodeI,
-                "xrpl::rpc::chooseLedgerEntryType : first valid result type");
+            result.first = ::rpc::Status{RpcInvalidParams, "Invalid field 'type', not string."};
             return result;
         }
 
@@ -408,11 +514,7 @@ chooseLedgerEntryType(json::Value const& params)
         });
         if (iter == kTypes.end())
         {
-            result.first = rpc::Status{RpcInvalidParams, "Invalid field 'type'."};
-            XRPL_ASSERT(
-                result.first.type() == rpc::Status::Type::ErrorCodeI,
-                "xrpl::rpc::chooseLedgerEntryType : second valid result "
-                "type");
+            result.first = ::rpc::Status{RpcInvalidParams, "Invalid field 'type'."};
             return result;
         }
         result.second = std::get<2>(*iter);
@@ -444,7 +546,7 @@ parseSubUnsubJson(
     beast::Journal j)
 {
     auto const& jv = params[name];
-    auto const [issuerError, assetError] = [&]() {
+    auto const [issuerError, assetError] = [&] {
         if (name == jss::taker_pays)
             return std::make_pair(RpcSrcIsrMalformed, RpcSrcCurMalformed);
         return std::make_pair(RpcDstIsrMalformed, RpcDstAmtMalformed);
@@ -461,7 +563,7 @@ parseSubUnsubJson(
     {
         Issue issue = xrpIssue();
         // Parse mandatory currency.
-        if (!jv.isMember(jss::currency) ||
+        if (!jv[jss::currency].isString() ||
             !toCurrency(issue.currency, jv[jss::currency].asString()))
         {
             JLOG(j.info()) << std::format("Bad {} currency.", name.cStr());
@@ -469,7 +571,7 @@ parseSubUnsubJson(
         }
 
         // Parse optional issuer.
-        if (((jv.isMember(jss::issuer)) &&
+        if ((jv.isMember(jss::issuer) &&
              (!jv[jss::issuer].isString() || !toIssuer(issue.account, jv[jss::issuer].asString())))
             // Don't allow illegal issuers.
             || (!issue.currency != !issue.account) || noAccount() == issue.account)
@@ -482,7 +584,8 @@ parseSubUnsubJson(
     else if (jv.isMember(jss::mpt_issuance_id))
     {
         MPTID mptid;
-        if (!mptid.parseHex(jv[jss::mpt_issuance_id].asString()))
+        if (!jv[jss::mpt_issuance_id].isString() ||
+            !mptid.parseHex(jv[jss::mpt_issuance_id].asString()))
             return assetError;
         asset = mptid;
     }

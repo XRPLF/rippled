@@ -1,24 +1,29 @@
 # This workflow runs all workflows to build and test the code on various Linux
 # flavors, as well as on MacOS and Windows, on a scheduled basis, on merge into
-# the 'develop' or 'release*' branches, or when requested manually. Upon pushes
-# to the develop branch it also uploads the libxrpl recipe to the Conan remote.
+# the 'develop', 'release/*' or 'staging/*' branches, or when requested
+# manually. Upon pushes to the develop branch, it also uploads the libxrpl
+# recipe to the Conan remote.
 name: Trigger
 
 on:
   push:
     branches:
       - "develop"
-      - "release*"
+      - "release/*"
+      - "staging/*"
     paths:
       # These paths are unique to `on-trigger.yml`.
       - ".github/workflows/on-trigger.yml"
 
       # Keep the paths below in sync with those in `on-pr.yml`.
       - ".github/actions/build-deps/**"
+      - ".github/actions/cargo-cache/**"
       - ".github/actions/release-info/**"
+      - ".github/actions/set-compiler-env/**"
       - ".github/actions/setup-conan/**"
       - ".github/actions/setup-nix-env/**"
       - ".github/scripts/strategy-matrix/**"
+      - ".github/scripts/verify-instrumentation.sh"
       - ".github/workflows/reusable-build-test-config.yml"
       - ".github/workflows/reusable-build-test.yml"
       - ".github/workflows/reusable-check-autogen.yml"
@@ -31,15 +36,15 @@ on:
       - ".github/workflows/reusable-upload-recipe.yml"
       - ".clang-tidy"
       - ".codecov.yml"
-      - "bin/check-nix-store-refs.sh"
-      - "bin/check-tools.sh"
-      - "bin/default-loader-path.sh"
+      - "bin/filter-clang-tidy.py"
+      - "bin/nix/**"
       - "cfg/**"
       - "cmake/**"
       - "conan/**"
       - "crates/**"
       - "external/**"
       - "include/**"
+      - "sanitizers/**"
       - "src/**"
       - "tests/**"
       - "CMakeLists.txt"
@@ -51,6 +56,10 @@ on:
       - "LICENSE.md"
       - "package/**"
       - "README.md"
+      - "rust-toolchain.toml"
+
+      # Markdown files below the repository root are documentation. No build reads them.
+      - "!*/**/*.md"
 
   # Run at 06:32 UTC on every day of the week from Monday through Friday. This
   # will force all dependencies to be rebuilt, which is useful to verify that
@@ -63,9 +72,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # When a PR is merged into the develop branch it will be assigned a unique
+  # When a PR is merged into the develop branch, it will be assigned a unique
   # group identifier, so execution will continue even if another PR is merged
-  # while it is still running. In all other cases the group identifier is shared
+  # while it is still running. In all other cases, the group identifier is shared
   # per branch, so that any in-progress runs are cancelled when a new commit is
   # pushed.
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.sha || github.ref }}
@@ -99,7 +108,7 @@ jobs:
       # However, we do not enable ccache for events targeting a release branch,
       # to protect against the rare case that the output produced by ccache is
       # not identical to a regular compilation.
-      ccache_enabled: ${{ github.repository_owner == 'XRPLF' && !startsWith(github.ref, 'refs/heads/release') }}
+      ccache_enabled: ${{ github.repository_owner == 'XRPLF' && !startsWith(github.ref, 'refs/heads/release/') }}
       os: ${{ matrix.os }}
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
@@ -112,7 +121,7 @@ jobs:
   upload-recipe:
     needs: build-test
     # Only run when pushing to the develop branch.
-    if: ${{ github.repository == 'XRPLF/rippled' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+    if: ${{ (github.repository == 'XRPLF/rippled' || github.repository == 'XRPLF/xrpld') && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
     uses: ./.github/workflows/reusable-upload-recipe.yml
     secrets:
       remote_username: ${{ secrets.NEXUS_REMOTE_USERNAME }}
@@ -122,9 +131,9 @@ jobs:
     needs: build-test
     uses: ./.github/workflows/reusable-package.yml
     with:
-      # Packages are built on every trigger; only develop pushes in XRPLF/rippled
+      # Packages are built on every trigger; only develop pushes in XRPLF/xrpld
       # publish them, matching upload-recipe above.
-      publish: ${{ github.repository == 'XRPLF/rippled' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+      publish: ${{ (github.repository == 'XRPLF/rippled' || github.repository == 'XRPLF/xrpld') && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
     secrets:
       remote_username: ${{ secrets.NEXUS_REMOTE_USERNAME }}
       remote_password: ${{ secrets.NEXUS_REMOTE_PASSWORD }}

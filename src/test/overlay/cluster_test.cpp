@@ -92,7 +92,7 @@ public:
 
             for (auto const& n : network)
             {
-                auto found = std::ranges::find(cluster, n);
+                auto const found = std::ranges::find(cluster, n);
                 BEAST_EXPECT(static_cast<bool>(c->member(n)) == (found != cluster.end()));
             }
         }
@@ -132,7 +132,7 @@ public:
 
             for (auto const& n : network)
             {
-                auto found = std::ranges::find(cluster, n);
+                auto const found = std::ranges::find(cluster, n);
                 BEAST_EXPECT(static_cast<bool>(c->member(n)) == (found != cluster.end()));
             }
         }
@@ -148,7 +148,7 @@ public:
         auto const node = randomNode();
         auto const name = toBase58(TokenType::NodePublic, node);
         std::uint32_t const load = 0;
-        NetClock::time_point tick = {};
+        NetClock::TimePoint tick = {};
 
         // Initial update
         BEAST_EXPECT(c->update(node, "", load, tick));
@@ -209,7 +209,7 @@ public:
         while (network.size() != 8)
             network.push_back(randomNode());
 
-        auto format = [](PublicKey const& publicKey, char const* comment = nullptr) {
+        auto const format = [](PublicKey const& publicKey, char const* comment = nullptr) {
             auto ret = toBase58(TokenType::NodePublic, publicKey);
 
             if (comment)

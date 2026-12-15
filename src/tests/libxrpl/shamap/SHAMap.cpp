@@ -23,6 +23,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -86,7 +87,9 @@ static_assert(!std::is_move_constructible<SHAMapLeafNode>{});
 static_assert(!std::is_move_assignable<SHAMapLeafNode>{});
 #endif
 
-inline bool
+namespace {
+
+bool
 operator!=(SHAMapItem const& a, SHAMapItem const& b)
 {
     return a.key() != b.key();
@@ -101,46 +104,71 @@ struct SHAMapBackingMode
 constexpr SHAMapBackingMode kBackedMode{.backed = true, .testName = "backed"};
 constexpr SHAMapBackingMode kUnbackedMode{.backed = false, .testName = "unbacked"};
 
-std::string
+[[nodiscard]] std::string
 shamapBackingModeName(::testing::TestParamInfo<SHAMapBackingMode> const& info)
 {
     return std::string{info.param.testName};
 }
 
-class SHAMapTest : public ::testing::TestWithParam<SHAMapBackingMode>
-{
-protected:
-    beast::Journal const j_{TestSink::instance()};
+}  // namespace
 
-    static Buffer
+struct SHAMapTest : public ::testing::TestWithParam<SHAMapBackingMode>
+{
+public:
+    beast::Journal const j{TestSink::instance()};
+
+    [[nodiscard]] static Buffer
     intToVuc(std::uint8_t v)
     {
         Buffer vuc{32};
         vuc.fill(v);
         return vuc;
     }
-};
-
-TEST_P(SHAMapTest, add_traverse_snapshot_build_tear_and_iterate)
-{
-    auto const testMode = GetParam();
-    tests::TestNodeFamily f{j_};
 
     // kH3 and kH4 differ only in the leaf, same terminal node (level 19)
-    constexpr UInt256 kH1("092891fe4ef6cee585fdc6fda0e09eb4d386363158ec3321b8123e5a772c6ca7");
-    constexpr UInt256 kH2("436ccbac3347baa1f1e53baeef1f43334da88f1f6d70d963b833afd6dfa289fe");
-    constexpr UInt256 kH3("b92891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8");
-    constexpr UInt256 kH4("b92891fe4ef6cee585fdc6fda2e09eb4d386363158ec3321b8123e5a772c6ca8");
+    static constexpr UInt256 kH1{
+        "092891fe4ef6cee585fdc6fda0e09eb4d386363158ec3321b8123e5a772c6ca7"};
+    static constexpr UInt256 kH2{
+        "436ccbac3347baa1f1e53baeef1f43334da88f1f6d70d963b833afd6dfa289fe"};
+    static constexpr UInt256 kH3{
+        "b92891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"};
+    static constexpr UInt256 kH4{
+        "b92891fe4ef6cee585fdc6fda2e09eb4d386363158ec3321b8123e5a772c6ca8"};
 
+    // SHAMap is neither copyable nor movable, so the map is configured in
+    // place rather than returned.
+    static void
+    applyBackingMode(SHAMap& map)
+    {
+        map.invariants();
+        if (!GetParam().backed)
+            map.setUnbacked();
+    }
+
+    // Leaves the map holding kH1, kH3 and kH4, reached by deleting kH2 (which
+    // collapses an inner node) before kH3 is added.
+    static void
+    addThenDeleteAndReAdd(SHAMap& map)
+    {
+        map.addItem(SHAMapNodeType::TnTransactionNm, makeShamapitem(kH2, intToVuc(2)));
+        map.addItem(SHAMapNodeType::TnTransactionNm, makeShamapitem(kH1, intToVuc(1)));
+        map.addItem(SHAMapNodeType::TnTransactionNm, makeShamapitem(kH4, intToVuc(4)));
+        map.invariants();
+        map.delItem(kH2);
+        map.invariants();
+        map.addItem(SHAMapNodeType::TnTransactionNm, makeShamapitem(kH3, intToVuc(3)));
+        map.invariants();
+    }
+};
+
+TEST_P(SHAMapTest, add_and_traverse_in_key_order)
+{
+    tests::TestNodeFamily f{j};
     SHAMap sMap{SHAMapType::FREE, f};
-    sMap.invariants();
-    if (!testMode.backed)
-        sMap.setUnbacked();
+    applyBackingMode(sMap);
 
-    auto i1 = makeShamapitem(kH1, intToVuc(1));
-    auto i2 = makeShamapitem(kH2, intToVuc(2));
-    auto i3 = makeShamapitem(kH3, intToVuc(3));
-    auto i4 = makeShamapitem(kH4, intToVuc(4));
+    auto const i1 = makeShamapitem(kH1, intToVuc(1));
+    auto const i2 = makeShamapitem(kH2, intToVuc(2));
 
     EXPECT_TRUE(sMap.addItem(SHAMapNodeType::TnTransactionNm, makeShamapitem(*i2))) << "no add";
     sMap.invariants();
@@ -148,20 +176,28 @@ TEST_P(SHAMapTest, add_traverse_snapshot_build_tear_and_iterate)
     sMap.invariants();
 
     auto i = sMap.begin();
-    auto e = sMap.end();
+    auto const e = sMap.end();
     EXPECT_FALSE(i == e || (*i != *i1)) << "bad traverse";
     ++i;
     EXPECT_FALSE(i == e || (*i != *i2)) << "bad traverse";
     ++i;
     EXPECT_EQ(i, e) << "bad traverse";
-    sMap.addItem(SHAMapNodeType::TnTransactionNm, makeShamapitem(*i4));
-    sMap.invariants();
-    sMap.delItem(i2->key());
-    sMap.invariants();
-    sMap.addItem(SHAMapNodeType::TnTransactionNm, makeShamapitem(*i3));
-    sMap.invariants();
-    i = sMap.begin();
-    e = sMap.end();
+}
+
+TEST_P(SHAMapTest, traverse_after_add_and_delete)
+{
+    tests::TestNodeFamily f{j};
+    SHAMap sMap{SHAMapType::FREE, f};
+    applyBackingMode(sMap);
+
+    auto const i1 = makeShamapitem(kH1, intToVuc(1));
+    auto const i3 = makeShamapitem(kH3, intToVuc(3));
+    auto const i4 = makeShamapitem(kH4, intToVuc(4));
+
+    addThenDeleteAndReAdd(sMap);
+
+    auto i = sMap.begin();
+    auto const e = sMap.end();
     EXPECT_FALSE(i == e || (*i != *i1)) << "bad traverse";
     ++i;
     EXPECT_FALSE(i == e || (*i != *i3)) << "bad traverse";
@@ -169,6 +205,14 @@ TEST_P(SHAMapTest, add_traverse_snapshot_build_tear_and_iterate)
     EXPECT_FALSE(i == e || (*i != *i4)) << "bad traverse";
     ++i;
     EXPECT_EQ(i, e) << "bad traverse";
+}
+
+TEST_P(SHAMapTest, a_snapshot_is_unaffected_by_later_edits)
+{
+    tests::TestNodeFamily f{j};
+    SHAMap sMap{SHAMapType::FREE, f};
+    applyBackingMode(sMap);
+    addThenDeleteAndReAdd(sMap);
 
     SHAMapHash const mapHash = sMap.getHash();
     std::shared_ptr<SHAMap> const map2 = sMap.snapShot(false);
@@ -193,77 +237,82 @@ TEST_P(SHAMapTest, add_traverse_snapshot_build_tear_and_iterate)
     EXPECT_EQ(delta.begin()->second.second->key(), kH1);
 
     sMap.dump();
+}
+
+TEST_P(SHAMapTest, the_hash_after_each_add_is_undone_by_the_matching_delete)
+{
+    constexpr std::array kKeys{
+        UInt256{"b92891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"b92881fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"b92691fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"b92791fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"b91891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"b99891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"f22891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"292891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+    };
+
+    constexpr std::array kHashes{
+        UInt256{"B7387CFEA0465759ADC718E8C42B52D2309D179B326E239EB5075C64B6281F7F"},
+        UInt256{"FBC195A9592A54AB44010274163CB6BA95F497EC5BA0A8831845467FB2ECE266"},
+        UInt256{"4E7D2684B65DFD48937FFB775E20175C43AF0C94066F7D5679F51AE756795B75"},
+        UInt256{"7A2F312EB203695FFD164E038E281839EEF06A1B99BFC263F3CECC6C74F93E07"},
+        UInt256{"395A6691A372387A703FB0F2C6D2C405DAF307D0817F8F0E207596462B0E3A3E"},
+        UInt256{"D044C0A696DE3169CC70AE216A1564D69DE96582865796142CE7D98A84D9DDE4"},
+        UInt256{"76DCC77C4027309B5A91AD164083264D70B77B5E43E08AEDA5EBF94361143615"},
+        UInt256{"DF4220E93ADC6F5569063A01B4DC79F8DB9553B6A3222ADE23DEA02BBE7230E5"},
+    };
+
+    tests::TestNodeFamily f{j};
+    SHAMap map{SHAMapType::FREE, f};
+    applyBackingMode(map);
+
+    EXPECT_EQ(map.getHash(), beast::kZero);
+    for (std::size_t k = 0; k < kKeys.size(); ++k)
     {
-        constexpr std::array kKeys{
-            UInt256{"b92891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"b92881fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"b92691fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"b92791fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"b91891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"b99891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"f22891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"292891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-        };
-
-        constexpr std::array kHashes{
-            UInt256{"B7387CFEA0465759ADC718E8C42B52D2309D179B326E239EB5075C64B6281F7F"},
-            UInt256{"FBC195A9592A54AB44010274163CB6BA95F497EC5BA0A8831845467FB2ECE266"},
-            UInt256{"4E7D2684B65DFD48937FFB775E20175C43AF0C94066F7D5679F51AE756795B75"},
-            UInt256{"7A2F312EB203695FFD164E038E281839EEF06A1B99BFC263F3CECC6C74F93E07"},
-            UInt256{"395A6691A372387A703FB0F2C6D2C405DAF307D0817F8F0E207596462B0E3A3E"},
-            UInt256{"D044C0A696DE3169CC70AE216A1564D69DE96582865796142CE7D98A84D9DDE4"},
-            UInt256{"76DCC77C4027309B5A91AD164083264D70B77B5E43E08AEDA5EBF94361143615"},
-            UInt256{"DF4220E93ADC6F5569063A01B4DC79F8DB9553B6A3222ADE23DEA02BBE7230E5"},
-        };
-
-        SHAMap map{SHAMapType::FREE, f};
-        if (!testMode.backed)
-            map.setUnbacked();
-
-        EXPECT_EQ(map.getHash(), beast::kZero);
-        for (std::size_t k = 0; k < kKeys.size(); ++k)
-        {
-            EXPECT_TRUE(map.addItem(
-                SHAMapNodeType::TnTransactionNm,
-                makeShamapitem(kKeys[k], intToVuc(static_cast<std::uint8_t>(k)))));
-            EXPECT_EQ(map.getHash().asUInt256(), kHashes[k]);
-            map.invariants();
-        }
-        for (std::size_t k = kKeys.size(); k-- > 0;)
-        {
-            EXPECT_EQ(map.getHash().asUInt256(), kHashes[k]);
-            EXPECT_TRUE(map.delItem(kKeys[k]));
-            map.invariants();
-        }
-        EXPECT_EQ(map.getHash(), beast::kZero);
+        EXPECT_TRUE(map.addItem(
+            SHAMapNodeType::TnTransactionNm,
+            makeShamapitem(kKeys[k], intToVuc(static_cast<std::uint8_t>(k)))));
+        EXPECT_EQ(map.getHash().asUInt256(), kHashes[k]);
+        map.invariants();
     }
 
+    // Removing the items in reverse must walk back through the same hashes.
+    for (std::size_t k = kKeys.size(); k-- > 0;)
     {
-        constexpr std::array kKeys{
-            UInt256{"f22891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"b99891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"b92891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"b92881fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"b92791fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"b92691fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"b91891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-            UInt256{"292891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
-        };
-
-        tests::TestNodeFamily tf{j_};
-        SHAMap map{SHAMapType::FREE, tf};
-        if (!testMode.backed)
-            map.setUnbacked();
-        for (auto const& k : kKeys)
-        {
-            map.addItem(SHAMapNodeType::TnTransactionNm, makeShamapitem(k, intToVuc(0)));
-            map.invariants();
-        }
-
-        auto keyIndex = kKeys.size();
-        for (auto const& k : map)
-            EXPECT_EQ(k.key(), kKeys[--keyIndex]);
+        EXPECT_EQ(map.getHash().asUInt256(), kHashes[k]);
+        EXPECT_TRUE(map.delItem(kKeys[k]));
+        map.invariants();
     }
+    EXPECT_EQ(map.getHash(), beast::kZero);
+}
+
+TEST_P(SHAMapTest, iteration_yields_keys_in_ascending_order)
+{
+    // Listed in descending order, so iteration must reverse them.
+    constexpr std::array kKeys{
+        UInt256{"f22891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"b99891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"b92891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"b92881fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"b92791fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"b92691fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"b91891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+        UInt256{"292891fe4ef6cee585fdc6fda1e09eb4d386363158ec3321b8123e5a772c6ca8"},
+    };
+
+    tests::TestNodeFamily tf{j};
+    SHAMap map{SHAMapType::FREE, tf};
+    applyBackingMode(map);
+    for (auto const& k : kKeys)
+    {
+        map.addItem(SHAMapNodeType::TnTransactionNm, makeShamapitem(k, intToVuc(0)));
+        map.invariants();
+    }
+
+    auto keyIndex = kKeys.size();
+    for (auto const& k : map)
+        EXPECT_EQ(k.key(), kKeys[--keyIndex]);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -275,21 +324,21 @@ INSTANTIATE_TEST_SUITE_P(
 // Exercises the traversal stacks built by belowHelper. Each stack entry pairs a node with the ID
 // naming its position, and SHAMap asserts that pairing on every push, so these traversals fail
 // loudly in a Debug build if a node ID is ever derived from the wrong branch.
-class SHAMapTraversal : public ::testing::Test
+struct SHAMapTraversal : public ::testing::Test
 {
-protected:
-    beast::Journal const j_{TestSink::instance()};
+public:
+    beast::Journal const j{TestSink::instance()};
 
     // Keys that share a long prefix and then fan out across distinct branches, so the deeper inner
     // nodes have several children and traversal must descend many levels.
-    static std::vector<UInt256>
+    [[nodiscard]] static std::vector<UInt256>
     deepFanOutKeys()
     {
         std::vector<UInt256> keys;
         for (unsigned int branch = 0; branch < SHAMap::kBranchFactor; ++branch)
         {
             // Vary the 6th nibble, keeping the first five identical.
-            auto text = std::string("abcde") + "0123456789abcdef"[branch];
+            auto text = std::format("abcde{}", "0123456789abcdef"[branch]);
             text.append(64 - text.size(), '7');
             keys.emplace_back(std::string_view{text});
         }
@@ -300,13 +349,13 @@ protected:
     // chain of single-child inner nodes down to depth 63 with the leaves as siblings at depth 64.
     // This exercises kLeafDepth directly, unlike deepFanOutKeys() above, whose fan-out at the 6th
     // nibble keeps the tree only about 6 levels deep.
-    static std::vector<UInt256>
+    [[nodiscard]] static std::vector<UInt256>
     deepFanOutKeysAtLeafDepth()
     {
         std::vector<UInt256> keys;
         for (unsigned int branch = 0; branch < SHAMap::kBranchFactor; ++branch)
         {
-            auto text = std::string(63, 'a') + "0123456789abcdef"[branch];
+            auto const text = std::format("{}{}", std::string(63, 'a'), "0123456789abcdef"[branch]);
             keys.emplace_back(std::string_view{text});
         }
         return keys;
@@ -329,7 +378,7 @@ protected:
 
 TEST_F(SHAMapTraversal, forward_iteration_visits_every_key_in_order)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -344,7 +393,7 @@ TEST_F(SHAMapTraversal, forward_iteration_visits_every_key_in_order)
 
 TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -354,7 +403,7 @@ TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map)
     // subtree.
     for (std::size_t k = 0; k + 1 < keys.size(); ++k)
     {
-        auto it = map.upperBound(keys[k]);
+        auto const it = map.upperBound(keys[k]);
         ASSERT_NE(it, map.end()) << "no successor for key " << k;
         EXPECT_EQ(it->key(), keys[k + 1]) << "wrong successor for key " << k;
     }
@@ -363,7 +412,7 @@ TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map)
 
 TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -373,7 +422,7 @@ TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map)
     // subtree.
     for (std::size_t k = 1; k < keys.size(); ++k)
     {
-        auto it = map.lowerBound(keys[k]);
+        auto const it = map.lowerBound(keys[k]);
         ASSERT_NE(it, map.end()) << "no predecessor for key " << k;
         EXPECT_EQ(it->key(), keys[k - 1]) << "wrong predecessor for key " << k;
     }
@@ -382,7 +431,7 @@ TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map)
 
 TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -425,7 +474,7 @@ TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys)
     // the first key, and 'f' padded with 'f' lands above the last.
     for (char const nibble : {'0', 'f'})
     {
-        auto text = std::string("abcde") + nibble;
+        auto text = std::format("abcde{}", nibble);
         text.append(64 - text.size(), nibble);
         UInt256 const probe{std::string_view{text}};
 
@@ -457,7 +506,7 @@ TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys)
 
 TEST_F(SHAMapTraversal, bounds_on_empty_map_return_end)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap map{SHAMapType::FREE, f};
     map.setUnbacked();
 
@@ -475,7 +524,7 @@ TEST_F(SHAMapTraversal, bounds_on_empty_map_return_end)
 
 TEST_F(SHAMapTraversal, bounds_on_single_item_map_use_the_leaf_below_the_root)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap map{SHAMapType::FREE, f};
 
     auto const key = deepFanOutKeys().front();
@@ -503,7 +552,7 @@ TEST_F(SHAMapTraversal, bounds_on_single_item_map_use_the_leaf_below_the_root)
 
 TEST_F(SHAMapTraversal, iteration_survives_deletions)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeys();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -530,7 +579,7 @@ TEST_F(SHAMapTraversal, iteration_survives_deletions)
 
     for (std::size_t k = 0; k + 1 < expected.size(); ++k)
     {
-        auto it = map.upperBound(expected[k]);
+        auto const it = map.upperBound(expected[k]);
         ASSERT_NE(it, map.end());
         EXPECT_EQ(it->key(), expected[k + 1]);
     }
@@ -538,7 +587,7 @@ TEST_F(SHAMapTraversal, iteration_survives_deletions)
 
 TEST_F(SHAMapTraversal, iteration_survives_a_collapsed_inner_node)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap map{SHAMapType::FREE, f};
 
     // One key in a separate subtree, diverging from the fan-out group at the very first nibble, so
@@ -574,7 +623,7 @@ TEST_F(SHAMapTraversal, iteration_survives_a_collapsed_inner_node)
         visited.push_back(item.key());
     EXPECT_EQ(visited, expected);
 
-    auto it = map.upperBound(sentinel);
+    auto const it = map.upperBound(sentinel);
     ASSERT_NE(it, map.end());
     EXPECT_EQ(it->key(), fanOutKeys.back());
     EXPECT_EQ(map.upperBound(fanOutKeys.back()), map.end());
@@ -588,7 +637,7 @@ TEST_F(SHAMapTraversal, iteration_survives_a_collapsed_inner_node)
 
 TEST_F(SHAMapTraversal, forward_iteration_visits_every_key_in_order_at_leaf_depth)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeysAtLeafDepth();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -603,7 +652,7 @@ TEST_F(SHAMapTraversal, forward_iteration_visits_every_key_in_order_at_leaf_dept
 
 TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map_at_leaf_depth)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeysAtLeafDepth();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -613,7 +662,7 @@ TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map_at_leaf_depth)
     // kLeafDepth for every subtree.
     for (std::size_t k = 0; k + 1 < keys.size(); ++k)
     {
-        auto it = map.upperBound(keys[k]);
+        auto const it = map.upperBound(keys[k]);
         ASSERT_NE(it, map.end()) << "no successor for key " << k;
         EXPECT_EQ(it->key(), keys[k + 1]) << "wrong successor for key " << k;
     }
@@ -622,7 +671,7 @@ TEST_F(SHAMapTraversal, upper_bound_walks_the_whole_map_at_leaf_depth)
 
 TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map_at_leaf_depth)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeysAtLeafDepth();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -632,7 +681,7 @@ TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map_at_leaf_depth)
     // greatest key below a subtree.
     for (std::size_t k = 1; k < keys.size(); ++k)
     {
-        auto it = map.lowerBound(keys[k]);
+        auto const it = map.lowerBound(keys[k]);
         ASSERT_NE(it, map.end()) << "no predecessor for key " << k;
         EXPECT_EQ(it->key(), keys[k - 1]) << "wrong predecessor for key " << k;
     }
@@ -641,7 +690,7 @@ TEST_F(SHAMapTraversal, lower_bound_walks_the_whole_map_at_leaf_depth)
 
 TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys_at_leaf_depth)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeysAtLeafDepth();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -657,7 +706,7 @@ TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys_at_leaf_dept
         // over the whole key block -- driving belowHelper's First and Last descents respectively.
         for (char const nibble : {'9', 'b'})
         {
-            auto text = std::string(divergeAt, 'a') + nibble;
+            auto text = std::format("{}{}", std::string(divergeAt, 'a'), nibble);
             text.append(64 - text.size(), '0');
             UInt256 const probe{std::string_view{text}};
 
@@ -692,7 +741,7 @@ TEST_F(SHAMapTraversal, bounds_agree_with_iteration_for_absent_keys_at_leaf_dept
 
 TEST_F(SHAMapTraversal, iteration_survives_deletions_at_leaf_depth)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     auto keys = deepFanOutKeysAtLeafDepth();
     SHAMap map{SHAMapType::FREE, f};
     fillMap(map, keys);
@@ -718,21 +767,21 @@ TEST_F(SHAMapTraversal, iteration_survives_deletions_at_leaf_depth)
 
     for (std::size_t k = 0; k + 1 < expected.size(); ++k)
     {
-        auto it = map.upperBound(expected[k]);
+        auto const it = map.upperBound(expected[k]);
         ASSERT_NE(it, map.end());
         EXPECT_EQ(it->key(), expected[k + 1]);
     }
 }
 
-class SHAMapPathProof : public ::testing::Test
+struct SHAMapPathProof : public ::testing::Test
 {
-protected:
-    beast::Journal const j_{TestSink::instance()};
+public:
+    beast::Journal const j{TestSink::instance()};
 };
 
 TEST_F(SHAMapPathProof, verify_proof_path)
 {
-    tests::TestNodeFamily tf{j_};
+    tests::TestNodeFamily tf{j};
     SHAMap map{SHAMapType::FREE, tf};
     map.setUnbacked();
 
@@ -750,7 +799,7 @@ TEST_F(SHAMapPathProof, verify_proof_path)
         map.addItem(SHAMapNodeType::TnAccountState, makeShamapitem(k, Slice{k.data(), k.size()}));
         map.invariants();
 
-        auto root = map.getHash().asUInt256();
+        auto const root = map.getHash().asUInt256();
         auto path = map.getProofPath(k);
         if (!path)
         {
@@ -807,12 +856,12 @@ TEST_F(SHAMapPathProof, verify_proof_path)
 // the forged-path case below must not simply tighten the length limit.
 TEST_F(SHAMapPathProof, legitimate_deep_path_is_sixty_five_elements)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap map{SHAMapType::FREE, f};
     map.setUnbacked();
 
-    auto const kA = UInt256{std::string_view{std::string(63, 'a') + "1"}};
-    auto const kB = UInt256{std::string_view{std::string(63, 'a') + "2"}};
+    auto const kA = UInt256{std::string_view{std::format("{}1", std::string(63, 'a'))}};
+    auto const kB = UInt256{std::string_view{std::format("{}2", std::string(63, 'a'))}};
 
     for (auto const& k : {kA, kB})
     {
@@ -860,7 +909,7 @@ TEST_F(SHAMapPathProof, all_inner_path_at_leaf_depth_is_rejected)
         s.add8(kWireTypeInner);
         path.push_back(s.getData());
 
-        auto node = SHAMapTreeNode::makeFromWire(makeSlice(path.back()));
+        auto const node = SHAMapTreeNode::makeFromWire(makeSlice(path.back()));
         ASSERT_TRUE(node);
         node->updateHash();
         childHash = node->getHash();
@@ -869,6 +918,8 @@ TEST_F(SHAMapPathProof, all_inner_path_at_leaf_depth_is_rejected)
     ASSERT_EQ(path.size(), 65u);
     EXPECT_FALSE(SHAMap::verifyProofPath(childHash.asUInt256(), kTestKey, path));
 }
+
+namespace {
 
 /**
  * Wrap a leaf blob in a forged root inner node whose branch for `key` carries that leaf's hash.
@@ -881,10 +932,10 @@ TEST_F(SHAMapPathProof, all_inner_path_at_leaf_depth_is_rejected)
  * @return the path (deepest element first) and the forged root hash, or an empty path if the leaf
  *         blob does not parse.
  */
-static std::pair<std::vector<Blob>, UInt256>
+[[nodiscard]] std::pair<std::vector<Blob>, UInt256>
 forgeRootOverLeaf(Blob const& leafBlob, UInt256 const& key)
 {
-    auto leaf = SHAMapTreeNode::makeFromWire(makeSlice(leafBlob));
+    auto const leaf = SHAMapTreeNode::makeFromWire(makeSlice(leafBlob));
     if (!leaf || !leaf->isLeaf())
         return {};
     leaf->updateHash();
@@ -895,7 +946,7 @@ forgeRootOverLeaf(Blob const& leafBlob, UInt256 const& key)
         s.addBitString(i == branch ? leaf->getHash().asUInt256() : UInt256{});
     s.add8(kWireTypeInner);
 
-    auto root = SHAMapTreeNode::makeFromWire(makeSlice(s.peekData()));
+    auto const root = SHAMapTreeNode::makeFromWire(makeSlice(s.peekData()));
     if (!root)
         return {};
     root->updateHash();
@@ -903,12 +954,14 @@ forgeRootOverLeaf(Blob const& leafBlob, UInt256 const& key)
     return {std::vector<Blob>{leafBlob, s.getData()}, root->getHash().asUInt256()};
 }
 
+}  // namespace
+
 // The hash chain above a leaf proves nothing about which key that leaf holds, so a peer can graft a
 // genuine leaf from elsewhere in the map onto a path forged for another key. Comparing the terminal
 // leaf's own key against the key being proved is what rejects it.
 TEST_F(SHAMapPathProof, substituted_leaf_for_other_key_is_rejected)
 {
-    tests::TestNodeFamily f{j_};
+    tests::TestNodeFamily f{j};
     SHAMap map{SHAMapType::FREE, f};
     map.setUnbacked();
 

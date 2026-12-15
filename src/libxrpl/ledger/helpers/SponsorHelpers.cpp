@@ -4,6 +4,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/ledger/helpers/EscrowHelpers.h>
 #include <xrpl/ledger/helpers/OracleHelpers.h>
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -76,7 +77,7 @@ getTxReserveSponsorID(STTx const& tx)
     return {};
 }
 
-std::expected<SLE::pointer, TER>
+std::expected<SLE::Pointer, TER>
 getTxReserveSponsor(ApplyViewContext ctx)
 {
     auto const sponsorID = getTxReserveSponsorID(ctx.tx);
@@ -92,10 +93,10 @@ getTxReserveSponsor(ApplyViewContext ctx)
             return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
         return sle;
     }
-    return SLE::pointer();
+    return SLE::Pointer();
 }
 
-std::expected<SLE::const_pointer, TER>
+std::expected<SLE::ConstPointer, TER>
 getTxReserveSponsor(ReadView const& view, STTx const& tx)
 {
     auto const sponsorID = getTxReserveSponsorID(tx);
@@ -103,7 +104,7 @@ getTxReserveSponsor(ReadView const& view, STTx const& tx)
     {
         XRPL_ASSERT(
             view.rules().enabled(featureSponsor),
-            "xrpl::getTxReserveSponsor : sponsor exists + Sponsor enabled");
+            "xrpl::getTxReserveSponsor(ReadView) : sponsor exists + Sponsor enabled");
         auto sle = view.read(keylet::account(*sponsorID));
 
         // already checked in Transactor::checkSponsor
@@ -111,10 +112,10 @@ getTxReserveSponsor(ReadView const& view, STTx const& tx)
             return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
         return sle;
     }
-    return SLE::pointer();
+    return SLE::Pointer();
 }
 
-std::expected<SLE::pointer, TER>
+std::expected<SLE::Pointer, TER>
 getEffectiveTxReserveSponsor(ApplyViewContext ctx, SLE::ConstRef accountSle)
 {
     // A reserve sponsor only covers tx.Account's own objects.
@@ -129,11 +130,11 @@ getEffectiveTxReserveSponsor(ApplyViewContext ctx, SLE::ConstRef accountSle)
         XRPL_ASSERT(
             accountSle &&
                 ((accountSle->getType() == ltACCOUNT_ROOT) || (accountSle->getType() == ltESCROW)),
-            "xrpl::getEffectiveTxReserveSponsor : accountSle exists and is account type");
+            "xrpl::getEffectiveTxReserveSponsor : accountSle exists and is account or escrow type");
     }
 
     if (isPseudoAccount(accountSle) || accountSle->getAccountID(sfAccount) != ctx.tx[sfAccount])
-        return SLE::pointer();
+        return SLE::Pointer();
     return getTxReserveSponsor(ctx);
 }
 
@@ -151,7 +152,7 @@ getLedgerEntryReserveSponsorID(SLE::ConstRef sle, SF_ACCOUNT const& field)
     return {};
 }
 
-SLE::pointer
+SLE::Pointer
 getLedgerEntryReserveSponsor(ApplyView& view, SLE::ConstRef sle, SF_ACCOUNT const& field)
 {
     auto const sponsorID = getLedgerEntryReserveSponsorID(sle, field);
@@ -171,7 +172,7 @@ addSponsorToLedgerEntry(SLE::Ref sle, SLE::ConstRef sponsorSle, SF_ACCOUNT const
     XRPL_ASSERT(
         (sle->getType() == ltRIPPLE_STATE && (field == sfHighSponsor || field == sfLowSponsor)) ||
             (sle->getType() != ltRIPPLE_STATE && field == sfSponsor),
-        "addSponsorToLedgerEntry : Invalid field to the LedgerEntry");
+        "xrpl::addSponsorToLedgerEntry : valid sponsor field for entry type");
     if (sponsorSle)
     {
         XRPL_ASSERT(
@@ -193,7 +194,7 @@ addSponsorToLedgerEntry(ApplyViewContext ctx, SLE::Ref sle, SF_ACCOUNT const& fi
     {
         XRPL_ASSERT(
             ctx.view.rules().enabled(featureSponsor),
-            "xrpl::addSponsorToLedgerEntry : sponsor exists + Sponsor enabled");
+            "xrpl::addSponsorToLedgerEntry(ApplyViewContext) : sponsor exists + Sponsor enabled");
         addSponsorToLedgerEntry(sle, *sponsorSle, field);
     }
 }
@@ -204,7 +205,7 @@ removeSponsorFromLedgerEntry(SLE::Ref sle, SF_ACCOUNT const& field)
     XRPL_ASSERT(
         (sle->getType() == ltRIPPLE_STATE && (field == sfHighSponsor || field == sfLowSponsor)) ||
             (sle->getType() != ltRIPPLE_STATE && field == sfSponsor),
-        "removeSponsorFromLedgerEntry : Invalid field to the LedgerEntry");
+        "xrpl::removeSponsorFromLedgerEntry : valid sponsor field for entry type");
     if (sle->isFieldPresent(field))
     {
         XRPL_ASSERT(
@@ -316,9 +317,13 @@ getLedgerEntryOwnerCount(SLE const& sle)
             return proposal::proposalOwnerCount(sle.getFieldObject(sfProposedTransaction));
         case ltACCOUNT_ROOT:
             // LCOV_EXCL_START
-            UNREACHABLE("AccountRoots are not supported by object sponsorship.");
+            UNREACHABLE(
+                "xrpl::getLedgerEntryOwnerCount : "
+                "AccountRoots are not supported by object sponsorship.");
             return 0;
             // LCOV_EXCL_STOP
+        case ltESCROW:
+            return calculateAdditionalReserve(sle[~sfBytecode]);
         default:
             return 1;
     }
@@ -327,29 +332,26 @@ getLedgerEntryOwnerCount(SLE const& sle)
 SF_ACCOUNT const&
 getLedgerEntrySponsorField(SLE const& sle, AccountID const& owner)
 {
-    switch (sle.getType())
+    if (sle.getType() == ltRIPPLE_STATE)
     {
-        case ltRIPPLE_STATE: {
-            if (sle.isFlag(lsfHighReserve))
-            {
-                auto const highAccount = sle.getFieldAmount(sfHighLimit).getIssuer();
-                if (highAccount == owner)
-                    return sfHighSponsor;
-            }
-            if (sle.isFlag(lsfLowReserve))
-            {
-                auto const lowAccount = sle.getFieldAmount(sfLowLimit).getIssuer();
-                if (lowAccount == owner)
-                    return sfLowSponsor;
-            }
-            // LCOV_EXCL_START
-            UNREACHABLE("xrpl::getLedgerEntrySponsorField : unknown owner for RippleState");
-            return sfSponsor;
-            // LCOV_EXCL_STOP
+        if (sle.isFlag(lsfHighReserve))
+        {
+            auto const highAccount = sle.getFieldAmount(sfHighLimit).getIssuer();
+            if (highAccount == owner)
+                return sfHighSponsor;
         }
-        default:
-            return sfSponsor;
+        if (sle.isFlag(lsfLowReserve))
+        {
+            auto const lowAccount = sle.getFieldAmount(sfLowLimit).getIssuer();
+            if (lowAccount == owner)
+                return sfLowSponsor;
+        }
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::getLedgerEntrySponsorField : unknown owner for RippleState");
+        return sfSponsor;
+        // LCOV_EXCL_STOP
     }
+    return sfSponsor;
 }
 
 }  // namespace xrpl

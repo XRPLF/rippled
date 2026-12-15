@@ -4,9 +4,9 @@
 #include <xrpld/app/misc/Transaction.h>
 
 #include <xrpl/basics/RangeSet.h>
-#include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/detail/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/STTx.h>
@@ -45,7 +45,7 @@ TransactionMaster::inLedger(
     std::optional<uint32_t> tseq,
     std::optional<uint32_t> netID)
 {
-    auto txn = cache_.fetch(hash);
+    auto const txn = cache_.fetch(hash);
 
     if (!txn)
         return false;
@@ -112,7 +112,7 @@ TransactionMaster::fetch(
     std::uint32_t uCommitLedger)
 {
     std::shared_ptr<STTx const> txn;
-    auto iTx = fetchFromCache(item->key());
+    auto const iTx = fetchFromCache(item->key());
 
     if (!iTx)
     {

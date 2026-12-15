@@ -44,6 +44,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -58,10 +59,10 @@ class Check_test : public beast::unit_test::Suite
     }
 
     // Helper function that returns the Checks on an account.
-    static std::vector<SLE::const_pointer>
+    static std::vector<SLE::ConstPointer>
     checksOnAccount(test::jtx::Env& env, test::jtx::Account account)
     {
-        std::vector<SLE::const_pointer> result;
+        std::vector<SLE::ConstPointer> result;
         forEachItem(*env.current(), account, [&result](SLE::ConstRef sle) {
             if (sle && sle->getType() == ltCHECK)
                 result.push_back(sle);
@@ -78,7 +79,8 @@ class Check_test : public beast::unit_test::Suite
     {
         // Get the hash for the most recent transaction.
         std::string const txHash{
-            env.tx()->getJson(JsonOptions::Values::None)[jss::hash].asString()};
+            env.tx()->getJson(JsonOptions::Values::None)[jss::hash].asString(),
+        };
 
         // Verify DeliveredAmount and delivered_amount metadata are correct.
         env.close();
@@ -102,8 +104,6 @@ class Check_test : public beast::unit_test::Suite
         using namespace test::jtx;
         Account const alice{"alice"};
         {
-            // If the Checks amendment is enabled all check-related
-            // facilities should be available.
             Env env{*this, features};
 
             env.fund(XRP(1000), alice);
@@ -147,7 +147,7 @@ class Check_test : public beast::unit_test::Suite
         // Note that no trust line has been set up for alice, but alice can
         // still write a check for USD.  You don't have to have the funds
         // necessary to cover a check in order to write a check.
-        auto writeTwoChecks = [&env, &usd, this](Account const& from, Account const& to) {
+        auto const writeTwoChecks = [&env, &usd, this](Account const& from, Account const& to) {
             std::uint32_t const fromOwnerCount{ownerCount(env, from)};
             std::uint32_t const toOwnerCount{ownerCount(env, to)};
 
@@ -243,8 +243,8 @@ class Check_test : public beast::unit_test::Suite
          * Attempt to create two checks from `from` to `to` and
          * require they both result in error/success code `expected`
          */
-        auto writeTwoChecksDI = [&env, &usd, this](
-                                    Account const& from, Account const& to, TER expected) {
+        auto const writeTwoChecksDI = [&env, &usd, this](
+                                          Account const& from, Account const& to, TER expected) {
             std::uint32_t const fromOwnerCount{ownerCount(env, from)};
             std::uint32_t const toOwnerCount{ownerCount(env, to)};
 
@@ -358,7 +358,7 @@ class Check_test : public beast::unit_test::Suite
 
         // Bad expiration.
         env(check::create(alice, bob, usd(50)),
-            Expiration(NetClock::time_point{}),
+            Expiration(NetClock::TimePoint{}),
             Ter(temBAD_EXPIRATION));
         env.close();
 
@@ -869,13 +869,6 @@ class Check_test : public beast::unit_test::Suite
             env(trust(gw, bob["USD"](1)), Txflags(tfSetfAuth));
             env.close();
 
-            // Two possible outcomes here depending on whether cashing a
-            // check can build a trust line:
-            //   o If it can't build a trust line, then since bob set his
-            //     limit low, he cashes the check with a DeliverMin and hits
-            //     his trust limit.
-            //  o If it can build a trust line, then the check is allowed to
-            //    exceed the trust limit and bob gets the full transfer.
             env(check::cash(bob, chkId, check::DeliverMin(usd(4))));
             STAmount const bobGot = usd(7);
             verifyDeliveredAmount(env, bobGot);
@@ -1043,17 +1036,17 @@ class Check_test : public beast::unit_test::Suite
         //
 
         // Provide lambdas that return a qualityInPercent and qualityOutPercent.
-        auto qIn = [](double percent) { return QualityInPercent(percent); };
-        auto qOut = [](double percent) { return QualityOutPercent(percent); };
+        auto const qIn = [](double percent) { return QualityInPercent(percent); };
+        auto const qOut = [](double percent) { return QualityOutPercent(percent); };
 
         // There are two test lambdas: one for a Payment and one for a Check.
         // This shows whether a Payment and a Check behave the same.
-        auto testNonIssuerQPay = [&env, &alice, &bob, &usd](
-                                     Account const& truster,
-                                     IOU const& iou,
-                                     auto const& inOrOut,
-                                     double pct,
-                                     double amount) {
+        auto const testNonIssuerQPay = [&env, &alice, &bob, &usd](
+                                           Account const& truster,
+                                           IOU const& iou,
+                                           auto const& inOrOut,
+                                           double pct,
+                                           double amount) {
             // Capture bob's and alice's balances so we can test at the end.
             STAmount const aliceStart{env.balance(alice, usd).value()};
             STAmount const bobStart{env.balance(bob, usd).value()};
@@ -1073,12 +1066,12 @@ class Check_test : public beast::unit_test::Suite
             env.close();
         };
 
-        auto testNonIssuerQCheck = [&env, &alice, &bob, &usd](
-                                       Account const& truster,
-                                       IOU const& iou,
-                                       auto const& inOrOut,
-                                       double pct,
-                                       double amount) {
+        auto const testNonIssuerQCheck = [&env, &alice, &bob, &usd](
+                                             Account const& truster,
+                                             IOU const& iou,
+                                             auto const& inOrOut,
+                                             double pct,
+                                             double amount) {
             // Capture bob's and alice's balances so we can test at the end.
             STAmount const aliceStart{env.balance(alice, usd).value()};
             STAmount const bobStart{env.balance(bob, usd).value()};
@@ -1133,15 +1126,15 @@ class Check_test : public beast::unit_test::Suite
         //
 
         // There are two test lambdas for the same reason as before.
-        auto testIssuerQPay = [&env, &gw, &alice, &usd](
-                                  Account const& truster,
-                                  IOU const& iou,
-                                  auto const& inOrOut,
-                                  double pct,
-                                  double amt1,
-                                  double max1,
-                                  double amt2,
-                                  double max2) {
+        auto const testIssuerQPay = [&env, &gw, &alice, &usd](
+                                        Account const& truster,
+                                        IOU const& iou,
+                                        auto const& inOrOut,
+                                        double pct,
+                                        double amt1,
+                                        double max1,
+                                        double amt2,
+                                        double max2) {
             // Capture alice's balance so we can test at the end.  It doesn't
             // make any sense to look at the balance of a gateway.
             STAmount const aliceStart{env.balance(alice, usd).value()};
@@ -1166,15 +1159,15 @@ class Check_test : public beast::unit_test::Suite
             env.close();
         };
 
-        auto testIssuerQCheck = [&env, &gw, &alice, &usd](
-                                    Account const& truster,
-                                    IOU const& iou,
-                                    auto const& inOrOut,
-                                    double pct,
-                                    double amt1,
-                                    double max1,
-                                    double amt2,
-                                    double max2) {
+        auto const testIssuerQCheck = [&env, &gw, &alice, &usd](
+                                          Account const& truster,
+                                          IOU const& iou,
+                                          auto const& inOrOut,
+                                          double pct,
+                                          double amt1,
+                                          double max1,
+                                          double amt2,
+                                          double max2) {
             // Capture alice's balance so we can test at the end.  It doesn't
             // make any sense to look at the balance of the issuer.
             STAmount const aliceStart{env.balance(alice, usd).value()};
@@ -1312,8 +1305,8 @@ class Check_test : public beast::unit_test::Suite
         env.close();
 
         // Same set of failing cases for both IOU and XRP check cashing.
-        auto failingCases = [&env, &gw, &alice, &bob](
-                                UInt256 const& chkId, STAmount const& amount) {
+        auto const failingCases = [&env, &gw, &alice, &bob](
+                                      UInt256 const& chkId, STAmount const& amount) {
             // Bad fee.
             env(check::cash(bob, chkId, amount), Fee(drops(-10)), Ter(temBAD_FEE));
             env.close();
@@ -1743,7 +1736,8 @@ class Check_test : public beast::unit_test::Suite
 
         // Get the hash for the most recent transaction.
         std::string const txHash{
-            env.tx()->getJson(JsonOptions::Values::None)[jss::hash].asString()};
+            env.tx()->getJson(JsonOptions::Values::None)[jss::hash].asString(),
+        };
 
         env.close();
         json::Value const meta = env.rpc("tx", txHash)[jss::result][jss::meta];
@@ -1857,7 +1851,6 @@ class Check_test : public beast::unit_test::Suite
     testTrustLineCreation(FeatureBitset features)
     {
         // Explore automatic trust line creation when a check is cashed.
-        //
 
         testcase("Trust Line Creation");
 
@@ -1961,11 +1954,11 @@ class Check_test : public beast::unit_test::Suite
         //  o Check cashing
         // between the same two accounts but with two different currencies.
         // The lambda expects the two trust lines to be largely similar.
-        auto cmpTrustLines = [this, &env](
-                                 Account const& acct1,
-                                 Account const& acct2,
-                                 IOU const& offerIou,
-                                 IOU const& checkIou) {
+        auto const cmpTrustLines = [this, &env](
+                                       Account const& acct1,
+                                       Account const& acct2,
+                                       IOU const& offerIou,
+                                       IOU const& checkIou) {
             auto const offerLine = env.le(keylet::trustLine(acct1, acct2, offerIou.currency));
             auto const checkLine = env.le(keylet::trustLine(acct1, acct2, checkIou.currency));
             if (offerLine == nullptr || checkLine == nullptr)
@@ -1980,7 +1973,7 @@ class Check_test : public beast::unit_test::Suite
 
                 // Lambda that compares the contents of required STAmounts
                 // without comparing the currency.
-                auto cmpReqAmount = [this, offerLine, checkLine](SF_AMOUNT const& sfield) {
+                auto const cmpReqAmount = [this, offerLine, checkLine](SF_AMOUNT const& sfield) {
                     STAmount const offerAmount = offerLine->at(sfield);
                     STAmount const checkAmount = checkLine->at(sfield);
 
@@ -1999,7 +1992,7 @@ class Check_test : public beast::unit_test::Suite
             }
             {
                 // Lambda that compares the contents of optional fields.
-                auto cmpOptField = [this, offerLine, checkLine](auto const& sfield) {
+                auto const cmpOptField = [this, offerLine, checkLine](auto const& sfield) {
                     // Expect both fields to either be present or absent.
                     if (!BEAST_EXPECT(
                             offerLine->isFieldPresent(sfield) == checkLine->isFieldPresent(sfield)))
@@ -2489,6 +2482,36 @@ class Check_test : public beast::unit_test::Suite
     }
 
     void
+    testCashToIssuerDeliverMin(FeatureBitset features)
+    {
+        bool const withFix = features[fixCleanup3_4_0];
+        testcase(
+            std::format(
+                "Cash IOU check to issuer{}", withFix ? " (fixCleanup3_4_0)" : " (pre-fix)"));
+        using namespace test::jtx;
+        Account const a1{"a1"};
+        Account const a2{"a2"};
+        // Without the fix, the limit waiver goes to the high side of the trust
+        // line. Make the issuer the high account so that the waiver lifts the
+        // issuer's own limit and lets the payment overdraw alice.
+        Account const& gw = (a1.id() > a2.id()) ? a1 : a2;
+        Account const& alice = (gw.id() == a1.id()) ? a2 : a1;
+        auto const usd{gw["USD"]};
+        Env env{*this, features};
+        env.fund(XRP(1'000), gw, alice);
+        env.close();
+        env(trust(alice, usd(1'000)));
+        env(pay(gw, alice, usd(1)));
+        env.close();
+        UInt256 const chkId{getCheckIndex(alice, env.seq(alice))};
+        env(check::create(alice, gw, usd(1'000)));
+        env(check::cash(gw, chkId, check::DeliverMin(usd(0.5))));
+        env.close();
+        auto const aliceExpected = withFix ? usd(0) : usd(-999);
+        BEAST_EXPECT(env.balance(alice, usd) == aliceExpected);
+    }
+
+    void
     testWithFeats(FeatureBitset features)
     {
         testEnabled(features);
@@ -2512,6 +2535,8 @@ public:
     {
         using namespace test::jtx;
         auto const sa = testableAmendments();
+        testCashToIssuerDeliverMin(sa);
+        testCashToIssuerDeliverMin(sa - fixCleanup3_4_0);
         testWithFeats(sa);
         testTrustLineCreation(sa);
     }

@@ -34,7 +34,7 @@ ValidNFTokenPage::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef 
         (after && after->getType() != ltNFTOKEN_PAGE))
         return;
 
-    auto check = [this, isDelete](SLE::ConstRef sle) {
+    auto const check = [this, isDelete](SLE::ConstRef sle) {
         UInt256 const account = sle->key() & kAccountBits;
         UInt256 const hiLimit = sle->key() & kPageBits;
         std::optional<UInt256> const prev = (*sle)[~sfPreviousPageMin];
@@ -251,14 +251,11 @@ NFTokenCountTracking::finalize(
 
     if (tx.getTxnType() == ttNFTOKEN_BURN)
     {
-        if (isTesSuccess(result))
+        if (isTesSuccess(result) && beforeBurnedTotal_ >= afterBurnedTotal_)
         {
-            if (beforeBurnedTotal_ >= afterBurnedTotal_)
-            {
-                JLOG(j.fatal()) << "Invariant failed: successful burning didn't increase "
-                                   "the number of burned tokens.";
-                return false;
-            }
+            JLOG(j.fatal()) << "Invariant failed: successful burning didn't increase "
+                               "the number of burned tokens.";
+            return false;
         }
 
         if (!isTesSuccess(result) && beforeBurnedTotal_ != afterBurnedTotal_)

@@ -47,7 +47,7 @@ public:
             DatabaseCon::Setup::globalPragma.reset();
 
             bool found = false;
-            Env env = [&]() {
+            Env env = [&] {
                 auto p = test::jtx::envconfig();
                 {
                     auto& section = p->section("sqlite");
@@ -76,7 +76,7 @@ public:
             DatabaseCon::Setup::globalPragma.reset();
 
             bool found = false;
-            Env env = [&]() {
+            Env env = [&] {
                 auto p = test::jtx::envconfig();
                 {
                     auto& section = p->section("sqlite");
@@ -105,7 +105,7 @@ public:
             DatabaseCon::Setup::globalPragma.reset();
 
             bool found = false;
-            Env env = [&]() {
+            Env env = [&] {
                 auto p = test::jtx::envconfig();
                 {
                     auto& section = p->section("sqlite");
@@ -137,7 +137,7 @@ public:
             DatabaseCon::Setup::globalPragma.reset();
 
             bool found = false;
-            Env env = [&]() {
+            Env env = [&] {
                 auto p = test::jtx::envconfig();
                 {
                     auto& section = p->section("sqlite");
@@ -154,8 +154,6 @@ public:
                     beast::Severity::Warning);
             }();
 
-            // No warning, even though higher risk settings were used because
-            // ledgerHistory is small
             BEAST_EXPECT(found);
             auto const s = setupDatabaseCon(env.app().config());
             if (BEAST_EXPECT(s.globalPragma->size() == 3))
@@ -410,7 +408,7 @@ public:
         }
         {
             // Success: Valid values
-            Env env = [&]() {
+            Env env = [&] {
                 auto p = test::jtx::envconfig();
                 {
                     auto& section = p->section("sqlite");

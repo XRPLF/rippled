@@ -18,6 +18,7 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/MPTAmount.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/Quality.h>
@@ -48,7 +49,7 @@ namespace xrpl {
 TxConsequences
 Payment::makeTxConsequences(PreflightContext const& ctx)
 {
-    auto calculateMaxXRPSpend = [](STTx const& tx) -> XRPAmount {
+    auto const calculateMaxXRPSpend = [](STTx const& tx) -> XRPAmount {
         STAmount const maxAmount = tx.isFieldPresent(sfSendMax) ? tx[sfSendMax] : tx[sfAmount];
 
         // If there's no sfSendMax in XRP, and the sfAmount isn't
@@ -194,7 +195,7 @@ Payment::preflight(PreflightContext const& ctx)
         JLOG(j.trace()) << "Malformed transaction: bad dst amount: " << dstAmount.getFullText();
         return temBAD_AMOUNT;
     }
-    auto bad = [&](auto const& asset) {
+    auto const bad = [&](auto const& asset) {
         if (ctx.rules.enabled(featureMPTokensV2))
             return badAsset() == asset;
         return badCurrency() == asset;
@@ -279,6 +280,12 @@ Payment::preflight(PreflightContext const& ctx)
                             << jss::DeliverMin.cStr() << ". " << dMin.getFullText();
             return temBAD_AMOUNT;
         }
+    }
+
+    if (ctx.rules.enabled(fixCleanup3_5_0) && hasPaths && !isCanonical(tx.getFieldPathSet(sfPaths)))
+    {
+        JLOG(j.trace()) << "Malformed transaction: non-canonical path element.";
+        return temBAD_PATH;
     }
 
     if (auto const err = credentials::checkFields(ctx.tx, ctx.rules, ctx.j); !isTesSuccess(err))
@@ -415,23 +422,21 @@ Payment::preclaim(PreclaimContext const& ctx)
             if (ctx.parentBatchId && ctx.view.rules().enabled(featureBatchV1_1))
                 return tefNO_DST_PARTIAL;
         }
-        if (dstAmount < STAmount(ctx.view.fees().reserve))
+        // accountReserve is the minimum amount that an account can have.
+        // Reserve is not scaled by load.
+        if (dstAmount < STAmount(ctx.view.fees().reserve) &&
+            !ctx.tx.isFlag(tfSponsorCreatedAccount))
         {
-            // accountReserve is the minimum amount that an account can have.
-            // Reserve is not scaled by load.
-            if (!ctx.tx.isFlag(tfSponsorCreatedAccount))
-            {
-                // The minimum amount when creating a Sponsored Account is 1 drop.
-                // Since the reserve is covered by the sponsor, you don't need to hold the
-                // 1-increment reserve yourself.
-                JLOG(ctx.j.trace()) << "Delay transaction: Destination account does not exist. "
-                                    << "Insufficient payment to create account.";
+            // The minimum amount when creating a Sponsored Account is 1 drop.
+            // Since the reserve is covered by the sponsor, you don't need to hold the
+            // 1-increment reserve yourself.
+            JLOG(ctx.j.trace()) << "Delay transaction: Destination account does not exist. "
+                                << "Insufficient payment to create account.";
 
-                // TODO: de-dupe
-                // Another transaction could create the account and then this
-                // transaction would succeed.
-                return tecNO_DST_INSUF_XRP;
-            }
+            // TODO: de-dupe
+            // Another transaction could create the account and then this
+            // transaction would succeed.
+            return tecNO_DST_INSUF_XRP;
         }
     }
     else if (ctx.tx.isFlag(tfSponsorCreatedAccount))
@@ -564,7 +569,7 @@ Payment::doApply()
 
     // Open a ledger for editing.
     auto const k = keylet::account(dstAccountID);
-    SLE::pointer sleDst = view().peek(k);
+    SLE::Pointer sleDst = view().peek(k);
 
     if (!sleDst)
     {
@@ -715,22 +720,55 @@ Payment::doApply()
 
         // Amount to deliver.
         STAmount amountDeliver = dstAmount;
-        // Factor in the transfer rate.
-        // No rounding. It'll change once MPT integrated into DEX.
-        STAmount requiredMaxSourceAmount = multiply(dstAmount, rate);
+        // True if the sender would pay more than SendMax.
+        bool exceedsSendMax = false;
 
-        // Send more than the account wants to pay or less than
-        // the account wants to deliver (if no SendMax).
-        // Adjust the amount to deliver.
-        if (partialPaymentAllowed && requiredMaxSourceAmount > maxSourceAmount)
+        if (view().rules().enabled(fixCleanup3_5_0))
         {
-            requiredMaxSourceAmount = maxSourceAmount;
+            // The legacy multiply() and divide() can overflow on large MPT
+            // amounts, and Number rounding can charge more than SendMax.
+            // MPTs are integral, so use exact integer arithmetic. The cost
+            // is rounded up, matching the transfer fee that accountSend
+            // charges. If the cost overflows, it exceeds any SendMax.
+            auto const requiredMaxSourceAmount =
+                tryMulRatio(dstAmount.mpt(), rate.value, QUALITY_ONE, true);
+            exceedsSendMax =
+                !requiredMaxSourceAmount || maxSourceAmount.mpt() < *requiredMaxSourceAmount;
+
+            // Send more than the account wants to pay or less than
+            // the account wants to deliver (if no SendMax).
+            // Adjust the amount to deliver.
+            if (partialPaymentAllowed && exceedsSendMax)
+            {
+                // Round the delivered amount down so that the sender is
+                // never charged more than SendMax.
+                auto const delivered =
+                    mulRatio(maxSourceAmount.mpt(), QUALITY_ONE, rate.value, false);
+                amountDeliver = STAmount(maxSourceAmount.asset(), delivered.value());
+                if (amountDeliver <= beast::kZero)
+                    return tecPATH_PARTIAL;
+                exceedsSendMax = false;
+            }
+        }
+        else
+        {
+            // Factor in the transfer rate.
             // No rounding. It'll change once MPT integrated into DEX.
-            amountDeliver = divide(maxSourceAmount, rate);
+            STAmount requiredMaxSourceAmount = multiply(dstAmount, rate);
+
+            // Send more than the account wants to pay or less than
+            // the account wants to deliver (if no SendMax).
+            // Adjust the amount to deliver.
+            if (partialPaymentAllowed && requiredMaxSourceAmount > maxSourceAmount)
+            {
+                requiredMaxSourceAmount = maxSourceAmount;
+                // No rounding. It'll change once MPT integrated into DEX.
+                amountDeliver = divide(maxSourceAmount, rate);
+            }
+            exceedsSendMax = requiredMaxSourceAmount > maxSourceAmount;
         }
 
-        if (requiredMaxSourceAmount > maxSourceAmount ||
-            (deliverMin && amountDeliver < *deliverMin))
+        if (exceedsSendMax || (deliverMin && amountDeliver < *deliverMin))
             return tecPATH_PARTIAL;
 
         PaymentSandbox pv(&view());

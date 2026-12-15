@@ -164,7 +164,8 @@ protected:
             .coverRateMin = percentageToTenthBips(1),
             .coverDeposit = 10'000,
             .managementFeeRate = TenthBips16{100},
-            .coverRateLiquidation = xrpl::lending::kMaxCoverRate};
+            .coverRateLiquidation = xrpl::lending::kMaxCoverRate,
+        };
 
         // Build the vault + broker manually (rather than calling
         // createVaultAndBroker) so we can seed only the lender/depositor
@@ -176,10 +177,11 @@ protected:
         env.close();
         f.vaultKeylet = vaultKeylet;
 
-        env(vault.deposit(
-            {.depositor = f.lender,
-             .id = vaultKeylet.key,
-             .amount = asset(brokerParams.vaultDeposit)}));
+        env(vault.deposit({
+            .depositor = f.lender,
+            .id = vaultKeylet.key,
+            .amount = asset(brokerParams.vaultDeposit),
+        }));
         env.close();
 
         auto const brokerKeylet =
@@ -243,7 +245,7 @@ protected:
         if (env.current()->rules().enabled(fixCleanup3_4_0))
         {
             std::uint32_t const dueDate = env.le(f.loan1Keylet)->at(sfNextPaymentDueDate);
-            env.close(NetClock::time_point{NetClock::duration{dueDate}} + std::chrono::seconds{1});
+            env.close(NetClock::TimePoint{NetClock::Duration{dueDate}} + std::chrono::seconds{1});
         }
 
         env(jtx::loan::manage(f.lender, f.loan1Keylet.key, tfLoanImpair), bigFee);

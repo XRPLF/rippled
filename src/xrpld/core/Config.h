@@ -7,7 +7,7 @@
 #include <xrpl/config/BasicConfig.h>
 #include <xrpl/core/StartUpType.h>
 #include <xrpl/protocol/Fees.h>
-#include <xrpl/protocol/SystemParameters.h>  // VFALCO Breaks levelization
+#include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/rdb/DatabaseCon.h>
 
@@ -15,7 +15,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -60,12 +62,28 @@ struct FeeSetup
     /**
      * The account reserve requirement in drops.
      */
-    XRPAmount accountReserve{10 * kDropsPerXrp};
+    XRPAmount accountReserve{1 * kDropsPerXrp};
 
     /**
      * The per-owned item reserve requirement in drops.
+     * @remarks 200,000 drops is 0.2 XRP.
      */
-    XRPAmount ownerReserve{2 * kDropsPerXrp};
+    XRPAmount ownerReserve{200'000};
+
+    /**
+     * The gas limit for Feature Extensions.
+     */
+    std::uint32_t gasLimit{kDefaultGasLimit};
+
+    /**
+     * The bytecode size limit for Feature Extensions.
+     */
+    std::uint32_t bytecodeSizeLimit{kDefaultBytecodeSizeLimit};
+
+    /**
+     * The price of 1 WASM gas, in micro-drops.
+     */
+    std::uint32_t gasPrice{kDefaultGasPrice};
 
     /* (Remember to update the example cfg files when changing any of these
      * values.) */
@@ -76,15 +94,25 @@ struct FeeSetup
     [[nodiscard]] Fees
     toFees() const
     {
-        return Fees{referenceFee, accountReserve, ownerReserve};
+        return Fees{
+            referenceFee, accountReserve, ownerReserve, gasLimit, bytecodeSizeLimit, gasPrice};
     }
 };
+
+static_assert(
+    FeeSetup{}.referenceFee == XRPAmount{10},
+    "Default FeeSetup.referenceFee has been modified, please verify if change is correct.");
+static_assert(
+    FeeSetup{}.accountReserve == XRPAmount{1 * kDropsPerXrp},
+    "Default FeeSetup.accountReserve has been modified, please verify if change is correct.");
+static_assert(
+    FeeSetup{}.ownerReserve == XRPAmount{200'000},
+    "Default FeeSetup.ownerReserve has been modified, please verify if change is correct.");
 
 //  This entire derived class is deprecated.
 //  For new config information use the style implied
 //  in the base class. For existing config information
 //  try to refactor code to use the new style.
-//
 class Config : public BasicConfig
 {
 public:
@@ -138,12 +166,27 @@ private:
      */
     bool signingEnabled_ = false;
 
+    /**
+     * The methods from [disabled_public_rpcs], which the server will not run for
+     * non-admin users.
+     */
+    std::set<std::string, std::less<>> disabledPublicRpcs_;
+
     // The amount of RAM, in bytes, that we detected on this system.
     std::uint64_t const ramSize_;
 
 public:
     bool doImport = false;
     bool elbSupport = false;
+
+    /**
+     * Whether the LoadManager raises and lowers the local load fee once a
+     * second. Set by the [local_load_fee_updates] stanza, which takes 0, 1,
+     * true or false in any letter case. True when the stanza is absent. When
+     * false, the local fee stays normal. Then LoadFeeTrack::isLoadedLocal()
+     * stays false too.
+     */
+    bool localLoadFeeUpdatesEnabled = true;
 
     // Entries from [ips] config stanza
     std::vector<std::string> ips;
@@ -167,9 +210,36 @@ public:
     std::size_t networkQuorum = 1;
 
     // Peer networking parameters
-    // 1 = relay, 0 = do not relay (but process), -1 = drop completely (do NOT
-    // process)
+
+    /**
+     * How to handle a validation from an untrusted validator, set by
+     * `[relay_validations]`. 1 ("all") processes it. It relays it when
+     * `Validations::add` stores it as current. It also relays it when `add`
+     * finds it `Conflicting` or `Multiple` and its signer is listed, and when
+     * its signer is not listed, so it is not stored.
+     * 0 ("trusted") processes it without relaying it. -1 ("drop_untrusted")
+     * drops it unprocessed.
+     *
+     * Under 1 and 0, `PeerImp::checkValidation` also relays one from a cluster
+     * peer, whatever its outcome. Being a cluster peer exempts it from none of
+     * the earlier checks. In particular, it is still dropped if the sending
+     * peer is tracked as `Diverged` or this node is locally loaded
+     * (`PeerImp::queueValidation`), or if its signature fails
+     * (`PeerImp::checkValidation`).
+     */
     int relayUntrustedValidations = 1;
+
+    /**
+     * How to handle a proposal from an untrusted validator, set by
+     * `[relay_proposals]`. 1 ("all") relays it, 0 ("trusted") does not, and
+     * -1 ("drop_untrusted") drops it unprocessed.
+     *
+     * Under 1 and 0, `PeerImp::checkPropose` also relays one from a cluster
+     * peer. Unlike a validation, a proposal from a cluster peer skips the
+     * local-load check (`PeerImp::onMessage`) and the signature check
+     * (`PeerImp::checkPropose`). It is still dropped if the sending peer is
+     * tracked as `Diverged`.
+     */
     int relayUntrustedProposals = 0;
 
     // True to ask peers not to relay current IP.
@@ -224,6 +294,14 @@ public:
     // Enable the experimental Ledger Replay functionality
     bool ledgerReplay = false;
 
+    // [ledger_build] max_cached_items: the most keys the cache of
+    // BuildReadView holds while a ledger is built. BuildReadView parses each
+    // ledger entry once per build instead of on every read. Unset means use
+    // the built-in default (kDefaultMaxEntries in BuildReadView.h); 0 turns
+    // the cache off.
+    std::optional<std::size_t> ledgerBuildEntryCacheMaxEntries;
+    static constexpr std::size_t kMaxLedgerBuildEntryCacheMaxEntries = 10'000'000;
+
     // Work queue limits
     int maxTransactions = 250;
     static constexpr int kMaxJobQueueTx = 1000;
@@ -239,7 +317,7 @@ public:
     std::chrono::seconds amendmentMajorityTime = kDefaultAmendmentMajorityTime;
 
     // Thread pool configuration (0 = choose for me)
-    int workers = 0;          // jobqueue thread count. default: upto 6
+    int workers = 0;          // jobqueue thread count. default: up to 6
     int ioWorkers = 0;        // io svc thread count. default: 2
     int prefetchWorkers = 0;  // prefetch thread count. default: 4
 
@@ -308,7 +386,8 @@ public:
     // network or a deliberately tight limit; note that setting a count below
     // what peers actually send means their manifest messages are dropped for
     // being oversized. The upper bound keeps the implied message size well
-    // under the overall protocol message limit.
+    // under the overall protocol message limit. Peers charge a TMManifests
+    // larger than the upper bound allows as oversized (MessageLimits).
     static constexpr std::size_t kMinManifestCount = 50;
     static constexpr std::size_t kMaxManifestCount = 1000;
 
@@ -330,8 +409,21 @@ public:
 public:
     Config();
 
-    /* Be very careful to make sure these bool params
-        are in the right order. */
+    /**
+     * Set up the configuration and determine the config and data directories.
+     *
+     * When no config file is named, searches the working directory, then the XDG
+     * config directory when HOME is set, then the system config directory, and
+     * takes the first holding a config file under either name. The system config
+     * directory is the default when none does.
+     *
+     * Be very careful to make sure these bool params are in the right order.
+     *
+     * @param strConf Path of the config file, or empty to search for it.
+     * @param bQuiet Whether to minimize logging verbosity.
+     * @param bSilent Whether to write no console output after startup.
+     * @param bStandalone Whether to operate in stand-alone mode.
+     */
     void
     setup(std::string const& strConf, bool bQuiet, bool bSilent, bool bStandalone);
 
@@ -372,6 +464,12 @@ public:
     canSign() const
     {
         return signingEnabled_;
+    }
+
+    [[nodiscard]] std::set<std::string, std::less<>> const&
+    disabledPublicRpcs() const
+    {
+        return disabledPublicRpcs_;
     }
 
     /**

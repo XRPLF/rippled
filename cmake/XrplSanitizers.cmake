@@ -56,11 +56,11 @@ target_compile_options(
 target_link_options(common INTERFACE ${sanitizers_linker_flags})
 
 # This module appends -fsanitize-ignorelist=<path> for Clang builds.
-# The ignorelist path contains CMAKE_SOURCE_DIR, so it must be set here, rather than in the Conan profile.
+# The ignorelist path contains PROJECT_SOURCE_DIR, so it must be set here, rather than in the Conan profile.
 # GCC does not support -fsanitize-ignorelist.
-if(is_clang)
+if(is_any_clang)
     set(ignorelist_path
-        "${CMAKE_SOURCE_DIR}/sanitizers/suppressions/sanitizer-ignorelist.txt"
+        "${PROJECT_SOURCE_DIR}/sanitizers/suppressions/sanitizer-ignorelist.txt"
     )
     if(NOT EXISTS "${ignorelist_path}")
         message(
@@ -77,22 +77,72 @@ if(is_clang)
     message(STATUS "  Ignorelist: ${ignorelist_path}")
 endif()
 
-# Define SANITIZERS macro for BuildInfo.cpp
+# Define the SANITIZERS macro for BuildInfo.cpp, plus one of XRPL_ASAN,
+# XRPL_TSAN and XRPL_UBSAN per active sanitizer, so that code can test for a
+# specific one with #ifdef instead of parsing the dot-joined SANITIZERS string.
 set(sanitizers_list)
 if(SANITIZERS MATCHES "address")
     set(enable_asan ON)
     list(APPEND sanitizers_list "ASAN")
+    target_compile_definitions(common INTERFACE XRPL_ASAN)
 endif()
 if(SANITIZERS MATCHES "thread")
     set(enable_tsan ON)
     list(APPEND sanitizers_list "TSAN")
+    target_compile_definitions(common INTERFACE XRPL_TSAN)
 endif()
 if(SANITIZERS MATCHES "undefinedbehavior")
     set(enable_ubsan ON)
     list(APPEND sanitizers_list "UBSAN")
+    target_compile_definitions(common INTERFACE XRPL_UBSAN)
 endif()
 
 if(sanitizers_list)
     list(JOIN sanitizers_list "." sanitizers_str)
     target_compile_definitions(common INTERFACE SANITIZERS=${sanitizers_str})
 endif()
+
+# Compile the runtime options and suppressions of each active sanitizer into
+# every executable through the runtime's default hooks, so that an installed
+# binary needs no files and no *SAN_OPTIONS. The variables still override them.
+set(hook_names)
+if(enable_asan)
+    list(APPEND hook_names asan lsan)
+endif()
+if(enable_tsan)
+    list(APPEND hook_names tsan)
+endif()
+if(enable_ubsan)
+    list(APPEND hook_names ubsan)
+endif()
+
+set(suppressions_dir "${PROJECT_SOURCE_DIR}/sanitizers/suppressions")
+foreach(name IN LISTS hook_names)
+    set(options_file "${suppressions_dir}/runtime-${name}-options.txt")
+    set(suppressions_file "${suppressions_dir}/${name}.supp")
+    set_property(
+        DIRECTORY
+        APPEND
+        PROPERTY
+            CMAKE_CONFIGURE_DEPENDS "${options_file}" "${suppressions_file}"
+    )
+    file(STRINGS "${options_file}" options)
+    if(name STREQUAL "asan" AND is_gcc)
+        list(APPEND options "alloc_dealloc_mismatch=0")
+    endif()
+    list(JOIN options ":" options)
+    file(READ "${suppressions_file}" suppressions)
+
+    set(hooks_file "${PROJECT_BINARY_DIR}/sanitizer_hooks_${name}.cpp")
+    configure_file(
+        "${CMAKE_CURRENT_LIST_DIR}/SanitizerHooks.cpp.in"
+        "${hooks_file}"
+        @ONLY
+    )
+    target_sources(
+        common
+        INTERFACE
+            "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:${hooks_file}>"
+    )
+endforeach()
+message(STATUS "  Default options and suppressions: ${hook_names}")

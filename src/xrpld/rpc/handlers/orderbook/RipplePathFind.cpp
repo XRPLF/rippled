@@ -44,7 +44,7 @@ doRipplePathFind(rpc::JsonContext& context)
             return rpcError(RpcNotSynced);
         }
 
-        PathRequest::pointer request;
+        PathRequest::Pointer request;
         lpLedger = context.ledgerMaster.getClosedLedger();
 
         // It doesn't look like there's much odd happening here, but you should
@@ -117,7 +117,7 @@ doRipplePathFind(rpc::JsonContext& context)
         // May 2017
         jvResult = context.app.getPathRequestManager().makeLegacyPathRequest(
             request,
-            [&context]() {
+            [&context] {
                 // Copying the shared_ptr keeps the coroutine alive up
                 // through the return.  Otherwise the storage under the
                 // captured reference could evaporate when we return from
@@ -157,7 +157,7 @@ doRipplePathFind(rpc::JsonContext& context)
     auto result = context.app.getPathRequestManager().doLegacyPathRequest(
         context.consumer, lpLedger, context.params);
 
-    for (auto& fieldName : jvResult.getMemberNames())
+    for (auto const& fieldName : jvResult.getMemberNames())
         result[fieldName] = std::move(jvResult[fieldName]);
 
     return result;

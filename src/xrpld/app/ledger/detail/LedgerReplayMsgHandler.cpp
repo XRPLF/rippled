@@ -9,6 +9,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/safe_cast.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/SField.h>
@@ -66,17 +67,29 @@ LedgerReplayMsgHandler::processProofPathRequest(
         return reply;
     }
 
-    auto const path = [&]() -> std::optional<std::vector<Blob>> {
-        switch (packet.type())
+    auto const path = [&] -> std::optional<std::vector<Blob>> {
+        try
         {
-            case protocol::lmACCOUNT_STATE:
-                return ledger->stateMap().getProofPath(key);
-            case protocol::lmTRANSACTION:
-                return ledger->txMap().getProofPath(key);
-            default:
-                // should not be here
-                // because already tested with TMLedgerMapType_IsValid()
-                return {};
+            switch (packet.type())
+            {
+                case protocol::lmACCOUNT_STATE:
+                    return ledger->stateMap().getProofPath(key);
+                case protocol::lmTRANSACTION:
+                    return ledger->txMap().getProofPath(key);
+                default:
+                    // LCOV_EXCL_START
+                    // TMLedgerMapType_IsValid() already refused any other type.
+                    UNREACHABLE(
+                        "xrpl::LedgerReplayMsgHandler::processProofPathRequest : invalid map type");
+                    return {};
+                    // LCOV_EXCL_STOP
+            }
+        }
+        catch (SHAMapMissingNode const& mn)
+        {
+            JLOG(journal_.warn()) << "getProofPath: Missing node in ledger " << ledgerHash
+                                  << " for key " << key << ": " << mn.what();
+            return {};
         }
     }();
 
@@ -182,7 +195,7 @@ LedgerReplayMsgHandler::processProofPathResponse(
         return ReplayMsgStatus::Malformed;
     }
 
-    if (auto item = safeDowncast<SHAMapLeafNode*>(node.get())->peekItem())
+    if (auto const item = safeDowncast<SHAMapLeafNode*>(node.get())->peekItem())
     {
         replayer_.gotSkipList(info, item);
         return ReplayMsgStatus::Ok;
@@ -208,7 +221,7 @@ LedgerReplayMsgHandler::processReplayDeltaRequest(
     reply.set_ledgerhash(packet.ledgerhash());
 
     UInt256 const ledgerHash = UInt256::fromRaw(packet.ledgerhash());
-    auto ledger = app_.getLedgerMaster().getLedgerByHash(ledgerHash);
+    auto const ledger = app_.getLedgerMaster().getLedgerByHash(ledgerHash);
     if (!ledger || !ledger->isImmutable())
     {
         JLOG(journal_.debug()) << "getReplayDelta: Don't have ledger " << ledgerHash;
@@ -222,9 +235,21 @@ LedgerReplayMsgHandler::processReplayDeltaRequest(
     reply.set_ledgerheader(nData.getDataPtr(), nData.getLength());
     // pack transactions
     auto const& txMap = ledger->txMap();
-    txMap.visitLeaves([&](boost::intrusive_ptr<SHAMapItem const> const& txNode) {
-        reply.add_transaction(txNode->data(), txNode->size());
-    });
+    try
+    {
+        txMap.visitLeaves([&](boost::intrusive_ptr<SHAMapItem const> const& txNode) {
+            reply.add_transaction(txNode->data(), txNode->size());
+        });
+    }
+    catch (SHAMapMissingNode const& mn)
+    {
+        JLOG(journal_.warn()) << "getReplayDelta: Missing node in ledger " << ledgerHash << ": "
+                              << mn.what();
+        reply.clear_ledgerheader();
+        reply.clear_transaction();
+        reply.set_error(protocol::TMReplyError::reNO_LEDGER);
+        return reply;
+    }
 
     JLOG(journal_.debug()) << "getReplayDelta for ledger " << ledgerHash << " txMap hash "
                            << txMap.getHash().asUInt256();
@@ -266,7 +291,7 @@ LedgerReplayMsgHandler::processReplayDeltaResponse(
     }
     info.hash = replyHash;
 
-    auto numTxns = reply.transaction_size();
+    auto const numTxns = reply.transaction_size();
     std::map<std::uint32_t, std::shared_ptr<STTx const>> orderedTxns;
     SHAMap txMap(SHAMapType::TRANSACTION, app_.getNodeFamily());
     try
@@ -290,7 +315,7 @@ LedgerReplayMsgHandler::processReplayDeltaResponse(
                 JLOG(journal_.debug()) << "ReplayDeltaResponse: malformed (tx deserialize)";
                 return ReplayMsgStatus::Malformed;
             }
-            auto tid = tx->getTransactionID();
+            auto const tid = tx->getTransactionID();
             STObject meta(metaSit, sfMetadata);
             orderedTxns.emplace(meta[sfTransactionIndex], std::move(tx));
 

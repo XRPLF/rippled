@@ -32,9 +32,9 @@
 namespace xrpl::peer_finder {
 namespace {
 
-class LivecacheTest : public ::testing::Test
+struct LivecacheTest : public ::testing::Test
 {
-protected:
+public:
     static beast::Journal
     journal()
     {
@@ -48,94 +48,100 @@ protected:
 
         if (v4)
         {
-            auto bytes = beast::ip::AddressV4::bytes_type{
-                {54,
-                 static_cast<std::uint8_t>((index / 256) % 256),
-                 static_cast<std::uint8_t>(index % 256),
-                 1}};
+            auto const bytes = beast::ip::AddressV4::bytes_type{
+                {
+                    54,
+                    static_cast<std::uint8_t>((index / 256) % 256),
+                    static_cast<std::uint8_t>(index % 256),
+                    1,
+                },
+            };
             return beast::ip::Endpoint{beast::ip::Address{beast::ip::AddressV4{bytes}}, port};
         }
 
-        auto bytes = beast::ip::AddressV6::bytes_type{
-            {0x20,
-             0x01,
-             0x0d,
-             0xb8,
-             0,
-             0,
-             0,
-             0,
-             0,
-             0,
-             0,
-             0,
-             0,
-             static_cast<std::uint8_t>((index / 256) % 256),
-             static_cast<std::uint8_t>(index % 256),
-             1}};
+        auto const bytes = beast::ip::AddressV6::bytes_type{
+            {
+                0x20,
+                0x01,
+                0x0d,
+                0xb8,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                static_cast<std::uint8_t>((index / 256) % 256),
+                static_cast<std::uint8_t>(index % 256),
+                1,
+            },
+        };
         return beast::ip::Endpoint{beast::ip::Address{beast::ip::AddressV6{bytes}}, port};
     }
 
     void
     addEndpoint(beast::ip::Endpoint const& ep, std::uint32_t hops = 0)
     {
-        cache_.insert(Endpoint{ep, hops});
+        cache.insert(Endpoint{ep, hops});
     }
 
-    TestStopwatch clock_;
-    Livecache<> cache_{clock_, journal()};
+    TestStopwatch clock;
+    Livecache<> cache{clock, journal()};
 };
 
 }  // namespace
 
 TEST_F(LivecacheTest, basic_insert)
 {
-    EXPECT_TRUE(cache_.empty());
+    EXPECT_TRUE(cache.empty());
 
     for (auto i = 0; i < 10; ++i)
         addEndpoint(endpoint(i, true));
 
-    EXPECT_FALSE(cache_.empty());
-    EXPECT_EQ(cache_.size(), 10u);
+    EXPECT_FALSE(cache.empty());
+    EXPECT_EQ(cache.size(), 10u);
 
     for (auto i = 10; i < 20; ++i)
         addEndpoint(endpoint(i, false));
 
-    EXPECT_FALSE(cache_.empty());
-    EXPECT_EQ(cache_.size(), 20u);
+    EXPECT_FALSE(cache.empty());
+    EXPECT_EQ(cache.size(), 20u);
 }
 
 TEST_F(LivecacheTest, insert_update_keeps_lowest_hop_count)
 {
     auto const ep1 = Endpoint{endpoint(1), 2};
-    cache_.insert(ep1);
-    ASSERT_EQ(cache_.size(), 1u);
-    EXPECT_EQ((cache_.hops.begin() + 2)->begin()->hops, 2u);
+    cache.insert(ep1);
+    ASSERT_EQ(cache.size(), 1u);
+    EXPECT_EQ((cache.hops.begin() + 2)->begin()->hops, 2u);
 
     auto const ep2 = Endpoint{ep1.address, 4};
-    cache_.insert(ep2);
-    EXPECT_EQ(cache_.size(), 1u);
-    EXPECT_EQ((cache_.hops.begin() + 2)->begin()->hops, 2u);
+    cache.insert(ep2);
+    EXPECT_EQ(cache.size(), 1u);
+    EXPECT_EQ((cache.hops.begin() + 2)->begin()->hops, 2u);
 
     auto const ep3 = Endpoint{ep1.address, 2};
-    cache_.insert(ep3);
-    EXPECT_EQ(cache_.size(), 1u);
-    EXPECT_EQ((cache_.hops.begin() + 2)->begin()->hops, 2u);
+    cache.insert(ep3);
+    EXPECT_EQ(cache.size(), 1u);
+    EXPECT_EQ((cache.hops.begin() + 2)->begin()->hops, 2u);
 
     auto const ep4 = Endpoint{ep1.address, 1};
-    cache_.insert(ep4);
-    EXPECT_EQ(cache_.size(), 1u);
-    EXPECT_EQ((cache_.hops.begin() + 1)->begin()->hops, 1u);
+    cache.insert(ep4);
+    EXPECT_EQ(cache.size(), 1u);
+    EXPECT_EQ((cache.hops.begin() + 1)->begin()->hops, 1u);
 }
 
 TEST_F(LivecacheTest, hop_iterators_support_const_reverse_and_move_back)
 {
     auto const ep1 = Endpoint{endpoint(1), 1};
     auto const ep2 = Endpoint{endpoint(2), 1};
-    cache_.insert(ep1);
-    cache_.insert(ep2);
+    cache.insert(ep1);
+    cache.insert(ep2);
 
-    auto hop = *(cache_.hops.begin() + 1);
+    auto hop = *(cache.hops.begin() + 1);
     ASSERT_NE(hop.begin(), hop.end());
     ASSERT_NE(hop.cbegin(), hop.cend());
     ASSERT_NE(hop.rbegin(), hop.rend());
@@ -145,7 +151,7 @@ TEST_F(LivecacheTest, hop_iterators_support_const_reverse_and_move_back)
     hop.moveBack(hop.begin());
     EXPECT_EQ(hop.rbegin()->address, firstAddress);
 
-    auto const& constHops = cache_.hops;
+    auto const& constHops = cache.hops;
     EXPECT_NE(constHops.begin(), constHops.end());
     EXPECT_NE(constHops.cbegin(), constHops.cend());
     EXPECT_NE(constHops.rbegin(), constHops.rend());
@@ -160,13 +166,13 @@ TEST_F(LivecacheTest, hop_iterators_support_const_reverse_and_move_back)
 
 TEST_F(LivecacheTest, on_write_reports_entries_and_expiration)
 {
-    cache_.insert(Endpoint{endpoint(1), 1});
-    cache_.insert(Endpoint{endpoint(2), tuning::kMaxHops + 1});
+    cache.insert(Endpoint{endpoint(1), 1});
+    cache.insert(Endpoint{endpoint(2), tuning::kMaxHops + 1});
 
     JsonPropertyStream stream;
     {
         beast::PropertyStream::Map map(stream);
-        cache_.onWrite(map);
+        cache.onWrite(map);
     }
 
     auto const& top = stream.top();
@@ -184,31 +190,31 @@ TEST_F(LivecacheTest, expire_removes_entries_after_ttl)
 {
     using namespace std::chrono_literals;
 
-    cache_.insert(Endpoint{endpoint(1), 1});
-    ASSERT_EQ(cache_.size(), 1u);
+    cache.insert(Endpoint{endpoint(1), 1});
+    ASSERT_EQ(cache.size(), 1u);
 
-    cache_.expire();
-    EXPECT_EQ(cache_.size(), 1u);
+    cache.expire();
+    EXPECT_EQ(cache.size(), 1u);
 
-    clock_.advance(tuning::kLiveCacheSecondsToLive - 1s);
-    cache_.expire();
-    EXPECT_EQ(cache_.size(), 1u);
+    clock.advance(tuning::kLiveCacheSecondsToLive - 1s);
+    cache.expire();
+    EXPECT_EQ(cache.size(), 1u);
 
-    clock_.advance(1s);
-    cache_.expire();
-    EXPECT_TRUE(cache_.empty());
+    clock.advance(1s);
+    cache.expire();
+    EXPECT_TRUE(cache.empty());
 }
 
 TEST_F(LivecacheTest, expire_removes_multiple_entries_after_ttl)
 {
     using namespace std::chrono_literals;
 
-    cache_.insert(Endpoint{endpoint(1), 1});
-    cache_.insert(Endpoint{endpoint(2), 2});
+    cache.insert(Endpoint{endpoint(1), 1});
+    cache.insert(Endpoint{endpoint(2), 2});
 
-    clock_.advance(tuning::kLiveCacheSecondsToLive);
-    cache_.expire();
-    EXPECT_TRUE(cache_.empty());
+    clock.advance(tuning::kLiveCacheSecondsToLive);
+    cache.expire();
+    EXPECT_TRUE(cache.empty());
 }
 
 TEST_F(LivecacheTest, histogram_counts_all_entries)
@@ -220,7 +226,7 @@ TEST_F(LivecacheTest, histogram_counts_all_entries)
         addEndpoint(endpoint(static_cast<std::uint16_t>(i)), xrpl::randInt<std::uint32_t>());
     }
 
-    auto const histogram = cache_.hops.histogram();
+    auto const histogram = cache.hops.histogram();
     ASSERT_FALSE(histogram.empty());
 
     std::vector<std::string> values;
@@ -260,7 +266,7 @@ TEST_F(LivecacheTest, shuffle_preserves_bucket_contents)
 
     AllHops before;
     AllHops beforeSorted;
-    for (auto i = std::make_pair(0, cache_.hops.begin()); i.second != cache_.hops.end();
+    for (auto i = std::make_pair(0, cache.hops.begin()); i.second != cache.hops.end();
          ++i.first, ++i.second)
     {
         std::ranges::copy(*i.second, std::back_inserter(before[i.first]));
@@ -268,11 +274,11 @@ TEST_F(LivecacheTest, shuffle_preserves_bucket_contents)
         std::ranges::sort(beforeSorted[i.first], compareEndpoint);
     }
 
-    cache_.hops.shuffle();
+    cache.hops.shuffle();
 
     AllHops after;
     AllHops afterSorted;
-    for (auto i = std::make_pair(0, cache_.hops.begin()); i.second != cache_.hops.end();
+    for (auto i = std::make_pair(0, cache.hops.begin()); i.second != cache.hops.end();
          ++i.first, ++i.second)
     {
         std::ranges::copy(*i.second, std::back_inserter(after[i.first]));

@@ -43,6 +43,14 @@ class ValidMPTIssuance
     bool referenceHoldingMutated_ = false;
 
     /**
+     * Flags cleared on an existing MPTokenIssuance, except lsfMPTLocked,
+     * which tfMPTUnlock clears legitimately. Every other issuance flag is
+     * fixed at creation or set-once via MPTokenIssuanceSet, so any bit
+     * accumulated here is a bug. Enforced post-fixCleanup3_5_0.
+     */
+    std::uint32_t issuanceFlagsCleared_ = 0;
+
+    /**
      * MPTokens and RippleStates deleted during apply. finalize() checks each
      * holder's AccountRoot to detect vault pseudo-account holdings deleted
      * outside VaultDelete. All these checks are gated on fixCleanup3_2_0.
@@ -164,7 +172,7 @@ class ValidConfidentialMPToken
         std::int64_t mptAmountDelta = 0;
         std::int64_t coaDelta = 0;
         std::int64_t outstandingDelta = 0;
-        SLE::const_pointer issuance;
+        SLE::ConstPointer issuance;
         bool deletedWithEncrypted = false;
         // True when an erased MPToken had a non-zero pre-tx public balance.
         bool deletedWithBalanceBefore = false;

@@ -16,6 +16,7 @@
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/server/NetworkOPs.h>
 #include <xrpl/shamap/SHAMapMissingNode.h>
@@ -54,7 +55,7 @@ OrderBookDBImpl::setup(std::shared_ptr<ReadView const> const& ledger)
         return;
     }
 
-    auto seq = seq_.load();
+    auto const seq = seq_.load();
 
     if (seq != 0)
     {
@@ -81,7 +82,7 @@ OrderBookDBImpl::setup(std::shared_ptr<ReadView const> const& ledger)
             // Shorten job name to fit Linux 15-char thread name limit with "j:" prefix
             // "OB" + seq (max 9 digits) = 11 chars, + "j:" = 13 chars (fits in 15)
             registry_.get().getJobQueue().addJob(
-                JtUpdatePf, "OB" + std::to_string(ledger->seq() % 1000000000), [this, ledger]() {
+                JtUpdatePf, "OB" + std::to_string(ledger->seq() % 1000000000), [this, ledger] {
                     update(ledger);
                 });
         }
@@ -114,10 +115,13 @@ OrderBookDBImpl::update(std::shared_ptr<ReadView const> const& ledger)
 
     // walk through the entire ledger looking for orderbook/AMM entries
     int cnt = 0;
+    bool skipped = false;
 
     try
     {
-        for (auto& sle : ledger->sles)
+        // Evaluated once, as a range-for would: each end() call heap-allocates a new iterator.
+        auto const end = ledger->sles.end();
+        for (auto it = ledger->sles.begin(); it != end; ++it)
         {
             if (registry_.get().isStopping())
             {
@@ -125,6 +129,29 @@ OrderBookDBImpl::update(std::shared_ptr<ReadView const> const& ledger)
                 seq_.store(0);
                 return;
             }
+
+            // An entry that can't be parsed is skipped rather than failing the update.
+            std::shared_ptr<SLE const> sle;
+            try
+            {
+                sle = *it;
+            }
+            catch (std::exception const& ex)
+            {
+                JLOG(j_.warn()) << "Skipping an unreadable entry in " << ledger->seq() << ": "
+                                << ex.what();
+                skipped = true;
+                continue;
+            }
+            // LCOV_EXCL_START
+            catch (...)
+            {
+                JLOG(j_.warn()) << "Skipping an unreadable entry in " << ledger->seq()
+                                << ": unknown exception";
+                skipped = true;
+                continue;
+            }
+            // LCOV_EXCL_STOP
 
             if (sle->getType() == ltDIR_NODE && sle->isFieldPresent(sfExchangeRate) &&
                 sle->getFieldH256(sfRootIndex) == sle->key())
@@ -142,7 +169,7 @@ OrderBookDBImpl::update(std::shared_ptr<ReadView const> const& ledger)
                 {
                     XRPL_ASSERT(
                         sle->isFieldPresent(sfTakerPaysMPT),
-                        "OrderBookDB::update, must be TakerPaysMPT");
+                        "xrpl::OrderBookDBImpl::update : must be TakerPaysMPT");
                     book.in = sle->getFieldH192(sfTakerPaysMPT);
                 }
                 if (sle->isFieldPresent(sfTakerGetsCurrency))
@@ -156,7 +183,7 @@ OrderBookDBImpl::update(std::shared_ptr<ReadView const> const& ledger)
                 {
                     XRPL_ASSERT(
                         sle->isFieldPresent(sfTakerGetsMPT),
-                        "OrderBookDB::update, must be TakerGetsMPT");
+                        "xrpl::OrderBookDBImpl::update : must be TakerGetsMPT");
                     book.out = sle->getFieldH192(sfTakerGetsMPT);
                 }
                 book.domain = (*sle)[~sfDomainID];
@@ -185,7 +212,7 @@ OrderBookDBImpl::update(std::shared_ptr<ReadView const> const& ledger)
             {
                 auto const asset1 = (*sle)[sfAsset];
                 auto const asset2 = (*sle)[sfAsset2];
-                auto addBook = [&](Asset const& in, Asset const& out) {
+                auto const addBook = [&](Asset const& in, Asset const& out) {
                     allBooks[in].insert(out);
 
                     if (isXRP(out))
@@ -204,6 +231,23 @@ OrderBookDBImpl::update(std::shared_ptr<ReadView const> const& ledger)
         seq_.store(0);
         return;
     }
+    // An OpenView parses its base entries as it advances, so they can't be skipped one by one.
+    catch (std::exception const& ex)
+    {
+        JLOG(j_.warn()) << "Unreadable entry in " << ledger->seq()
+                        << " during update: " << ex.what();
+        seq_.store(0);
+        return;
+    }
+    // LCOV_EXCL_START
+    catch (...)
+    {
+        JLOG(j_.warn()) << "Unreadable entry in " << ledger->seq()
+                        << " during update: unknown exception";
+        seq_.store(0);
+        return;
+    }
+    // LCOV_EXCL_STOP
 
     JLOG(j_.debug()) << "Update completed (" << ledger->seq() << "): " << cnt << " books found";
 
@@ -214,6 +258,10 @@ OrderBookDBImpl::update(std::shared_ptr<ReadView const> const& ledger)
         domainBooks_.swap(domainBooks);
         xrpDomainBooks_.swap(xrpDomainBooks);
     }
+
+    // A skipped entry may have been a book, so let the next setup() rebuild.
+    if (skipped)
+        seq_.store(0);
 
     registry_.get().getLedgerMaster().newOrderBookDB();
 }
@@ -244,7 +292,7 @@ OrderBookDBImpl::addOrderBook(Book const& book)
     }
 }
 
-// return list of all orderbooks that want this issuerID and currencyID
+// return list of all order books that want this issuerID and currencyID
 std::vector<Book>
 OrderBookDBImpl::getBooksByTakerPays(Asset const& asset, std::optional<UInt256> const& domain)
 {
@@ -253,8 +301,8 @@ OrderBookDBImpl::getBooksByTakerPays(Asset const& asset, std::optional<UInt256> 
     {
         std::scoped_lock const sl(lock_);
 
-        auto getBooks = [&](auto const& container, auto const& key) {
-            if (auto it = container.find(key); it != container.end())
+        auto const getBooks = [&](auto const& container, auto const& key) {
+            if (auto const it = container.find(key); it != container.end())
             {
                 auto const& books = it->second;
                 ret.reserve(books.size());
@@ -284,12 +332,12 @@ OrderBookDBImpl::getBookSize(Asset const& asset, std::optional<UInt256> const& d
 
     if (!domain)
     {
-        if (auto it = allBooks_.find(asset); it != allBooks_.end())
+        if (auto const it = allBooks_.find(asset); it != allBooks_.end())
             return static_cast<int>(it->second.size());
     }
     else
     {
-        if (auto it = domainBooks_.find({asset, *domain}); it != domainBooks_.end())
+        if (auto const it = domainBooks_.find({asset, *domain}); it != domainBooks_.end())
             return static_cast<int>(it->second.size());
     }
 
@@ -316,7 +364,7 @@ affectedBooks(AcceptedLedgerTx const& alTx, beast::Journal const& j)
         {
             if (node.getFieldU16(sfLedgerEntryType) == ltOFFER)
             {
-                auto extract = [&](SField const& field) {
+                auto const extract = [&](SField const& field) {
                     if (auto data = dynamic_cast<STObject const*>(node.peekAtPField(field)); data &&
                         data->isFieldPresent(sfTakerPays) && data->isFieldPresent(sfTakerGets))
                     {

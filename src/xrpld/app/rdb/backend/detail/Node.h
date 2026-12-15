@@ -227,8 +227,7 @@ getHashesByIndex(soci::session& session, LedgerIndex minSeq, LedgerIndex maxSeq,
  * @param startIndex Offset of first returned entry.
  * @param quantity Number of returned entries.
  * @return Vector of shared pointers to transactions sorted in
- *         descending order by ledger sequence. Also number of transactions
- *         if count == true.
+ *         descending order by ledger sequence.
  */
 std::pair<std::vector<std::shared_ptr<Transaction>>, int>
 getTxHistory(soci::session& session, Application& app, LedgerIndex startIndex, int quantity);
@@ -309,7 +308,7 @@ getNewestAccountTxs(
 std::pair<std::vector<RelationalDatabase::TxnMetaLedgerType>, int>
 getOldestAccountTxsB(
     soci::session& session,
-    Application& app,
+    Application const& app,
     RelationalDatabase::AccountTxOptions const& options,
     beast::Journal j);
 
@@ -335,7 +334,7 @@ getOldestAccountTxsB(
 std::pair<std::vector<RelationalDatabase::TxnMetaLedgerType>, int>
 getNewestAccountTxsB(
     soci::session& session,
-    Application& app,
+    Application const& app,
     RelationalDatabase::AccountTxOptions const& options,
     beast::Journal j);
 

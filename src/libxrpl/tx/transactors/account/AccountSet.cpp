@@ -32,7 +32,7 @@ AccountSet::makeTxConsequences(PreflightContext const& ctx)
 {
     // The AccountSet may be a blocker, but only if it sets or clears
     // specific account flags.
-    auto getTxConsequencesCategory = [](STTx const& tx) {
+    auto const getTxConsequencesCategory = [](STTx const& tx) {
         if (std::uint32_t const uTxFlags = tx.getFlags();
             uTxFlags & (tfRequireAuth | tfOptionalAuth))
             return TxConsequences::Category::Blocker;
@@ -131,7 +131,7 @@ AccountSet::preflight(PreflightContext const& ctx)
     // TickSize
     if (tx.isFieldPresent(sfTickSize))
     {
-        auto uTickSize = tx[sfTickSize];
+        auto const uTickSize = tx[sfTickSize];
         if ((uTickSize != 0u) &&
             ((uTickSize < Quality::kMinTickSize) || (uTickSize > Quality::kMaxTickSize)))
         {
@@ -140,12 +140,17 @@ AccountSet::preflight(PreflightContext const& ctx)
         }
     }
 
-    if (auto const mk = tx[~sfMessageKey])
+    if (auto const mk = tx[~sfMessageKey]; mk && !mk->empty())
     {
-        if (!mk->empty() && !publicKeyType({mk->data(), mk->size()}))
+        if (!publicKeyType(*mk))
         {
             JLOG(j.trace()) << "Invalid message key specified.";
             return telBAD_PUBLIC_KEY;
+        }
+        if (ctx.rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(*mk))
+        {
+            JLOG(j.trace()) << "Weak Ed25519 message key specified.";
+            return temMALFORMED;
         }
     }
 
@@ -182,13 +187,11 @@ AccountSet::preclaim(PreclaimContext const& ctx)
     //
     // RequireAuth
     //
-    if (bSetRequireAuth && !sle->isFlag(lsfRequireAuth))
+    if (bSetRequireAuth && !sle->isFlag(lsfRequireAuth) &&
+        !dirIsEmpty(ctx.view, keylet::ownerDir(id)))
     {
-        if (!dirIsEmpty(ctx.view, keylet::ownerDir(id)))
-        {
-            JLOG(ctx.j.trace()) << "Retry: Owner directory not empty.";
-            return ((ctx.flags & TapRetry) != 0u) ? TER{terOWNERS} : TER{tecOWNERS};
-        }
+        JLOG(ctx.j.trace()) << "Retry: Owner directory not empty.";
+        return ((ctx.flags & TapRetry) != 0u) ? TER{terOWNERS} : TER{tecOWNERS};
     }
 
     //
@@ -208,14 +211,11 @@ AccountSet::preclaim(PreclaimContext const& ctx)
             return tecOWNERS;
         }
     }
-    else if (uSetFlag == asfNoFreeze)
+    else if (uSetFlag == asfNoFreeze && sle->isFlag(lsfAllowTrustLineClawback))
     {
         // Cannot set NoFreeze if clawback is enabled
-        if (sle->isFlag(lsfAllowTrustLineClawback))
-        {
-            JLOG(ctx.j.trace()) << "Can't set NoFreeze if clawback is enabled";
-            return tecNO_PERMISSION;
-        }
+        JLOG(ctx.j.trace()) << "Can't set NoFreeze if clawback is enabled";
+        return tecNO_PERMISSION;
     }
 
     return tesSUCCESS;
@@ -243,18 +243,20 @@ AccountSet::doApply()
     bool const bSetDisallowXRP{tx.isFlag(tfDisallowXRP) || (uSetFlag == asfDisallowXRP)};
     bool const bClearDisallowXRP{tx.isFlag(tfAllowXRP) || (uClearFlag == asfDisallowXRP)};
 
-    bool const sigWithMaster{[&tx, &acct = accountID_]() {
-        auto const spk = tx.getSigningPubKey();
+    bool const sigWithMaster{
+        [&tx, &acct = accountID_] {
+            auto const spk = tx.getSigningPubKey();
 
-        if (publicKeyType(makeSlice(spk)))
-        {
-            PublicKey const signingPubKey(makeSlice(spk));
+            if (publicKeyType(makeSlice(spk)))
+            {
+                PublicKey const signingPubKey(makeSlice(spk));
 
-            if (calcAccountID(signingPubKey) == acct)
-                return true;
-        }
-        return false;
-    }()};
+                if (calcAccountID(signingPubKey) == acct)
+                    return true;
+            }
+            return false;
+        }(),
+    };
 
     //
     // RequireAuth
@@ -503,7 +505,7 @@ AccountSet::doApply()
     //
     if (tx.isFieldPresent(sfTickSize))
     {
-        auto uTickSize = tx[sfTickSize];
+        auto const uTickSize = tx[sfTickSize];
         if ((uTickSize == 0) || (uTickSize == Quality::kMaxTickSize))
         {
             JLOG(j_.trace()) << "unset tick size";

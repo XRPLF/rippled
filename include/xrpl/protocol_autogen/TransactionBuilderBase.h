@@ -10,7 +10,6 @@
 #include <xrpl/protocol/STInteger.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
-#include <xrpl/protocol/STXChainBridge.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFormats.h>
@@ -29,10 +28,10 @@ public:
     TransactionBuilderBase() = default;
 
     TransactionBuilderBase(
-        SF_UINT16::type::value_type transactionType,
-        SF_ACCOUNT::type::value_type account,
-        std::optional<SF_UINT32::type::value_type> sequence,
-        std::optional<SF_AMOUNT::type::value_type> fee)
+        SF_UINT16::Type::ValueType transactionType,
+        SF_ACCOUNT::Type::ValueType account,
+        std::optional<SF_UINT32::Type::ValueType> sequence,
+        std::optional<SF_AMOUNT::Type::ValueType> fee)
     {
         // Don't call object_.set(soTemplate) - keep object_ as a free object.
         // This avoids creating STBase placeholders for soeDEFAULT fields,
@@ -55,7 +54,7 @@ public:
 
     /**
      * Set the account that is sending the transaction.
-     * @param value Account address (typically as a string)
+     * @param value Account ID
      * @return Reference to the derived builder for method chaining.
      */
     Derived&
@@ -67,7 +66,7 @@ public:
 
     /**
      * Set the transaction fee.
-     * @param value Fee in drops (typically as a string or number)
+     * @param value Fee in drops
      * @return Reference to the derived builder for method chaining.
      */
     Derived&
@@ -141,7 +140,7 @@ public:
 
     /**
      * Set the account transaction ID.
-     * @param value Account transaction ID (typically as a hex string)
+     * @param value Account transaction ID
      * @return Reference to the derived builder for method chaining.
      */
     Derived&
@@ -247,7 +246,6 @@ protected:
     Derived&
     sign(PublicKey const& publicKey, SecretKey const& secretKey)
     {
-        // Set the signing public key
         object_.setFieldVL(sfSigningPubKey, publicKey.slice());
 
         // Build the signing data: HashPrefix::TxSign + serialized object
@@ -256,7 +254,6 @@ protected:
         s.add32(HashPrefix::TxSign);
         object_.addWithoutSigningFields(s);
 
-        // Sign and set the signature
         auto const sig = xrpl::sign(publicKey, secretKey, s.slice());
         object_.setFieldVL(sfTxnSignature, sig);
 

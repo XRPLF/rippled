@@ -1,8 +1,8 @@
 #include <xrpl/ledger/CachedView.h>
 
 #include <xrpl/basics/CountedObject.h>
-#include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/detail/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -18,7 +18,7 @@ CachedViewImpl::exists(Keylet const& k) const
     return read(k) != nullptr;
 }
 
-SLE::const_pointer
+SLE::ConstPointer
 CachedViewImpl::read(Keylet const& k) const
 {
     static CountedObjects::Counter kHits{"CachedView::hit"};
@@ -27,7 +27,7 @@ CachedViewImpl::read(Keylet const& k) const
     bool cacheHit = false;
     bool baseRead = false;
 
-    auto const digest = [&]() -> std::optional<UInt256> {
+    auto const digest = [&] -> std::optional<UInt256> {
         {
             std::scoped_lock const lock(mutex_);
             auto const iter = map_.find(k.key);
@@ -41,12 +41,13 @@ CachedViewImpl::read(Keylet const& k) const
     }();
     if (!digest)
         return nullptr;
-    auto sle = cache_.fetch(*digest, [&]() {
+    auto sle = cache_.fetch(*digest, [&] {
         baseRead = true;
         return base_.read(k);
     });
     // If the sle is null, then a failure must have occurred in base_.read()
-    XRPL_ASSERT(sle || baseRead, "xrpl::CachedView::read : null SLE result from base");
+    XRPL_ASSERT(
+        sle || baseRead, "xrpl::detail::CachedViewImpl::read : SLE present unless read from base");
     if (cacheHit && baseRead)
     {
         kHitsExpired.increment();

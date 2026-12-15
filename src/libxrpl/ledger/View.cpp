@@ -9,6 +9,10 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
+#include <xrpl/ledger/entries/AmendmentsEntry.h>
+#include <xrpl/ledger/entries/DepositPreauthEntry.h>
+#include <xrpl/ledger/entries/LedgerHashesEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
@@ -33,8 +37,10 @@
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace xrpl {
@@ -51,8 +57,8 @@ hasExpired(
     std::optional<std::uint32_t> const& exp,
     ExpiryComparison comparison)
 {
-    using D = NetClock::duration;
-    using Tp = NetClock::time_point;
+    using D = NetClock::Duration;
+    using Tp = NetClock::TimePoint;
 
     if (!exp)
         return false;
@@ -73,8 +79,7 @@ checkVaultPseudoAccountFrozenPreconditions(ReadView const& view, std::uint8_t de
     if (depth >= kMaxAssetCheckDepth)
     {
         // LCOV_EXCL_START
-        UNREACHABLE(
-            "xrpl::View::checkVaultPseudoAccountFrozenPreconditions : reached asset check depth");
+        UNREACHABLE("xrpl::checkVaultPseudoAccountFrozenPreconditions : reached asset check depth");
         return true;
         // LCOV_EXCL_STOP
     }
@@ -107,7 +112,8 @@ isVaultPseudoAccountFrozenForIssuance(
         if (!sleHolding)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : dangling sfReferenceHolding");
+            UNREACHABLE(
+                "xrpl::isVaultPseudoAccountFrozenForIssuance : dangling sfReferenceHolding");
             return false;
             // LCOV_EXCL_STOP
         }
@@ -119,7 +125,7 @@ isVaultPseudoAccountFrozenForIssuance(
     if (mptIssuer == nullptr)
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : null MPToken issuer");
+        UNREACHABLE("xrpl::isVaultPseudoAccountFrozenForIssuance : null MPToken issuer");
         return false;
         // LCOV_EXCL_STOP
     }
@@ -130,7 +136,7 @@ isVaultPseudoAccountFrozenForIssuance(
     auto const vault = view.read(keylet::vault(mptIssuer->getFieldH256(sfVaultID)));
     if (vault == nullptr)
     {  // LCOV_EXCL_START
-        UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : null vault");
+        UNREACHABLE("xrpl::isVaultPseudoAccountFrozenForIssuance : null vault");
         return false;
         // LCOV_EXCL_STOP
     }
@@ -139,19 +145,6 @@ isVaultPseudoAccountFrozenForIssuance(
 }
 
 }  // namespace
-
-bool
-isVaultPseudoAccountFrozen(
-    ReadView const& view,
-    AccountID const& account,
-    SLE const& issuanceSle,
-    std::uint8_t depth)
-{
-    if (auto const result = checkVaultPseudoAccountFrozenPreconditions(view, depth))
-        return *result;
-
-    return isVaultPseudoAccountFrozenForIssuance(view, account, issuanceSle, depth);
-}
 
 bool
 isVaultPseudoAccountFrozen(
@@ -168,6 +161,19 @@ isVaultPseudoAccountFrozen(
         return false;  // zero MPToken won't block deletion of MPTokenIssuance
 
     return isVaultPseudoAccountFrozenForIssuance(view, account, *issuanceSle, depth);
+}
+
+bool
+isVaultPseudoAccountFrozen(
+    ReadView const& view,
+    AccountID const& account,
+    SLE const& issuanceSle,
+    std::uint8_t depth)
+{
+    if (auto const result = checkVaultPseudoAccountFrozenPreconditions(view, depth))
+        return *result;
+
+    return isVaultPseudoAccountFrozenForIssuance(view, account, issuanceSle, depth);
 }
 
 bool
@@ -193,8 +199,8 @@ canTransferLPToken(
     if (!sleIssuer || !sleIssuer->isFieldPresent(sfAMMID))
         return tesSUCCESS;
 
-    auto const sleAmm = view.read(keylet::amm((*sleIssuer)[sfAMMID]));
-    if (!sleAmm)
+    AMMEntryR const ammEntry(sleIssuer->at(sfAMMID), view);
+    if (!ammEntry)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     auto const transferable = [&](Asset const& a) -> TER {
@@ -202,16 +208,72 @@ canTransferLPToken(
             return tesSUCCESS;
         return canTransfer(view, a.get<MPTIssue>(), from, to);
     };
-    if (auto const err = transferable((*sleAmm)[sfAsset]); !isTesSuccess(err))
+    if (auto const err = transferable(ammEntry->at(sfAsset)); !isTesSuccess(err))
         return err;
-    return transferable((*sleAmm)[sfAsset2]);
+    return transferable(ammEntry->at(sfAsset2));
+}
+
+std::expected<std::optional<std::pair<Asset, Asset>>, TER>
+getLPTokenPoolAssets(ReadView const& view, Issue const& issue)
+{
+    auto const sleIssuer = view.read(keylet::account(issue.account));
+    if (!sleIssuer || !sleIssuer->isFieldPresent(sfAMMID))
+        return std::nullopt;
+
+    AMMEntryR const ammEntry(sleIssuer->at(sfAMMID), view);
+    if (!ammEntry)
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::getLPTokenPoolAssets : AMM object missing");
+        return std::unexpected(tecINTERNAL);
+        // LCOV_EXCL_STOP
+    }
+
+    if (issue != ammEntry->at(sfLPTokenBalance).get<Issue>())
+        return std::nullopt;
+
+    return std::pair{ammEntry->at(sfAsset), ammEntry->at(sfAsset2)};
+}
+
+TER
+checkLPTokenAuthorization(ReadView const& view, AccountID const& account, Issue const& issue)
+{
+    auto const poolAssets = getLPTokenPoolAssets(view, issue);
+    if (!poolAssets)
+        return poolAssets.error();  // LCOV_EXCL_LINE
+    if (!*poolAssets)
+        return tesSUCCESS;
+    return checkLPTokenAuthorization(view, account, **poolAssets);
+}
+
+TER
+checkLPTokenAuthorization(
+    ReadView const& view,
+    AccountID const& account,
+    std::pair<Asset, Asset> const& poolAssets)
+{
+    auto const authorized = [&](Asset const& asset) -> TER {
+        // Unlike requireAuth, fail closed on a missing IOU issuer.
+        bool const issuerMissing = asset.visit(
+            [&](Issue const& poolIssue) {
+                return !isXRP(poolIssue) && !view.exists(keylet::account(poolIssue.account));
+            },
+            [](MPTIssue const&) { return false; });
+        if (issuerMissing)
+            return tecNO_ISSUER;
+        // WeakAuth, as in AMMDeposit.
+        return requireAuth(view, asset, account, AuthType::WeakAuth);
+    };
+    if (auto const err = authorized(poolAssets.first); !isTesSuccess(err))
+        return err;
+    return authorized(poolAssets.second);
 }
 
 bool
 areCompatible(
     ReadView const& validLedger,
     ReadView const& testLedger,
-    beast::Journal::Stream& s,
+    beast::Journal::Stream const& s,
     char const* reason)
 {
     bool ret = true;
@@ -270,7 +332,7 @@ areCompatible(
     UInt256 const& validHash,
     LedgerIndex validIndex,
     ReadView const& testLedger,
-    beast::Journal::Stream& s,
+    beast::Journal::Stream const& s,
     char const* reason)
 {
     bool ret = true;
@@ -308,40 +370,13 @@ areCompatible(
 std::set<UInt256>
 getEnabledAmendments(ReadView const& view)
 {
-    std::set<UInt256> amendments;
-
-    if (auto const sle = view.read(keylet::amendments()))
-    {
-        if (sle->isFieldPresent(sfAmendments))
-        {
-            auto const& v = sle->getFieldV256(sfAmendments);
-            amendments.insert(v.begin(), v.end());
-        }
-    }
-
-    return amendments;
+    return AmendmentsEntryR(view).enabledAmendments();
 }
 
 MajorityAmendmentsT
 getMajorityAmendments(ReadView const& view)
 {
-    MajorityAmendmentsT ret;
-
-    if (auto const sle = view.read(keylet::amendments()))
-    {
-        if (sle->isFieldPresent(sfMajorities))
-        {
-            using Tp = NetClock::time_point;
-            using D = Tp::duration;
-
-            auto const majorities = sle->getFieldArray(sfMajorities);
-
-            for (auto const& m : majorities)
-                ret[m.getFieldH256(sfAmendment)] = Tp(D(m.getFieldU32(sfCloseTime)));
-        }
-    }
-
-    return ret;
+    return AmendmentsEntryR(view).majorityAmendments();
 }
 
 std::optional<UInt256>
@@ -361,17 +396,16 @@ hashOfSeq(ReadView const& ledger, LedgerIndex seq, beast::Journal journal)
     if (int const diff = ledger.seq() - seq; diff <= 256)
     {
         // Within 256...
-        auto const hashIndex = ledger.read(keylet::skip());
+        LedgerHashesEntryR const hashIndex(ledger, journal);
         if (hashIndex)
         {
             XRPL_ASSERT(
                 hashIndex->getFieldU32(sfLastLedgerSequence) == (ledger.seq() - 1),
                 "xrpl::hashOfSeq : matching ledger sequence");
-            STVector256 vec = hashIndex->getFieldV256(sfHashes);
-            if (vec.size() >= diff)
-                return vec[vec.size() - diff];
+            if (auto const hash = hashIndex.hashAt(diff - 1))
+                return hash;
             JLOG(journal.warn()) << "Ledger " << ledger.seq() << " missing hash for " << seq << " ("
-                                 << vec.size() << "," << diff << ")";
+                                 << hashIndex->getFieldV256(sfHashes).size() << "," << diff << ")";
         }
         else
         {
@@ -387,16 +421,14 @@ hashOfSeq(ReadView const& ledger, LedgerIndex seq, beast::Journal journal)
     }
 
     // in skiplist
-    auto const hashIndex = ledger.read(keylet::skip(seq));
+    LedgerHashesEntryR const hashIndex(keylet::skip(seq), ledger, journal);
     if (hashIndex)
     {
         auto const lastSeq = hashIndex->getFieldU32(sfLastLedgerSequence);
         XRPL_ASSERT(lastSeq >= seq, "xrpl::hashOfSeq : minimum last ledger");
         XRPL_ASSERT((lastSeq & 0xff) == 0, "xrpl::hashOfSeq : valid last ledger");
-        auto const diff = (lastSeq - seq) >> 8;
-        STVector256 vec = hashIndex->getFieldV256(sfHashes);
-        if (vec.size() > diff)
-            return vec[vec.size() - diff - 1];
+        if (auto const hash = hashIndex.hashAt((lastSeq - seq) >> 8))
+            return hash;
     }
     JLOG(journal.warn()) << "Can't get seq " << seq << " from " << ledger.seq() << " error";
     return std::nullopt;
@@ -409,7 +441,7 @@ hashOfSeq(ReadView const& ledger, LedgerIndex seq, beast::Journal journal)
 //------------------------------------------------------------------------------
 
 TER
-dirLink(ApplyView& view, AccountID const& owner, SLE::pointer& object, SF_UINT64 const& node)
+dirLink(ApplyView& view, AccountID const& owner, SLE::Pointer const& object, SF_UINT64 const& node)
 {
     auto const page =
         view.dirInsert(keylet::ownerDir(owner), object->key(), describeOwnerDir(owner));
@@ -477,30 +509,27 @@ canWithdraw(
     if (from == to)
         return tesSUCCESS;
 
-    if (toSle->isFlag(lsfDepositAuth))
+    if (toSle->isFlag(lsfDepositAuth) && !DepositPreauthEntryR(to, from, view))
     {
-        if (!view.exists(keylet::depositPreauth(to, from)))
+        if (credentialIDs.has_value())
         {
-            if (credentialIDs.has_value())
-            {
-                STVector256 const credIDs{*credentialIDs};
+            STVector256 const credIDs{*credentialIDs};
 
-                // Callers must have validated these in preclaim, so a missing
-                // credential here is an invariant violation.
-                for (auto const& h : credIDs)
-                {
-                    if (!view.exists(keylet::credential(h)))
-                        return tecINTERNAL;  // LCOV_EXCL_LINE
-                }
-
-                if (auto const ret = credentials::authorizedDepositPreauth(view, credIDs, to);
-                    !isTesSuccess(ret))
-                    return ret;
-            }
-            else
+            // Callers must have validated these in preclaim, so a missing
+            // credential here is an invariant violation.
+            for (auto const& h : credIDs)
             {
-                return tecNO_PERMISSION;
+                if (!view.exists(keylet::credential(h)))
+                    return tecINTERNAL;  // LCOV_EXCL_LINE
             }
+
+            if (auto const ret = credentials::authorizedDepositPreauth(view, credIDs, to);
+                !isTesSuccess(ret))
+                return ret;
+        }
+        else
+        {
+            return tecNO_PERMISSION;
         }
     }
 
@@ -538,9 +567,14 @@ doWithdraw(
     AccountID const& dstAcct,
     AccountID const& sourceAcct,
     XRPAmount priorBalance,
-    STAmount const& amount,
+    STAmount const& destinationAmount,
+    STAmount const& sourceAmount,
     beast::Journal j)
 {
+    XRPL_ASSERT(
+        destinationAmount.asset() == sourceAmount.asset(),
+        "xrpl::doWithdraw : delivered and source amounts use the same asset");
+
     auto const dstSle = ctx.view.read(keylet::account(dstAcct));
 
     // Create a trust line or MPToken for a self-destination only when there
@@ -550,9 +584,10 @@ doWithdraw(
     // create+delete MPTokens in the same transaction.
     if (dstAcct == senderAcct)
     {
-        if (amount > beast::kZero || !ctx.view.rules().enabled(fixCleanup3_4_0))
+        if (destinationAmount > beast::kZero || !ctx.view.rules().enabled(fixCleanup3_4_0))
         {
-            if (auto const ter = addEmptyHolding(ctx, senderAcct, priorBalance, amount.asset(), j);
+            if (auto const ter =
+                    addEmptyHolding(ctx, senderAcct, priorBalance, destinationAmount.asset(), j);
                 !isTesSuccess(ter) && ter != tecDUPLICATE)
                 return ter;
         }
@@ -567,15 +602,31 @@ doWithdraw(
     if (accountHolds(
             ctx.view,
             sourceAcct,
-            amount.asset(),
+            destinationAmount.asset(),
             FreezeHandling::IgnoreFreeze,
             AuthHandling::IgnoreAuth,
-            j) < amount)
+            j) < sourceAmount)
     {
         // LCOV_EXCL_START
-        JLOG(j.error()) << "doWithdraw: negative balance of broker cover assets.";
+        JLOG(j.error()) << "doWithdraw: source account holds fewer assets than the withdrawal.";
         return tefINTERNAL;
         // LCOV_EXCL_STOP
+    }
+
+    // A transfer fee applies. Redeem the gross amount with the issuer, then
+    // issue the net amount to the destination.
+    if (sourceAmount != destinationAmount)
+    {
+        auto const issuer = destinationAmount.getIssuer();
+        XRPL_ASSERT(
+            !destinationAmount.native() && sourceAcct != issuer && dstAcct != issuer,
+            "xrpl::doWithdraw : transfer fee applies between token holders");
+
+        if (auto const ter = directSendNoFee(ctx.view, sourceAcct, issuer, sourceAmount, false, j);
+            !isTesSuccess(ter))
+            return ter;  // LCOV_EXCL_LINE
+
+        return directSendNoFee(ctx.view, issuer, dstAcct, destinationAmount, false, j);
     }
 
     // A reserve sponsor only covers tx.Account's own objects, so resolve the
@@ -589,7 +640,7 @@ doWithdraw(
     // Move the funds directly from the broker's pseudo-account to the
     // dstAcct
     return accountSend(
-        ctx.view, sourceAcct, dstAcct, amount, j, *sponsorSle, WaiveTransferFee::Yes);
+        ctx.view, sourceAcct, dstAcct, destinationAmount, j, *sponsorSle, WaiveTransferFee::Yes);
 }
 
 TER
@@ -601,7 +652,7 @@ cleanupOnAccountDelete(
     std::optional<uint16_t> maxNodesToDelete)
 {
     // Delete all the entries in the account directory.
-    SLE::pointer sleDirNode{};
+    SLE::Pointer sleDirNode{};
     unsigned int uDirEntry{0};
     UInt256 dirEntry{beast::kZero};
     std::uint32_t deleted = 0;
@@ -627,7 +678,8 @@ cleanupOnAccountDelete(
             }
 
             LedgerEntryType const nodeType{
-                safeCast<LedgerEntryType>(sleItem->getFieldU16(sfLedgerEntryType))};
+                safeCast<LedgerEntryType>(sleItem->getFieldU16(sfLedgerEntryType)),
+            };
 
             // Deleter handles the details of specific account-owned object
             // deletion
@@ -669,7 +721,7 @@ cleanupOnAccountDelete(
 }
 
 bool
-after(NetClock::time_point now, std::uint32_t mark)
+after(NetClock::TimePoint now, std::uint32_t mark)
 {
     return now.time_since_epoch().count() > mark;
 }

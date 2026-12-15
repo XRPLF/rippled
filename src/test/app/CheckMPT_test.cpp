@@ -54,10 +54,10 @@ namespace xrpl {
 class CheckMPT_test : public beast::unit_test::Suite
 {
     // Helper function that returns the Checks on an account.
-    static std::vector<SLE::const_pointer>
+    static std::vector<SLE::ConstPointer>
     checksOnAccount(test::jtx::Env& env, test::jtx::Account account)
     {
-        std::vector<SLE::const_pointer> result;
+        std::vector<SLE::ConstPointer> result;
         forEachItem(*env.current(), account, [&result](SLE::ConstRef sle) {
             if (sle && sle->getType() == ltCHECK)
                 result.push_back(sle);
@@ -74,7 +74,8 @@ class CheckMPT_test : public beast::unit_test::Suite
     {
         // Get the hash for the most recent transaction.
         std::string const txHash{
-            env.tx()->getJson(JsonOptions::Values::None)[jss::hash].asString()};
+            env.tx()->getJson(JsonOptions::Values::None)[jss::hash].asString(),
+        };
 
         // Verify DeliveredAmount and delivered_amount metadata are correct.
         env.close();
@@ -112,7 +113,7 @@ class CheckMPT_test : public beast::unit_test::Suite
         // Note that no MPToken has been set up for alice, but alice can
         // still write a check for USD.  You don't have to have the funds
         // necessary to cover a check in order to write a check.
-        auto writeTwoChecks = [&env, &usd, this](Account const& from, Account const& to) {
+        auto const writeTwoChecks = [&env, &usd, this](Account const& from, Account const& to) {
             std::uint32_t const fromOwnerCount{ownerCount(env, from)};
             std::uint32_t const toOwnerCount{ownerCount(env, to)};
 
@@ -208,8 +209,8 @@ class CheckMPT_test : public beast::unit_test::Suite
          * Attempt to create two checks from `from` to `to` and
          * require they both result in error/success code `expected`
          */
-        auto writeTwoChecksDI = [&env, &usd, this](
-                                    Account const& from, Account const& to, TER expected) {
+        auto const writeTwoChecksDI = [&env, &usd, this](
+                                          Account const& from, Account const& to, TER expected) {
             std::uint32_t const fromOwnerCount{ownerCount(env, from)};
             std::uint32_t const toOwnerCount{ownerCount(env, to)};
 
@@ -324,7 +325,7 @@ class CheckMPT_test : public beast::unit_test::Suite
 
         // Bad expiration.
         env(check::create(alice, bob, usd(50)),
-            Expiration(NetClock::time_point{}),
+            Expiration(NetClock::TimePoint{}),
             Ter(temBAD_EXPIRATION));
         env.close();
 
@@ -371,7 +372,7 @@ class CheckMPT_test : public beast::unit_test::Suite
 
             usdm.set({.holder = alice, .flags = tfMPTLock});
             // Setting MPT locked prevents alice from
-            // creating a check for USD ore receiving a check. This is different
+            // creating a check for USD or receiving a check. This is different
             // from IOU where alice can receive checks from bob or gw.
             env.close();
             env(check::create(alice, bob, usd(50)), Ter(tecLOCKED));
@@ -685,12 +686,13 @@ class CheckMPT_test : public beast::unit_test::Suite
             Env env(*this, features);
 
             env.fund(XRP(1000), gw, alice, bob);
-            auto usdm = MPTTester(
-                {.env = env,
-                 .issuer = gw,
-                 .holders = {alice},
-                 .flags = kMptDexFlags | tfMPTRequireAuth,
-                 .maxAmt = 20});
+            auto usdm = MPTTester({
+                .env = env,
+                .issuer = gw,
+                .holders = {alice},
+                .flags = kMptDexFlags | tfMPTRequireAuth,
+                .maxAmt = 20,
+            });
             MPT const usd = usdm;
             usdm.authorize({.holder = alice});
             env.close();
@@ -803,12 +805,13 @@ class CheckMPT_test : public beast::unit_test::Suite
         env.fund(XRP(1'000), gw, alice, bob);
 
         // Set gw's transfer rate and see the consequences when cashing a check.
-        MPT const usd = MPTTester(
-            {.env = env,
-             .issuer = gw,
-             .holders = {alice, bob},
-             .transferFee = 25'000,
-             .maxAmt = 1'000});
+        MPT const usd = MPTTester({
+            .env = env,
+            .issuer = gw,
+            .holders = {alice, bob},
+            .transferFee = 25'000,
+            .maxAmt = 1'000,
+        });
 
         env.close();
         env(pay(gw, alice, usd(1'000)));
@@ -838,12 +841,13 @@ class CheckMPT_test : public beast::unit_test::Suite
         // With the maximum transfer fee, this is the largest output whose
         // fee-adjusted debit is still within SendMax.
         std::uint64_t constexpr maxDeliver = (kMaxMpTokenAmount / 3) * 2;
-        MPT const eur = MPTTester(
-            {.env = env,
-             .issuer = gw,
-             .holders = {alice, bob},
-             .transferFee = kMaxTransferFee,
-             .maxAmt = kMaxMpTokenAmount});
+        MPT const eur = MPTTester({
+            .env = env,
+            .issuer = gw,
+            .holders = {alice, bob},
+            .transferFee = kMaxTransferFee,
+            .maxAmt = kMaxMpTokenAmount,
+        });
 
         env(pay(gw, alice, eur(kMaxMpTokenAmount)));
         env.close();
@@ -880,12 +884,13 @@ class CheckMPT_test : public beast::unit_test::Suite
 
         env.fund(XRP(1000), gw, alice, bob, zoe);
 
-        auto usdm = MPTTester(
-            {.env = env,
-             .issuer = gw,
-             .holders = {alice},
-             .flags = kMptDexFlags | tfMPTCanLock,
-             .maxAmt = maxAmt});
+        auto usdm = MPTTester({
+            .env = env,
+            .issuer = gw,
+            .holders = {alice},
+            .flags = kMptDexFlags | tfMPTCanLock,
+            .maxAmt = maxAmt,
+        });
         MPT const usd = usdm;
 
         env(pay(gw, alice, usd(20)));
@@ -935,8 +940,8 @@ class CheckMPT_test : public beast::unit_test::Suite
         env.close();
 
         // Same set of failing cases for both MPT and XRP check cashing.
-        auto failingCases = [&env, &gw, &alice, &bob](
-                                UInt256 const& chkId, STAmount const& amount) {
+        auto const failingCases = [&env, &gw, &alice, &bob](
+                                      UInt256 const& chkId, STAmount const& amount) {
             // Bad fee.
             env(check::cash(bob, chkId, amount), Fee(drops(-10)), Ter(temBAD_FEE));
             env.close();
@@ -1398,7 +1403,7 @@ class CheckMPT_test : public beast::unit_test::Suite
         // An account that independently tracks its owner count.
         struct AccountOwns
         {
-            using iterator = HashMap<std::string, MPTTester>::iterator;
+            using Iterator = HashMap<std::string, MPTTester>::iterator;
             beast::unit_test::Suite& suite;
             Env& env;
             Account const acct;
@@ -1462,7 +1467,7 @@ class CheckMPT_test : public beast::unit_test::Suite
                 return it->second[s];
             }
 
-            iterator
+            Iterator
             getIt(MPT const& mpt)
             {
                 if (!isIssuer)
@@ -1476,14 +1481,14 @@ class CheckMPT_test : public beast::unit_test::Suite
             void
             set(MPT const& mpt, std::uint32_t flag)
             {
-                auto it = getIt(mpt);
+                auto const it = getIt(mpt);
                 it->second.set({.flags = flag});
             }
 
             void
             authorize(MPT const& mpt, AccountOwns& id)
             {
-                auto it = getIt(mpt);
+                auto const it = getIt(mpt);
                 it->second.authorize({.account = id});
                 ++id.owners;
             }
@@ -1501,7 +1506,7 @@ class CheckMPT_test : public beast::unit_test::Suite
             }
 
             void
-            pay(iterator& it, Account const& src, Account const& dst, std::uint64_t amount)
+            pay(Iterator& it, Account const& src, Account const& dst, std::uint64_t amount)
             {
                 if (env.le(keylet::account(dst))->isFlag(lsfDepositAuth))
                 {
@@ -1624,8 +1629,6 @@ class CheckMPT_test : public beast::unit_test::Suite
 
             // alice's automatically created trust line bumps her owner count.
             alice.verifyOwners(__LINE__);
-
-            // cmpTrustLines(gw1, alice, OF1, CK1);
         }
         //--------- No account root flags, check written by non-issuer ---------
         {
@@ -2006,8 +2009,6 @@ class CheckMPT_test : public beast::unit_test::Suite
             alice.verifyOwners(__LINE__);
             bob.verifyOwners(__LINE__);
 
-            // Because gw1 has set lsfGlobalFreeze, neither trust line
-            // is created.
             BEAST_EXPECT(env.le(keylet::mptoken(oF4, bob)) == nullptr);
             BEAST_EXPECT(env.le(keylet::mptoken(cK4, bob)) == nullptr);
 

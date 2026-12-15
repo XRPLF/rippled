@@ -9,6 +9,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/DepositPreauthEntry.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
@@ -32,6 +33,7 @@
 #include <xrpl/tx/transactors/payment/DepositPreauth.h>
 
 #include <cstdint>
+#include <map>
 #include <utility>
 
 namespace xrpl {
@@ -224,7 +226,7 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
     AccountID const account{ctx.tx[sfAccount]};
     AccountID const dst{ctx.tx[sfDestination]};
 
-    auto sleDst = ctx.view.read(keylet::account(dst));
+    auto const sleDst = ctx.view.read(keylet::account(dst));
 
     if (!sleDst)
         return tecNO_DST;
@@ -237,20 +239,17 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
         return err;
 
     // if credentials then postpone auth check to doApply, to check for expired
-    // credentials
-    if (!ctx.tx.isFieldPresent(sfCredentialIDs))
+    // credentials.
+    // Check whether the destination account requires deposit authorization.
+    // This also checks if destination is a pseudo-account, since pseudo-accounts have the
+    // lsfDepositAuth flag set by default
+    if (!ctx.tx.isFieldPresent(sfCredentialIDs) && sleDst->isFlag(lsfDepositAuth) &&
+        !DepositPreauthEntryR(dst, account, ctx.view))
     {
-        // Check whether the destination account requires deposit authorization.
-        // This also checks if destination is a pseudo-account, since pseudo-accounts have the
-        // lsfDepositAuth flag set by default
-        if (sleDst->isFlag(lsfDepositAuth))
-        {
-            if (!ctx.view.exists(keylet::depositPreauth(dst, account)))
-                return tecNO_PERMISSION;
-        }
+        return tecNO_PERMISSION;
     }
 
-    auto sleAccount = ctx.view.read(keylet::account(account));
+    auto const sleAccount = ctx.view.read(keylet::account(account));
     XRPL_ASSERT(sleAccount, "xrpl::AccountDelete::preclaim : non-null account");
     if (!sleAccount)
         return terNO_ACCOUNT;
@@ -269,11 +268,8 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
     if (cp)
         return tecHAS_OBLIGATIONS;
 
-    if (sleAccount->isFieldPresent(sfSponsor))
-    {
-        if (dst != sleAccount->getAccountID(sfSponsor))
-            return tecNO_SPONSOR_PERMISSION;
-    }
+    if (sleAccount->isFieldPresent(sfSponsor) && dst != sleAccount->getAccountID(sfSponsor))
+        return tecNO_SPONSOR_PERMISSION;
     if (sleAccount->isFieldPresent(sfSponsoringOwnerCount) ||
         sleAccount->isFieldPresent(sfSponsoringAccountCount))
         return tecHAS_OBLIGATIONS;
@@ -310,7 +306,7 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
     if (dirIsEmpty(ctx.view, ownerDirKeylet))
         return tesSUCCESS;
 
-    SLE::const_pointer sleDirNode{};
+    SLE::ConstPointer sleDirNode{};
     unsigned int uDirEntry{0};
     UInt256 dirEntry{beast::kZero};
 
@@ -319,12 +315,24 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
     if (!cdirFirst(ctx.view, ownerDirKeylet.key, sleDirNode, uDirEntry, dirEntry))
         return tesSUCCESS;
 
+    static std::map<LedgerEntryType, DeletionBlocker> const kDeletionBlockerMap = {
+#pragma push_macro("LEDGER_ENTRY")
+#undef LEDGER_ENTRY
+
+#define LEDGER_ENTRY(tag, value, name, rpcName, deletionBlocker, ...) {tag, deletionBlocker},
+
+#include <xrpl/protocol/detail/ledger_entries.macro>
+
+#undef LEDGER_ENTRY
+#pragma pop_macro("LEDGER_ENTRY")
+    };
+
     std::uint32_t deletableDirEntryCount{0};
     do
     {
         // Make sure any directory node types that we find are the kind
         // we can delete.
-        auto sleItem = ctx.view.read(keylet::child(dirEntry));
+        auto const sleItem = ctx.view.read(keylet::child(dirEntry));
         if (!sleItem)
         {
             // Directory node has an invalid index.  Bail out.
@@ -337,8 +345,19 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
 
         LedgerEntryType const nodeType{safeCast<LedgerEntryType>((*sleItem)[sfLedgerEntryType])};
 
-        if (nonObligationDeleter(nodeType) == nullptr)
+        if (auto const nodeDeletionBlocker = kDeletionBlockerMap.at(nodeType);
+            nodeDeletionBlocker != DeletionBlocker::No)
+        {
+            if (ctx.view.rules().enabled(fixCleanup3_6_0) &&
+                nodeDeletionBlocker == DeletionBlocker::Unowned)
+            {
+                // LCOV_EXCL_START
+                UNREACHABLE("xrpl::AccountDelete::preclaim : unowned object found");
+                return tecINTERNAL;
+                // LCOV_EXCL_STOP
+            }
             return tecHAS_OBLIGATIONS;
+        }
 
         // We found a deletable directory entry.  Count it.  If we find too
         // many deletable directory entries then bail out.
@@ -353,11 +372,11 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
 TER
 AccountDelete::doApply()
 {
-    auto src = view().peek(keylet::account(accountID_));
+    auto const src = view().peek(keylet::account(accountID_));
     XRPL_ASSERT(src, "xrpl::AccountDelete::doApply : non-null source account");
 
     auto const dstID = ctx_.tx[sfDestination];
-    auto dst = view().peek(keylet::account(dstID));
+    auto const dst = view().peek(keylet::account(dstID));
     XRPL_ASSERT(dst, "xrpl::AccountDelete::doApply : non-null destination account");
 
     if (!src || !dst)
@@ -377,7 +396,7 @@ AccountDelete::doApply()
         ownerDirKeylet,
         [&](LedgerEntryType nodeType,
             UInt256 const& dirEntry,
-            SLE::pointer& sleItem) -> std::pair<TER, SkipEntry> {
+            SLE::Pointer& sleItem) -> std::pair<TER, SkipEntry> {
             if (auto deleter = nonObligationDeleter(nodeType))
             {
                 TER const result{deleter(ctx_.registry, view(), accountID_, dirEntry, sleItem, j_)};
@@ -407,7 +426,7 @@ AccountDelete::doApply()
     if (src->isFieldPresent(sfSponsor))
     {
         auto const sponsorID = src->getAccountID(sfSponsor);
-        auto sponsorSle = view().peek(keylet::account(sponsorID));
+        auto const sponsorSle = view().peek(keylet::account(sponsorID));
 
         if (!sponsorSle)
             return tefINTERNAL;  // LCOV_EXCL_LINE

@@ -34,6 +34,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace xrpl::test {
 
@@ -136,7 +137,7 @@ class InvariantsAMM_test : public InvariantsBase
         PrettyAsset poolAsset{xrpIssue()};
 
         auto deleteAMMAccount = [&](ApplyContext& ac, bool) {
-            auto sle = ac.view().peek(keylet::account(ammAccountID));
+            auto const sle = ac.view().peek(keylet::account(ammAccountID));
             if (!sle)
                 return false;
             ac.view().erase(sle);
@@ -144,7 +145,7 @@ class InvariantsAMM_test : public InvariantsBase
         };
 
         auto updateLPTokensBalance = [&](ApplyContext& ac, std::int64_t amount) {
-            auto sle = ac.view().peek(keylet::amm(ammID));
+            auto const sle = ac.view().peek(keylet::amm(ammID));
             if (!sle)
                 return false;
             sle->setFieldAmount(sfLPTokenBalance, STAmount{lptIssue, amount});
@@ -162,14 +163,14 @@ class InvariantsAMM_test : public InvariantsBase
         auto updateAMMPool = [&](ApplyContext& ac, bool isMPT) {
             if (isMPT)
             {
-                auto sle = ac.view().peek(keylet::mptoken(mptID, ammAccountID));
+                auto const sle = ac.view().peek(keylet::mptoken(mptID, ammAccountID));
                 if (!sle)
                     return false;
                 sle->setFieldU64(sfMPTAmount, 1);
                 ac.view().update(sle);
                 return true;
             }
-            auto sle = ac.view().peek(keylet::account(ammAccountID));
+            auto const sle = ac.view().peek(keylet::account(ammAccountID));
             if (!sle)
                 return false;
             sle->setFieldAmount(sfBalance, XRP(1));
@@ -177,10 +178,10 @@ class InvariantsAMM_test : public InvariantsBase
             return true;
         };
 
-        auto test = [&](auto const txType,
-                        auto&& update,
-                        bool isMPT,
-                        TER error = tecINVARIANT_FAILED) {
+        auto const test = [&](auto const txType,
+                              auto&& update,
+                              bool isMPT,
+                              TER error = tecINVARIANT_FAILED) {
             doInvariantCheck(
                 {{"AMM"}},
                 [&](Account const&, Account const&, ApplyContext& ac) { return update(ac, isMPT); },
@@ -189,7 +190,7 @@ class InvariantsAMM_test : public InvariantsBase
                 {tecINVARIANT_FAILED, error},
                 [&](Account const&, Account const&, Env& env) {
                     env.fund(XRP(1'000), gw);
-                    poolAsset = [&]() -> PrettyAsset {
+                    poolAsset = [&] -> PrettyAsset {
                         if (isMPT)
                         {
                             MPT const mpt = MPTTester({.env = env, .issuer = gw});
@@ -211,29 +212,79 @@ class InvariantsAMM_test : public InvariantsBase
             // Under fixCleanup3_4_0 the MPT balance invariants also fire on the
             // second pass, so both IOU and MPT pools now escalate to tef.
             auto const error = TER(tefINVARIANT_FAILED);
-            for (auto txType : {ttAMM_CREATE, ttAMM_DEPOSIT, ttAMM_CLAWBACK, ttAMM_WITHDRAW})
+            for (auto const txType : {ttAMM_CREATE, ttAMM_DEPOSIT, ttAMM_CLAWBACK, ttAMM_WITHDRAW})
             {
                 test(txType, deleteAMMAccount, isMPT, tefINVARIANT_FAILED);
                 test(txType, updateLPTokensBadAmount, isMPT);
                 test(txType, updateLPTokensBadBalance, isMPT);
             }
-            for (auto txType : {ttAMM_BID, ttAMM_VOTE})
+            for (auto const txType : {ttAMM_BID, ttAMM_VOTE})
             {
                 test(txType, updateAMMPool, isMPT, error);
                 test(txType, updateLPTokensBadAmount, isMPT);
                 test(txType, updateLPTokensBadBalance, isMPT);
             }
-            for (auto txType : {ttAMM_DELETE, ttCHECK_CASH, ttOFFER_CREATE, ttPAYMENT})
+            for (auto const txType : {ttAMM_DELETE, ttCHECK_CASH, ttOFFER_CREATE, ttPAYMENT})
             {
                 test(txType, updateAMM, isMPT);
             }
         }
     }
 
-    // Test the invariant overwrite fix for both pre- and post-amendment
-    // behavior. With the fix enabled, |= accumulates violations across
-    // entries so a later valid entry cannot clear an earlier violation.
-    // Without the fix, = assignment means the last-visited entry wins.
+    void
+    testAMMBidLPTokenFloor(FeatureBitset features)
+    {
+        using namespace jtx;
+
+        bool const enforceFloor = features[fixCleanup3_5_0];
+        testcase << "AMM bid LPToken floor" + std::string(enforceFloor ? " fix" : "");
+
+        Account const gw{"gw"};
+        auto const usd = gw["USD"];
+        UInt256 ammID{};
+        Issue lptIssue{};
+
+        // The pool is XRP(100)/USD(100): sqrt(1e8 drops * 100) = 100'000 LPTokens,
+        // therefore the floor is 100'000 / kLPTokenFloorDivisor = 10 LPTokens.
+        auto const test = [&](std::int64_t lpTokens, bool expectFail) {
+            // The AMM invariant only checks tesSUCCESS, so the second pass doesn't
+            // escalate to tef.
+            TER const ter = expectFail ? TER{tecINVARIANT_FAILED} : TER{tesSUCCESS};
+            doInvariantCheck(
+                Env(*this, features),
+                expectFail
+                    ? std::vector<std::string>{"AMMBid failed, LPToken balance below the floor"}
+                    : std::vector<std::string>{},
+                [&](Account const&, Account const&, ApplyContext& ac) {
+                    auto const sle = ac.view().peek(keylet::amm(ammID));
+                    if (!sle)
+                        return false;
+                    sle->setFieldAmount(sfLPTokenBalance, STAmount{lptIssue, lpTokens});
+                    ac.view().update(sle);
+                    return true;
+                },
+                XRPAmount{},
+                STTx{
+                    ttAMM_BID,
+                    [&](STObject& tx) {
+                        tx.setFieldIssue(sfAsset, STIssue{sfAsset, xrpIssue()});
+                        tx.setFieldIssue(sfAsset2, STIssue{sfAsset2, usd.issue()});
+                    }},
+                {ter, ter},
+                [&](Account const&, Account const&, Env& env) {
+                    env.fund(XRP(1'000), gw);
+                    AMM const amm(env, gw, XRP(100), usd(100));
+                    ammID = amm.ammID();
+                    lptIssue = amm.lptIssue();
+                    return true;
+                });
+        };
+
+        // At the floor
+        test(10, false);
+        // Below the floor
+        test(9, enforceFloor);
+    }
 
     void
     run() override
@@ -241,6 +292,8 @@ class InvariantsAMM_test : public InvariantsBase
         testAMMDeleteInvariants(all_);
         testAMMDeleteInvariants(all_ - fixCleanup3_3_0);
         testAMM();
+        testAMMBidLPTokenFloor(all_);
+        testAMMBidLPTokenFloor(all_ - fixCleanup3_5_0);
     }
 };
 

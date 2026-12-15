@@ -84,7 +84,8 @@ public:
     useCount() const;
 
     /**
-     * Return true if there is a non-zero strong count.
+     * If this is a weak pointer, return true if the pointee has been
+     * destroyed. A strong pointer is never expired.
      */
     [[nodiscard]] bool
     expired() const;

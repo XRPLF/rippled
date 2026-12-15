@@ -1,3 +1,4 @@
+// cspell:words votebehavior
 #include <xrpl/ledger/AmendmentTable.h>
 
 #include <xrpl/basics/Log.h>
@@ -19,6 +20,7 @@
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Wallet.h>
@@ -33,6 +35,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <format>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -65,14 +68,17 @@ parseSection(Section const& section)
         boost::smatch match;
 
         if (!boost::regex_match(line, match, kRe1))
-            Throw<std::runtime_error>("Invalid entry '" + line + "' in [" + section.name() + "]");
+        {
+            Throw<std::runtime_error>(
+                std::format("Invalid entry '{}' in [{}]", line, section.name()));
+        }
 
         UInt256 id;
 
         if (!id.parseHex(match[1]))
         {
             Throw<std::runtime_error>(
-                "Invalid amendment ID '" + match[1] + "' in [" + section.name() + "]");
+                std::format("Invalid amendment ID '{}' in [{}]", match[1].str(), section.name()));
         }
 
         names.emplace_back(id, match[2]);
@@ -103,8 +109,9 @@ parseSection(Section const& section)
 class TrustedVotes
 {
 private:
-    // Associates each trusted validator with the last votes we saw from them
-    // and an expiration for that record.
+    // Associates each trusted validator's NodeID, which a signing key rotation
+    // does not change, with the last votes we saw from them and an expiration
+    // for that record.
     struct UpvotesAndTimeout
     {
         std::vector<UInt256> upVotes;
@@ -114,9 +121,9 @@ private:
          * 2. The validator has not been heard from in long enough that the
          *    timeout passed, and votes expired.
          */
-        std::optional<NetClock::time_point> timeout;
+        std::optional<NetClock::TimePoint> timeout;
     };
-    HashMap<PublicKey, UpvotesAndTimeout> recordedVotes_;
+    HashMap<NodeID, UpvotesAndTimeout> recordedVotes_;
 
 public:
     TrustedVotes() = default;
@@ -128,14 +135,14 @@ public:
     //
     // Call with AmendmentTable::mutex_ locked.
     void
-    trustChanged(HashSet<PublicKey> const& allTrusted, std::scoped_lock<std::mutex> const& lock)
+    trustChanged(HashSet<NodeID> const& allTrusted, std::scoped_lock<std::mutex> const& lock)
     {
         decltype(recordedVotes_) newRecordedVotes;
         newRecordedVotes.reserve(allTrusted.size());
 
-        // Make sure every PublicKey in allTrusted is represented in
+        // Make sure every NodeID in allTrusted is represented in
         // recordedVotes_.  Also make sure recordedVotes_ contains
-        // no additional PublicKeys.
+        // no additional NodeIDs.
         for (auto& trusted : allTrusted)
         {
             if (recordedVotes_.contains(trusted))
@@ -162,7 +169,7 @@ public:
     recordVotes(
         Rules const& rules,
         std::vector<std::shared_ptr<STValidation>> const& valSet,
-        NetClock::time_point const closeTime,
+        NetClock::TimePoint const closeTime,
         beast::Journal j,
         std::scoped_lock<std::mutex> const& lock)
     {
@@ -178,7 +185,7 @@ public:
         // from that validator.  So flapping due to that validator being off
         // line will happen less frequently than every 24 hours.
         using namespace std::chrono_literals;
-        static constexpr NetClock::duration kExpiresAfter = 24h;
+        static constexpr NetClock::Duration kExpiresAfter = 24h;
 
         auto const newTimeout = closeTime + kExpiresAfter;
 
@@ -188,7 +195,7 @@ public:
         {
             auto const pkHuman = toBase58(TokenType::NodePublic, val->getSignerPublic());
             // If this validation comes from one of our trusted validators...
-            if (auto const iter = recordedVotes_.find(val->getSignerPublic());
+            if (auto const iter = recordedVotes_.find(val->getNodeID());
                 iter != recordedVotes_.end())
             {
                 iter->second.timeout = newTimeout;
@@ -226,7 +233,7 @@ public:
         std::ranges::for_each(
             recordedVotes_,
             [&closeTime, newTimeout, &j](decltype(recordedVotes_)::value_type& votes) {
-                auto const pkHuman = toBase58(TokenType::NodePublic, votes.first);
+                auto const nodeHuman = to_string(votes.first);
                 if (!votes.second.timeout)
                 {
                     XRPL_ASSERT(
@@ -235,11 +242,11 @@ public:
                         "upvotes");
                     JLOG(j.debug()) << "recordVotes: Have not received any "
                                        "amendment votes from "
-                                    << pkHuman << " since last timeout or startup";
+                                    << nodeHuman << " since last timeout or startup";
                 }
                 else if (closeTime > votes.second.timeout)
                 {
-                    JLOG(j.debug()) << "recordVotes: Timeout: Clearing votes from " << pkHuman;
+                    JLOG(j.debug()) << "recordVotes: Timeout: Clearing votes from " << nodeHuman;
                     votes.second.timeout.reset();
                     votes.second.upVotes.clear();
                 }
@@ -252,7 +259,7 @@ public:
                     using namespace std::chrono;
                     auto const age = duration_cast<minutes>(newTimeout - *votes.second.timeout);
                     JLOG(j.debug()) << "recordVotes: Using " << age.count()
-                                    << "min old cached votes from " << pkHuman;
+                                    << "min old cached votes from " << nodeHuman;
                 }
             });
     }
@@ -419,7 +426,7 @@ private:
     // Unset if no unsupported amendments reach majority,
     // else set to the earliest time an unsupported amendment
     // will be enabled.
-    std::optional<NetClock::time_point> firstUnsupportedExpected_;
+    std::optional<NetClock::TimePoint> firstUnsupportedExpected_;
 
     beast::Journal const j_;
 
@@ -477,7 +484,7 @@ public:
     bool
     hasUnsupportedEnabled() const override;
 
-    std::optional<NetClock::time_point>
+    std::optional<NetClock::TimePoint>
     firstUnsupportedExpected() const override;
 
     json::Value
@@ -495,7 +502,7 @@ public:
         MajorityAmendmentsT const& majority) override;
 
     void
-    trustChanged(HashSet<PublicKey> const& allTrusted) override;
+    trustChanged(HashSet<NodeID> const& allTrusted) override;
 
     std::vector<UInt256>
     doValidation(std::set<UInt256> const& enabledAmendments) const override;
@@ -506,7 +513,7 @@ public:
     std::map<UInt256, std::uint32_t>
     doVoting(
         Rules const& rules,
-        NetClock::time_point closeTime,
+        NetClock::TimePoint closeTime,
         std::set<UInt256> const& enabledAmendments,
         MajorityAmendmentsT const& majorityAmendments,
         std::vector<std::shared_ptr<STValidation>> const& validations) override;
@@ -526,7 +533,7 @@ AmendmentTableImpl::AmendmentTableImpl(
     std::scoped_lock lock(mutex_);
 
     // Find out if the FeatureVotes table exists in WalletDB
-    bool const featureVotesExist = [this]() {
+    bool const featureVotesExist = [this] {
         auto db = db_.checkoutDb();
         return createFeatureVotes(*db);
     }();
@@ -614,7 +621,7 @@ AmendmentTableImpl::AmendmentTableImpl(
             if (!amendHash.parseHex(*amendmentHash))
             {
                 Throw<std::runtime_error>(
-                    "Invalid amendment ID '" + *amendmentHash + " in wallet.db");
+                    std::format("Invalid amendment ID '{}' in wallet.db", *amendmentHash));
             }
             if (*vote == AmendmentVote::Down)
             {
@@ -664,7 +671,7 @@ AmendmentState const*
 AmendmentTableImpl::get(UInt256 const& amendmentHash, std::scoped_lock<std::mutex> const&) const
 {
     // call with the mutex held
-    auto ret = amendmentMap_.find(amendmentHash);
+    auto const ret = amendmentMap_.find(amendmentHash);
 
     if (ret == amendmentMap_.end())
         return nullptr;
@@ -768,7 +775,7 @@ AmendmentTableImpl::hasUnsupportedEnabled() const
     return unsupportedEnabled_;
 }
 
-std::optional<NetClock::time_point>
+std::optional<NetClock::TimePoint>
 AmendmentTableImpl::firstUnsupportedExpected() const
 {
     std::scoped_lock const lock(mutex_);
@@ -812,7 +819,7 @@ AmendmentTableImpl::getDesired() const
 std::map<UInt256, std::uint32_t>
 AmendmentTableImpl::doVoting(
     Rules const& rules,
-    NetClock::time_point closeTime,
+    NetClock::TimePoint closeTime,
     std::set<UInt256> const& enabledAmendments,
     MajorityAmendmentsT const& majorityAmendments,
     std::vector<std::shared_ptr<STValidation>> const& valSet)
@@ -847,7 +854,7 @@ AmendmentTableImpl::doVoting(
 
         bool const hasValMajority = vote->passes(entry.first);
 
-        auto const majorityTime = [&]() -> std::optional<NetClock::time_point> {
+        auto const majorityTime = [&] -> std::optional<NetClock::TimePoint> {
             auto const it = majorityAmendments.find(entry.first);
             if (it != majorityAmendments.end())
                 return it->second;
@@ -856,7 +863,7 @@ AmendmentTableImpl::doVoting(
 
         bool const hasLedgerMajority = majorityTime.has_value();
 
-        auto const logStr = [&entry, &vote]() {
+        auto const logStr = [&entry, &vote] {
             std::stringstream ss;
             ss << entry.first << " (" << entry.second.name << ") has " << vote->votes(entry.first)
                << " votes";
@@ -949,7 +956,7 @@ AmendmentTableImpl::doValidatedLedger(
 }
 
 void
-AmendmentTableImpl::trustChanged(HashSet<PublicKey> const& allTrusted)
+AmendmentTableImpl::trustChanged(HashSet<NodeID> const& allTrusted)
 {
     std::scoped_lock const lock(mutex_);
     previousTrustedVotes_.trustChanged(allTrusted, lock);

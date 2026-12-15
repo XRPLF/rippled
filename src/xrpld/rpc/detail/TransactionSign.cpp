@@ -25,6 +25,7 @@
 #include <xrpl/json/json_writer.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
+#include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -57,6 +58,7 @@
 #include <cstdint>
 #include <exception>
 #include <expected>
+#include <format>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -165,7 +167,7 @@ public:
 
 static ErrorCodeI
 acctMatchesPubKey(
-    SLE::const_pointer accountState,
+    SLE::ConstPointer accountState,
     AccountID const& accountID,
     PublicKey const& publicKey)
 {
@@ -191,7 +193,7 @@ acctMatchesPubKey(
     }
 
     // The last gasp is that we have public Regular key.
-    if ((sle.isFieldPresent(sfRegularKey)) && (publicKeyAcctID == sle.getAccountID(sfRegularKey)))
+    if (sle.isFieldPresent(sfRegularKey) && (publicKeyAcctID == sle.getAccountID(sfRegularKey)))
     {
         return RpcSuccess;
     }
@@ -274,11 +276,15 @@ checkPayment(
 
     if (!txJson.isMember(jss::Paths) && params.isMember(jss::build_path))
     {
+        if (!validAsset(amount.asset()))
+            return rpc::invalidFieldError("tx_json.Amount");
+
         STAmount sendMax;
 
         if (txJson.isMember(jss::SendMax))
         {
-            if (!amountFromJsonNoThrow(sendMax, txJson[jss::SendMax]))
+            if (!amountFromJsonNoThrow(sendMax, txJson[jss::SendMax]) ||
+                !validAsset(sendMax.asset()))
                 return rpc::invalidFieldError("tx_json.SendMax");
         }
         else
@@ -300,7 +306,7 @@ checkPayment(
 
             STPathSet result;
 
-            if (auto ledger = app.getOpenLedger().current())
+            if (auto const ledger = app.getOpenLedger().current())
             {
                 Pathfinder pf(
                     std::make_shared<AssetCache>(ledger, app.getJournal("AssetCache")),
@@ -322,7 +328,7 @@ checkPayment(
                 }
             }
 
-            auto j = app.getJournal("RPCHandler");
+            auto const j = app.getJournal("RPCHandler");
             JLOG(j.debug()) << "transactionSign: build_path: "
                             << result.getJson(JsonOptions::Values::None);
 
@@ -463,7 +469,7 @@ transactionPreProcessImpl(
     Application& app,
     Rules const& rules)
 {
-    auto j = app.getJournal("RPCHandler");
+    auto const j = app.getJournal("RPCHandler");
 
     json::Value jvResult;
     std::optional<std::pair<PublicKey, SecretKey>> keyPair = keypairForSignature(params, jvResult);
@@ -475,8 +481,7 @@ transactionPreProcessImpl(
 
     bool const verify = !(params.isMember(jss::offline) && params[jss::offline].asBool());
 
-    auto const signatureTarget =
-        [&params]() -> std::optional<std::reference_wrapper<SField const>> {
+    auto const signatureTarget = [&params] -> std::optional<std::reference_wrapper<SField const>> {
         if (params.isMember(jss::signature_target))
             return SField::getField(params[jss::signature_target].asString());
         return std::nullopt;
@@ -523,7 +528,7 @@ transactionPreProcessImpl(
     if (!verify && !txJson.isMember(jss::Sequence))
         return rpc::missingFieldError("tx_json.Sequence");
 
-    SLE::const_pointer sle;
+    SLE::ConstPointer sle;
     if (verify)
         sle = app.getOpenLedger().current()->read(keylet::account(srcAddressID));
 
@@ -582,18 +587,19 @@ transactionPreProcessImpl(
     }
 
     // If multisigning there should not be a single signature and vice versa.
+    auto const& sigJson = signatureTarget ? std::as_const(txJson)[signatureTarget->get().jsonName]
+                                          : std::as_const(txJson);
     if (signingArgs.isMultiSigning())
     {
-        if (txJson.isMember(jss::TxnSignature))
+        if (sigJson.isMember(jss::TxnSignature))
             return rpcError(RpcAlreadySingleSig);
 
         // If multisigning then we need to return the public key.
         signingArgs.setPublicKey(pk);
     }
-    else if (signingArgs.isSingleSigning())
+    else if (signingArgs.isSingleSigning() && sigJson.isMember(jss::Signers))
     {
-        if (txJson.isMember(jss::Signers))
-            return rpcError(RpcAlreadyMultisig);
+        return rpcError(RpcAlreadyMultisig);
     }
 
     if (verify)
@@ -622,8 +628,8 @@ transactionPreProcessImpl(
                         RpcSrcActMalformed, rpc::invalidFieldMessage("tx_json.Delegate"));
                 }
 
-                auto delegatedAddressID = *ptrDelegatedAddressID;
-                auto delegatedSle =
+                auto const delegatedAddressID = *ptrDelegatedAddressID;
+                auto const delegatedSle =
                     app.getOpenLedger().current()->read(keylet::account(delegatedAddressID));
                 if (!delegatedSle)
                     return rpcError(RpcDelegateActNotFound);
@@ -669,8 +675,15 @@ transactionPreProcessImpl(
             }
             sigObject = &parsed.object->peekFieldObject(*signatureTarget);
         }
-        sigObject->setFieldVL(
-            sfSigningPubKey, signingArgs.isMultiSigning() ? Slice(nullptr, 0) : pk.slice());
+        if (signatureTarget && signingArgs.isMultiSigning())
+        {
+            sigObject->makeFieldAbsent(sfSigningPubKey);
+        }
+        else
+        {
+            sigObject->setFieldVL(
+                sfSigningPubKey, signingArgs.isMultiSigning() ? Slice(nullptr, 0) : pk.slice());
+        }
 
         stTx = std::make_shared<STTx>(std::move(parsed.object.value()));
     }
@@ -706,16 +719,16 @@ transactionPreProcessImpl(
     return TransactionPreProcessResult{std::move(stTx)};
 }
 
-static std::pair<json::Value, Transaction::pointer>
+static std::pair<json::Value, Transaction::Pointer>
 transactionConstructImpl(
     std::shared_ptr<STTx const> const& stTx,
     Rules const& rules,
     Application& app)
 {
-    std::pair<json::Value, Transaction::pointer> ret;
+    std::pair<json::Value, Transaction::Pointer> ret;
 
     // Turn the passed in STTx into a Transaction.
-    Transaction::pointer tpTrans;
+    Transaction::Pointer tpTrans;
     {
         std::string reason;
         tpTrans = std::make_shared<Transaction>(stTx, reason, app);
@@ -738,7 +751,7 @@ transactionConstructImpl(
             SerialIter sit{makeSlice(transBlob)};
 
             // Check the signature if that's called for.
-            auto sttxNew = std::make_shared<STTx const>(sit);
+            auto const sttxNew = std::make_shared<STTx const>(sit);
             if (!app.checkSigs())
             {
                 forceValidity(
@@ -779,7 +792,7 @@ transactionConstructImpl(
 }
 
 static json::Value
-transactionFormatResultImpl(Transaction::pointer tpTrans, unsigned apiVersion)
+transactionFormatResultImpl(Transaction::Pointer tpTrans, unsigned apiVersion)
 {
     json::Value jvResult;
     try
@@ -822,12 +835,49 @@ transactionFormatResultImpl(Transaction::pointer tpTrans, unsigned apiVersion)
 
 //------------------------------------------------------------------------------
 
-[[nodiscard]] static XRPAmount
-getTxFee(Application const& app, Config const& config, json::Value tx)
+json::Value
+getCurrentNetworkFee(
+    Role const role,
+    Config const& config,
+    LoadFeeTrack const& feeTrack,
+    TxQ const& txQ,
+    Application const& app,
+    json::Value const& tx,
+    int mult,
+    int div)
 {
-    auto const& ledger = app.getOpenLedger().current();
-    // autofilling only needed in this function so that the `STParsedJSONObject`
-    // parsing works properly it should not be modifying the actual `tx` object
+    auto const ledger = app.getOpenLedger().current();
+    XRPAmount const feeDefault = getTxFee(*ledger, tx);
+    // Administrative and identified endpoints are exempt from local fees.
+    XRPAmount const loadFee = scaleFeeLoad(feeDefault, feeTrack, ledger->fees(), isUnlimited(role));
+    XRPAmount fee = loadFee;
+    {
+        auto const metrics = txQ.getMetrics(*ledger);
+        auto const baseFee = ledger->fees().base;
+        auto const escalatedFee = toDrops(metrics.openLedgerFeeLevel - FeeLevel64(1), baseFee) + 1;
+        fee = std::max(fee, escalatedFee);
+    }
+
+    auto const limit = mulDiv(feeDefault, mult, div);
+    if (!limit)
+        Throw<std::overflow_error>("mulDiv");
+
+    if (fee > *limit)
+    {
+        return rpc::makeError(
+            RpcHighFee,
+            std::format(
+                "Fee of {} exceeds the requested tx limit of {}", fee.drops(), limit->drops()));
+    }
+
+    return fee.jsonClipped();
+}
+
+[[nodiscard]] XRPAmount
+getTxFee(ReadView const& view, json::Value tx)
+{
+    // Fill in the fields that `STParsedJSONObject` needs to parse the transaction. `tx` is a
+    // copy, so the caller's transaction is not changed.
     if (!tx.isMember(jss::Fee))
     {
         tx[jss::Fee] = "0";
@@ -851,16 +901,16 @@ getTxFee(Application const& app, Config const& config, json::Value tx)
     if (tx.isMember(jss::Signers))
     {
         if (!tx[jss::Signers].isArray())
-            return config.fees.referenceFee;
+            return view.fees().base;
 
         if (tx[jss::Signers].size() > STTx::kMaxMultiSigners)
-            return config.fees.referenceFee;
+            return view.fees().base;
 
         // check multi-signed signers
         for (auto& signer : tx[jss::Signers])
         {
             if (!signer.isMember(jss::Signer) || !signer[jss::Signer].isObject())
-                return config.fees.referenceFee;
+                return view.fees().base;
             if (!signer[jss::Signer].isMember(jss::SigningPubKey))
             {
                 // autofill SigningPubKey
@@ -877,7 +927,7 @@ getTxFee(Application const& app, Config const& config, json::Value tx)
     STParsedJSONObject parsed(std::string(jss::tx_json), tx);
     if (!parsed.object.has_value())
     {
-        return config.fees.referenceFee;
+        return view.fees().base;
     }
 
     try
@@ -885,55 +935,26 @@ getTxFee(Application const& app, Config const& config, json::Value tx)
         STTx const& stTx = STTx(std::move(parsed.object.value()));
         std::string reason;
         if (!passesLocalChecks(stTx, reason))
-            return config.fees.referenceFee;
+            return view.fees().base;
 
         // This fee is only a suggestion returned to the caller, so fall back to
-        // the reference fee as the other failure paths in this function do.
-        return calculateBaseFee(*app.getOpenLedger().current(), stTx)
-            .value_or(config.fees.referenceFee);
+        // the ledger's base fee as the other failure paths in this function do.
+        return calculateBaseFee(view, stTx).value_or(view.fees().base);
     }
     catch (std::exception& e)
     {
-        return config.fees.referenceFee;
+        return view.fees().base;
     }
 }
 
-json::Value
-getCurrentNetworkFee(
-    Role const role,
-    Config const& config,
-    LoadFeeTrack const& feeTrack,
-    TxQ const& txQ,
-    Application const& app,
-    json::Value const& tx,
-    int mult,
-    int div)
+std::expected<NetworkOPs::FailHard, json::Value>
+getFailHard(json::Value const& params)
 {
-    XRPAmount const feeDefault = getTxFee(app, config, tx);
-
-    auto ledger = app.getOpenLedger().current();
-    // Administrative and identified endpoints are exempt from local fees.
-    XRPAmount const loadFee = scaleFeeLoad(feeDefault, feeTrack, ledger->fees(), isUnlimited(role));
-    XRPAmount fee = loadFee;
-    {
-        auto const metrics = txQ.getMetrics(*ledger);
-        auto const baseFee = ledger->fees().base;
-        auto escalatedFee = toDrops(metrics.openLedgerFeeLevel - FeeLevel64(1), baseFee) + 1;
-        fee = std::max(fee, escalatedFee);
-    }
-
-    auto const limit = mulDiv(feeDefault, mult, div);
-    if (!limit)
-        Throw<std::overflow_error>("mulDiv");
-
-    if (fee > *limit)
-    {
-        std::stringstream ss;
-        ss << "Fee of " << fee << " exceeds the requested tx limit of " << *limit;
-        return rpc::makeError(RpcHighFee, ss.str());
-    }
-
-    return fee.jsonClipped();
+    if (!params.isMember(jss::fail_hard))
+        return NetworkOPs::FailHard::No;
+    if (!params[jss::fail_hard].isBool())
+        return std::unexpected(expectedFieldError(jss::fail_hard, "boolean"));
+    return NetworkOPs::doFailHard(params[jss::fail_hard].asBool());
 }
 
 json::Value
@@ -1018,7 +1039,7 @@ transactionSign(
     // Sign and verify against the same ruleset: a ledger close in between
     // could change the signing prefix of an alternate signature field.
     std::shared_ptr<ReadView const> const ledger = app.getOpenLedger().current();
-    auto j = app.getJournal("RPCHandler");
+    auto const j = app.getJournal("RPCHandler");
     JLOG(j.debug()) << "transactionSign: " << jvRequest;
 
     // Add and amend fields based on the transaction type.
@@ -1030,7 +1051,7 @@ transactionSign(
         return preprocResult.first;
 
     // Make sure the STTx makes a legitimate Transaction.
-    std::pair<json::Value, Transaction::pointer> const txn =
+    std::pair<json::Value, Transaction::Pointer> const txn =
         transactionConstructImpl(preprocResult.second, ledger->rules(), app);
 
     if (!txn.second)
@@ -1055,7 +1076,7 @@ transactionSubmit(
     using namespace detail;
 
     auto const& ledger = app.getOpenLedger().current();
-    auto j = app.getJournal("RPCHandler");
+    auto const j = app.getJournal("RPCHandler");
     JLOG(j.debug()) << "transactionSubmit: " << jvRequest;
 
     // Add and amend fields based on the transaction type.
@@ -1067,7 +1088,7 @@ transactionSubmit(
         return preprocResult.first;
 
     // Make sure the STTx makes a legitimate Transaction.
-    std::pair<json::Value, Transaction::pointer> txn =
+    std::pair<json::Value, Transaction::Pointer> txn =
         transactionConstructImpl(preprocResult.second, ledger->rules(), app);
 
     if (!txn.second)
@@ -1177,7 +1198,7 @@ transactionSignFor(
     Application& app)
 {
     auto const& ledger = app.getOpenLedger().current();
-    auto j = app.getJournal("RPCHandler");
+    auto const j = app.getJournal("RPCHandler");
     JLOG(j.debug()) << "transactionSignFor: " << jvRequest;
 
     // Verify presence of the signer's account field.
@@ -1238,7 +1259,7 @@ transactionSignFor(
         signForParams.validMultiSign(), "xrpl::rpc::transactionSignFor : valid multi-signature");
 
     {
-        SLE::const_pointer const accountState = ledger->read(keylet::account(*signerAccountID));
+        SLE::ConstPointer const accountState = ledger->read(keylet::account(*signerAccountID));
         // Make sure the account and secret belong together.
         auto const err =
             acctMatchesPubKey(accountState, *signerAccountID, signForParams.getPublicKey());
@@ -1256,7 +1277,7 @@ transactionSignFor(
         signer.setFieldVL(sfTxnSignature, signForParams.getSignature());
         signer.setFieldVL(sfSigningPubKey, signForParams.getPublicKey().slice());
 
-        STObject& sigTarget = [&]() -> STObject& {
+        STObject& sigTarget = [&] -> STObject& {
             auto const target = signForParams.getSignatureTarget();
             if (target)
                 return sttx->peekFieldObject(*target);
@@ -1278,7 +1299,7 @@ transactionSignFor(
     }
 
     // Make sure the STTx makes a legitimate Transaction.
-    std::pair<json::Value, Transaction::pointer> const txn =
+    std::pair<json::Value, Transaction::Pointer> const txn =
         transactionConstructImpl(sttx, ledger->rules(), app);
 
     if (!txn.second)
@@ -1301,7 +1322,7 @@ transactionSubmitMultiSigned(
     ProcessTransactionFn const& processTransaction)
 {
     auto const& ledger = app.getOpenLedger().current();
-    auto j = app.getJournal("RPCHandler");
+    auto const j = app.getJournal("RPCHandler");
     JLOG(j.debug()) << "transactionSubmitMultiSigned: " << jvRequest;
 
     // When multi-signing, the "Sequence" and "SigningPubKey" fields must
@@ -1327,7 +1348,7 @@ transactionSubmitMultiSigned(
     if (rpc::containsError(txJsonResult))
         return std::move(txJsonResult);
 
-    SLE::const_pointer const sle = ledger->read(keylet::account(srcAddressID));
+    SLE::ConstPointer const sle = ledger->read(keylet::account(srcAddressID));
 
     if (!sle)
     {
@@ -1448,7 +1469,7 @@ transactionSubmitMultiSigned(
         return err;
 
     // Make sure the SerializedTransaction makes a legitimate Transaction.
-    std::pair<json::Value, Transaction::pointer> txn =
+    std::pair<json::Value, Transaction::Pointer> txn =
         transactionConstructImpl(stTx, ledger->rules(), app);
 
     if (!txn.second)

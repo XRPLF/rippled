@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -15,6 +16,19 @@
 
 namespace xrpl {
 
+/**
+ * Check whether a step from src to dst is blocked by a freeze: a global
+ * freeze on dst, a freeze or deep freeze on the trust line, or (with
+ * fixFrozenLPTokenTransfer) a frozen asset of the AMM pool when dst is an
+ * AMM account.
+ *
+ * @param view The view to read the ledger entries from.
+ * @param src The account that sends.
+ * @param dst The account that receives.
+ * @param currency The currency of the trust line.
+ * @return terNO_LINE if the step is frozen, tecINTERNAL if dst names an AMM
+ *         that does not exist, tesSUCCESS otherwise.
+ */
 inline TER
 checkFreeze(
     ReadView const& view,
@@ -25,7 +39,7 @@ checkFreeze(
     XRPL_ASSERT(src != dst, "xrpl::checkFreeze : unequal input accounts");
 
     // check freeze
-    if (auto sle = view.read(keylet::account(dst)))
+    if (auto const sle = view.read(keylet::account(dst)))
     {
         if (sle->isFlag(lsfGlobalFreeze))
         {
@@ -33,7 +47,7 @@ checkFreeze(
         }
     }
 
-    if (auto sle = view.read(keylet::trustLine(src, dst, currency)))
+    if (auto const sle = view.read(keylet::trustLine(src, dst, currency)))
     {
         if (sle->isFlag((dst > src) ? lsfHighFreeze : lsfLowFreeze))
         {
@@ -52,11 +66,11 @@ checkFreeze(
         if (auto const sleDst = view.read(keylet::account(dst));
             sleDst && sleDst->isFieldPresent(sfAMMID))
         {
-            auto const sleAmm = view.read(keylet::amm((*sleDst)[sfAMMID]));
-            if (!sleAmm)
+            AMMEntryR const ammEntry(sleDst->at(sfAMMID), view);
+            if (!ammEntry)
                 return tecINTERNAL;  // LCOV_EXCL_LINE
 
-            if (isLPTokenFrozen(view, src, (*sleAmm)[sfAsset], (*sleAmm)[sfAsset2]))
+            if (isLPTokenFrozen(view, src, ammEntry->at(sfAsset), ammEntry->at(sfAsset2)))
             {
                 return terNO_LINE;
             }
@@ -77,8 +91,8 @@ checkNoRipple(
     beast::Journal j)
 {
     // fetch the ripple lines into and out of this node
-    auto sleIn = view.read(keylet::trustLine(prev, cur, currency));
-    auto sleOut = view.read(keylet::trustLine(cur, next, currency));
+    auto const sleIn = view.read(keylet::trustLine(prev, cur, currency));
+    auto const sleOut = view.read(keylet::trustLine(cur, next, currency));
 
     if (!sleIn || !sleOut)
         return terNO_LINE;

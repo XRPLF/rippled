@@ -1,6 +1,7 @@
 #include <xrpl/tx/transactors/system/LedgerStateFix.h>
 
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -24,10 +25,12 @@ namespace {
 
 using FixType = LedgerStateFix::FixType;
 
-std::array<std::pair<FixType, SField const*>, 2> const kLedgerFixFields = {{
-    {FixType::NfTokenPageLink, &sfOwner},
-    {FixType::BookExchangeRate, &sfBookDirectory},
-}};
+std::array<std::pair<FixType, SField const*>, 2> const kLedgerFixFields = {
+    {
+        {FixType::NfTokenPageLink, &sfOwner},
+        {FixType::BookExchangeRate, &sfBookDirectory},
+    },
+};
 
 [[nodiscard]] SField const*
 fixField(FixType const fixType)
@@ -77,6 +80,12 @@ LedgerStateFix::preflight(PreflightContext const& ctx)
 
     // Each fix type allows exactly one fix-specific field.
     if (!ctx.tx.isFieldPresent(*expectedField) || hasUnexpectedFixField(ctx.tx, *expectedField))
+        return temINVALID;
+
+    // A zero BookDirectory can never identify a ledger entry. With fixCleanup3_5_0, reject it here
+    // so preclaim doesn't read a zero key.
+    if (fixType == FixType::BookExchangeRate && ctx.rules.enabled(fixCleanup3_5_0) &&
+        ctx.tx[sfBookDirectory] == beast::kZero)
         return temINVALID;
 
     return tesSUCCESS;
@@ -138,7 +147,7 @@ LedgerStateFix::doApply()
     if (static_cast<FixType>(ctx_.tx[sfLedgerFixType]) == FixType::BookExchangeRate)
     {
         auto const dirKey = ctx_.tx.getFieldH256(sfBookDirectory);
-        auto sle = view().peek(Keylet(ltDIR_NODE, dirKey));
+        auto const sle = view().peek(Keylet(ltDIR_NODE, dirKey));
         if (!sle)
             return tecINTERNAL;  // LCOV_EXCL_LINE
 

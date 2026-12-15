@@ -31,7 +31,6 @@ class STBitString;
 template <class>
 class STInteger;
 class STNumber;
-class STXChainBridge;
 class STVector256;
 class STCurrency;
 
@@ -71,7 +70,7 @@ class STCurrency;
     STYPE(STI_UINT384, 22)                        \
     STYPE(STI_UINT512, 23)                        \
     STYPE(STI_ISSUE, 24)                          \
-    STYPE(STI_XCHAIN_BRIDGE, 25)                  \
+    /* 25 is reserved */                          \
     STYPE(STI_CURRENCY, 26)                       \
                                                   \
     /* high-level types */                        \
@@ -288,6 +287,11 @@ public:
     static int
     compare(SField const& f1, SField const& f2);
 
+    // For an array field declared with ARRAY_SFIELD, the object field every
+    // element must carry; nullptr for an array declared with UNTYPED_SFIELD.
+    [[nodiscard]] SField const*
+    getElementField() const;
+
     static std::unordered_map<int, SField const*> const&
     getKnownCodeToField()
     {
@@ -298,6 +302,7 @@ private:
     static int num;
     static std::unordered_map<int, SField const*> knownCodeToField;
     static std::unordered_map<std::string, SField const*> knownNameToField;
+    static std::unordered_map<int, SField const*> const kArrayElementField;
 };
 
 /**
@@ -306,7 +311,7 @@ private:
 template <class T>
 struct TypedField : SField
 {
-    using type = T;
+    using Type = T;
 
     template <class... Args>
     explicit TypedField(PrivateAccessTagT pat, Args&&... args);
@@ -361,7 +366,6 @@ using SF_CURRENCY = TypedField<STCurrency>;
 using SF_NUMBER = TypedField<STNumber>;
 using SF_VL = TypedField<STBlob>;
 using SF_VECTOR256 = TypedField<STVector256>;
-using SF_XCHAIN_BRIDGE = TypedField<STXChainBridge>;
 // NOLINTEND(readability-identifier-naming)
 
 //------------------------------------------------------------------------------
@@ -371,15 +375,20 @@ using SF_XCHAIN_BRIDGE = TypedField<STXChainBridge>;
 #undef UNTYPED_SFIELD
 #pragma push_macro("TYPED_SFIELD")
 #undef TYPED_SFIELD
+#pragma push_macro("ARRAY_SFIELD")
+#undef ARRAY_SFIELD
 
 #define UNTYPED_SFIELD(sfName, stiSuffix, fieldValue, ...) extern SField const sfName;
 #define TYPED_SFIELD(sfName, stiSuffix, fieldValue, ...) extern SF_##stiSuffix const sfName;
+#define ARRAY_SFIELD(sfName, fieldValue, sfElement, ...) extern SField const sfName;
 
 extern SField const sfInvalid;  // NOLINT(readability-identifier-naming)
 extern SField const sfGeneric;  // NOLINT(readability-identifier-naming)
 
 #include <xrpl/protocol/detail/sfields.macro>
 
+#undef ARRAY_SFIELD
+#pragma pop_macro("ARRAY_SFIELD")
 #undef TYPED_SFIELD
 #pragma pop_macro("TYPED_SFIELD")
 #undef UNTYPED_SFIELD

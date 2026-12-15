@@ -12,6 +12,7 @@ struct Sections
     static constexpr auto kCrawl = "crawl";
     static constexpr auto kDatabasePath = "database_path";
     static constexpr auto kDebugLogfile = "debug_logfile";
+    static constexpr auto kDisabledPublicRpcs = "disabled_public_rpcs";
     static constexpr auto kElbSupport = "elb_support";
     static constexpr auto kFeatures = "features";
     static constexpr auto kFeeDefault = "fee_default";
@@ -22,9 +23,11 @@ struct Sections
     static constexpr auto kIoWorkers = "io_workers";
     static constexpr auto kIps = "ips";
     static constexpr auto kIpsFixed = "ips_fixed";
+    static constexpr auto kLedgerBuild = "ledger_build";
     static constexpr auto kLedgerHistory = "ledger_history";
     static constexpr auto kLedgerReplay = "ledger_replay";
     static constexpr auto kLedgerTxTables = "ledger_tx_tables";
+    static constexpr auto kLocalLoadFeeUpdates = "local_load_fee_updates";
     static constexpr auto kMaxSubscriptionsPerConnection = "max_subscriptions_per_connection";
     static constexpr auto kMaxTransactions = "max_transactions";
     static constexpr auto kNetworkId = "network_id";
@@ -94,6 +97,7 @@ struct Keys
     static constexpr auto kBbtOptions = "bbt_options";
     static constexpr auto kBgThreads = "bg_threads";
     static constexpr auto kBlockSize = "block_size";
+    static constexpr auto kBytecodeSizeLimit = "bytecode_size_limit";
     static constexpr auto kCacheAge = "cache_age";
     static constexpr auto kCacheMb = "cache_mb";
     static constexpr auto kCacheSize = "cache_size";
@@ -108,6 +112,8 @@ struct Keys
     static constexpr auto kFileSizeMult = "file_size_mult";
     static constexpr auto kFilterBits = "filter_bits";
     static constexpr auto kFilterFull = "filter_full";
+    static constexpr auto kGasLimit = "gas_limit";
+    static constexpr auto kGasPrice = "gas_price";
     static constexpr auto kHardSet = "hard_set";
     static constexpr auto kHighThreads = "high_threads";
     static constexpr auto kHoldTime = "hold_time";
@@ -117,6 +123,7 @@ struct Keys
     static constexpr auto kLedgersInQueue = "ledgers_in_queue";
     static constexpr auto kLimit = "limit";
     static constexpr auto kLogInterval = "log_interval";
+    static constexpr auto kMaxCachedItems = "max_cached_items";
     static constexpr auto kMaxDivergedTime = "max_diverged_time";
     static constexpr auto kMaxLedgerCountsToStore = "max_ledger_counts_to_store";
     static constexpr auto kMaxTrustedCount = "max_trusted_count";

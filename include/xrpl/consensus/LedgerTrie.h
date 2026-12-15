@@ -76,7 +76,8 @@ public:
     Span() : ledger_{typename Ledger::MakeGenesis{}}
     {
         // Require default ledger to be genesis seq
-        XRPL_ASSERT(ledger_.seq() == start_, "xrpl::Span::Span : ledger is genesis");
+        XRPL_ASSERT(
+            ledger_.seq() == start_, "xrpl::ledger_trie_detail::Span::Span : ledger is genesis");
     }
 
     Span(Ledger ledger) : end_{ledger.seq() + Seq{1}}, ledger_{std::move(ledger)}
@@ -143,7 +144,7 @@ private:
     Span(Seq start, Seq end, Ledger l) : start_{start}, end_{end}, ledger_{std::move(l)}
     {
         // Spans cannot be empty
-        XRPL_ASSERT(start < end, "xrpl::Span::Span : non-empty span input");
+        XRPL_ASSERT(start < end, "xrpl::ledger_trie_detail::Span::Span : non-empty span input");
     }
 
     [[nodiscard]] Seq
@@ -211,9 +212,9 @@ struct Node
     void
     erase(Node const* child)
     {
-        auto it = std::ranges::find_if(
+        auto const it = std::ranges::find_if(
             children, [child](std::unique_ptr<Node> const& curr) { return curr.get() == child; });
-        XRPL_ASSERT(it != children.end(), "xrpl::Node::erase : valid input");
+        XRPL_ASSERT(it != children.end(), "xrpl::ledger_trie_detail::Node::erase : valid input");
         std::swap(*it, children.back());
         children.pop_back();
     }

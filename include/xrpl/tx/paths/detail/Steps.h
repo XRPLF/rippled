@@ -1,6 +1,8 @@
 #pragma once
 
+#include <xrpl/basics/MathUtilities.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/protocol/AccountID.h>
@@ -23,6 +25,7 @@
 #include <ostream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -200,7 +203,7 @@ public:
      * Return the number of offers consumed or partially consumed the last time
      * the step ran, including expired and unfunded offers.
      *
-     * N.B. This this not the total number offers consumed by this step for the
+     * N.B. This is not the total number of offers consumed by this step for the
      * entire payment, it is only the number the last time it ran. Offers may
      * be partially consumed multiple times during a payment.
      */
@@ -208,6 +211,17 @@ public:
     offersUsed() const
     {
         return 0;
+    }
+
+    /**
+     * Add the offers that this step removed because the taker crossed its own
+     * offer. Those removals are caused by the transaction.
+     *
+     * @param offers collection the offers are added to
+     */
+    virtual void
+    addSelfCrossedOffers(boost::container::flat_set<UInt256>& offers) const
+    {
     }
 
     /**
@@ -339,7 +353,7 @@ operator==(Strand const& lhs, Strand const& rhs)
  * @param dst Account that is receiving assets
  * @param deliver Asset the dst account will receive
  * (if issuer of deliver == dst, then accept any issuer)
- * @param sendMax Optional asset to send.
+ * @param sendMaxAsset Optional asset to send.
  * @param path Liquidity sources to use for this strand of the payment. The path
  *             contains an ordered collection of the offer books to use and
  *             accounts to ripple through.
@@ -500,6 +514,55 @@ public:
     {
     }
 };
+/** @endcond */
+
+/** @cond INTERNAL */
+// Add two step amounts, returning std::nullopt if the sum is not representable.
+// XRP and MPT sums are always checked.
+[[nodiscard]] inline std::optional<XRPAmount>
+checkedStepAddOpt(XRPAmount const& lhs, XRPAmount const& rhs, bool)
+{
+    if (auto const r = checkedAdd(lhs.drops(), rhs.drops()))
+        return XRPAmount{*r};
+    return std::nullopt;
+}
+
+[[nodiscard]] inline std::optional<MPTAmount>
+checkedStepAddOpt(MPTAmount const& lhs, MPTAmount const& rhs, bool)
+{
+    if (auto const r = checkedAdd(lhs.value(), rhs.value()))
+        return MPTAmount{*r};
+    return std::nullopt;
+}
+
+// IOU overflow is checked only under fixCleanup3_5_0; otherwise
+// std::overflow_error propagates as before.
+[[nodiscard]] inline std::optional<IOUAmount>
+checkedStepAddOpt(IOUAmount const& lhs, IOUAmount const& rhs, bool checkIOU)
+{
+    try
+    {
+        return lhs + rhs;
+    }
+    catch (std::overflow_error const&)
+    {
+        if (checkIOU)
+            return std::nullopt;
+        throw;
+    }
+}
+
+// Add two step amounts. An overflow throws FlowException(tecPATH_DRY), which
+// fails the strand rather than reaching the per-offer overflow handling in
+// BookStep::forEachOffer().
+template <class T>
+[[nodiscard]] T
+checkedStepAdd(T const& lhs, T const& rhs, bool checkIOU)
+{
+    if (auto const r = checkedStepAddOpt(lhs, rhs, checkIOU))
+        return *r;
+    Throw<FlowException>(tecPATH_DRY);
+}
 /** @endcond */
 
 /** @cond INTERNAL */

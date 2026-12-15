@@ -4,6 +4,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/JTx.h>
 
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
@@ -41,6 +42,16 @@ json::Value
 create(Account const& proposer, json::Value const& proposedTx, std::uint32_t expiration);
 
 /**
+ * @brief Build a TransactionProposalCancel naming the proposal to delete.
+ *
+ * @param account The account requesting the cancellation.
+ * @param proposalID The ID of the TransactionProposal to cancel.
+ * @return The TransactionProposalCancel JSON object.
+ */
+json::Value
+cancel(Account const& account, uint256 const& proposalID);
+
+/**
  * @brief Conditions that check what a proposal transaction did to the ledger.
  *
  * Each is named for the generator it verifies, so a submission and its check
@@ -66,7 +77,9 @@ public:
  * @brief Check the ledger effects a TransactionProposalCreate must have,
  * whatever its outcome: on tesSUCCESS a new proposal holding what was
  * submitted, listed in the proposer's directory and paid for by its reserve;
- * otherwise nothing moved. Nothing of the target's moves either way.
+ * otherwise nothing moved. Nothing of the target's moves either way. A Ticket
+ * the proposer pays with is expected to be consumed; attach ticket::Use()
+ * before this condition so it sees the TicketSequence.
  *
  * @code
  * env(proposal::create(alice, payload, expiration), proposal::verify::create());
@@ -177,15 +190,15 @@ createTicket(Env& env, Account const& account, std::uint32_t count = 1);
  * @c expiration(env, 0s) is an expiration that has already passed.
  */
 std::uint32_t
-expiration(Env& env, NetClock::duration delta);
+expiration(Env& env, NetClock::Duration delta);
 
 /**
  * @brief The proposal stored against a target account's ticket.
  * @return empty if no such proposal exists.
  */
-[[nodiscard]] SLE::const_pointer
+[[nodiscard]] SLE::ConstPointer
 entry(Env const& env, AccountID const& target, std::uint32_t ticketSeq);
-[[nodiscard]] SLE::const_pointer
+[[nodiscard]] SLE::ConstPointer
 entry(Env const& env, Account const& target, std::uint32_t ticketSeq);
 
 }  // namespace xrpl::test::jtx::proposal

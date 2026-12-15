@@ -79,13 +79,12 @@ MPTokenIssuanceSet::preflight(PreflightContext const& ctx)
     if (holderID && accountID == holderID)
         return temMALFORMED;
 
-    if (ctx.rules.enabled(featureSingleAssetVault) || ctx.rules.enabled(featureDynamicMPT) ||
-        ctx.rules.enabled(featureConfidentialTransfer))
+    if ((ctx.rules.enabled(featureSingleAssetVault) || ctx.rules.enabled(featureDynamicMPT) ||
+         ctx.rules.enabled(featureConfidentialTransfer)) &&
+        txFlags == 0 && !hasDomain && !hasIssuerElGamalKey && !hasAuditorElGamalKey && !isMutate)
     {
         // Is this transaction actually changing anything ?
-        if (txFlags == 0 && !hasDomain && !hasIssuerElGamalKey && !hasAuditorElGamalKey &&
-            !isMutate)
-            return temMALFORMED;
+        return temMALFORMED;
     }
 
     if (ctx.rules.enabled(featureDynamicMPT))
@@ -196,13 +195,12 @@ MPTokenIssuanceSet::preclaim(PreclaimContext const& ctx)
     auto isImmutable = [&](std::uint32_t flag) -> bool { return currentImmutableFlags & flag; };
 
     auto const enableFlags = ctx.tx.getFlags() & tfMPTokenIssuanceSetEnableFlagMask;
-    if (enableFlags != 0u)
+    if ((enableFlags != 0u) && std::ranges::any_of(flagMapping, [&](auto const& f) {
+            return isImmutable(f.immutableFlag) && ctx.tx.isFlag(f.setFlag);
+        }))
     {
         // If any of the flags to be set is immutable, return tecNO_PERMISSION.
-        if (std::ranges::any_of(flagMapping, [&](auto const& f) {
-                return isImmutable(f.immutableFlag) && ctx.tx.isFlag(f.setFlag);
-            }))
-            return tecNO_PERMISSION;
+        return tecNO_PERMISSION;
     }
 
     if (isImmutable(lsifMPTMetadata) && ctx.tx.isFieldPresent(sfMPTokenMetadata))
@@ -322,7 +320,7 @@ MPTokenIssuanceSet::doApply()
     auto const mptIssuanceID = ctx_.tx[sfMPTokenIssuanceID];
     auto const holderID = ctx_.tx[~sfHolder];
     auto const domainID = ctx_.tx[~sfDomainID];
-    SLE::pointer sle;
+    SLE::Pointer sle;
 
     if (holderID)
     {
@@ -375,7 +373,7 @@ MPTokenIssuanceSet::doApply()
         // this invariant is ever broken by a future change.
         XRPL_ASSERT(
             sle->getType() == ltMPTOKEN_ISSUANCE,
-            "MPTokenIssuanceSet::doApply : modifying MPTokenIssuance");
+            "xrpl::MPTokenIssuanceSet::doApply : modifying MPTokenIssuance");
 
         if (sle->getType() != ltMPTOKEN_ISSUANCE)
             return tecINTERNAL;  // LCOV_EXCL_LINE
@@ -416,7 +414,7 @@ MPTokenIssuanceSet::doApply()
         // This is enforced in preflight.
         XRPL_ASSERT(
             sle->getType() == ltMPTOKEN_ISSUANCE,
-            "MPTokenIssuanceSet::doApply : modifying MPTokenIssuance");
+            "xrpl::MPTokenIssuanceSet::doApply : domain set on MPTokenIssuance");
 
         if (*domainID != beast::kZero)
         {
@@ -444,7 +442,7 @@ MPTokenIssuanceSet::doApply()
         // both sfHolder and an encryption key.
         XRPL_ASSERT(
             sle->getType() == ltMPTOKEN_ISSUANCE,
-            "MPTokenIssuanceSet::doApply : modifying MPTokenIssuance");
+            "xrpl::MPTokenIssuanceSet::doApply::setEncryptionKey : modifying MPTokenIssuance");
 
         // Add sanity check under the amendment ConfidentialMPTKeyRotation.
         // Pre-confidentialMPTKeyRotation did not return tecINTERNAL so
@@ -453,10 +451,7 @@ MPTokenIssuanceSet::doApply()
             return tecINTERNAL;  // LCOV_EXCL_LINE
 
         // NOTE: presence must be checked before the key is overwritten below.
-        bool const isRotation = sle->isFieldPresent(keyField);
-        sle->setFieldVL(keyField, *pubKey);
-
-        if (isRotation)
+        if (sle->isFieldPresent(keyField))
         {
             // Preclaim rejects overwriting an existing key unless the amendment is
             // enabled.
@@ -479,9 +474,20 @@ MPTokenIssuanceSet::doApply()
                 // LCOV_EXCL_STOP
             }
 
+            // Proofs over sfIssuerEncryptedBalance must be verified against the issuer key
+            // that encrypted the mirror balance.
+            //
+            // - Mirrors migrated after an issuer key rotation store their new key in
+            //   MPToken's sfIssuerMirrorEncryptionKey.
+            // - Mirrors that were never migrated carry no record and remain under the original key.
+            //
+            // Save the original key here in MPTokenIssuance object during the first key rotation
+            if (keyField == sfIssuerEncryptionKey && !sle->isFieldPresent(epochField))
+                (*sle)[sfInitialIssuerEncryptionKey] = (*sle)[keyField];
+
             (*sle)[epochField] = epoch + 1;
         }
-
+        (*sle)[keyField] = *pubKey;
         return tesSUCCESS;
     };
 

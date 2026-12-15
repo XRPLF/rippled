@@ -54,9 +54,7 @@ template <class Checker>
 class Logic
 {
 public:
-    // Maps remote endpoints to slots. Since a slot has a
-    // remote endpoint upon construction, this holds all counts_.
-    //
+    // Maps remote endpoints to slots.
     using Slots = std::map<beast::ip::Endpoint, std::shared_ptr<SlotImp>>;
 
     beast::Journal journal;
@@ -90,7 +88,6 @@ public:
     // LiveCache of addresses suitable for gaining initial connections
     Bootcache bootcache;
 
-    // Holds all counts
     Slots slots;
 
     // The addresses (but not port) we are connected to. This includes
@@ -194,7 +191,7 @@ public:
                     "Port not specified for address:" + remoteAddress.toString());
             }
 
-            auto result(fixed_.emplace(
+            auto const result(fixed_.emplace(
                 std::piecewise_construct,
                 std::forward_as_tuple(remoteAddress),
                 std::make_tuple(std::ref(clock))));
@@ -293,7 +290,7 @@ public:
         // Remote address must not already exist
         XRPL_ASSERT(
             result.second,
-            "xrpl::peer_finder::Logic::new_inbound_slot : remote endpoint "
+            "xrpl::peer_finder::Logic::newInboundSlot : remote endpoint "
             "inserted");
         // Add to the connected address list
         connectedAddresses.emplace(remoteEndpoint.address());
@@ -329,7 +326,7 @@ public:
         // Remote address must not already exist
         XRPL_ASSERT(
             result.second,
-            "xrpl::peer_finder::Logic::new_outbound_slot : remote endpoint "
+            "xrpl::peer_finder::Logic::newOutboundSlot : remote endpoint "
             "inserted");
 
         // Add to the connected address list
@@ -439,7 +436,7 @@ public:
         // Mark fixed slot success
         if (slot->fixed() && !slot->inbound())
         {
-            auto iter(fixed_.find(slot->remoteEndpoint()));
+            auto const iter(fixed_.find(slot->remoteEndpoint()));
             if (iter == fixed_.end())
             {
                 logicError(
@@ -485,7 +482,7 @@ public:
 
         // Count how many more outbound attempts to make
         //
-        auto needed(counts_.attemptsNeeded());
+        auto const needed(counts_.attemptsNeeded());
         if (needed == 0)
             return none;
 
@@ -903,7 +900,7 @@ public:
         // Mark fixed slot failure
         if (slot->fixed() && !slot->inbound() && slot->state() != Slot::State::Active)
         {
-            auto iter(fixed_.find(slot->remoteEndpoint()));
+            auto const iter(fixed_.find(slot->remoteEndpoint()));
             if (iter == fixed_.end())
             {
                 logicError(
@@ -943,7 +940,7 @@ public:
             // LCOV_EXCL_START
             default:
                 UNREACHABLE(
-                    "xrpl::peer_finder::Logic::on_closed : invalid slot "
+                    "xrpl::peer_finder::Logic::onClosed : invalid slot "
                     "state");
                 break;
                 // LCOV_EXCL_STOP
@@ -1186,6 +1183,7 @@ public:
         return counts_;
     }
 
+    // NOLINTNEXTLINE(modernize-use-string-view) callers need std::string
     static std::string
     stateString(Slot::State state)
     {

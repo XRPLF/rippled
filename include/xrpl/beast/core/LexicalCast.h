@@ -68,7 +68,7 @@ struct LexicalCast<Out, std::string_view>
         if (first != last && *first == '+')
             ++first;
 
-        auto ret = std::from_chars(first, last, out);
+        auto const ret = std::from_chars(first, last, out);
 
         return ret.ec == std::errc() && ret.ptr == last;
     }
@@ -139,7 +139,7 @@ struct LexicalCast<Out, char const*>
     constexpr bool
     operator()(Out& out, char const* in) const
     {
-        XRPL_ASSERT(in, "beast::detail::LexicalCast(char const*) : non-null input");
+        XRPL_ASSERT(in, "beast::detail::LexicalCast::operator()(char const*) : non-null input");
         return LexicalCast<Out, std::string_view>()(out, in);
     }
 };
@@ -154,7 +154,7 @@ struct LexicalCast<Out, char*>
     constexpr bool
     operator()(Out& out, char* in) const
     {
-        XRPL_ASSERT(in, "beast::detail::LexicalCast(char*) : non-null input");
+        XRPL_ASSERT(in, "beast::detail::LexicalCast::operator()(char*) : non-null input");
         return LexicalCast<Out, std::string_view>()(out, in);
     }
 };

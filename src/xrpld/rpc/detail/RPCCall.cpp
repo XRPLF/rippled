@@ -1,3 +1,4 @@
+// cspell:words evented
 #include <xrpld/rpc/RPCCall.h>
 
 #include <xrpld/core/Config.h>
@@ -23,6 +24,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
@@ -637,6 +639,16 @@ private:
         return rpcError(RpcInvalidParams);
     }
 
+    /**
+     * Reports whether @p jv is a request this client accepts as JSON-RPC 2.0:
+     * an object whose `jsonrpc` is rpc::kJsonRpcVersion and `ripplerpc` is
+     * rpc::kRippleRpcVersion2, carrying an `id` and a `method`, with `params`
+     * absent, null, an array or an object; or a non-empty array of such
+     * objects.
+     *
+     * @param jv The parsed argument.
+     * @return True when the shape is accepted.
+     */
     bool
     isValidJson2(json::Value const& jv)
     {
@@ -649,16 +661,14 @@ private:
             return std::all_of(
                 jv.begin(), jv.end(), [this](auto const& j) { return isValidJson2(j); });
         }
-        if (jv.isObject())
+        if (jv.isObject() && jv.isMember(jss::jsonrpc) &&
+            jv[jss::jsonrpc] == rpc::kJsonRpcVersion && jv.isMember(jss::ripplerpc) &&
+            jv[jss::ripplerpc] == rpc::kRippleRpcVersion2 && jv.isMember(jss::id) &&
+            jv.isMember(jss::method))
         {
-            if (jv.isMember(jss::jsonrpc) && jv[jss::jsonrpc] == "2.0" &&
-                jv.isMember(jss::ripplerpc) && jv[jss::ripplerpc] == "2.0" &&
-                jv.isMember(jss::id) && jv.isMember(jss::method))
-            {
-                return !jv.isMember(jss::params) ||
-                    (jv[jss::params].isNull() || jv[jss::params].isArray() ||
-                     jv[jss::params].isObject());
-            }
+            return !jv.isMember(jss::params) ||
+                (jv[jss::params].isNull() || jv[jss::params].isArray() ||
+                 jv[jss::params].isObject());
         }
         return false;
     }
@@ -927,7 +937,7 @@ private:
                 {
                     // TODO: this was std::move'd before but it does not work in practice.
                     // We would need a Value(std::string&&) for it to work.
-                    // See https://github.com/XRPLF/rippled/issues/6677
+                    // See https://github.com/XRPLF/xrpld/issues/6677
                     jvRequest[accFields[i]] = strParam;
                 }
                 else
@@ -1077,7 +1087,7 @@ private:
         json::Reader reader;
         bool const bOffline = jvParams.size() >= 3 && jvParams[2u].asString() == "offline";
         std::optional<std::string> const field = [&jvParams,
-                                                  bOffline]() -> std::optional<std::string> {
+                                                  bOffline] -> std::optional<std::string> {
             if (jvParams.size() < 3)
                 return std::nullopt;
             if (jvParams.size() < 4 && bOffline)
@@ -1171,10 +1181,10 @@ private:
     {
         json::Value jvRequest{json::ValueType::Object};
 
-        if (jvParams.size() == 2 || jvParams.size() == 4)
+        if ((jvParams.size() == 2 || jvParams.size() == 4) &&
+            jvParams[1u].asString() == jss::binary)
         {
-            if (jvParams[1u].asString() == jss::binary)
-                jvRequest[jss::binary] = true;
+            jvRequest[jss::binary] = true;
         }
 
         if (jvParams.size() >= 3)
@@ -1750,7 +1760,7 @@ public:
     json::Value
     parseCommand(std::string_view strMethod, json::Value const& jvParams, bool allowAnyCommand)
     {
-        if (auto stream = j_.trace())
+        if (auto const stream = j_.trace())
         {
             stream << "Method: '" << strMethod << "'";
             stream << "Params: " << jvParams;
@@ -1831,7 +1841,6 @@ struct RPCCallImp
 {
     explicit RPCCallImp() = default;
 
-    // VFALCO NOTE Is this a to-do comment or a doc comment?
     // Place the async result somewhere useful.
     static void
     callRPCHandler(json::Value* jvOutput, json::Value const& jvInput)
@@ -1934,7 +1943,7 @@ rpcCmdToJson(
 
     jvRequest = rpParser.parseCommand(args[0], jvRpcParams, true);
 
-    auto insertApiVersion = [apiVersion](json::Value& jr) {
+    auto const insertApiVersion = [apiVersion](json::Value& jr) {
         if (jr.isObject() && !jr.isMember(jss::error) && !jr.isMember(jss::api_version))
         {
             jr[jss::api_version] = apiVersion;
@@ -2031,7 +2040,7 @@ rpcClient(
                     setup.client.password,
                     "",
                     // Allow parser to rewrite method.
-                    [&]() -> std::string {
+                    [&] -> std::string {
                         if (jvRequest.isMember(jss::method))
                             return jvRequest[jss::method].asString();
                         return jvRequest.isArray() ? "batch" : args[0];
@@ -2140,9 +2149,8 @@ fromNetwork(
     std::function<void(json::Value const& jvInput)> callbackFuncP,
     std::unordered_map<std::string, std::string> headers)
 {
-    auto j = logs.journal("HTTPClient");
+    auto const j = logs.journal("HTTPClient");
 
-    // Connect to localhost
     if (!quiet)
     {
         JLOG(j.info()) << (bSSL ? "Securely connecting to " : "Connecting to ") << strIp << ":"

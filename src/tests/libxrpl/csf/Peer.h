@@ -33,7 +33,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
-#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -80,7 +80,7 @@ struct Peer
             return proposal_.getJson();
         }
 
-        static std::string
+        static std::string_view
         render()
         {
             return "";
@@ -157,7 +157,7 @@ struct Peer
         {
         }
 
-        [[nodiscard]] NetClock::time_point
+        [[nodiscard]] NetClock::TimePoint
         now() const
         {
             return p_.now();
@@ -453,9 +453,9 @@ struct Peer
     Ledger const*
     acquireLedger(Ledger::ID const& ledgerID)
     {
-        if (auto it = ledgers.find(ledgerID); it != ledgers.end())
+        if (auto const it = ledgers.find(ledgerID); it != ledgers.end())
         {
-            return &(it->second);
+            return &it->second;
         }
 
         // No peers
@@ -463,12 +463,9 @@ struct Peer
             return nullptr;
 
         // Don't retry if we already are acquiring it and haven't timed out
-        auto aIt = acquiringLedgers.find(ledgerID);
-        if (aIt != acquiringLedgers.end())
-        {
-            if (scheduler.now() < aIt->second)
-                return nullptr;
-        }
+        auto const aIt = acquiringLedgers.find(ledgerID);
+        if (aIt != acquiringLedgers.end() && scheduler.now() < aIt->second)
+            return nullptr;
 
         using namespace std::chrono_literals;
         SimDuration minDuration{10s};
@@ -477,13 +474,13 @@ struct Peer
             minDuration = std::min(minDuration, link.data.delay);
 
             // Send a message to neighbors to find the ledger
-            net.send(this, link.target, [to = link.target, from = this, ledgerID]() {
-                if (auto it = to->ledgers.find(ledgerID); it != to->ledgers.end())
+            net.send(this, link.target, [to = link.target, from = this, ledgerID] {
+                if (auto const it = to->ledgers.find(ledgerID); it != to->ledgers.end())
                 {
                     // if the ledger is found, send it back to the original
                     // requesting peer where it is added to the available
                     // ledgers
-                    to->net.send(to, from, [from, ledger = it->second]() {
+                    to->net.send(to, from, [from, ledger = it->second] {
                         from->acquiringLedgers.erase(ledger.id());
                         from->ledgers.emplace(ledger.id(), ledger);
                     });
@@ -498,9 +495,9 @@ struct Peer
     TxSet const*
     acquireTxSet(TxSet::ID const& setId)
     {
-        if (auto it = txSets.find(setId); it != txSets.end())
+        if (auto const it = txSets.find(setId); it != txSets.end())
         {
-            return &(it->second);
+            return &it->second;
         }
 
         // No peers
@@ -508,12 +505,9 @@ struct Peer
             return nullptr;
 
         // Don't retry if we already are acquiring it and haven't timed out
-        auto aIt = acquiringTxSets.find(setId);
-        if (aIt != acquiringTxSets.end())
-        {
-            if (scheduler.now() < aIt->second)
-                return nullptr;
-        }
+        auto const aIt = acquiringTxSets.find(setId);
+        if (aIt != acquiringTxSets.end() && scheduler.now() < aIt->second)
+            return nullptr;
 
         using namespace std::chrono_literals;
         SimDuration minDuration{10s};
@@ -521,13 +515,13 @@ struct Peer
         {
             minDuration = std::min(minDuration, link.data.delay);
             // Send a message to neighbors to find the tx set
-            net.send(this, link.target, [to = link.target, from = this, setId]() {
-                if (auto it = to->txSets.find(setId); it != to->txSets.end())
+            net.send(this, link.target, [to = link.target, from = this, setId] {
+                if (auto const it = to->txSets.find(setId); it != to->txSets.end())
                 {
                     // If the txSet is found, send it back to the original
                     // requesting peer, where it is handled like a TxSet
                     // that was broadcast over the network
-                    to->net.send(to, from, [from, txSet = it->second]() {
+                    to->net.send(to, from, [from, txSet = it->second] {
                         from->acquiringTxSets.erase(txSet.id());
                         from->handle(txSet);
                     });
@@ -557,7 +551,7 @@ struct Peer
     }
 
     Result
-    onClose(Ledger const& prevLedger, NetClock::time_point closeTime, ConsensusMode mode)
+    onClose(Ledger const& prevLedger, NetClock::TimePoint closeTime, ConsensusMode mode)
     {
         issue(CloseLedger{.prevLedger = prevLedger, .txs = openTxs});
 
@@ -571,7 +565,7 @@ struct Peer
     onForceAccept(
         Result const& result,
         Ledger const& prevLedger,
-        NetClock::duration const& closeResolution,
+        NetClock::Duration const& closeResolution,
         ConsensusCloseTimes const& rawCloseTimes,
         ConsensusMode const& mode,
         json::Value const& consensusJson)
@@ -584,13 +578,13 @@ struct Peer
     onAccept(
         Result const& result,
         Ledger const& prevLedger,
-        NetClock::duration const& closeResolution,
+        NetClock::Duration const& closeResolution,
         ConsensusCloseTimes const& rawCloseTimes,
         ConsensusMode const& mode,
         json::Value const& consensusJson,
         bool const validating)
     {
-        schedule(delays.ledgerAccept, [mode, result, prevLedger, closeResolution, this]() {
+        schedule(delays.ledgerAccept, [mode, result, prevLedger, closeResolution, this] {
             bool const proposing = mode == ConsensusMode::Proposing;
             bool const consensusFail = result.state == ConsensusState::MovedOn;
 
@@ -880,17 +874,17 @@ struct Peer
         return earliestAllowedSeq();
     }
 
-    std::pair<std::size_t, HashSet<NodeKeyT>>
+    std::pair<std::size_t, HashSet<NodeIDT>>
     getQuorumKeys()
     {
-        HashSet<NodeKeyT> keys;
+        HashSet<NodeIDT> nodes;
         for (auto const p : trustGraph.trustedPeers(this))
-            keys.insert(p->key);
-        return {quorum, keys};
+            nodes.insert(p->id);
+        return {quorum, nodes};
     }
 
     std::size_t
-    laggards(Ledger::Seq const seq, HashSet<NodeKeyT>& trusted)
+    getLaggards(Ledger::Seq const seq, HashSet<NodeIDT>& trusted)
     {
         return validations.laggards(seq, trusted);
     }
@@ -935,7 +929,7 @@ struct Peer
         consensus.timerEntry(now());
         // only reschedule if not completed
         if (completedLedgers < targetLedgers)
-            scheduler.in(parms().ledgerGRANULARITY, [this]() { timerEntry(); });
+            scheduler.in(parms().ledgerGRANULARITY, [this] { timerEntry(); });
     }
 
     // Called to begin the next round
@@ -963,21 +957,21 @@ struct Peer
     {
         // TODO: Expire validations less frequently?
         validations.expire(j);
-        scheduler.in(parms().ledgerGRANULARITY, [&]() { timerEntry(); });
+        scheduler.in(parms().ledgerGRANULARITY, [&] { timerEntry(); });
         startRound();
     }
 
-    NetClock::time_point
+    NetClock::TimePoint
     now() const
     {
         // We don't care about the actual epochs, but do want the
         // generated NetClock time to be well past its epoch to ensure
-        // any subtractions of two NetClock::time_point in the consensus
+        // any subtractions of two NetClock::TimePoint in the consensus
         // code are positive. (e.g. proposeFRESHNESS)
         using namespace std::chrono;
         using namespace std::chrono_literals;
-        return NetClock::time_point(
-            duration_cast<NetClock::duration>(
+        return NetClock::TimePoint(
+            duration_cast<NetClock::Duration>(
                 scheduler.now().time_since_epoch() + 86400s + clockSkew));
     }
 

@@ -1,10 +1,11 @@
 #pragma once
 
 #include <xrpld/rpc/Context.h>
-#include <xrpld/rpc/Status.h>
+#include <xrpld/rpc/Role.h>
 #include <xrpld/rpc/detail/Tuning.h>
 
 #include <xrpl/basics/UnorderedContainers.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
@@ -19,10 +20,16 @@
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/resource/Charge.h>
 #include <xrpl/server/NetworkOPs.h>
 
+#include <rpcspec/Errors.hpp>
+
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace xrpl {
@@ -49,6 +56,40 @@ std::uint64_t
 getStartHint(SLE::ConstRef sle, AccountID const& accountID);
 
 /**
+ * @brief Gets the page of an account's owner directory that holds a ledger entry.
+ *
+ * Unlike getStartHint, this reads the directory, so the page is correct however
+ * the entry links to the account (for example through sfDestinationNode), and
+ * passes isOnOwnerDirPage.
+ *
+ * @param ledger The ledger view the entry was read from.
+ * @param sle The ledger entry, which must be in the account's owner directory.
+ * @param accountID The account whose owner directory holds the entry.
+ * @return The page holding the entry: the page getStartHint names if it holds the entry, else the
+ *         page another of its node fields names. getStartHint reads a trust line's sfLowNode or
+ *         sfHighNode for the account's side, or sfOwnerNode, as page 0 when absent; the other
+ *         node fields, such as sfDestinationNode, are read only when present.
+ */
+std::uint64_t
+getOwnerDirPage(ReadView const& ledger, SLE::ConstRef sle, AccountID const& accountID);
+
+/**
+ * @brief Tests if a page of an account's owner directory holds an entry.
+ *
+ * @param ledger The ledger view to read the page from.
+ * @param accountID The account whose owner directory is read.
+ * @param key The key of the entry to look for.
+ * @param page The page number within the owner directory.
+ * @return true if the page exists and holds the key, false otherwise.
+ */
+bool
+isOnOwnerDirPage(
+    ReadView const& ledger,
+    AccountID const& accountID,
+    UInt256 const& key,
+    std::uint64_t page);
+
+/**
  * @brief Tests if a ledger entry (SLE) is owned by the specified account.
  *
  * Determines whether the given SLE is related to or owned by the provided
@@ -61,6 +102,37 @@ getStartHint(SLE::ConstRef sle, AccountID const& accountID);
  */
 bool
 isRelatedToAccount(ReadView const& ledger, SLE::ConstRef sle, AccountID const& accountID);
+
+/**
+ * @brief Splits an account marker into the entry to start after and its start hint.
+ *
+ * A marker is a comma-separated index, read as hex, and start hint, read as a decimal integer up
+ * to the next comma, optionally with a leading `+`.
+ *
+ * @param marker The marker passed into the RPC.
+ * @return The index and start hint, or nullopt if the marker does not parse.
+ */
+[[nodiscard]] std::optional<std::pair<uint256, std::uint64_t>>
+parseAccountMarker(std::string_view marker);
+
+/**
+ * @brief The charge for an owner directory walk by account_currencies or noripple_check.
+ *
+ * @param entries How many entries the walk inspected.
+ * @return Medium for at most tuning::kOwnerDirWalkMediumEntries entries, heavy for more.
+ */
+[[nodiscard]] resource::Charge
+ownerDirWalkCharge(std::size_t entries);
+
+/**
+ * @brief Builds the account marker parseAccountMarker reads.
+ *
+ * @param key The index of the entry to resume after.
+ * @param page The owner directory page holding it.
+ * @return The marker, as `<key>,<page>`.
+ */
+[[nodiscard]] std::string
+formatAccountMarker(UInt256 const& key, std::uint64_t page);
 
 /**
  * @brief Checks whether an SField is a UINT64 sf*Node owner-directory
@@ -81,8 +153,22 @@ isOwnerDirNodeField(SField const& field);
  * @param jvArray The JSON value containing an array of account IDs.
  * @return A HashSet containing the parsed AccountID objects.
  */
-HashSet<AccountID>
+HardenedHashSet<AccountID>
 parseAccountIds(json::Value const& jvArray);
+
+/**
+ * @brief Resource charge for an (un)subscribe request naming accounts and MPT
+ * issuances.
+ *
+ * One reference RPC fee per tuning::kSubscriptionsPerReferenceFee entries, so
+ * the charge grows with the subscription-map work the request causes.
+ *
+ * @param entryCount The number of accounts and MPT issuances named by the
+ * request.
+ * @return The charge for the request.
+ */
+[[nodiscard]] resource::Charge
+subscriptionListCharge(std::size_t entryCount);
 
 /**
  * @brief Parses an array of MPT issuance IDs from a JSON value.
@@ -92,8 +178,19 @@ parseAccountIds(json::Value const& jvArray);
  * @param jvArray The JSON value containing an array of MPT issuance IDs.
  * @return A HashSet containing the parsed MPTID objects.
  */
-HashSet<MPTID>
+HardenedHashSet<MPTID>
 parseMPTIssuanceIDs(json::Value const& jvArray);
+
+/**
+ * @brief Clamps a requested limit to the range a role may use.
+ *
+ * @param limit The requested limit.
+ * @param range The allowed range for the limit value.
+ * @param role The role of the requester; an unlimited role is not clamped.
+ * @return The limit to use.
+ */
+[[nodiscard]] unsigned int
+clampLimit(unsigned int limit, tuning::LimitRange const& range, Role const& role);
 
 /**
  * @brief Retrieves the limit value from a JsonContext or sets a default.
@@ -147,7 +244,7 @@ parseXrplLibSeed(json::Value const& params);
  * @param params The JSON value containing RPC parameters.
  * @return A pair consisting of the RPC status and the chosen LedgerEntryType.
  */
-std::pair<rpc::Status, LedgerEntryType>
+std::pair<::rpc::Status, LedgerEntryType>
 chooseLedgerEntryType(json::Value const& params);
 
 /**

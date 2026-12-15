@@ -24,7 +24,6 @@ namespace xrpl {
 // {
 //   public_key: <public_key>
 //   channel_id: 256-bit channel id
-//   drops: 64-bit uint (as string)
 //   signature: signature to verify
 // }
 json::Value
@@ -56,6 +55,11 @@ doChannelVerify(rpc::JsonContext& context)
         }
     }
 
+    if (isWeakEd25519Key(pk->slice()))
+        return rpcError(RpcPublicMalformed);
+
+    if (!params[jss::channel_id].isString())
+        return rpcError(RpcInvalidParams);
     UInt256 channelId;
     if (!channelId.parseHex(params[jss::channel_id].asString()))
         return rpcError(RpcChannelMalformed);
@@ -67,6 +71,9 @@ doChannelVerify(rpc::JsonContext& context)
         return rpcError(RpcChannelAmtMalformed);
 
     std::uint64_t const drops = *optDrops;
+
+    if (!params[jss::signature].isString())
+        return rpcError(RpcInvalidParams);
 
     auto sig = strUnHex(params[jss::signature].asString());
     if (!sig || sig->empty())

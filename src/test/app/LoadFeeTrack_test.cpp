@@ -12,10 +12,10 @@ public:
     void
     run() override
     {
-        Config d;  // get a default configuration object
+        Config d;
         LoadFeeTrack const l;
         {
-            Fees const fees = [&]() {
+            Fees const fees = [&] {
                 Fees f;
                 f.base = d.fees.referenceFee;
                 f.reserve = 200 * kDropsPerXrp;
@@ -28,7 +28,7 @@ public:
             BEAST_EXPECT(scaleFeeLoad(XRPAmount{1}, l, fees, false) == XRPAmount{1});
         }
         {
-            Fees const fees = [&]() {
+            Fees const fees = [&] {
                 Fees f;
                 f.base = d.fees.referenceFee * 10;
                 f.reserve = 200 * kDropsPerXrp;
@@ -41,7 +41,7 @@ public:
             BEAST_EXPECT(scaleFeeLoad(XRPAmount{1}, l, fees, false) == XRPAmount{1});
         }
         {
-            Fees const fees = [&]() {
+            Fees const fees = [&] {
                 Fees f;
                 f.base = d.fees.referenceFee;
                 f.reserve = 200 * kDropsPerXrp;

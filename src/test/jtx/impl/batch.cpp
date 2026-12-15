@@ -27,6 +27,8 @@
 #include <cstdint>
 #include <optional>
 #include <ostream>
+#include <source_location>
+#include <string>
 #include <utility>
 
 namespace xrpl::test::jtx::batch {
@@ -48,7 +50,6 @@ calcConfidentialBatchFee(
     return ((numSigners + 2) * feeDrops) + feeDrops * (kConfidentialFeeMultiplier + 1) * txns;
 }
 
-// Batch.
 json::Value
 outer(jtx::Account const& account, uint32_t seq, STAmount const& fee, std::uint32_t flags)
 {
@@ -60,6 +61,30 @@ outer(jtx::Account const& account, uint32_t seq, STAmount const& fee, std::uint3
     jv[jss::Flags] = flags;
     jv[jss::Fee] = to_string(fee);
     return jv;
+}
+
+void
+validateInnerTxn(
+    Env& env,
+    std::string const& batchID,
+    std::string const& txHash,
+    std::string const& txType,
+    std::string const& result,
+    std::source_location const& loc)
+{
+    json::Value const jrr = env.rpc("tx", txHash)[jss::result];
+    env.test.expect(
+        jrr[sfTransactionType.jsonName] == txType, "TransactionType", loc.file_name(), loc.line());
+    env.test.expect(
+        jrr[jss::meta][sfTransactionResult.jsonName] == result,
+        "TransactionResult",
+        loc.file_name(),
+        loc.line());
+    env.test.expect(
+        jrr[jss::meta][sfParentBatchID.jsonName] == batchID,
+        "ParentBatchID",
+        loc.file_name(),
+        loc.line());
 }
 
 void
@@ -133,7 +158,6 @@ Msig::operator()(Env& env, JTx& jt) const
     auto const index = jt[sfBatchSigners.jsonName].size();
     auto& bso = bs[index][sfBatchSigner.getJsonName()];
     bso[jss::Account] = master.human();
-    bso[jss::SigningPubKey] = "";
     auto& is = bso[sfSigners.getJsonName()];
     for (std::size_t i = 0; i < mySigners.size(); ++i)
     {

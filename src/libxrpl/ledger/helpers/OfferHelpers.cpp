@@ -15,12 +15,12 @@
 namespace xrpl {
 
 TER
-offerDelete(ApplyView& view, SLE::Ref sle, beast::Journal j)
+offerDelete(ApplyView& view, SLE::Ref sle, beast::Journal j, OfferDeleteOptions options)
 {
     if (!sle)
         return tesSUCCESS;
-    auto offerIndex = sle->key();
-    auto owner = sle->getAccountID(sfAccount);
+    auto const offerIndex = sle->key();
+    auto const owner = sle->getAccountID(sfAccount);
 
     // Detect legacy directories.
     UInt256 const uDirectory = sle->getFieldH256(sfBookDirectory);
@@ -57,7 +57,14 @@ offerDelete(ApplyView& view, SLE::Ref sle, beast::Journal j)
 
     decreaseOwnerCountForObject(view, owner, sle, 1, j);
 
-    view.erase(sle);
+    if (options.eraseMode == EraseMode::Persistent)
+    {
+        view.erasePersistent(sle);
+    }
+    else
+    {
+        view.erase(sle);
+    }
 
     return tesSUCCESS;
 }

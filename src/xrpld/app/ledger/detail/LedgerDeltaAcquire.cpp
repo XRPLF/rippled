@@ -44,9 +44,11 @@ LedgerDeltaAcquire::LedgerDeltaAcquire(
           app,
           ledgerHash,
           ledger_replay_parameters::kSubTaskTimeout,
-          {.jobType = JtReplayTask,
-           .jobName = "LedReplDelta",
-           .jobLimit = ledger_replay_parameters::kMaxQueuedTasks},
+          {
+              .jobType = JtReplayTask,
+              .jobName = "LedReplDelta",
+              .jobLimit = ledger_replay_parameters::kMaxQueuedTasks,
+          },
           app.getJournal("LedgerReplayDelta"))
     , inboundLedgers_(inboundLedgers)
     , ledgerSeq_(ledgerSeq)
@@ -91,6 +93,7 @@ LedgerDeltaAcquire::trigger(std::size_t limit, ScopedLockType& sl)
                 return peer->supportsFeature(ProtocolFeature::LedgerReplay) &&
                     peer->hasLedger(hash_, ledgerSeq_);
             },
+            PeerSet::Candidates::Any,
             [this](auto peer) {
                 if (peer->supportsFeature(ProtocolFeature::LedgerReplay))
                 {
@@ -234,18 +237,12 @@ LedgerDeltaAcquire::onLedgerBuilt(ScopedLockType& sl, std::optional<InboundLedge
         firstTime = false;
     }
     app_.getJobQueue().addJob(
-        JtReplayTask, "OnLedBuilt", [=, ledger = this->fullLedger_, &app = this->app_]() {
-            for (auto reason : reasons)
+        JtReplayTask, "OnLedBuilt", [=, ledger = this->fullLedger_, &app = this->app_] {
+            for (auto const reason : reasons)
             {
-                switch (reason)
-                {
-                    case InboundLedger::Reason::GENERIC:
-                        app.getLedgerMaster().storeLedger(ledger);
-                        break;
-                    default:
-                        // TODO for other use cases
-                        break;
-                }
+                // TODO: handle reasons other than GENERIC
+                if (reason == InboundLedger::Reason::GENERIC)
+                    app.getLedgerMaster().storeLedger(ledger);
             }
 
             if (firstTime)
@@ -262,7 +259,7 @@ LedgerDeltaAcquire::notify(ScopedLockType& sl)
     auto const good = !failed_;
     sl.unlock();
 
-    for (auto& cb : toCall)
+    for (auto const& cb : toCall)
     {
         cb(good, hash_);
     }

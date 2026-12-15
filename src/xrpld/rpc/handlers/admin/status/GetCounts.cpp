@@ -20,11 +20,11 @@ namespace xrpl {
 static void
 textTime(
     std::string& text,
-    UptimeClock::time_point& seconds,
+    UptimeClock::TimePoint& seconds,
     char const* unitName,
     std::chrono::seconds unitVal)
 {
-    auto i = seconds.time_since_epoch() / unitVal;
+    auto const i = seconds.time_since_epoch() / unitVal;
 
     if (i == 0)
         return;
@@ -35,17 +35,17 @@ textTime(
         text += ", ";
 
     text += std::to_string(i);
-    text += " ";
+    text += ' ';
     text += unitName;
 
     if (i > 1)
-        text += "s";
+        text += 's';
 }
 
 json::Value
 getCountsJson(Application& app, int minObjectCount)
 {
-    auto objectCounts = CountedObjects::getInstance().getCounts(minObjectCount);
+    auto const objectCounts = CountedObjects::getInstance().getCounts(minObjectCount);
 
     json::Value ret(json::ValueType::Object);
 

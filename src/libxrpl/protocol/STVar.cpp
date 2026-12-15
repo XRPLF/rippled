@@ -16,9 +16,9 @@
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STPathSet.h>
 #include <xrpl/protocol/STVector256.h>
-#include <xrpl/protocol/STXChainBridge.h>
 #include <xrpl/protocol/Serializer.h>
 
+#include <cstddef>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
@@ -101,7 +101,7 @@ STVar::STVar(NonPresentObjectT, SField const& name) : STVar(STI_NOTPRESENT, name
 {
 }
 
-STVar::STVar(SerialIter& sit, SField const& name, int depth)
+STVar::STVar(SerialIter& sit, SField const& name, std::size_t depth)
 {
     if (depth > 10)
         Throw<std::runtime_error>("Maximum nesting depth of STVar exceeded");
@@ -134,9 +134,9 @@ STVar::destroy()
 template <typename... Args>
     requires ValidConstructSTArgs<Args...>
 void
-STVar::constructST(SerializedTypeID id, int depth, Args&&... args)
+STVar::constructST(SerializedTypeID id, std::size_t depth, Args&&... args)
 {
-    auto constructWithDepth = [&]<typename T>() {
+    auto const constructWithDepth = [&]<typename T> {
         if constexpr (std::is_same_v<std::tuple<std::remove_cvref_t<Args>...>, std::tuple<SField>>)
         {
             construct<T>(std::forward<Args>(args)...);
@@ -216,9 +216,6 @@ STVar::constructST(SerializedTypeID id, int depth, Args&&... args)
             return;
         case STI_ISSUE:
             construct<STIssue>(std::forward<Args>(args)...);
-            return;
-        case STI_XCHAIN_BRIDGE:
-            construct<STXChainBridge>(std::forward<Args>(args)...);
             return;
         case STI_CURRENCY:
             construct<STCurrency>(std::forward<Args>(args)...);

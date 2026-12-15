@@ -38,6 +38,9 @@ public:
     preflightSigValidated(PreflightContext const& ctx);
 
     static NotTEC
+    checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j);
+
+    static NotTEC
     checkSign(PreclaimContext const& ctx);
 
     static TER
@@ -57,6 +60,12 @@ public:
         ReadView const& view,
         beast::Journal const& j) override;
 
+    /**
+     * Inner transaction types that preflight rejects before LendingProtocolV1_2.
+     *
+     * Once the amendment is enabled the list only matters when replaying older
+     * ledgers. Remove it when LendingProtocolV1_2 is retired.
+     */
     static constexpr auto kDisabledTxTypes = std::to_array<TxType>({
         ttVAULT_CREATE,
         ttVAULT_SET,

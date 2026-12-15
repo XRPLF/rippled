@@ -79,7 +79,7 @@ public:
     struct TestCase
     {
         std::string name;
-        int size;
+        std::size_t size;
         bool inbound;
         int messageCount;
         std::uint64_t expectedBytesIn;
@@ -91,7 +91,7 @@ public:
     void
     testAddCount()
     {
-        auto run = [&](TestCase const& tc) {
+        auto const run = [&](TestCase const& tc) {
             testcase(tc.name);
             TrafficCount traffic;
 

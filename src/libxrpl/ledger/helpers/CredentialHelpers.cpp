@@ -7,6 +7,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/DepositPreauthEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
@@ -35,7 +36,7 @@ namespace xrpl {
 namespace credentials {
 
 bool
-checkExpired(SLE const& sleCredential, NetClock::time_point const& closed)
+checkExpired(SLE const& sleCredential, NetClock::TimePoint const& closed)
 {
     std::uint32_t const exp =
         sleCredential[~sfExpiration].value_or(std::numeric_limits<std::uint32_t>::max());
@@ -63,7 +64,7 @@ removeExpired(ApplyView& view, STVector256 const& arr, beast::Journal const j)
         {
             JLOG(j.trace()) << "Credentials are expired. Cred: " << sleCred->getText();
             // delete expired credentials even if the transaction failed
-            auto const err = deleteSLE(view, sleCred, j);
+            auto const err = deleteSLE(view, sleCred, j, {.eraseMode = EraseMode::Persistent});
             if (view.rules().enabled(fixCleanup3_1_3) && !isTesSuccess(err))
                 return std::unexpected(err);
             foundExpired = true;
@@ -74,13 +75,13 @@ removeExpired(ApplyView& view, STVector256 const& arr, beast::Journal const j)
 }
 
 TER
-deleteSLE(ApplyView& view, SLE::Ref sleCredential, beast::Journal j)
+deleteSLE(ApplyView& view, SLE::Ref sleCredential, beast::Journal j, DeleteSLEOptions options)
 {
     if (!sleCredential)
         return tecNO_ENTRY;
 
-    auto delSLE = [&view, &sleCredential, j](
-                      AccountID const& account, SField const& node, bool isOwner) -> TER {
+    auto const delSLE = [&view, &sleCredential, j](
+                            AccountID const& account, SField const& node, bool isOwner) -> TER {
         auto const sleAccount = view.peek(keylet::account(account));
         if (!sleAccount)
         {
@@ -122,7 +123,14 @@ deleteSLE(ApplyView& view, SLE::Ref sleCredential, beast::Journal j)
     }
 
     // Remove object from ledger
-    view.erase(sleCredential);
+    if (options.eraseMode == EraseMode::Persistent)
+    {
+        view.erasePersistent(sleCredential);
+    }
+    else
+    {
+        view.erase(sleCredential);
+    }
 
     return tesSUCCESS;
 }
@@ -249,7 +257,7 @@ TER
 authorizedDepositPreauth(ReadView const& view, STVector256 const& credIDs, AccountID const& dst)
 {
     std::set<std::pair<AccountID, Slice>> sorted;
-    std::vector<SLE::const_pointer> lifeExtender;
+    std::vector<SLE::ConstPointer> lifeExtender;
     lifeExtender.reserve(credIDs.size());
     for (auto const& h : credIDs)
     {
@@ -266,7 +274,7 @@ authorizedDepositPreauth(ReadView const& view, STVector256 const& credIDs, Accou
         lifeExtender.push_back(std::move(sleCred));
     }
 
-    if (!view.exists(keylet::depositPreauth(dst, sorted)))
+    if (!DepositPreauthEntryR(dst, sorted, view))
         return tecNO_PERMISSION;
 
     return tesSUCCESS;
@@ -356,7 +364,7 @@ verifyValidDomain(ApplyView& view, AccountID const& account, UInt256 domainID, b
 
     for (auto const& h : credentials)
     {
-        auto sleCredential = view.read(keylet::credential(h));
+        auto const sleCredential = view.read(keylet::credential(h));
         if (!sleCredential)
             continue;  // expired, i.e. deleted in credentials::removeExpired
 
@@ -384,15 +392,12 @@ checkDepositPreauth(
 
     if (sleDst && ((sleDst->getFlags() & lsfDepositAuth) != 0u))
     {
-        if (src != dst)
+        if (src != dst && !DepositPreauthEntryR(dst, src, view))
         {
-            if (!view.exists(keylet::depositPreauth(dst, src)))
-            {
-                return !tx.isFieldPresent(sfCredentialIDs)
-                    ? tecNO_PERMISSION
-                    : credentials::authorizedDepositPreauth(
-                          view, tx.getFieldV256(sfCredentialIDs), dst);
-            }
+            return !tx.isFieldPresent(sfCredentialIDs)
+                ? tecNO_PERMISSION
+                : credentials::authorizedDepositPreauth(
+                      view, tx.getFieldV256(sfCredentialIDs), dst);
         }
     }
 

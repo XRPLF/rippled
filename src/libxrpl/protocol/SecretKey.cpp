@@ -35,7 +35,7 @@ SecretKey::~SecretKey()
     secureErase(buf_, sizeof(buf_));
 }
 
-SecretKey::SecretKey(std::array<std::uint8_t, 32> const& key)
+SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
 {
     std::memcpy(buf_, key.data(), key.size());
 }
@@ -185,7 +185,7 @@ public:
     operator()(std::size_t ordinal) const
     {
         // Generates Nth secret key:
-        auto gsk = [this, tweak = calculateTweak(ordinal)]() {
+        auto const gsk = [this, tweak = calculateTweak(ordinal)] {
             auto rpk = root_;
 
             if (secp256k1_ec_seckey_tweak_add(secp256k1Context(), rpk.data(), tweak.data()) == 1)
@@ -245,7 +245,7 @@ sign(PublicKey const& pk, SecretKey const& sk, Slice const& m)
         case KeyType::Secp256k1: {
             Sha512HalfHasher h;
             h(m.data(), m.size());
-            auto const digest = Sha512HalfHasher::result_type(h);
+            auto const digest = Sha512HalfHasher::ResultType(h);
 
             secp256k1_ecdsa_signature sigImp;
             if (secp256k1_ecdsa_sign(

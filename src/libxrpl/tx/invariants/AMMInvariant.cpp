@@ -101,7 +101,8 @@ ValidAMM::finalizeVote(bool enforce, beast::Journal const& j) const
 }
 
 bool
-ValidAMM::finalizeBid(bool enforce, beast::Journal const& j) const
+ValidAMM::finalizeBid(STTx const& tx, ReadView const& view, bool enforce, beast::Journal const& j)
+    const
 {
     if (ammPoolChanged_)
     {
@@ -123,6 +124,16 @@ ValidAMM::finalizeBid(bool enforce, beast::Journal const& j) const
         if (enforce)
             return false;
         // LCOV_EXCL_STOP
+    }
+    // The burn can't leave the LPToken balance below the floor relative to the pool
+    else if (
+        view.rules().enabled(fixCleanup3_5_0) && ammAccount_ && lptAMMBalanceAfter_ &&
+        !isTesSuccess(checkLPTokenFloor(
+            view, *ammAccount_, tx[sfAsset], tx[sfAsset2], *lptAMMBalanceAfter_, j)))
+    {
+        JLOG(j.error()) << "Invariant failed: AMMBid failed, LPToken balance below the floor "
+                        << *lptAMMBalanceAfter_;
+        return false;
     }
 
     return true;
@@ -179,8 +190,8 @@ ValidAMM::finalizeDelete(bool enforce, bool enforceAMMDelete, TER res, beast::Jo
     if (ammAccount_)
     {
         // LCOV_EXCL_START
-        std::string const msg = (isTesSuccess(res)) ? "AMM object remained on tesSUCCESS"
-                                                    : "AMM object changed on tecINCOMPLETE";
+        std::string const msg = isTesSuccess(res) ? "AMM object remained on tesSUCCESS"
+                                                  : "AMM object changed on tecINCOMPLETE";
         JLOG(j.error()) << "Invariant failed: AMMDelete failed, " << msg;
         if (enforce)
             return false;
@@ -378,7 +389,7 @@ ValidAMM::finalize(
         case ttAMM_WITHDRAW:
             return finalizeWithdraw(tx, view, enforce, enforceAMMDelete, j);
         case ttAMM_BID:
-            return finalizeBid(enforce, j);
+            return finalizeBid(tx, view, enforce, j);
         case ttAMM_VOTE:
             return finalizeVote(enforce, j);
         case ttAMM_DELETE:

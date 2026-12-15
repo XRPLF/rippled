@@ -51,8 +51,6 @@ carryingAdd(std::uint64_t a, std::uint64_t b)
 // Add a u64 to a "big uint" value inplace.
 // The bigint value is stored with the smallest coefficients first
 // (i.e a[0] is the 2^0 coefficient, a[n] is the 2^(64*n) coefficient)
-// panics if overflows (this is a specialized adder for b58 decoding.
-// it should never overflow).
 [[nodiscard]] inline TokenCodecErrc
 inplaceBigintAdd(std::span<std::uint64_t> a, std::uint64_t b)
 {
@@ -119,13 +117,13 @@ inplaceBigintDivRem(std::span<uint64_t> numerator, std::uint64_t divisor)
         // LCOV_EXCL_STOP
     }
 
-    auto toU128 = [](std::uint64_t high, std::uint64_t low) -> unsigned __int128 {
+    auto const toU128 = [](std::uint64_t high, std::uint64_t low) -> unsigned __int128 {
         unsigned __int128 const high128 = high;
         unsigned __int128 const low128 = low;
         return ((high128 << 64) | low128);
     };
-    auto divRe64 = [](unsigned __int128 num,
-                      std::uint64_t denom) -> std::tuple<std::uint64_t, std::uint64_t> {
+    auto const divRe64 = [](unsigned __int128 num,
+                            std::uint64_t denom) -> std::tuple<std::uint64_t, std::uint64_t> {
         unsigned __int128 const denom128 = denom;
         unsigned __int128 const d = num / denom128;
         unsigned __int128 const r = num - (denom128 * d);
