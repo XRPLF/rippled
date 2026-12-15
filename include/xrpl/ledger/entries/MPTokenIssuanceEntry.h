@@ -192,7 +192,12 @@ public:
      * @param waive whether to waive the lsfMPTCanTransfer check.
      * @param depth Current recursion depth; callers outside the
      *              transferability checks should pass 0.
-     * @return tesSUCCESS if the transfer is allowed, tecNO_AUTH otherwise.
+     * @return tesSUCCESS if the transfer is allowed, tecOBJECT_NOT_FOUND if
+     *         the issuance does not exist, tecNO_AUTH if lsfMPTCanTransfer is
+     *         not set (or the underlying asset of a vault share cannot be
+     *         transferred), tefINTERNAL if sfReferenceHolding points to a
+     *         missing entry, or tecINTERNAL if @p depth reaches
+     *         kMaxAssetCheckDepth.
      */
     [[nodiscard]] TER
     canTransfer(
