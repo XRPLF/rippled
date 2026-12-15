@@ -37,6 +37,11 @@ removeTokenOffersWithLimit(
 
 /**
  * Finds the specified token in the owner's token directory.
+ *
+ * @param view the ledger view to read from.
+ * @param owner the account that owns the token.
+ * @param nftokenID the ID of the token to look for.
+ * @return the token, or std::nullopt if @p owner does not hold it.
  */
 std::optional<STObject>
 findToken(ReadView const& view, AccountID const& owner, UInt256 const& nftokenID);
