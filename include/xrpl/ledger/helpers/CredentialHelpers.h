@@ -40,11 +40,7 @@ struct DeleteSLEOptions
 
 // Actually remove a credentials object from the ledger.
 [[nodiscard]] TER
-deleteSLE(
-    ApplyView& view,
-    CredentialEntryW& sleCredential,
-    beast::Journal j,
-    DeleteSLEOptions options = {});
+deleteSLE(CredentialEntryW& sleCredential, beast::Journal j, DeleteSLEOptions options = {});
 
 // Amendment and parameters checks for sfCredentialIDs field
 NotTEC

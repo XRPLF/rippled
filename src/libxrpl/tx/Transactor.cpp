@@ -1372,7 +1372,7 @@ removeExpiredCredentials(ApplyView& view, std::vector<UInt256> const& creds, bea
     {
         if (auto sle = CredentialEntryW(index, view, viewJ))
         {
-            if (auto const ter = credentials::deleteSLE(view, sle, viewJ); !isTesSuccess(ter))
+            if (auto const ter = credentials::deleteSLE(sle, viewJ); !isTesSuccess(ter))
             {
                 JLOG(viewJ.error())
                     << "removeExpiredCredentials: failed to delete expired credential. Err: "
@@ -1622,8 +1622,7 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
                 break;
             case ltCREDENTIAL: {
                 CredentialEntryW cred(sle->key(), view(), viewJ);
-                if (auto const ter = credentials::deleteSLE(view(), cred, viewJ);
-                    !isTesSuccess(ter))
+                if (auto const ter = credentials::deleteSLE(cred, viewJ); !isTesSuccess(ter))
                 {
                     JLOG(viewJ.error()) << "replayPersistentDeletes: failed to delete "
                                            "expired credential. Err: "
