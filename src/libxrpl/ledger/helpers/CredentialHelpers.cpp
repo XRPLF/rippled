@@ -128,9 +128,13 @@ deleteSLE(
 
     // Remove object from ledger
     if (options.eraseMode == EraseMode::Persistent)
+    {
         view.erasePersistent(sleCredential.mutableRawSle());
+    }
     else
+    {
         sleCredential.eraseFromView();
+    }
 
     return tesSUCCESS;
 }
