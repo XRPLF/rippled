@@ -40,15 +40,23 @@ public:
     }
 
     /**
-     * Deletes this offer from the ledger: unlinks it from the owner
-     * directory and from the token's buy/sell directory, and decreases the
-     * owner's reserve count.
+     * Deletes this offer from the ledger.
      *
-     * @return false if the entry does not exist or either directory unlink
-     *         fails; true on success.
+     * An offer is tracked in two separate places: the token's buy directory
+     * (for a buy offer) or sell directory (for a sell offer), and the owner
+     * directory of the account that placed it. This function unlinks the offer
+     * from both, decreases the owner's reserve count, and erases the entry.
+     * With EraseMode::Normal, the entry reports !exists() afterwards.
+     *
+     * @param eraseMode With EraseMode::Persistent, the erase survives a tec
+     *        reset of the view.
+     * @return true on success. false if the entry does not exist or if
+     *         unlinking it from either directory fails.
+     * @throws STObject::FieldErr if sfOwner, sfOwnerNode, sfNFTokenID, or
+     *         sfNFTokenOfferNode is missing.
      */
     bool
-    removeFromLedger()
+    removeFromLedger(EraseMode eraseMode = EraseMode::Normal)
         requires Base::kIsWritable;
 };
 

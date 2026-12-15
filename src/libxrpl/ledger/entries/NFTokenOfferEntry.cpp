@@ -11,31 +11,38 @@ namespace xrpl {
 
 template <typename ViewT>
 bool
-NFTokenOfferEntry<ViewT>::removeFromLedger()
+NFTokenOfferEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
     requires Base::kIsWritable
 {
     if (!this->exists())
         return false;
 
-    auto const owner = this->sleRef()[sfOwner];
+    auto const owner = this->sleRef().at(sfOwner);
 
     if (!this->applyView().dirRemove(
-            keylet::ownerDir(owner), this->sleRef()[sfOwnerNode], this->key(), false))
+            keylet::ownerDir(owner), this->sleRef().at(sfOwnerNode), this->key(), false))
         return false;
 
-    auto const nftokenID = this->sleRef()[sfNFTokenID];
+    auto const nftokenID = this->sleRef().at(sfNFTokenID);
 
     if (!this->applyView().dirRemove(
             this->sleRef().isFlag(lsfSellNFToken) ? keylet::nftSells(nftokenID)
                                                   : keylet::nftBuys(nftokenID),
-            this->sleRef()[sfNFTokenOfferNode],
+            this->sleRef().at(sfNFTokenOfferNode),
             this->key(),
             false))
         return false;
 
     decreaseOwnerCount(this->applyView(), owner, {}, 1, this->journal());
 
-    this->eraseFromView();
+    if (eraseMode == EraseMode::Persistent)
+    {
+        this->applyView().erasePersistent(this->mutableRawSle());
+    }
+    else
+    {
+        this->eraseFromView();
+    }
     return true;
 }
 

@@ -1,7 +1,8 @@
 #!/bin/bash
+# cspell:words seccomp
 # Run pre-compiled sanitizer binaries and confirm each emits its expected diagnostic.
 # Binaries must already exist in <bins_dir> with the layout:
-# <name>-g++ and <name>-clang++ for name in {regular,asan,tsan,ubsan}
+# <name>-<compiler>, for each name and compiler of the loop below.
 
 set -eo pipefail
 
@@ -9,7 +10,8 @@ bins_dir="${1:?usage: $0 <bins_dir>}"
 
 failed_binaries=()
 
-# Run a binary and verify its exit code and output.
+# Run a binary and verify its exit code and output. Each line of
+# <expected_output> must be in the output.
 # Usage: run <binary> <expected_output> <expected_rc>
 function run() {
     local binary="${1}"
@@ -38,28 +40,51 @@ function run() {
         failed=1
     fi
 
-    if ! grep -q "${expected_output}" "${out_file}"; then
-        echo "ERROR: expected '${expected_output}' from ${binary}" >&2
-        failed=1
-    fi
+    local expected
+    while IFS= read -r expected; do
+        if grep -q "${expected}" "${out_file}"; then
+            echo "OK: '${expected}' detected"
+        else
+            echo "ERROR: expected '${expected}' from ${binary}" >&2
+            failed=1
+        fi
+    done <<<"${expected_output}"
 
-    if [ "${failed}" -eq 0 ]; then
-        echo "OK: '${expected_output}' detected"
-    else
+    if [ "${failed}" -ne 0 ]; then
         failed_binaries+=("${binary}")
     fi
 }
 
-declare -A expect=(
+declare -A expect_output=(
     [regular]="Hello from main thread"
 
     [asan]="heap-use-after-free"
     [tsan]="data race"
     [ubsan]="signed integer overflow"
+    [ubsan_suppressions]="Suppressed overflow"
+    # The first line is kLibraryUsePassed of msan.cpp. A false report in the
+    # libc++ part stops the binary before it prints that line.
+    [msan]=$'libc++ use passed\nuse-of-uninitialized-value'
 )
 
-for compiler in g++ clang++; do
-    for name in regular asan tsan ubsan; do
+declare -A expect_rc=(
+    [regular]=0
+
+    [asan]=nonzero
+    [tsan]=nonzero
+    [ubsan]=nonzero
+    [ubsan_suppressions]=0
+    [msan]=nonzero
+)
+
+for compiler in g++ clang++ msan-clang++; do
+    names=(regular asan tsan ubsan ubsan_suppressions)
+    # msan-clang++ is the clang++ that uses the MSan-instrumented libc++.
+    if [ "${compiler}" = "msan-clang++" ]; then
+        names=(msan)
+    fi
+
+    for name in "${names[@]}"; do
         binary="${bins_dir}/${name}-${compiler}"
 
         if [ "${name}" = "tsan" ] && [ "${compiler}" = "g++" ] &&
@@ -70,12 +95,7 @@ for compiler in g++ clang++; do
             continue
         fi
 
-        if [ "${name}" = "regular" ]; then
-            expected_rc=0
-        else
-            expected_rc=nonzero
-        fi
-        run "${binary}" "${expect[$name]}" "${expected_rc}"
+        run "${binary}" "${expect_output[${name}]}" "${expect_rc[${name}]}"
     done
 done
 

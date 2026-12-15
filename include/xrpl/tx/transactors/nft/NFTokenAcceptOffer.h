@@ -21,6 +21,15 @@ private:
     TER
     pay(AccountID const& from, AccountID const& to, STAmount const& amount);
 
+    /**
+     * Executes a single accepted offer: pays the issuer's transfer fee and the other party, then
+     * moves the NFT.
+     *
+     * @param offer The buy or sell offer that the transaction accepts.
+     *
+     * @return tesSUCCESS on success. Otherwise the error from the payment or the NFT transfer,
+     *         such as tecINSUFFICIENT_FUNDS or tecNO_PERMISSION.
+     */
     TER
     acceptOffer(NFTokenOfferEntryR const& offer);
 

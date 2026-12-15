@@ -123,8 +123,6 @@ public:
         env(pay(gw, "carol", usd(1)));
         env(pay(gw, "evita", usd(evitaOfferCount + 1)));
 
-        // Give carol an extra 150 (unfunded) offers when we're using Taker
-        // to accommodate that difference.
         int const carolOfferCount{700};
         nOffers(env, 400, "alice", XRP(1), usd(1));
         nOffers(env, carolOfferCount, "carol", XRP(1), usd(1));
