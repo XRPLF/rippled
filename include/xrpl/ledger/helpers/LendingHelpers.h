@@ -60,10 +60,7 @@ roundToPosteriorBrokerCoverScale(
  * magnitude leaving CoverAvailable. Negates so the posterior is computed for
  * CoverAvailable minus amount, then negates the result back to a
  * non-negative magnitude, per roundToPosteriorBrokerCoverScale's outflow
- * rationale above. Magnitude in, magnitude out -- unlike the vault-side
- * outflow dispatcher (clampVaultOutflow), which takes and returns a negative
- * delta; callers on each side already hold the value in that side's native
- * form.
+ * rationale above.
  */
 [[nodiscard]] STAmount
 debitToPosteriorBrokerCoverScale(
@@ -376,7 +373,7 @@ Number
 computeFullPaymentInterest(
     Number const& theoreticalPrincipalOutstanding,
     Number const& periodicRate,
-    NetClock::time_point parentCloseTime,
+    NetClock::TimePoint parentCloseTime,
     std::uint32_t paymentInterval,
     std::uint32_t prevPaymentDate,
     std::uint32_t startDate,
@@ -645,14 +642,14 @@ Number
 loanLatePaymentInterest(
     Number const& principalOutstanding,
     TenthBips32 lateInterestRate,
-    NetClock::time_point parentCloseTime,
+    NetClock::TimePoint parentCloseTime,
     std::uint32_t nextPaymentDueDate);
 
 Number
 loanAccruedInterest(
     Number const& principalOutstanding,
     Number const& periodicRate,
-    NetClock::time_point parentCloseTime,
+    NetClock::TimePoint parentCloseTime,
     std::uint32_t startDate,
     std::uint32_t prevPaymentDate,
     std::uint32_t paymentInterval);
@@ -721,6 +718,24 @@ isRounded(Asset const& asset, Number const& value, std::int32_t scale);
 // potential extra work at the end.
 enum class LoanPaymentType { Regular = 0, Late, Full, Overpayment };
 
+/**
+ * Makes a loan payment. Handles regular, late, full, and overpayments.
+ * Implements the make_payment function from the XLS-66 spec, Section 3.2.4.4.
+ *
+ * @param asset The Loan's asset.
+ * @param view The apply view. The Loan is updated in it.
+ * @param loan The Loan being paid.
+ * @param brokerSle The LoanBroker that owns the Loan.
+ * @param amount The amount the borrower sent.
+ * @param paymentType The kind of payment to make.
+ * @param j Journal for logging.
+ *
+ * @return The parts the payment is split into. On error, returns `tecKILLED`
+ * if the Loan is already paid off, `tecEXPIRED` if the payment is late and
+ * `paymentType` is not `Late`, `tecINTERNAL` if the next payment due date is
+ * not set, or the error TER of the payment-type handler (for example,
+ * `tecTOO_SOON` or `tecINSUFFICIENT_PAYMENT`).
+ */
 std::expected<LoanPaymentParts, TER>
 loanMakePayment(
     Asset const& asset,

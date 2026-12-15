@@ -249,7 +249,6 @@ public:
             auto const sellIdx = keylet::nftokenOffer(a2, SeqProxy::rawSequence(env.seq(a2))).key;
             env(token::createOffer(a2, nftID, usd(10)), Txflags(tfSellNFToken));
             env.close();
-            //
 
             // Resetting trustline to delete it. This allows to check if
             // already existing offers handled correctly

@@ -158,6 +158,21 @@ determineAsset(
     return std::unexpected(tecWRONG_ASSET);
 }
 
+/**
+ * Computes how much First-Loss Capital to claw back from a LoanBroker.
+ *
+ * @param sleBroker The LoanBroker to claw back from.
+ * @param vaultAsset The Vault's asset, which the result is denominated in.
+ * @param amount The requested amount. If absent or zero, claw back the
+ * maximum.
+ * @param vaultSle The Vault that funds the LoanBroker.
+ * @param rules The rules of the ledger being applied to.
+ *
+ * @return The amount to claw back, capped at the maximum that keeps the
+ * minimum required cover. On error, returns `tecINSUFFICIENT_FUNDS` if there
+ * is no excess cover, or `tecPRECISION_LOSS` if the amount rounds to zero on a
+ * FixedPrecision Vault.
+ */
 std::expected<STAmount, TER>
 determineClawAmount(
     LoanBrokerEntryR const& sleBroker,
