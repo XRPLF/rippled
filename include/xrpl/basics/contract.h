@@ -16,7 +16,7 @@ namespace xrpl {
 */
 
 /**
- * Generates and logs a call stack
+ * Logs the title of an exception that is about to be thrown.
  */
 void
 logThrow(std::string const& title);

@@ -178,15 +178,15 @@ private:
     std::string name_{"default"};
 };
 
-class PeerFinderTest : public ::testing::Test
+struct PeerFinderTest : public ::testing::Test
 {
 public:
     PeerFinderTest()
     {
-        allowEmptyStore(store_);
+        allowEmptyStore(store);
     }
 
-protected:
+public:
     void
     configure(std::size_t ipLimit = 2)
     {
@@ -194,13 +194,13 @@ protected:
         config.autoConnect = false;
         config.listeningPort = 1024;
         config.ipLimit = static_cast<int>(ipLimit);
-        logic_.config(config);
+        logic.config(config);
     }
 
-    NiceMock<MockStore> store_;
-    NiceMock<MockChecker> checker_;
-    TestStopwatch clock_;
-    Logic<NiceMock<MockChecker>> logic_{clock_, store_, checker_, journal()};
+    NiceMock<MockStore> store;
+    NiceMock<MockChecker> checker;
+    TestStopwatch clock;
+    Logic<NiceMock<MockChecker>> logic{clock, store, checker, journal()};
 };
 
 int
@@ -220,25 +220,25 @@ TEST_F(PeerFinderTest, backoff_limits_repeated_connection_attempts)
 {
     auto constexpr kSECONDS = 10000;
 
-    logic_.addFixedPeer("test", endpoint("65.0.0.1:5"));
+    logic.addFixedPeer("test", endpoint("65.0.0.1:5"));
     configure();
 
     std::size_t attempts = 0;
     for (std::size_t i = 0; i < kSECONDS; ++i)
     {
-        auto const list = logic_.autoconnect();
+        auto const list = logic.autoconnect();
         if (!list.empty())
         {
             ASSERT_EQ(list.size(), 1u);
-            auto const [slot, result] = logic_.newOutboundSlot(list.front());
+            auto const [slot, result] = logic.newOutboundSlot(list.front());
             ASSERT_NE(slot, nullptr);
             ASSERT_EQ(result, Result::Success);
-            EXPECT_TRUE(logic_.onConnected(slot, endpoint("65.0.0.2:5")));
-            logic_.onClosed(slot);
+            EXPECT_TRUE(logic.onConnected(slot, endpoint("65.0.0.2:5")));
+            logic.onClosed(slot);
             ++attempts;
         }
-        clock_.advance(std::chrono::seconds(1));
-        logic_.oncePerSecond();
+        clock.advance(std::chrono::seconds(1));
+        logic.oncePerSecond();
     }
 
     EXPECT_LT(attempts, 20u);
@@ -248,7 +248,7 @@ TEST_F(PeerFinderTest, activated_peer_backoff_allows_at_most_one_attempt_per_min
 {
     auto constexpr kSECONDS = 10000;
 
-    logic_.addFixedPeer("test", endpoint("65.0.0.1:5"));
+    logic.addFixedPeer("test", endpoint("65.0.0.1:5"));
     configure();
 
     PublicKey const publicKey(randomKeyPair(KeyType::Secp256k1).first);
@@ -256,20 +256,20 @@ TEST_F(PeerFinderTest, activated_peer_backoff_allows_at_most_one_attempt_per_min
     std::size_t attempts = 0;
     for (std::size_t i = 0; i < kSECONDS; ++i)
     {
-        auto const list = logic_.autoconnect();
+        auto const list = logic.autoconnect();
         if (!list.empty())
         {
             ASSERT_EQ(list.size(), 1u);
-            auto const [slot, result] = logic_.newOutboundSlot(list.front());
+            auto const [slot, result] = logic.newOutboundSlot(list.front());
             ASSERT_NE(slot, nullptr);
             ASSERT_EQ(result, Result::Success);
-            ASSERT_TRUE(logic_.onConnected(slot, endpoint("65.0.0.2:5")));
-            ASSERT_EQ(logic_.activate(slot, publicKey, false), Result::Success);
-            logic_.onClosed(slot);
+            ASSERT_TRUE(logic.onConnected(slot, endpoint("65.0.0.2:5")));
+            ASSERT_EQ(logic.activate(slot, publicKey, false), Result::Success);
+            logic.onClosed(slot);
             ++attempts;
         }
-        clock_.advance(std::chrono::seconds(1));
-        logic_.oncePerSecond();
+        clock.advance(std::chrono::seconds(1));
+        logic.oncePerSecond();
     }
 
     EXPECT_LE(attempts, (kSECONDS + 59u) / 60u);
@@ -280,20 +280,20 @@ TEST_F(PeerFinderTest, duplicate_inbound_slot_is_rejected_for_existing_outbound_
     configure();
 
     auto const remote = endpoint("65.0.0.1:5");
-    auto const [slot1, result1] = logic_.newOutboundSlot(remote);
+    auto const [slot1, result1] = logic.newOutboundSlot(remote);
     ASSERT_NE(slot1, nullptr);
     EXPECT_EQ(result1, Result::Success);
-    EXPECT_EQ(logic_.connectedAddresses.count(remote.address()), 1u);
+    EXPECT_EQ(logic.connectedAddresses.count(remote.address()), 1u);
 
     auto const local = endpoint("65.0.0.2:1024");
-    auto const [slot2, result2] = logic_.newInboundSlot(local, remote);
-    EXPECT_EQ(logic_.connectedAddresses.count(remote.address()), 1u);
+    auto const [slot2, result2] = logic.newInboundSlot(local, remote);
+    EXPECT_EQ(logic.connectedAddresses.count(remote.address()), 1u);
     EXPECT_EQ(result2, Result::DuplicatePeer);
     EXPECT_EQ(slot2, nullptr);
 
     if (slot2)
-        logic_.onClosed(slot2);
-    logic_.onClosed(slot1);
+        logic.onClosed(slot2);
+    logic.onClosed(slot1);
 }
 
 TEST_F(PeerFinderTest, duplicate_outbound_slot_is_rejected_for_existing_inbound_slot)
@@ -303,19 +303,19 @@ TEST_F(PeerFinderTest, duplicate_outbound_slot_is_rejected_for_existing_inbound_
     auto const remote = endpoint("65.0.0.1:5");
     auto const local = endpoint("65.0.0.2:1024");
 
-    auto const [slot1, result1] = logic_.newInboundSlot(local, remote);
+    auto const [slot1, result1] = logic.newInboundSlot(local, remote);
     ASSERT_NE(slot1, nullptr);
     EXPECT_EQ(result1, Result::Success);
-    EXPECT_EQ(logic_.connectedAddresses.count(remote.address()), 1u);
+    EXPECT_EQ(logic.connectedAddresses.count(remote.address()), 1u);
 
-    auto const [slot2, result2] = logic_.newOutboundSlot(remote);
+    auto const [slot2, result2] = logic.newOutboundSlot(remote);
     EXPECT_EQ(result2, Result::DuplicatePeer);
-    EXPECT_EQ(logic_.connectedAddresses.count(remote.address()), 1u);
+    EXPECT_EQ(logic.connectedAddresses.count(remote.address()), 1u);
     EXPECT_EQ(slot2, nullptr);
 
     if (slot2)
-        logic_.onClosed(slot2);
-    logic_.onClosed(slot1);
+        logic.onClosed(slot2);
+    logic.onClosed(slot1);
 }
 
 TEST_F(PeerFinderTest, peer_limit_exceeded_rejects_additional_inbound_slot)
@@ -323,22 +323,22 @@ TEST_F(PeerFinderTest, peer_limit_exceeded_rejects_additional_inbound_slot)
     configure();
 
     auto const local = endpoint("65.0.0.2:1024");
-    auto const [slot, result] = logic_.newInboundSlot(local, endpoint("55.104.0.2:1025"));
+    auto const [slot, result] = logic.newInboundSlot(local, endpoint("55.104.0.2:1025"));
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(result, Result::Success);
 
-    auto const [slot1, result1] = logic_.newInboundSlot(local, endpoint("55.104.0.2:1026"));
+    auto const [slot1, result1] = logic.newInboundSlot(local, endpoint("55.104.0.2:1026"));
     ASSERT_NE(slot1, nullptr);
     EXPECT_EQ(result1, Result::Success);
 
-    auto const [slot2, result2] = logic_.newInboundSlot(local, endpoint("55.104.0.2:1027"));
+    auto const [slot2, result2] = logic.newInboundSlot(local, endpoint("55.104.0.2:1027"));
     EXPECT_EQ(result2, Result::IpLimitExceeded);
     EXPECT_EQ(slot2, nullptr);
 
     if (slot2)
-        logic_.onClosed(slot2);
-    logic_.onClosed(slot1);
-    logic_.onClosed(slot);
+        logic.onClosed(slot2);
+    logic.onClosed(slot1);
+    logic.onClosed(slot);
 }
 
 TEST_F(PeerFinderTest, activate_rejects_duplicate_public_key)
@@ -348,24 +348,24 @@ TEST_F(PeerFinderTest, activate_rejects_duplicate_public_key)
     auto const local = endpoint("65.0.0.2:1024");
     PublicKey const publicKey(randomKeyPair(KeyType::Secp256k1).first);
 
-    auto const [slot, result] = logic_.newOutboundSlot(endpoint("55.104.0.2:1025"));
+    auto const [slot, result] = logic.newOutboundSlot(endpoint("55.104.0.2:1025"));
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(result, Result::Success);
 
-    auto const [slot2, result2] = logic_.newOutboundSlot(endpoint("55.104.0.2:1026"));
+    auto const [slot2, result2] = logic.newOutboundSlot(endpoint("55.104.0.2:1026"));
     ASSERT_NE(slot2, nullptr);
     EXPECT_EQ(result2, Result::Success);
 
-    EXPECT_TRUE(logic_.onConnected(slot, local));
-    EXPECT_TRUE(logic_.onConnected(slot2, local));
+    EXPECT_TRUE(logic.onConnected(slot, local));
+    EXPECT_TRUE(logic.onConnected(slot2, local));
 
-    EXPECT_EQ(logic_.activate(slot, publicKey, false), Result::Success);
-    EXPECT_EQ(logic_.activate(slot2, publicKey, false), Result::DuplicatePeer);
+    EXPECT_EQ(logic.activate(slot, publicKey, false), Result::Success);
+    EXPECT_EQ(logic.activate(slot2, publicKey, false), Result::DuplicatePeer);
 
-    logic_.onClosed(slot);
+    logic.onClosed(slot);
 
-    EXPECT_EQ(logic_.activate(slot2, publicKey, false), Result::Success);
-    logic_.onClosed(slot2);
+    EXPECT_EQ(logic.activate(slot2, publicKey, false), Result::Success);
+    logic.onClosed(slot2);
 }
 
 TEST_F(PeerFinderTest, activate_rejects_inbound_when_inbound_connections_are_disabled)
@@ -375,11 +375,11 @@ TEST_F(PeerFinderTest, activate_rejects_inbound_when_inbound_connections_are_dis
     PublicKey const publicKey(randomKeyPair(KeyType::Secp256k1).first);
     auto const local = endpoint("65.0.0.2:1024");
 
-    auto const [slot, result] = logic_.newInboundSlot(local, endpoint("55.104.0.2:1025"));
+    auto const [slot, result] = logic.newInboundSlot(local, endpoint("55.104.0.2:1025"));
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(result, Result::Success);
 
-    EXPECT_EQ(logic_.activate(slot, publicKey, false), Result::InboundDisabled);
+    EXPECT_EQ(logic.activate(slot, publicKey, false), Result::InboundDisabled);
 
     {
         Config config;
@@ -387,36 +387,36 @@ TEST_F(PeerFinderTest, activate_rejects_inbound_when_inbound_connections_are_dis
         config.listeningPort = 1024;
         config.ipLimit = 2;
         config.inPeers = 1;
-        logic_.config(config);
+        logic.config(config);
     }
 
-    EXPECT_EQ(logic_.activate(slot, publicKey, false), Result::Success);
+    EXPECT_EQ(logic.activate(slot, publicKey, false), Result::Success);
 
-    auto const [slot2, result2] = logic_.newInboundSlot(local, endpoint("55.104.0.2:1026"));
+    auto const [slot2, result2] = logic.newInboundSlot(local, endpoint("55.104.0.2:1026"));
     ASSERT_NE(slot2, nullptr);
     EXPECT_EQ(result2, Result::Success);
 
     PublicKey const publicKey2(randomKeyPair(KeyType::Secp256k1).first);
-    EXPECT_EQ(logic_.activate(slot2, publicKey2, false), Result::Full);
+    EXPECT_EQ(logic.activate(slot2, publicKey2, false), Result::Full);
 
-    logic_.onClosed(slot2);
-    logic_.onClosed(slot);
+    logic.onClosed(slot2);
+    logic.onClosed(slot);
 }
 
 TEST_F(PeerFinderTest, add_fixed_peer_rejects_endpoint_without_port)
 {
-    EXPECT_THROW(logic_.addFixedPeer("test", endpoint("65.0.0.2")), std::runtime_error);
+    EXPECT_THROW(logic.addFixedPeer("test", endpoint("65.0.0.2")), std::runtime_error);
 }
 
 TEST_F(PeerFinderTest, on_connected_rejects_self_connection)
 {
     auto const local = endpoint("65.0.0.2:1234");
-    auto const [slot, result] = logic_.newOutboundSlot(local);
+    auto const [slot, result] = logic.newOutboundSlot(local);
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(result, Result::Success);
 
-    EXPECT_FALSE(logic_.onConnected(slot, local));
-    logic_.onClosed(slot);
+    EXPECT_FALSE(logic.onConnected(slot, local));
+    logic.onClosed(slot);
 }
 
 TEST(PeerFinderResult, converts_all_result_values_to_strings)
@@ -631,7 +631,7 @@ TEST_F(PeerFinderTest, preprocess_filters_invalid_duplicate_and_extra_self_endpo
 {
     auto const local = endpoint("65.0.0.1:10001");
     auto const remote = endpoint("65.0.0.2:10002");
-    auto const slot = std::make_shared<SlotImp>(local, remote, false, clock_);
+    auto const slot = std::make_shared<SlotImp>(local, remote, false, clock);
     Endpoints endpoints{
         Endpoint{endpoint("65.0.0.3:10003"), tuning::kMaxHops + 1},
         Endpoint{endpoint("0.0.0.0:2459"), 0},
@@ -642,7 +642,7 @@ TEST_F(PeerFinderTest, preprocess_filters_invalid_duplicate_and_extra_self_endpo
         Endpoint{endpoint("65.0.0.6:10006"), 2},
     };
 
-    logic_.preprocess(slot, endpoints);
+    logic.preprocess(slot, endpoints);
 
     ASSERT_EQ(endpoints.size(), 2u);
     EXPECT_EQ(endpoints.front().address, remote.atPort(2459));
@@ -658,35 +658,35 @@ TEST_F(PeerFinderTest, on_endpoints_checks_neighbor_before_caching_it)
     config.listeningPort = 1024;
     config.ipLimit = 2;
     config.inPeers = 1;
-    logic_.config(config);
+    logic.config(config);
 
     auto const local = endpoint("65.0.0.1:10001");
     auto const remote = endpoint("55.104.0.2:1025");
-    auto const [slot, result] = logic_.newInboundSlot(local, remote);
+    auto const [slot, result] = logic.newInboundSlot(local, remote);
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(result, Result::Success);
     PublicKey const publicKey(randomKeyPair(KeyType::Secp256k1).first);
-    ASSERT_EQ(logic_.activate(slot, publicKey, false), Result::Success);
+    ASSERT_EQ(logic.activate(slot, publicKey, false), Result::Success);
 
     Endpoints const advertised{Endpoint{endpoint("0.0.0.0:2459"), 0}};
-    logic_.onEndpoints(slot, advertised);
+    logic.onEndpoints(slot, advertised);
 
-    ASSERT_EQ(checker_.asyncConnects.size(), 1u);
-    EXPECT_EQ(checker_.asyncConnects.front(), remote.atPort(2459));
+    ASSERT_EQ(checker.asyncConnects.size(), 1u);
+    EXPECT_EQ(checker.asyncConnects.front(), remote.atPort(2459));
     EXPECT_EQ(slot->listeningPort(), std::optional<std::uint16_t>{2459});
     EXPECT_TRUE(slot->checked);
     EXPECT_TRUE(slot->canAccept);
-    EXPECT_TRUE(logic_.livecache.empty());
+    EXPECT_TRUE(logic.livecache.empty());
 
-    clock_.advance(tuning::kSecondsPerMessage);
-    logic_.onEndpoints(slot, advertised);
-    EXPECT_EQ(logic_.livecache.size(), 1u);
-    EXPECT_EQ(logic_.bootcache.size(), 1u);
+    clock.advance(tuning::kSecondsPerMessage);
+    logic.onEndpoints(slot, advertised);
+    EXPECT_EQ(logic.livecache.size(), 1u);
+    EXPECT_EQ(logic.bootcache.size(), 1u);
 
-    logic_.onEndpoints(slot, Endpoints{Endpoint{endpoint("65.0.0.9:10009"), 1}});
-    EXPECT_EQ(logic_.livecache.size(), 1u);
+    logic.onEndpoints(slot, Endpoints{Endpoint{endpoint("65.0.0.9:10009"), 1}});
+    EXPECT_EQ(logic.livecache.size(), 1u);
 
-    logic_.onClosed(slot);
+    logic.onClosed(slot);
 }
 
 TEST_F(PeerFinderTest, on_endpoints_skips_failed_neighbor_connectivity_checks)
@@ -696,27 +696,27 @@ TEST_F(PeerFinderTest, on_endpoints_skips_failed_neighbor_connectivity_checks)
     config.listeningPort = 1024;
     config.ipLimit = 2;
     config.inPeers = 1;
-    logic_.config(config);
+    logic.config(config);
 
-    checker_.nextError = boost::asio::error::host_unreachable;
+    checker.nextError = boost::asio::error::host_unreachable;
     auto const local = endpoint("65.0.0.1:10001");
     auto const remote = endpoint("55.104.0.3:1025");
-    auto const [slot, result] = logic_.newInboundSlot(local, remote);
+    auto const [slot, result] = logic.newInboundSlot(local, remote);
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(result, Result::Success);
     PublicKey const publicKey(randomKeyPair(KeyType::Secp256k1).first);
-    ASSERT_EQ(logic_.activate(slot, publicKey, false), Result::Success);
+    ASSERT_EQ(logic.activate(slot, publicKey, false), Result::Success);
 
     Endpoints const advertised{Endpoint{endpoint("0.0.0.0:2459"), 0}};
-    logic_.onEndpoints(slot, advertised);
+    logic.onEndpoints(slot, advertised);
     EXPECT_TRUE(slot->checked);
     EXPECT_FALSE(slot->canAccept);
 
-    clock_.advance(tuning::kSecondsPerMessage);
-    logic_.onEndpoints(slot, advertised);
-    EXPECT_TRUE(logic_.livecache.empty());
+    clock.advance(tuning::kSecondsPerMessage);
+    logic.onEndpoints(slot, advertised);
+    EXPECT_TRUE(logic.livecache.empty());
 
-    logic_.onClosed(slot);
+    logic.onClosed(slot);
 }
 
 TEST_F(PeerFinderTest, on_endpoints_waits_for_pending_connectivity_check)
@@ -726,30 +726,30 @@ TEST_F(PeerFinderTest, on_endpoints_waits_for_pending_connectivity_check)
     config.listeningPort = 1024;
     config.ipLimit = 2;
     config.inPeers = 1;
-    logic_.config(config);
+    logic.config(config);
 
-    checker_.completeAsync = false;
+    checker.completeAsync = false;
     auto const local = endpoint("65.0.0.1:10001");
     auto const remote = endpoint("55.104.0.4:1025");
-    auto const [slot, result] = logic_.newInboundSlot(local, remote);
+    auto const [slot, result] = logic.newInboundSlot(local, remote);
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(result, Result::Success);
     PublicKey const publicKey(randomKeyPair(KeyType::Secp256k1).first);
-    ASSERT_EQ(logic_.activate(slot, publicKey, false), Result::Success);
+    ASSERT_EQ(logic.activate(slot, publicKey, false), Result::Success);
 
     Endpoints const advertised{Endpoint{endpoint("0.0.0.0:2459"), 0}};
-    logic_.onEndpoints(slot, advertised);
+    logic.onEndpoints(slot, advertised);
     EXPECT_TRUE(slot->connectivityCheckInProgress);
 
-    clock_.advance(tuning::kSecondsPerMessage);
-    logic_.onEndpoints(slot, advertised);
-    EXPECT_EQ(checker_.asyncConnects.size(), 1u);
-    EXPECT_TRUE(logic_.livecache.empty());
+    clock.advance(tuning::kSecondsPerMessage);
+    logic.onEndpoints(slot, advertised);
+    EXPECT_EQ(checker.asyncConnects.size(), 1u);
+    EXPECT_TRUE(logic.livecache.empty());
 
-    checker_.completeAsync = true;
-    logic_.checkComplete(remote, remote.atPort(2459), boost::asio::error::operation_aborted);
+    checker.completeAsync = true;
+    logic.checkComplete(remote, remote.atPort(2459), boost::asio::error::operation_aborted);
     slot->connectivityCheckInProgress = false;
-    logic_.onClosed(slot);
+    logic.onClosed(slot);
 }
 
 TEST_F(PeerFinderTest, builds_endpoint_messages_and_redirects_from_livecache)
@@ -761,31 +761,31 @@ TEST_F(PeerFinderTest, builds_endpoint_messages_and_redirects_from_livecache)
     config.inPeers = 2;
     config.outPeers = 2;
     config.ipLimit = 2;
-    logic_.config(config);
+    logic.config(config);
 
     auto const remote = endpoint("55.104.0.5:1025");
     auto const live = endpoint("65.0.0.10:10010");
-    logic_.livecache.insert(Endpoint{live, 1});
+    logic.livecache.insert(Endpoint{live, 1});
 
-    auto const [slot, result] = logic_.newOutboundSlot(remote);
+    auto const [slot, result] = logic.newOutboundSlot(remote);
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(result, Result::Success);
-    ASSERT_TRUE(logic_.onConnected(slot, endpoint("65.0.0.1:10001")));
+    ASSERT_TRUE(logic.onConnected(slot, endpoint("65.0.0.1:10001")));
     PublicKey const publicKey(randomKeyPair(KeyType::Secp256k1).first);
-    ASSERT_EQ(logic_.activate(slot, publicKey, false), Result::Success);
+    ASSERT_EQ(logic.activate(slot, publicKey, false), Result::Success);
 
-    auto const messages = logic_.buildEndpointsForPeers();
+    auto const messages = logic.buildEndpointsForPeers();
     ASSERT_EQ(messages.size(), 1u);
     auto const& sent = messages.front().second;
     EXPECT_TRUE(std::ranges::any_of(sent, [](Endpoint const& ep) { return ep.hops == 0; }));
     EXPECT_TRUE(
         std::ranges::any_of(sent, [&live](Endpoint const& ep) { return ep.address == live; }));
-    EXPECT_TRUE(logic_.buildEndpointsForPeers().empty());
+    EXPECT_TRUE(logic.buildEndpointsForPeers().empty());
 
-    auto const redirects = logic_.redirect(slot);
+    auto const redirects = logic.redirect(slot);
     EXPECT_FALSE(redirects.empty());
 
-    logic_.onClosed(slot);
+    logic.onClosed(slot);
 }
 
 TEST_F(PeerFinderTest, autoconnect_uses_livecache_then_bootcache)
@@ -796,17 +796,17 @@ TEST_F(PeerFinderTest, autoconnect_uses_livecache_then_bootcache)
     config.outPeers = 1;
     config.inPeers = 0;
     config.ipLimit = 1;
-    logic_.config(config);
+    logic.config(config);
 
     auto const live = endpoint("65.0.0.11:10011");
-    logic_.livecache.insert(Endpoint{live, 1});
-    auto const liveAddresses = logic_.autoconnect();
+    logic.livecache.insert(Endpoint{live, 1});
+    auto const liveAddresses = logic.autoconnect();
     ASSERT_EQ(liveAddresses.size(), 1u);
     EXPECT_EQ(liveAddresses.front(), live);
 
     auto const boot = endpoint("65.0.0.12:10012");
-    EXPECT_TRUE(logic_.bootcache.insertStatic(boot));
-    auto const bootAddresses = logic_.autoconnect();
+    EXPECT_TRUE(logic.bootcache.insertStatic(boot));
+    auto const bootAddresses = logic.autoconnect();
     ASSERT_EQ(bootAddresses.size(), 1u);
     EXPECT_EQ(bootAddresses.front(), boot);
 }
@@ -815,36 +815,36 @@ TEST_F(PeerFinderTest, sources_redirects_status_and_validation_paths_are_exercis
 {
     auto const source = std::make_shared<TestSource>("static");
     source->resultsToFetch.addresses = {endpoint("65.0.0.13:10013")};
-    logic_.addStaticSource(source);
+    logic.addStaticSource(source);
     EXPECT_EQ(source->fetchCount, 1);
-    EXPECT_EQ(logic_.bootcache.size(), 1u);
+    EXPECT_EQ(logic.bootcache.size(), 1u);
 
     auto const failing = std::make_shared<TestSource>("failing");
     failing->resultsToFetch.error = boost::asio::error::host_unreachable;
-    logic_.fetch(failing);
+    logic.fetch(failing);
     EXPECT_EQ(failing->fetchCount, 1);
 
     auto const dynamic = std::make_shared<TestSource>("dynamic");
-    logic_.addSource(dynamic);
-    ASSERT_EQ(logic_.sources.size(), 1u);
-    EXPECT_EQ(logic_.sources.front(), dynamic);
+    logic.addSource(dynamic);
+    ASSERT_EQ(logic.sources.size(), 1u);
+    EXPECT_EQ(logic.sources.front(), dynamic);
 
     std::vector<boost::asio::ip::tcp::endpoint> redirects{
         {boost::asio::ip::make_address("65.0.0.14"), 10014},
         {boost::asio::ip::make_address("65.0.0.15"), 10015},
     };
-    logic_.onRedirects(redirects.begin(), redirects.end(), redirects.front());
-    EXPECT_EQ(logic_.bootcache.size(), 3u);
+    logic.onRedirects(redirects.begin(), redirects.end(), redirects.front());
+    EXPECT_EQ(logic.bootcache.size(), 3u);
 
-    EXPECT_FALSE(logic_.isValidAddress(endpoint("0.0.0.0:10016")));
-    EXPECT_FALSE(logic_.isValidAddress(endpoint("10.0.0.1:10017")));
-    EXPECT_FALSE(logic_.isValidAddress(endpoint("65.0.0.16")));
-    EXPECT_TRUE(logic_.isValidAddress(endpoint("65.0.0.16:10016")));
+    EXPECT_FALSE(logic.isValidAddress(endpoint("0.0.0.0:10016")));
+    EXPECT_FALSE(logic.isValidAddress(endpoint("10.0.0.1:10017")));
+    EXPECT_FALSE(logic.isValidAddress(endpoint("65.0.0.16")));
+    EXPECT_TRUE(logic.isValidAddress(endpoint("65.0.0.16:10016")));
 
     JsonPropertyStream stream;
     {
         beast::PropertyStream::Map map(stream);
-        logic_.onWrite(map);
+        logic.onWrite(map);
     }
     EXPECT_TRUE(stream.top().isMember("peers"));
     EXPECT_TRUE(stream.top().isMember("counts"));
@@ -858,16 +858,16 @@ TEST_F(PeerFinderTest, sources_redirects_status_and_validation_paths_are_exercis
     defaultCancel.cancel();
     defaultCancel.fetch(results, journal());
 
-    logic_.fetchSource = dynamic;
-    logic_.stop();
-    EXPECT_TRUE(logic_.stopping);
+    logic.fetchSource = dynamic;
+    logic.stop();
+    EXPECT_TRUE(logic.stopping);
     EXPECT_EQ(dynamic->cancelCount, 1);
 
     auto const ignored = std::make_shared<TestSource>("ignored");
-    logic_.fetch(ignored);
+    logic.fetch(ignored);
     EXPECT_EQ(ignored->fetchCount, 0);
 
-    logic_.checkComplete(
+    logic.checkComplete(
         endpoint("65.0.0.18:10018"), endpoint("65.0.0.19:10019"), boost::system::error_code{});
 }
 
