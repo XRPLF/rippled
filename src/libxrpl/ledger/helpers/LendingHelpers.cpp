@@ -327,8 +327,9 @@ isRounded(Asset const& asset, Number const& value, std::int32_t scale)
 }
 
 [[nodiscard]] bool
-isPaymentLate(ReadView const& view, LoanEntryR const& loanSle)
+isPaymentLate(LoanEntryR const& loanSle)
 {
+    auto const& view = loanSle.readView();
     return hasExpired(
         view,
         loanSle->at(sfNextPaymentDueDate),
@@ -1059,7 +1060,6 @@ tryOverpayment(
  */
 std::expected<LoanPaymentParts, TER>
 doOverpayment(
-    Rules const& rules,
     Asset const& asset,
     std::int32_t loanScale,
     ExtendedPaymentComponents const& overpaymentComponents,
@@ -1090,7 +1090,7 @@ doOverpayment(
     // Attempt to re-amortize the loan with the overpayment applied.
     // This modifies the temporary copies, leaving the proxies unchanged.
     auto const ret = tryOverpayment(
-        rules,
+        loan.readView().rules(),
         asset,
         loanScale,
         overpaymentComponents,
@@ -1154,7 +1154,7 @@ doOverpayment(
     //   3. The overpayment's penalty interest part (= untrackedInterest
     //      for the overpayment path; see computeOverpaymentComponents):
     //        trackedInterestPart()
-    [[maybe_unused]] bool const fix320Enabled = rules.enabled(fixCleanup3_2_0);
+    [[maybe_unused]] bool const fix320Enabled = loan.readView().rules().enabled(fixCleanup3_2_0);
     XRPL_ASSERT_IF(
         fix320Enabled,
         overpaymentComponents.trackedPrincipalDelta ==
@@ -1204,13 +1204,13 @@ doOverpayment(
 std::expected<ExtendedPaymentComponents, TER>
 computeLatePayment(
     Asset const& asset,
-    ReadView const& view,
     LoanEntryR const& loan,
     ExtendedPaymentComponents const& periodic,
     STAmount const& amount,
     TenthBips16 managementFeeRate,
     beast::Journal j)
 {
+    auto const& view = loan.readView();
     std::int32_t const nextDueDate = loan->at(sfNextPaymentDueDate);
     std::int32_t const loanScale = loan->at(sfLoanScale);
 
@@ -1219,7 +1219,7 @@ computeLatePayment(
     // regular payment path on whether the loan is actually late at the
     // exact due date boundary (amendment-gated: Exclusive once
     // fixCleanup3_4_0 is enabled, Inclusive otherwise).
-    if (!isPaymentLate(view, loan))
+    if (!isPaymentLate(loan))
         return std::unexpected(tecTOO_SOON);
 
     // Calculate the penalty interest based on how long the payment is overdue.
@@ -1299,13 +1299,13 @@ computeLatePayment(
 std::expected<ExtendedPaymentComponents, TER>
 computeFullPayment(
     Asset const& asset,
-    ReadView const& view,
     LoanEntryR const& loan,
     Number const& periodicRate,
     STAmount const& amount,
     TenthBips16 managementFeeRate,
     beast::Journal j)
 {
+    auto const& view = loan.readView();
     std::uint32_t const paymentRemaining = loan->at(sfPaymentRemaining);
     std::int32_t const loanScale = loan->at(sfLoanScale);
 
@@ -1647,14 +1647,13 @@ computePaymentComponents(
  */
 PaymentComponents
 computePaymentComponents(
-    Rules const& rules,
     Asset const& asset,
     LoanEntryW& loan,
     Number const& periodicRate,
     TenthBips16 managementFeeRate)
 {
     return computePaymentComponents(
-        rules,
+        loan.readView().rules(),
         asset,
         loan->at(sfLoanScale),
         loan->at(sfTotalValueOutstanding),
@@ -1764,7 +1763,6 @@ loanRatesFor(LoanEntryR const& loan, SLE::ConstRef brokerSle)
 std::expected<LoanPaymentParts, TER>
 makeFullPayment(
     Asset const& asset,
-    ApplyView const& view,
     LoanEntryW& loan,
     SLE::ConstRef brokerSle,
     STAmount const& amount,
@@ -1773,7 +1771,7 @@ makeFullPayment(
     auto const [managementFeeRate, periodicRate] = loanRatesFor(loan, brokerSle);
 
     auto const fullPaymentComponents =
-        computeFullPayment(asset, view, loan, periodicRate, amount, managementFeeRate, j);
+        computeFullPayment(asset, loan, periodicRate, amount, managementFeeRate, j);
 
     // computeFullPayment only ever fails with a genuine error TER (never
     // tesSUCCESS), so there is no separate "no-op" outcome to handle here.
@@ -1789,7 +1787,6 @@ makeFullPayment(
 std::expected<LoanPaymentParts, TER>
 makeLatePayment(
     Asset const& asset,
-    ApplyView const& view,
     LoanEntryW& loan,
     SLE::ConstRef brokerSle,
     STAmount const& amount,
@@ -1799,15 +1796,14 @@ makeLatePayment(
 
     Number const serviceFee = loan->at(sfLoanServiceFee);
     ExtendedPaymentComponents const periodic{
-        computePaymentComponents(view.rules(), asset, loan, periodicRate, managementFeeRate),
-        serviceFee};
+        computePaymentComponents(asset, loan, periodicRate, managementFeeRate), serviceFee};
     XRPL_ASSERT_PARTS(
         periodic.trackedPrincipalDelta >= 0,
         "xrpl::detail::makeLatePayment",
         "regular payment valid principal");
 
     auto const latePaymentComponents =
-        computeLatePayment(asset, view, loan, periodic, amount, managementFeeRate, j);
+        computeLatePayment(asset, loan, periodic, amount, managementFeeRate, j);
 
     // computeLatePayment only ever fails with a genuine error TER (never
     // tesSUCCESS), so there is no separate "no-op" outcome to handle here.
@@ -1823,7 +1819,6 @@ makeLatePayment(
 std::expected<LoanPaymentParts, TER>
 makeRegularPayment(
     Asset const& asset,
-    ApplyView const& view,
     LoanEntryW& loan,
     SLE::ConstRef brokerSle,
     STAmount const& amount,
@@ -1831,6 +1826,8 @@ makeRegularPayment(
     beast::Journal j)
 {
     using namespace lending;
+
+    auto const& view = loan.readView();
 
     XRPL_ASSERT_PARTS(
         paymentType == LoanPaymentType::Regular || paymentType == LoanPaymentType::Overpayment,
@@ -1843,8 +1840,7 @@ makeRegularPayment(
     Number const serviceFee = loan->at(sfLoanServiceFee);
 
     ExtendedPaymentComponents periodic{
-        computePaymentComponents(view.rules(), asset, loan, periodicRate, managementFeeRate),
-        serviceFee};
+        computePaymentComponents(asset, loan, periodicRate, managementFeeRate), serviceFee};
     XRPL_ASSERT_PARTS(
         periodic.trackedPrincipalDelta >= 0,
         "xrpl::detail::makeRegularPayment",
@@ -1883,8 +1879,7 @@ makeRegularPayment(
             break;
 
         periodic = ExtendedPaymentComponents{
-            computePaymentComponents(view.rules(), asset, loan, periodicRate, managementFeeRate),
-            serviceFee};
+            computePaymentComponents(asset, loan, periodicRate, managementFeeRate), serviceFee};
     }
 
     if (numPayments == 0)
@@ -1960,7 +1955,6 @@ makeRegularPayment(
                     "xrpl::detail::makeRegularPayment",
                     "overpayment penalty did not reduce value of loan");
                 if (auto const overResult = doOverpayment(
-                        view.rules(),
                         asset,
                         loanScale,
                         overpaymentComponents,
@@ -2399,13 +2393,14 @@ computeLoanProperties(
 std::expected<LoanPaymentParts, TER>
 loanMakePayment(
     Asset const& asset,
-    ApplyView const& view,
     LoanEntryW& loan,
     SLE::ConstRef brokerSle,
     STAmount const& amount,
     LoanPaymentType const paymentType,
     beast::Journal j)
 {
+    auto const& view = loan.readView();
+
     if (loan->at(sfPaymentRemaining) == 0 || loan->at(sfPrincipalOutstanding) == 0)
     {
         // Loan complete this is already checked in LoanPay::preclaim()
@@ -2430,7 +2425,7 @@ loanMakePayment(
 
     // -------------------------------------------------------------
     // A late payment not flagged as late overrides all other options.
-    if (paymentType != LoanPaymentType::Late && isPaymentLate(view, loan))
+    if (paymentType != LoanPaymentType::Late && isPaymentLate(loan))
     {
         // If the payment is late, and the late flag was not set, it's not
         // valid
@@ -2446,12 +2441,12 @@ loanMakePayment(
     switch (paymentType)
     {
         case LoanPaymentType::Full:
-            return detail::makeFullPayment(asset, view, loan, brokerSle, amount, j);
+            return detail::makeFullPayment(asset, loan, brokerSle, amount, j);
         case LoanPaymentType::Late:
-            return detail::makeLatePayment(asset, view, loan, brokerSle, amount, j);
+            return detail::makeLatePayment(asset, loan, brokerSle, amount, j);
         case LoanPaymentType::Regular:
         case LoanPaymentType::Overpayment:
-            return detail::makeRegularPayment(asset, view, loan, brokerSle, amount, paymentType, j);
+            return detail::makeRegularPayment(asset, loan, brokerSle, amount, paymentType, j);
     }
 
     // LCOV_EXCL_START

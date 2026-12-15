@@ -186,12 +186,13 @@ namespace {
 // writer's sync -- this function never touches sfAssetsTotal directly.
 [[nodiscard]] TER
 defaultLoanFixedPrecision(
-    ApplyView& view,
     LoanEntryW& loanSle,
     SLE::Ref brokerSle,
     SLE::Ref vaultSle,
     beast::Journal j)
 {
+    auto& view = loanSle.applyView();
+
     Number const principalOutstanding = loanSle->at(sfPrincipalOutstanding);
     Number const scheduledInterest = loanSle->at(sfTotalValueOutstanding) - principalOutstanding -
         loanSle->at(sfManagementFeeOutstanding);
@@ -249,14 +250,15 @@ defaultLoanFixedPrecision(
 
 TER
 LoanManage::defaultLoan(
-    ApplyView& view,
     LoanEntryW& loanSle,
     SLE::Ref brokerSle,
     SLE::Ref vaultSle,
     beast::Journal j)
 {
     if (getVaultVersion(vaultSle) == VaultVersion::FixedPrecision)
-        return defaultLoanFixedPrecision(view, loanSle, brokerSle, vaultSle, j);
+        return defaultLoanFixedPrecision(loanSle, brokerSle, vaultSle, j);
+
+    auto& view = loanSle.applyView();
 
     auto const vaultAsset = *vaultSle->at(sfAsset);
     // Calculate the amount of the Default that First-Loss Capital covers:
@@ -404,15 +406,16 @@ LoanManage::defaultLoan(
 
 TER
 LoanManage::impairLoan(
-    ApplyView& view,
     LoanEntryW& loanSle,
     SLE::Ref vaultSle,
     Asset const& vaultAsset,
     beast::Journal j)
 {
+    auto& view = loanSle.applyView();
+
     bool const fixEnabled340 = view.rules().enabled(fixCleanup3_4_0);
 
-    if (fixEnabled340 && !isPaymentLate(view, loanSle))
+    if (fixEnabled340 && !isPaymentLate(loanSle))
     {
         JLOG(j.warn()) << "Cannot impair a loan that is not late";
         return tecTOO_SOON;
@@ -460,7 +463,7 @@ LoanManage::impairLoan(
     if (!fixEnabled340)
     {
         auto loanNextDueProxy = loanSle->at(sfNextPaymentDueDate);
-        if (!isPaymentLate(view, loanSle))
+        if (!isPaymentLate(loanSle))
         {
             // loan payment is not yet late move the next payment due date to now
             loanNextDueProxy = view.parentCloseTime().time_since_epoch().count();
@@ -473,12 +476,13 @@ LoanManage::impairLoan(
 
 [[nodiscard]] TER
 LoanManage::unimpairLoan(
-    ApplyView& view,
     LoanEntryW& loanSle,
     SLE::Ref vaultSle,
     Asset const& vaultAsset,
     beast::Journal j)
 {
+    auto& view = loanSle.applyView();
+
     // Update the Vault object (clear "paper loss")
     bool const fixedPrecision = getVaultVersion(vaultSle) == VaultVersion::FixedPrecision;
     Number const lossReversed = loanVaultExposure(vaultSle, loanSle);
@@ -559,11 +563,11 @@ LoanManage::doApply()
         // Valid flag combinations are checked in preflight. No flags is valid -
         // just a noop.
         if (tx.isFlag(tfLoanDefault))
-            return defaultLoan(view, loanSle, brokerSle, vaultSle, j_);
+            return defaultLoan(loanSle, brokerSle, vaultSle, j_);
         if (tx.isFlag(tfLoanImpair))
-            return impairLoan(view, loanSle, vaultSle, vaultAsset, j_);
+            return impairLoan(loanSle, vaultSle, vaultAsset, j_);
         if (tx.isFlag(tfLoanUnimpair))
-            return unimpairLoan(view, loanSle, vaultSle, vaultAsset, j_);
+            return unimpairLoan(loanSle, vaultSle, vaultAsset, j_);
         // NoOp, as described above.
         return tesSUCCESS;
     }();
