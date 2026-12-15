@@ -145,11 +145,14 @@ public:
      * before ledger entries are added or removed. Positive to add, negative
      * to subtract.
      *
+     * The member logs to the journal of this entry. An entry that has no journal logs nothing.
+     *
      * @param ownerCountAdj Positive to add to count, negative to reduce count
-     * @return The liquid XRP amount available to the account
+     * @return The liquid XRP amount available to the account, or zero if this entry does not
+     * exist.
      */
     [[nodiscard]] XRPAmount
-    xrpLiquid(std::int32_t ownerCountAdj = 0) const;
+    xrpLiquid(std::int32_t ownerCountAdj) const;
 
     /**
      * Returns true if this account has the global freeze flag set.
