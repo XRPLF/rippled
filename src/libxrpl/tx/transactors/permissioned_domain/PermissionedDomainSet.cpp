@@ -131,7 +131,7 @@ PermissionedDomainSet::doApply()
 
         slePd->setFieldU64(sfOwnerNode, *page);
         // If we succeeded, the new entry counts against the creator's reserve.
-        ownerSle.increaseOwnerCount(nullptr, 1);
+        ownerSle.increaseOwnerCount(1);
         view().insert(slePd);
     }
 

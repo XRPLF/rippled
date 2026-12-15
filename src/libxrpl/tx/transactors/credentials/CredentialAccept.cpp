@@ -89,17 +89,20 @@ CredentialAccept::doApply()
 
     // Both exist as credential object exist itself (checked in preclaim)
     AccountRootEntryW sleSubject(accountID_, view(), j_);
-    auto sleIssuer = AccountRootEntryW(issuer, view());
+    AccountRootEntryW sleIssuer(issuer, view(), j_);
 
     if (!sleSubject || !sleIssuer)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
-    auto txSponsorSle = getTxReserveSponsor(ctx_.getApplyViewContext());
+    auto txSponsorSle = getTxReserveSponsor(ctx_.getApplyViewContext(), j_);
     if (!txSponsorSle)
         return txSponsorSle.error();  // LCOV_EXCL_LINE
 
     if (auto const ret = sleSubject.checkReserve(
-            ctx_.getApplyViewContext(), preFeeBalance_, *txSponsorSle, {.ownerCountDelta = 1});
+            ctx_.getApplyViewContext(),
+            preFeeBalance_,
+            sponsorPtr(*txSponsorSle),
+            {.ownerCountDelta = 1});
         !isTesSuccess(ret))
         return ret;
 
@@ -113,7 +116,8 @@ CredentialAccept::doApply()
     {
         JLOG(j_.trace()) << "Credential is expired: " << sleCred->getText();
         // delete expired credentials even if the transaction failed
-        auto const err = credentials::deleteSLE(view(), sleCred, j_);
+        auto const err =
+            credentials::deleteSLE(view(), sleCred, j_, {.eraseMode = EraseMode::Persistent});
         return isTesSuccess(err) ? tecEXPIRED : err;
     }
 
@@ -122,7 +126,7 @@ CredentialAccept::doApply()
     // Release the original creation sponsor from the credential (it covered
     // the issuer's reserve), then assign the accept tx's sponsor (if any) so
     // the credential reflects whoever is now covering the subject's reserve.
-    decreaseOwnerCountForObject(view(), sleIssuer, sleCred, 1, j_);
+    decreaseOwnerCountForObject(view(), sleIssuer, sleCred, 1);
     removeSponsorFromLedgerEntry(sleCred);
 
     addSponsorToLedgerEntry(ctx_.getApplyViewContext(), sleCred);

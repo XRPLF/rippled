@@ -82,7 +82,7 @@ LoanDelete::doApply()
     if (!loanSle)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     auto const borrower = loanSle->at(sfBorrower);
-    auto borrowerSle = AccountRootEntryW(borrower, view);
+    AccountRootEntryW borrowerSle(borrower, view, j_);
     if (!borrowerSle)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
@@ -130,7 +130,7 @@ LoanDelete::doApply()
         }
     }
     // Decrement the borrower's owner count
-    decreaseOwnerCountForObject(view, borrowerSle, loanSle, 1, j_);
+    decreaseOwnerCountForObject(view, borrowerSle, loanSle, 1);
 
     associateAsset(*vaultSle, vaultAsset);
 

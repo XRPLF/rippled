@@ -327,12 +327,12 @@ LoanBrokerSet::doApply()
 
         // Increases the owner count by two: one for the LoanBroker object, and
         // one for the pseudo-account.
-        owner.increaseOwnerCount(nullptr, 2);
+        owner.increaseOwnerCount(2);
         if (preFeeBalance_ < owner.reserve())
             return tecINSUFFICIENT_RESERVE;
 
         auto maybePseudo =
-            AccountRootEntryW::createPseudoAccount(view, broker->key(), sfLoanBrokerID);
+            AccountRootEntryW::createPseudoAccount(view, broker->key(), sfLoanBrokerID, j_);
         if (!maybePseudo)
             return maybePseudo.error();  // LCOV_EXCL_LINE
         auto const& pseudo = *maybePseudo;

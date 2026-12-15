@@ -56,7 +56,6 @@ struct AnyAmount;
 // doesn't even exist. Using this in an
 // inappropriate context will generate a
 // compile error.
-//
 struct None
 {
     Asset asset;

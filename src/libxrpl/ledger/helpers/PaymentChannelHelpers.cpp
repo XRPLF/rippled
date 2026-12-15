@@ -52,14 +52,14 @@ closeChannel(SLE::Ref slep, ApplyView& view, UInt256 const& key, beast::Journal 
     }
 
     // Transfer amount back to owner, decrement owner count
-    auto sle = AccountRootEntryW(src, view);
+    AccountRootEntryW sle(src, view, j);
     if (!sle)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
     XRPL_ASSERT(
         (*slep)[sfAmount] >= (*slep)[sfBalance], "xrpl::closeChannel : minimum channel amount");
     (*sle)[sfBalance] = (*sle)[sfBalance] + (*slep)[sfAmount] - (*slep)[sfBalance];
-    decreaseOwnerCountForObject(view, sle, slep, 1, j);
+    decreaseOwnerCountForObject(view, sle, slep, 1);
     sle.updateInView();
 
     // Remove PayChan from ledger
