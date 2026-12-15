@@ -313,13 +313,18 @@ class InvariantsVault_test : public InvariantsBase
         using EditVault = std::function<void(SLE&)>;
 
         // What a loan holds in its vault: its principal in AssetsDeployed and, while it is
-        // impaired, in LossUnrealized too. AssetsTotal follows AssetsDeployed.
+        // impaired, in LossUnrealized too, and its interest in YieldUnrealized. AssetsTotal
+        // follows AssetsDeployed.
         auto const bookLoan = [](SLE& vault, SLE const& loan, int sign) {
             Number const principal = loan.at(sfPrincipalOutstanding) * sign;
             vault.at(sfAssetsDeployed) += principal;
             vault.at(sfAssetsTotal) += principal;
             if (loan.isFlag(lsfLoanImpaired))
                 vault.at(sfLossUnrealized) += principal;
+            vault.at(sfYieldUnrealized) +=
+                (loan.at(sfTotalValueOutstanding) - loan.at(sfPrincipalOutstanding) -
+                 loan.at(sfManagementFeeOutstanding)) *
+                sign;
         };
 
         // Puts a loan of 100 with one payment left under a new closed XRP broker, lets tx change
@@ -1379,6 +1384,37 @@ class InvariantsVault_test : public InvariantsBase
                 {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
                 precloseXrp);
 
+            // A loan origination that books one more unit of interest than the loan holds.
+            doInvariantCheck(
+                makeEnv(all_),
+                {
+                    "loan transaction must change yield unrealized by the change in its loans' "
+                    "interest outstanding",
+                },
+                [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                    return kAdjust(
+                        ac.view(),
+                        vaultOf(a1, ac),
+                        Adjustments{
+                            .assetsAvailable = -200,
+                            .assetsDeployed = 200,
+                            .yieldUnrealized = 51,
+                            .vaultAssets = -200,
+                            .accountAssets = AccountAmount{.account = a2.id(), .amount = 200},
+                            .createLoan =
+                                LoanParams{
+                                    .principalOutstanding = 200,
+                                    .totalValueOutstanding = 250,
+                                    .borrower = a2.id(),
+                                },
+                        });
+                },
+                XRPAmount{},
+                STTx{ttLOAN_SET, [](STObject& tx) { tx.at(sfPrincipalRequested) = Number(200); }},
+                // The loan has no broker, which trips an invariant that runs on any result.
+                {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+                precloseXrp);
+
             // An impairment that moves assets.
             doInvariantCheck(
                 makeEnv(all_),
@@ -1679,6 +1715,9 @@ class InvariantsVault_test : public InvariantsBase
             std::string const lossRule =
                 "loan transaction must change loss unrealized by the change in its impaired "
                 "loans' PrincipalOutstanding";
+            std::string const yieldRule =
+                "loan transaction must change yield unrealized by the change in its loans' "
+                "interest outstanding";
 
             struct Break
             {
@@ -1700,7 +1739,10 @@ class InvariantsVault_test : public InvariantsBase
                     .seedLoan = seedLoan(false, true),
                     .changeLoan = [](SLE& sle, std::uint32_t) { sle.setFlag(lsfLoanImpaired); },
                     .breaks =
-                        {{.changeVault = moveVault(sfLossUnrealized, 1), .expected = lossRule}},
+                        {
+                            {.changeVault = moveVault(sfLossUnrealized, 1), .expected = lossRule},
+                            {.changeVault = moveVault(sfYieldUnrealized, 1), .expected = yieldRule},
+                        },
                 },
                 {
                     .name = "unimpair",
@@ -1708,7 +1750,13 @@ class InvariantsVault_test : public InvariantsBase
                     .seedLoan = seedLoan(true, false),
                     .changeLoan = [](SLE& sle, std::uint32_t) { sle.clearFlag(lsfLoanImpaired); },
                     .breaks =
-                        {{.changeVault = moveVault(sfLossUnrealized, 1), .expected = lossRule}},
+                        {
+                            {.changeVault = moveVault(sfLossUnrealized, 1), .expected = lossRule},
+                            {
+                                .changeVault = moveVault(sfYieldUnrealized, -1),
+                                .expected = yieldRule,
+                            },
+                        },
                 },
                 {
                     .name = "default of an impaired loan",
@@ -1727,9 +1775,13 @@ class InvariantsVault_test : public InvariantsBase
                             {.changeVault = moveDeployed(1), .expected = deployedRule},
                             {.changeVault = moveVault(sfLossUnrealized, 1), .expected = lossRule},
                             {
-                                .changeVault = moveVault(sfYieldUnrealized, 1),
+                                // The default takes the loan's 60 of interest off, so 61 more
+                                // leaves YieldUnrealized higher than before.
+                                .changeVault = moveVault(sfYieldUnrealized, 61),
                                 .expected = "loan default must not raise yield unrealized",
                             },
+                            {.changeVault = moveVault(sfYieldUnrealized, -1),
+                             .expected = yieldRule},
                         },
                 },
                 {
@@ -1748,6 +1800,9 @@ class InvariantsVault_test : public InvariantsBase
                             {.changeVault = moveDeployed(-1), .expected = deployedRule},
                             {.changeVault = moveVault(sfLossUnrealized, 1), .expected = lossRule},
                             {.changeVault = moveVault(sfLossUnrealized, -1), .expected = lossRule},
+                            {.changeVault = moveVault(sfYieldUnrealized, 1), .expected = yieldRule},
+                            {.changeVault = moveVault(sfYieldUnrealized, -1),
+                             .expected = yieldRule},
                         },
                 },
             };
@@ -3793,10 +3848,12 @@ class InvariantsVault_test : public InvariantsBase
                     env.app(), ov, tx, tesSUCCESS, env.current()->fees().base, TapNone, jlog};
                 CurrentTransactionRulesGuard const rulesGuard(ov.rules());
 
-                // ValidVault::finalizeLoanSet needs the vault among the modified entries.
+                // ValidVault::finalizeLoanSet needs the vault among the modified entries. The
+                // loan's interest of 100 is booked in YieldUnrealized.
                 auto const sleVault = ac.view().peek(vaultKeylet);
                 if (!BEAST_EXPECT(sleVault))
                     continue;
+                sleVault->at(sfYieldUnrealized) += Number(100);
                 ac.view().update(sleVault);
                 auto const schedule = c.makeSchedule(sleVault->at(sfRedemptionDate));
 

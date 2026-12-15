@@ -67,6 +67,8 @@ namespace xrpl {
  *     over the loans the transaction touched (a created loan counts 0 before)
  *   - LossUnrealized changes exactly as much as the sum, over the same loans,
  *     of the PrincipalOutstanding of each impaired loan
+ *   - YieldUnrealized changes exactly as much as the sum, over the same loans,
+ *     of TotalValueOutstanding - PrincipalOutstanding - ManagementFeeOutstanding
  *   - LoanSet lowers AssetsAvailable by PrincipalRequested
  *   - LoanPay does not lower AssetsAvailable
  *   - a default does not lower AssetsAvailable or raise YieldUnrealized, and
@@ -138,6 +140,9 @@ private:
     // Loan, else 0. A created Loan counts 0 before and a deleted one 0 after.
     Number loanPrincipalDelta_ = 0;
     Number loanImpairedPrincipalDelta_ = 0;
+    // Over the same Loans, the sum of the change in TotalValueOutstanding - PrincipalOutstanding -
+    // ManagementFeeOutstanding.
+    Number loanInterestDelta_ = 0;
     // The pseudo-account of the LoanBroker the transaction touched.
     std::optional<AccountID> loanBrokerPseudoId_;
 

@@ -60,6 +60,17 @@ impairedPrincipal(SLE const& loan)
     return loan.isFlag(lsfLoanImpaired) ? Number(loan.at(sfPrincipalOutstanding)) : Number{};
 }
 
+// The interest a Loan holds in its vault's YieldUnrealized on a FixedPrecision vault: what is still
+// owed less the principal and the management fee. LoanSet, LoanPay and a default move
+// YieldUnrealized by the change in it, computed the same way.
+[[nodiscard]] Number
+scheduledInterest(SLE const& loan)
+{
+    XRPL_ASSERT(loan.getType() == ltLOAN, "xrpl::scheduledInterest : Loan object");
+    return loan.at(sfTotalValueOutstanding) - loan.at(sfPrincipalOutstanding) -
+        loan.at(sfManagementFeeOutstanding);
+}
+
 }  // namespace
 
 ValidVault::Vault
@@ -130,6 +141,7 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
             case ltLOAN:
                 loanPrincipalDelta_ -= before->at(sfPrincipalOutstanding);
                 loanImpairedPrincipalDelta_ -= impairedPrincipal(*before);
+                loanInterestDelta_ -= scheduledInterest(*before);
                 break;
             case ltMPTOKEN_ISSUANCE:
                 // At this moment we have no way of telling if this object holds
@@ -177,6 +189,7 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
             case ltLOAN:
                 loanPrincipalDelta_ += after->at(sfPrincipalOutstanding);
                 loanImpairedPrincipalDelta_ += impairedPrincipal(*after);
+                loanInterestDelta_ += scheduledInterest(*after);
                 break;
             case ltLOAN_BROKER:
                 loanBrokerPseudoId_ = after->at(sfAccount);
@@ -555,6 +568,15 @@ ValidVault::finalizeLoanBalances(STTx const& tx, beast::Journal const& j) const
     {
         JLOG(j.fatal()) << "Invariant failed: loan transaction must change loss unrealized by "
                            "the change in its impaired loans' PrincipalOutstanding";
+        result = false;
+    }
+
+    // LoanSet adds the new Loan's interest, LoanPay the change in the Loan's interest and a default
+    // takes the Loan's whole interest off. None of them rounds YieldUnrealized.
+    if (afterVault.yieldUnrealized - beforeVault.yieldUnrealized != loanInterestDelta_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transaction must change yield unrealized by "
+                           "the change in its loans' interest outstanding";
         result = false;
     }
 
