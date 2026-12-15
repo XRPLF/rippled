@@ -26,21 +26,17 @@ This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-R
 
 ### Bugfixes
 
-- `sign`, `submit`, and `simulate`: When fee autofill cannot calculate a fee for the transaction, it uses the open ledger's base fee instead of the server's configured reference fee. The `fee_mult_max` and `fee_div_max` limit uses the same value. ([#8725](https://github.com/XRPLF/rippled/pull/8725))
-- `book_changes`: The `open` and `close` rates of an order book now follow the order in which the ledger's transactions were applied, instead of transaction hash order. This affects both the `book_changes` method and the `book_changes` stream. ([#8846](https://github.com/XRPLF/xrpld/pull/8846))
-
-## XRP Ledger server version 3.6.0
-
-Version 3.6.0 is not yet released.
-
-### Bugfixes in 3.6.0
-
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/xrpld/pull/7595))
 - `simulate`: A request is now charged the heavy RPC resource cost instead of the medium one, because it runs the transaction engine. Clients that call `simulate` at a high rate may receive a load warning or be disconnected sooner. ([#6841](https://github.com/XRPLF/xrpld/pull/6841))
+- `sign`, `submit`, and `simulate`: When fee autofill cannot calculate a fee for the transaction, it uses the open ledger's base fee instead of the server's configured reference fee. The `fee_mult_max` and `fee_div_max` limit uses the same value. ([#8725](https://github.com/XRPLF/xrpld/pull/8725))
+- `book_offers`, `get_aggregate_price`: A request with more than one problem may now report a different one of them. An invalid `ledger_hash` or `ledger_index` is reported before any other invalid parameter. For `book_offers`, `taker_pays` is checked in full before `taker_gets`, so for example a `taker_pays` without a `currency` is reported before a missing or non-object `taker_gets`, and every invalid parameter is reported before `tooBusy`, `lgrNotFound` and `badMarket`. For `get_aggregate_price`, an invalid `base_asset` is reported before a missing `quote_asset`. A request with a single problem returns the same error as before. [#8626](https://github.com/XRPLF/xrpld/pull/8626)
+- `get_aggregate_price`: An `oracles` entry whose `account` is an array or an object now returns an `invalidParams` error instead of an `internal` error. [#8626](https://github.com/XRPLF/xrpld/pull/8626)
+- `account_objects`: The `deletion_blockers_only` parameter includes `loan`, `loan_broker`, and `amm`. ([#8869](https://github.com/XRPLF/xrpld/pull/8869))
+- `book_changes`: The `open` and `close` rates of an order book now follow the order in which the ledger's transactions were applied, instead of transaction hash order. This affects both the `book_changes` method and the `book_changes` stream. ([#8846](https://github.com/XRPLF/xrpld/pull/8846))
 
 ## XRP Ledger server version 3.5.0
 
-Version 3.5.0 is not yet released.
+[Version 3.5.0](https://github.com/XRPLF/xrpld/releases/tag/3.5.0) was released on Dec 4, 2026.
 
 ### Breaking changes in 3.5.0
 
@@ -88,9 +84,15 @@ These apply to every API version. Clients must follow `marker` to get complete r
 - `feature`: The admin-only `vetoed` field now returns `invalidParams` unless its value is a boolean. [#7583](https://github.com/XRPLF/xrpld/pull/7583)
 - `submit_multisigned`, `sign`, `sign_for`: The `fail_hard` field now returns an `invalidParams` error if the value is not a boolean, matching `submit`. Previously a non-boolean value was coerced, so for example `"false"` enabled fail_hard.
 
+## XRP Ledger server version 3.4.1
+
+[Version 3.4.1](https://github.com/XRPLF/xrpld/releases/tag/3.4.1) was released on Oct 10, 2026.
+
+This release contains bug fixes only and no API changes.
+
 ## XRP Ledger server version 3.4.0
 
-Version 3.4.0 is not yet released. These changes are available in the 3.4.0 beta releases.
+[Version 3.4.0](https://github.com/XRPLF/xrpld/releases/tag/3.4.0) was released on Sep 17, 2026.
 
 ### Additions in 3.4.0
 
