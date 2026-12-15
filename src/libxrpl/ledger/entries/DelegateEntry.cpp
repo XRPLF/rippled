@@ -1,6 +1,7 @@
 #include <xrpl/ledger/entries/DelegateEntry.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
@@ -30,7 +31,7 @@ DelegateEntry<ViewT>::checkTxPermission(STTx const& tx) const
     auto const txPermission = Permission::txToPermissionType(tx.getTxnType());
 
     bool const allowed = std::ranges::any_of(permissionArray, [&](auto const& permission) {
-        return permission[sfPermissionValue] == txPermission;
+        return permission.at(sfPermissionValue) == txPermission;
     });
 
     return allowed ? NotTEC{tesSUCCESS} : NotTEC{terNO_DELEGATE_PERMISSION};
@@ -48,7 +49,7 @@ DelegateEntry<ViewT>::granularPermission(TxType const& type) const
     auto const permissionArray = sle.getFieldArray(sfPermissions);
     for (auto const& permission : permissionArray)
     {
-        auto const permissionValue = permission[sfPermissionValue];
+        auto const permissionValue = permission.at(sfPermissionValue);
         auto const granularValue = static_cast<GranularPermissionType>(permissionValue);
         auto const& permType = Permission::getInstance().getGranularTxType(granularValue);
         if (permType && *permType == type)
@@ -64,38 +65,53 @@ DelegateEntry<ViewT>::removeFromLedger()
     requires Base::kIsWritable
 {
     if (!this->exists())
-        return tecINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // Callers resolve the entry from an existing ledger object.
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::DelegateEntry::removeFromLedger : missing entry");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
     auto& sle = this->sleRef();
-    auto const delegator = sle[sfAccount];
-    auto const delegatee = sle[sfAuthorize];
+    auto const delegator = sle.at(sfAccount);
+    auto const delegatee = sle.at(sfAuthorize);
 
-    // Remove from delegating account's owner directory
+    // Remove from the delegating account's owner directory.
     if (!this->applyView().dirRemove(
-            keylet::ownerDir(delegator), sle[sfOwnerNode], this->key(), false))
+            keylet::ownerDir(delegator), sle.at(sfOwnerNode), this->key(), false))
     {
         // LCOV_EXCL_START
-        JLOG(this->journal().fatal()) << "Unable to delete Delegate from owner.";
+        JLOG(this->journal().fatal())
+            << "DelegateEntry::removeFromLedger: unable to delete Delegate from owner.";
         return tefBAD_LEDGER;
         // LCOV_EXCL_STOP
     }
 
-    // Remove from authorized account's owner directory, if present
-    if (auto const optPage = sle[~sfDestinationNode])
+    // Remove from the authorized account's owner directory, if present.
+    if (auto const optPage = sle.at(~sfDestinationNode))
     {
         if (!this->applyView().dirRemove(keylet::ownerDir(delegatee), *optPage, this->key(), false))
         {
             // LCOV_EXCL_START
-            JLOG(this->journal().fatal()) << "Unable to delete Delegate from authorized account.";
+            JLOG(this->journal().fatal())
+                << "DelegateEntry::removeFromLedger: unable to delete Delegate from authorized "
+                   "account.";
             return tefBAD_LEDGER;
             // LCOV_EXCL_STOP
         }
     }
 
-    // Only the delegating account's owner count was incremented on creation
+    // Only the delegating account's owner count was incremented on creation.
     AccountRootEntryW sleOwner(delegator, this->applyView(), this->journal());
     if (!sleOwner)
-        return tecINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // The delegating account owns the entry, so its root exists.
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::DelegateEntry::removeFromLedger : missing owner");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
     decreaseOwnerCountForObject(
         this->applyView(), sleOwner.mutableRawSle(), this->mutableRawSle(), 1, this->journal());
