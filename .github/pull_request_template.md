@@ -34,9 +34,9 @@ If there is a spec or design document for this feature, please link it here.
 <!--
 Please check [x] relevant options, delete irrelevant ones.
 
-* If there is any impact to the public API methods (HTTP / WebSocket), please update https://github.com/xrplf/rippled/blob/develop/API-CHANGELOG.md
+* If there is any impact to the public API methods (HTTP / WebSocket), please update https://github.com/xrplf/xrpld/blob/develop/API-CHANGELOG.md
   * Update API-CHANGELOG.md and add the change directly in this PR by pushing to your PR branch.
-* libxrpl: See https://github.com/XRPLF/rippled/blob/develop/docs/build/depend.md
+* libxrpl: See https://github.com/XRPLF/xrpld/blob/develop/docs/build/depend.md
 * Peer Protocol: See https://xrpl.org/peer-protocol.html
 -->
 
