@@ -320,7 +320,7 @@ SponsorshipSet::createSponsorship(
     (*newSle)[sfSponseeNode] = *sponseePage;
 
     // NOLINTNEXTLINE(readability-suspicious-call-argument)
-    sponsorAccSle.increaseOwnerCount(reserveSponsorAccSle ? &*reserveSponsorAccSle : nullptr, 1);
+    sponsorAccSle.increaseOwnerCount(1, sponsorPtr(reserveSponsorAccSle));
     if (reserveSponsorAccSle.has_value())
         addSponsorToLedgerEntry(newSle, reserveSponsorAccSle->rawSle());
 

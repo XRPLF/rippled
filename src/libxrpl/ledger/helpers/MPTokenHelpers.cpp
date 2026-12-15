@@ -286,7 +286,7 @@ authorizeMPToken(
         ctx.view.insert(mptoken);
 
         // Update owner count.
-        sleAcct.increaseOwnerCount(sponsorSle ? &*sponsorSle : nullptr, 1);
+        sleAcct.increaseOwnerCount(1, sponsorPtr(sponsorSle));
         addSponsorToLedgerEntry(mptoken, rawSleOrNull(sponsorSle));
 
         return tesSUCCESS;
@@ -1030,7 +1030,7 @@ checkCreateMPT(
         std::optional<AccountRootEntryW> sponsorAccSle;
         if (sponsorSle)
             sponsorAccSle.emplace(sponsorSle->getAccountID(sfAccount), view);
-        sleAcct.increaseOwnerCount(sponsorAccSle ? &*sponsorAccSle : nullptr, 1);
+        sleAcct.increaseOwnerCount(1, sponsorPtr(sponsorAccSle));
     }
     return tesSUCCESS;
 }

@@ -275,7 +275,7 @@ insertToken(ApplyView& view, AccountID owner, STObject&& nft)
     // the NFT.
     SLE::Pointer const page =
         getPageForToken(view, owner, nft[sfNFTokenID], [](ApplyView& view, AccountID const& owner) {
-            increaseOwnerCount(view, owner, {}, 1, beast::Journal{beast::Journal::getNullSink()});
+            AccountRootEntryW(owner, view).increaseOwnerCount(1);
         });
 
     if (!page)
@@ -1003,7 +1003,7 @@ tokenOfferCreateApply(
     }
 
     // Update owner count.
-    increaseOwnerCount(view, acctID, {}, 1, j);
+    AccountRootEntryW(acctID, view, j).increaseOwnerCount(1);
 
     return tesSUCCESS;
 }

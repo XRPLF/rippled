@@ -194,7 +194,7 @@ adjustOracleOwnerCount(ApplyContext& ctx, int count)
 
     if (count > 0)
     {
-        sleAccount.increaseOwnerCount(nullptr, static_cast<std::uint32_t>(count));
+        sleAccount.increaseOwnerCount(static_cast<std::uint32_t>(count));
     }
     else if (count < 0)
     {

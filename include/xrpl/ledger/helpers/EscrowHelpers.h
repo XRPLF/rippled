@@ -550,7 +550,7 @@ escrowUnlockApplyHelper<MPTIssue>(
 
         // update owner count.
         AccountRootEntryW receiverSle(receiver, ctx.view, journal);
-        receiverSle.increaseOwnerCount(sponsor ? &*sponsor : nullptr, 1);
+        receiverSle.increaseOwnerCount(1, sponsorPtr(sponsor));
     }
 
     if (!ctx.view.exists(mptKeylet) && !receiverIssuer)

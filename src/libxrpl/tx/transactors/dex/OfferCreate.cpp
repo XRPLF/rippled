@@ -1032,7 +1032,7 @@ OfferCreate::applyGuts(Sandbox& sb, Sandbox& sbCancel)
     }
 
     // Update owner count.
-    sleCreator.increaseOwnerCount(nullptr, 1);
+    sleCreator.increaseOwnerCount(1);
 
     JLOG(j_.trace()) << "adding to book: " << to_string(saTakerPays.asset()) << " : "
                      << to_string(saTakerGets.asset())

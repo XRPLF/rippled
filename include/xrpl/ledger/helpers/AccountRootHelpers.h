@@ -122,30 +122,6 @@ accountReserve(
 }
 
 /**
- * Convenience overload that accepts AccountID instead of SLE references.
- *
- * @param view The apply view for making changes
- * @param account The account ID
- * @param sponsor The optional sponsor account ID
- * @param count Amount to add to the owner count
- * @param j Journal for logging
- */
-inline void
-increaseOwnerCount(
-    ApplyView& view,
-    AccountID const& account,
-    std::optional<AccountID> const& sponsor,
-    std::uint32_t count,
-    beast::Journal j)
-{
-    AccountRootEntryW accountSle(account, view, j);
-    std::optional<AccountRootEntryW> sponsorSle;
-    if (sponsor)
-        sponsorSle.emplace(*sponsor, view);
-    accountSle.increaseOwnerCount(sponsorSle ? &*sponsorSle : nullptr, count);
-}
-
-/**
  * Decrease owner-count fields when the caller supplies the sponsor.
  *
  * This helper does not delete a ledger object. It updates reserve accounting

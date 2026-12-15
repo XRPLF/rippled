@@ -288,7 +288,7 @@ trustCreate(
     std::optional<AccountRootEntryW> sponsorAccSle;
     if (sponsorSle)
         sponsorAccSle.emplace(sponsorSle->getAccountID(sfAccount), view);
-    accountSle.increaseOwnerCount(sponsorAccSle ? &*sponsorAccSle : nullptr, 1);
+    accountSle.increaseOwnerCount(1, sponsorPtr(sponsorAccSle));
 
     addSponsorToLedgerEntry(sleRippleState, sponsorSle, bSetHigh ? sfHighSponsor : sfLowSponsor);
 

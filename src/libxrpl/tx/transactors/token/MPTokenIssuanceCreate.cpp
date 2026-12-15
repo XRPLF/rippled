@@ -200,7 +200,7 @@ MPTokenIssuanceCreate::create(
     }
 
     // Update owner count.
-    acct.increaseOwnerCount(sponsorSle ? &*sponsorSle : nullptr, 1);
+    acct.increaseOwnerCount(1, sponsorPtr(sponsorSle));
 
     return mptId;
 }

@@ -181,7 +181,7 @@ AccountRootEntry<ViewT>::checkReserve(
 template <typename ViewT>
 void
 AccountRootEntry<ViewT>::adjustOwnerCountSigned(
-    AccountRootEntry<ApplyView>* sponsorSle,
+    AccountRootEntry<ApplyView>* sponsor,
     std::int32_t adjustment)
     requires Base::kIsWritable
 {
@@ -204,20 +204,24 @@ AccountRootEntry<ViewT>::adjustOwnerCountSigned(
         OwnerCounts const currentOwnerCount(this->rawSle());
         OwnerCounts totalOwnerCount(currentOwnerCount);
 
-        if (sponsorSle != nullptr)
+        if (sponsor != nullptr)
         {
-            AccountRootEntry<ApplyView>& sponsor = *sponsorSle;
-            AccountID const sponsorID = sponsor->at(sfAccount);
+            XRPL_ASSERT(
+                &sponsor->applyView() == &view,
+                "xrpl::AccountRootEntry::adjustOwnerCountSigned : sponsor is over the view of the "
+                "entry");
+            AccountRootEntry<ApplyView>& sponsorRef = *sponsor;
+            AccountID const sponsorID = sponsorRef->at(sfAccount);
 
             totalOwnerCount.sponsored = detail::adjustOwnerCountImpl(
                 view, this->mutableRawSle(), sfSponsoredOwnerCount, accountID, adjustment, j);
 
             {
-                OwnerCounts const sponsorCurrent(sponsor.rawSle());
+                OwnerCounts const sponsorCurrent(sponsorRef.rawSle());
                 OwnerCounts sponsorAdjustment(sponsorCurrent);
                 sponsorAdjustment.sponsoring = detail::adjustOwnerCountImpl(
                     view,
-                    sponsor.mutableRawSle(),
+                    sponsorRef.mutableRawSle(),
                     sfSponsoringOwnerCount,
                     sponsorID,
                     adjustment,
@@ -250,7 +254,7 @@ AccountRootEntry<ViewT>::adjustOwnerCountSigned(
             return;
         // The remaining checks are only asserts, to preserve the existing behavior.
         XRPL_ASSERT(
-            sponsorSle == nullptr,
+            sponsor == nullptr,
             "xrpl::AccountRootEntry::adjustOwnerCountSigned : sponsor not enabled");
         XRPL_ASSERT(
             adjustment,
@@ -273,8 +277,8 @@ AccountRootEntry<ViewT>::adjustOwnerCountSigned(
 template <typename ViewT>
 void
 AccountRootEntry<ViewT>::increaseOwnerCount(
-    AccountRootEntry<ApplyView>* sponsorSle,
-    std::uint32_t count)
+    std::uint32_t count,
+    AccountRootEntry<ApplyView>* sponsor)
     requires Base::kIsWritable
 {
     XRPL_ASSERT(
@@ -283,7 +287,7 @@ AccountRootEntry<ViewT>::increaseOwnerCount(
     if (count == 0 || count > std::numeric_limits<std::int32_t>::max())
         return;  // LCOV_EXCL_LINE
 
-    adjustOwnerCountSigned(sponsorSle, static_cast<std::int32_t>(count));
+    adjustOwnerCountSigned(sponsor, static_cast<std::int32_t>(count));
 }
 
 template <typename ViewT>
@@ -291,6 +295,9 @@ void
 AccountRootEntry<ViewT>::increaseOwnerCount(ApplyViewContext ctx, std::uint32_t count)
     requires Base::kIsWritable
 {
+    XRPL_ASSERT(
+        &ctx.view == &this->applyView(),
+        "xrpl::AccountRootEntry::increaseOwnerCount : context view is the view of the entry");
     auto sponsorExp = getEffectiveTxReserveSponsor(ctx, *this);
 
     // The sponsor's existence is validated by checkReserve/checkSponsor before
@@ -299,7 +306,7 @@ AccountRootEntry<ViewT>::increaseOwnerCount(ApplyViewContext ctx, std::uint32_t 
         sponsorExp.has_value(),
         "xrpl::AccountRootEntry::increaseOwnerCount : sponsor validated before mutation");
 
-    increaseOwnerCount(sponsorExp && *sponsorExp ? &**sponsorExp : nullptr, count);
+    increaseOwnerCount(count, sponsorExp ? sponsorPtr(*sponsorExp) : nullptr);
 }
 
 template class AccountRootEntry<ReadView>;

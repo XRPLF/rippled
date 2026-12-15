@@ -124,16 +124,20 @@ public:
      *
      * This helper does not create a ledger object. It updates reserve accounting
      * after the caller has created/updated an object.
-     * If sponsorSle is provided, this also adjusts the account's sponsored count
+     * If sponsor is provided, this also adjusts the account's sponsored count
      * and the sponsor's sponsoring count.
      *
-     * @param sponsorSle The sponsor's ledger entry, or nullptr if unsponsored
+     * The member uses the view and the journal of this entry. If this entry does not exist, it
+     * fails an assertion and then does nothing.
+     *
      * @param count Amount to add to the owner count
+     * @param sponsor The sponsor's ledger entry, or nullptr if unsponsored. It must be an entry
+     * over the view of this entry.
      * @note Fails an assertion, and then does nothing, if count is zero or does not fit in
      * std::int32_t.
      */
     void
-    increaseOwnerCount(AccountRootEntry<ApplyView>* sponsorSle, std::uint32_t count)
+    increaseOwnerCount(std::uint32_t count, AccountRootEntry<ApplyView>* sponsor = nullptr)
         requires Base::kIsWritable;
 
     /**
@@ -144,6 +148,9 @@ public:
      * this when the sponsor is the transaction's reserve sponsor for this account
      * (the common create path). Deletion paths, which derive the sponsor from an
      * object's sfSponsor field, should keep using the explicit overload.
+     *
+     * The member uses the view and the journal of this entry, and ctx.view must be that view. If
+     * this entry does not exist, it fails an assertion and then does nothing.
      *
      * @param ctx The apply-view context (view + tx)
      * @param count Amount to add to the owner count
@@ -160,11 +167,11 @@ private:
      *
      * Shared by increaseOwnerCount and decreaseOwnerCount.
      *
-     * @param sponsorSle The sponsor's ledger entry, or nullptr if unsponsored
+     * @param sponsor The sponsor's ledger entry, or nullptr if unsponsored
      * @param adjustment Positive to add to the owner count, negative to subtract
      */
     void
-    adjustOwnerCountSigned(AccountRootEntry<ApplyView>* sponsorSle, std::int32_t adjustment)
+    adjustOwnerCountSigned(AccountRootEntry<ApplyView>* sponsor, std::int32_t adjustment)
         requires Base::kIsWritable;
 
     /**

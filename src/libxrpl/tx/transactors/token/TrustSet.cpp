@@ -546,7 +546,7 @@ TrustSet::doApply()
             }
 
             // Set reserve for low account.
-            sleLowAccount.increaseOwnerCount(lowSponsor, 1);
+            sleLowAccount.increaseOwnerCount(1, lowSponsor);
             uFlagsOut |= lsfLowReserve;
 
             if (lowSponsor != nullptr)
@@ -588,7 +588,7 @@ TrustSet::doApply()
             }
 
             // Set reserve for high account.
-            sleHighAccount.increaseOwnerCount(highSponsor, 1);
+            sleHighAccount.increaseOwnerCount(1, highSponsor);
             uFlagsOut |= lsfHighReserve;
 
             if (highSponsor != nullptr)
