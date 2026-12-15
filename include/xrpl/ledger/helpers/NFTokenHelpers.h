@@ -89,7 +89,12 @@ struct DeleteTokenOfferOptions
  *
  * The offer also consumes one incremental reserve.
  *
- * @param options Options for the delete.
+ * @param view The view to modify.
+ * @param offer The offer to delete. The entry stops existing on success.
+ * @param options Options for the delete, such as whether the erase survives a tec reset.
+ *
+ * @return true on success. false if the entry is not an NFTokenOffer or if unlinking it from the
+ *         owner directory or the token's buy/sell directory fails.
  */
 bool
 deleteTokenOffer(ApplyView& view, NFTokenOfferEntryW& offer, DeleteTokenOfferOptions options = {});

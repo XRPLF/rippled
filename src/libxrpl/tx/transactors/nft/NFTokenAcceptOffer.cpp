@@ -3,6 +3,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/View.h>
@@ -80,13 +81,13 @@ NFTokenAcceptOffer::preclaim(PreclaimContext const& ctx)
             // Before fixCleanup3_1_3 amendment, expired offers caused tecEXPIRED in preclaim,
             // leaving them on ledger forever. After the amendment, we allow expired offers to
             // reach doApply() where they get deleted and tecEXPIRED is returned.
-            if (hasExpired(ctx.view, (*offerSLE)[~sfExpiration]) &&
+            if (hasExpired(ctx.view, offerSLE->at(~sfExpiration)) &&
                 !ctx.view.rules().enabled(fixCleanup3_1_3))
             {
                 return {none, tecEXPIRED};
             }
 
-            if ((*offerSLE)[sfAmount].negative())
+            if (offerSLE->at(sfAmount).negative())
                 return {none, temBAD_OFFER};
 
             return {std::move(offerSLE), tesSUCCESS};
@@ -413,7 +414,7 @@ NFTokenAcceptOffer::acceptOffer(NFTokenOfferEntryR const& offer)
 
     auto const nftokenID = (*offer)[sfNFTokenID];
 
-    if (auto amount = offer->getFieldAmount(sfAmount); amount != beast::kZero)
+    if (auto amount = offer->at(sfAmount); amount != beast::kZero)
     {
         // Calculate the issuer's cut from this sale, if any:
         if (auto const fee = nft::getTransferFee(nftokenID); fee != 0)
@@ -579,7 +580,11 @@ NFTokenAcceptOffer::doApply()
     if (sellOffer)
         return acceptOffer(sellOffer);
 
-    return tecINTERNAL;  // LCOV_EXCL_LINE
+    // Preflight requires at least one offer ID.
+    // LCOV_EXCL_START
+    UNREACHABLE("xrpl::NFTokenAcceptOffer::doApply : no offer");
+    return tecINTERNAL;
+    // LCOV_EXCL_STOP
 }
 
 void
