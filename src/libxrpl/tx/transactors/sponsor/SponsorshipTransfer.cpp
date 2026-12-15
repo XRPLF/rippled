@@ -241,7 +241,7 @@ SponsorshipTransfer::preclaim(PreclaimContext const& ctx)
     // Default setup with an account sponsorship transfer. If it is an object transfer, they will be
     // overridden to the object SLE and its type-specific sponsor field:
     // sfHighSponsor/sfLowSponsor for a RippleState, sfSponsor for other object types.
-    SLE::const_pointer targetSle = sponseeSle.rawSle();
+    SLE::ConstPointer targetSle = sponseeSle.rawSle();
     auto const* sponsorField = &sfSponsor;
 
     if (objectID.has_value())

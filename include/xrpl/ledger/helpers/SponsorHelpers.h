@@ -117,19 +117,19 @@ getLedgerEntryReserveSponsor(
 /**
  * Return the sponsor's mutable SLE, or a null pointer if there is no sponsor.
  */
-[[nodiscard]] inline SLE::pointer
+[[nodiscard]] inline SLE::Pointer
 rawSleOrNull(std::optional<AccountRootEntryW>& sponsorSle)
 {
-    return sponsorSle ? sponsorSle->mutableRawSle() : SLE::pointer{};
+    return sponsorSle ? sponsorSle->mutableRawSle() : SLE::Pointer{};
 }
 
 /**
  * Return the sponsor's read-only SLE, or a null pointer if there is no sponsor.
  */
-[[nodiscard]] inline SLE::const_pointer
+[[nodiscard]] inline SLE::ConstPointer
 rawSleOrNull(std::optional<AccountRootEntryW> const& sponsorSle)
 {
-    return sponsorSle ? sponsorSle->rawSle() : SLE::const_pointer{};
+    return sponsorSle ? sponsorSle->rawSle() : SLE::ConstPointer{};
 }
 
 /**

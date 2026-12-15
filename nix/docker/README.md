@@ -45,7 +45,8 @@ work without `ca-certificates` being installed in the base image.
      expected tool is present and runnable.
    - compiles the C++ test programs in
      [`test_files/cpp/sources/`](./test_files/cpp/sources) with both `g++` and
-     `clang++`, and sanitizers, and
+     `clang++`, and sanitizers (their runtimes linked statically), and an MSan
+     program with `msan-clang++` (see [MSan libc++](#msan-libc)), and
    - compiles the Rust test programs in
      [`test_files/rust/sources/`](./test_files/rust/sources) with `rustc`, and
      builds the [`test_files/rust/proc_macro/`](./test_files/rust/proc_macro)
@@ -85,10 +86,23 @@ go through the same pipeline: each is compiled in `final`, has its `PT_INTERP`
 patched to the target loader, and is then run in the clean `tester` stage to
 confirm it emits the expected diagnostic on a stock base image. The C++ programs
 are in `test_files/cpp/sources/` (a regular binary plus ASan/TSan/UBSan
-variants); the Rust programs are in `test_files/rust/sources/` (a hello binary
-plus panic and overflow-check variants), plus the `test_files/rust/proc_macro/`
+variants, and an MSan variant that also uses the instrumented libc++); the Rust
+programs are in `test_files/rust/sources/` (a hello binary plus panic and
+overflow-check variants), plus the `test_files/rust/proc_macro/`
 workspace — a crate whose compilation additionally loads a proc-macro dylib, and
 whose resulting binary is patched and run like the others.
+
+## MSan libc++
+
+MemorySanitizer (MSan) reports a read of memory that uninstrumented code wrote,
+so a `SANITIZERS=memory` build needs an instrumented C++ standard library. The
+CI environment has one: libc++ with libc++abi
+([`nix/msan-libcxx.nix`](../msan-libcxx.nix)), built with MSan.
+
+`msan-clang` and `msan-clang++` are `clang` and `clang++` with that libc++ as
+the C++ standard library. They add its headers, `-stdlib=libc++` and its
+library directory, so a build needs no flag or variable for it. The
+`clang-msan` dev shell has them too.
 
 ## Files
 

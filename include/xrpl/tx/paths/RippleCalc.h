@@ -51,6 +51,11 @@ public:
         // useful for offer crossing, which does remove the offers.
         boost::container::flat_set<UInt256> removableOffers;
 
+        // The offers that the taker crossed with its own new offer. Their
+        // removal depends on the transaction. Set only when removableOffers is
+        // not empty.
+        boost::container::flat_set<UInt256> selfCrossedOffers;
+
     private:
         TER calculationResult_ = temUNKNOWN;
 
