@@ -142,6 +142,7 @@ public:
      * See ApplyView::issuerSelfDebitHookMPT().
      *
      * @param amount the amount of this MPT the issuer sold.
+     * @throws std::logic_error if the entry does not exist.
      */
     void
     issuerSelfDebitHook(std::uint64_t amount)
