@@ -117,7 +117,7 @@ private:
     {
         XRPL_ASSERT(
             src_ == mptIssue_.getIssuer() || dst_ == mptIssue_.getIssuer(),
-            "MPTEndpointStep::MPTEndpointStep src or dst must be an issuer");
+            "xrpl::MPTEndpointStep::MPTEndpointStep : src or dst must be an issuer");
     }
 
 public:
@@ -619,7 +619,7 @@ MPTEndpointStep<TDerived>::fwdImp(
     boost::container::flat_set<UInt256>& /*ofrsToRm*/,
     MPTAmount const& in)
 {
-    XRPL_ASSERT(cache_, "MPTEndpointStep<TDerived>::fwdImp : valid cache");
+    XRPL_ASSERT(cache_, "xrpl::MPTEndpointStep::fwdImp : valid cache");
     // NOLINTBEGIN(bugprone-unchecked-optional-access) assert above
 
     auto const [maxSrcToDst, srcDebtDir] = static_cast<TDerived const*>(this)->maxPaymentFlow(sb);
@@ -725,7 +725,7 @@ MPTEndpointStep<TDerived>::validFwd(PaymentSandbox& sb, ApplyView& afView, Eithe
 
     auto const savCache = *cache_;
 
-    XRPL_ASSERT(in.holds<MPTAmount>(), "MPTEndpoint<TDerived>::validFwd : is MPT");
+    XRPL_ASSERT(in.holds<MPTAmount>(), "xrpl::MPTEndpointStep::validFwd : is MPT");
 
     auto const [maxSrcToDst, srcDebtDir] = static_cast<TDerived const*>(this)->maxPaymentFlow(sb);
     (void)srcDebtDir;
@@ -790,7 +790,7 @@ MPTEndpointStep<TDerived>::qualitiesSrcIssues(
 
     XRPL_ASSERT(
         static_cast<TDerived const*>(this)->verifyPrevStepDebtDirection(prevStepDebtDirection),
-        "MPTEndpointStep<TDerived>::qualitiesSrcIssues : verify prev step debt "
+        "xrpl::MPTEndpointStep::qualitiesSrcIssues : verify prev step debt "
         "direction");
 
     std::uint32_t const srcQOut =
@@ -897,7 +897,7 @@ MPTEndpointStep<TDerived>::check(StrandContext const& ctx) const
         {
             UNREACHABLE(
                 "xrpl::MPTEndpointStep::check : prev seen book without a "
-                "prev step");
+                "prev step");  // LCOV_EXCL_LINE
             return temBAD_PATH_LOOP;
         }
 

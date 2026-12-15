@@ -26,7 +26,6 @@ protected:
     explicit RPCSub(InfoSub::Source& source);
 };
 
-// VFALCO Why is the ioContext needed?
 std::shared_ptr<RPCSub>
 makeRPCSub(
     InfoSub::Source& source,
