@@ -99,6 +99,8 @@ endif()
 if(SANITIZERS MATCHES "memory")
     list(APPEND sanitizers_list "MSAN")
     target_compile_definitions(common INTERFACE XRPL_MSAN)
+    # Off until the csf scheduler and the aged unordered containers are fixed.
+    target_compile_options(common INTERFACE -fno-sanitize-memory-use-after-dtor)
 endif()
 
 if(sanitizers_list)

@@ -174,12 +174,7 @@ else()
         cxx_stdlib_flag
         "${CMAKE_CXX_FLAGS}"
     )
-    if(
-        is_nix_compiler
-        AND is_linux
-        AND is_any_clang
-        AND cxx_stdlib_flag
-    )
+    if(is_nix_compiler AND is_linux AND is_any_clang AND cxx_stdlib_flag)
         string(
             REPLACE "${cxx_stdlib_flag}"
             ""

@@ -117,7 +117,8 @@
           "schedule",
           "workflow_dispatch"
         ],
-        "sanitizers": ["memory"]
+        "sanitizers": ["memory"],
+        "extra_cmake_args": "-Drust=OFF"
       },
 
       {
@@ -228,7 +229,7 @@
           "workflow_dispatch"
         ],
         "sanitizers": ["memory"],
-        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
+        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON -Drust=OFF",
         "package": {}
       },
       {

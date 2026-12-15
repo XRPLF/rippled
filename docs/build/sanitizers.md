@@ -168,9 +168,6 @@ SANITIZERS=memory conan install .. --output-folder . \
     --build missing --settings build_type=Debug --profile:all sanitizers
 ```
 
-The tools that run during the build, such as `protoc`, are not instrumented. The profile builds
-them with `clang++`.
-
 MSan has no runtime suppressions file, and stops at the first report. To skip instrumenting a file,
 add it under a `[memory]` section of [`sanitizer-ignorelist.txt`](#sanitizer-ignorelisttxt).
 
@@ -182,8 +179,12 @@ add it under a `[memory]` section of [`sanitizer-ignorelist.txt`](#sanitizer-ign
 More details [here](https://clang.llvm.org/docs/MemorySanitizer.html).
 
 > [!NOTE]
-> The `hello_world` Rust crate is not instrumented, so the C++ test that reads the string it returns
-> is likely to report under MSan. Build the crate with MSan, or pass `-Drust=OFF`.
+> The `hello_world` Rust crate is not instrumented, so the C++ test that reads the string it
+> returns gives a report under MSan. Pass `-Drust=OFF`, as the MSan configs of CI do.
+
+> [!NOTE]
+> An MSan build does not report a use of a member after its destruction
+> (`-fno-sanitize-memory-use-after-dtor`).
 
 ### Self-test of a sanitizer build
 
