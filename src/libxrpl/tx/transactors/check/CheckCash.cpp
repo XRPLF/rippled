@@ -114,7 +114,7 @@ CheckCash::preclaim(PreclaimContext const& ctx)
     }
     {
         auto const sleSrc = AccountRootEntryR(srcId, ctx.view);
-        auto const sleDst = AccountRootEntryR(dstId, ctx.view);
+        AccountRootEntryR const sleDst(dstId, ctx.view);
         if (!sleSrc || !sleDst)
         {
             // If the check exists this should never occur.
@@ -319,7 +319,7 @@ CheckCash::doApply()
         // LCOV_EXCL_STOP
     }
 
-    auto const sponsorCheckSle = getLedgerEntryReserveSponsor(psb, sleCheck.rawSle());
+    auto const sponsorCheckSle = getLedgerEntryReserveSponsor(psb, sleCheck.rawSle(), j_);
 
     // Preclaim already checked that source has at least the requested
     // funds.
@@ -412,14 +412,14 @@ CheckCash::doApply()
             };
 
             auto applyViewContext = ApplyViewContext({.view = psb, .tx = ctx_.tx});
-            auto sponsorSle = getTxReserveSponsor(applyViewContext);
+            auto sponsorSle = getTxReserveSponsor(applyViewContext, j_);
             if (!sponsorSle)
                 return sponsorSle.error();  // LCOV_EXCL_LINE
 
             // Check reserve. Return destination account SLE if enough reserve,
             // otherwise return nullptr.
-            auto checkDstReserve = [&] -> SLE::pointer {
-                auto sleDst = AccountRootEntryW(accountID_, psb);
+            auto checkDstReserve = [&] -> SLE::Pointer {
+                AccountRootEntryW sleDst(accountID_, psb, j_);
 
                 // Can the account cover the trust line's or MPT reserve?
                 if (auto const ret = checkReserve(
@@ -628,7 +628,6 @@ CheckCash::doApply()
     // If we succeeded, update the check owner's reserve.
     decreaseOwnerCountForObject(psb, srcId, sleCheck.mutableRawSle(), 1, viewJ);
 
-    // Remove check from ledger.
     sleCheck.eraseFromView();
 
     psb.apply(ctx_.rawView());

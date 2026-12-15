@@ -17,16 +17,17 @@ namespace xrpl {
 
 template <typename ViewT>
 XRPAmount
-AccountRootEntry<ViewT>::reserve(Adjustment adj) const
+AccountRootEntry<ViewT>::reserve(ReserveAdjustment adj) const
 {
     auto const& view = this->readView();
     auto const j = this->journal();
 
-    XRPL_ASSERT(this->exists(), "xrpl::accountReserve : valid sle");
+    XRPL_ASSERT(this->exists(), "xrpl::AccountRootEntry::reserve : entry exists");
 
     if (!view.rules().enabled(featureSponsor))
     {
-        XRPL_ASSERT(adj.accountCountDelta == 0, "xrpl::accountReserve : no account count delta");
+        XRPL_ASSERT(
+            adj.accountCountDelta == 0, "xrpl::AccountRootEntry::reserve : no account count delta");
         return view.fees().accountReserve(this->sleRef().at(sfOwnerCount) + adj.ownerCountDelta, 1);
     }
     std::uint32_t const currentOwnerCount = ownerCount(adj.ownerCountDelta);
@@ -42,7 +43,7 @@ AccountRootEntry<ViewT>::ownerCount(std::int32_t ownerCountAdj) const
 {
     auto const j = this->journal();
 
-    XRPL_ASSERT(this->exists(), "xrpl::ownerCount : sle is account root");
+    XRPL_ASSERT(this->exists(), "xrpl::AccountRootEntry::ownerCount : entry exists");
 
     AccountID const id = this->sleRef().at(sfAccount);
     std::uint32_t const currentOwnerCount = this->sleRef().at(sfOwnerCount);
@@ -51,7 +52,8 @@ AccountRootEntry<ViewT>::ownerCount(std::int32_t ownerCountAdj) const
 
     XRPL_ASSERT(
         currentOwnerCount >= sponsoredOwnerCount,
-        "xrpl::ownerCount : OwnerCount must be greater than or equal to SponsoredOwnerCount");
+        "xrpl::AccountRootEntry::ownerCount : OwnerCount must be greater than or equal to "
+        "SponsoredOwnerCount");
 
     std::int64_t deltaCount =
         static_cast<std::int64_t>(ownerCountAdj) - sponsoredOwnerCount + sponsoringOwnerCount;

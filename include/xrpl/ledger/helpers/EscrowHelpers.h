@@ -1,3 +1,4 @@
+// cspell:words finishable
 #pragma once
 
 #include <xrpl/basics/Log.h>
@@ -51,7 +52,10 @@ escrowDestNotAccountResult(ApplyViewContext ctx, SLE::ConstRef sleDest)
 {
     if (sleDest->getAccountID(sfAccount) == ctx.tx[sfAccount])
     {
-        if (auto const sponsor = getTxReserveSponsor(ctx); !sponsor)
+        // Only the error is read, so the sponsor entry needs no journal.
+        if (auto const sponsor =
+                getTxReserveSponsor(ctx, beast::Journal{beast::Journal::getNullSink()});
+            !sponsor)
             return sponsor.error();  // LCOV_EXCL_LINE
     }
     return tefINTERNAL;
@@ -390,7 +394,7 @@ escrowUnlockApplyHelper<Issue>(
         // Can the account cover the trust line's reserve?
         if (sleDest->getType() != ltACCOUNT_ROOT)
             return detail::escrowDestNotAccountResult(ctx, sleDest);
-        auto const destSle = AccountRootEntryR(sleDest, ctx.view);
+        AccountRootEntryR const destSle(sleDest, ctx.view, journal);
         auto sponsorSle = getEffectiveTxReserveSponsor(ctx, destSle);
         if (!sponsorSle)
             return sponsorSle.error();  // LCOV_EXCL_LINE
@@ -529,7 +533,7 @@ escrowUnlockApplyHelper<MPTIssue>(
     {
         if (sleDest->getType() != ltACCOUNT_ROOT)
             return detail::escrowDestNotAccountResult(ctx, sleDest);
-        auto const destSle = AccountRootEntryR(sleDest, ctx.view);
+        AccountRootEntryR const destSle(sleDest, ctx.view, journal);
         auto sponsorSle = getEffectiveTxReserveSponsor(ctx, destSle);
         if (!sponsorSle)
             return sponsorSle.error();  // LCOV_EXCL_LINE
@@ -548,7 +552,7 @@ escrowUnlockApplyHelper<MPTIssue>(
         }
 
         // update owner count.
-        AccountRootEntryW receiverSle(receiver, ctx.view);
+        AccountRootEntryW receiverSle(receiver, ctx.view, journal);
         increaseOwnerCount(ctx.view, receiverSle, sponsor ? &*sponsor : nullptr, 1, journal);
     }
 

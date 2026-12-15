@@ -82,8 +82,6 @@ MPTokenIssuanceCreate::preflight(PreflightContext const& ctx)
         if (fee > kMaxTransferFee)
             return temBAD_TRANSFER_FEE;
 
-        // If a non-zero TransferFee is set then the tfTransferable flag
-        // must also be set.
         if (fee > 0u && !ctx.tx.isFlag(tfMPTCanTransfer))
             return temMALFORMED;
 
@@ -126,7 +124,7 @@ MPTokenIssuanceCreate::create(
     beast::Journal journal,
     MPTCreateArgs const& args)
 {
-    auto acct = AccountRootEntryW(args.account, ctx.view);
+    AccountRootEntryW acct(args.account, ctx.view, journal);
     if (!acct)
         return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
 

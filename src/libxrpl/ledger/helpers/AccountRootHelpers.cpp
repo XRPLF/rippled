@@ -198,15 +198,18 @@ adjustOwnerCountSigned(
     }
     else
     {
-        XRPL_ASSERT(accountSle.exists(), "xrpl::adjustOwnerCountSigned : valid account sle");
+        XRPL_ASSERT(
+            accountSle.exists(),
+            "xrpl::adjustOwnerCountSigned : valid account sle without Sponsor");
         if (!accountSle.exists())
             return;
         // the remaining are only asserts to preserve existing behavior
         XRPL_ASSERT(sponsorSle == nullptr, "xrpl::adjustOwnerCountSigned : sponsor not enabled");
         XRPL_ASSERT(
             accountSle->getType() == ltACCOUNT_ROOT,
-            "xrpl::adjustOwnerCountSigned : valid account sle type");
-        XRPL_ASSERT(adjustment, "xrpl::adjustOwnerCount : nonzero adjustment input");
+            "xrpl::adjustOwnerCountSigned : valid account sle type without Sponsor");
+        XRPL_ASSERT(
+            adjustment, "xrpl::adjustOwnerCountSigned : nonzero adjustment input without Sponsor");
         std::uint32_t const current{accountSle->getFieldU32(sfOwnerCount)};
         AccountID const id = (*accountSle)[sfAccount];
         std::uint32_t const adjusted = detail::confineOwnerCount(current, adjustment, id, j);
@@ -335,7 +338,7 @@ decreaseOwnerCountForObject(
     if (!validObjectType)
         return;  // LCOV_EXCL_LINE
 
-    auto sponsorSle = getLedgerEntryReserveSponsor(view, objectSle);
+    auto sponsorSle = getLedgerEntryReserveSponsor(view, objectSle, j);
     decreaseOwnerCount(view, accountSle, sponsorSle ? &*sponsorSle : nullptr, count, j);
 }
 
@@ -366,7 +369,7 @@ checkReserve(
     AccountRootEntryR const& accSle,
     XRPAmount accBalance,
     std::optional<AccountRootEntryR> const& sponsorSle,
-    Adjustment adj,
+    ReserveAdjustment adj,
     beast::Journal j,
     TER insufReserveCode)
 {
@@ -430,7 +433,7 @@ checkReserve(
     ApplyViewContext ctx,
     AccountRootEntryR const& accSle,
     XRPAmount accBalance,
-    Adjustment adj,
+    ReserveAdjustment adj,
     beast::Journal j)
 {
     auto const sponsorExp = getEffectiveTxReserveSponsor(ctx, accSle);
@@ -453,7 +456,7 @@ pseudoAccountAddress(ReadView const& view, UInt256 const& pseudoOwnerKey)
         RipeshaHasher rsh;
         auto const hash = sha512Half(i, view.header().parentHash, pseudoOwnerKey);
         rsh(hash.data(), hash.size());
-        AccountID const ret = AccountID::fromRaw(static_cast<RipeshaHasher::result_type>(rsh));
+        AccountID const ret = AccountID::fromRaw(static_cast<RipeshaHasher::ResultType>(rsh));
         if (!AccountRootEntryR(ret, view).exists())
             return ret;
     }
@@ -503,7 +506,7 @@ isPseudoAccount(AccountRootEntryR const& sleAcct)
            });
 }
 
-std::expected<SLE::pointer, TER>
+std::expected<SLE::Pointer, TER>
 createPseudoAccount(ApplyView& view, UInt256 const& pseudoOwnerKey, SField const& ownerField)
 {
     [[maybe_unused]]
