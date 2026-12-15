@@ -101,7 +101,7 @@ isTerminal(
 }
 
 TER
-deleteProposal(ApplyView& view, SLE::pointer const& sleProposal, beast::Journal j)
+deleteProposal(ApplyView& view, SLE::Pointer const& sleProposal, beast::Journal j)
 {
     if (!sleProposal || sleProposal->getType() != ltTRANSACTION_PROPOSAL ||
         !view.exists(Keylet{ltTRANSACTION_PROPOSAL, sleProposal->key()}))
@@ -123,7 +123,7 @@ deleteProposal(ApplyView& view, SLE::pointer const& sleProposal, beast::Journal 
         // LCOV_EXCL_STOP
     }
 
-    auto sleOwner = AccountRootEntryW(owner, view);
+    AccountRootEntryW sleOwner(owner, view, j);
     if (!sleOwner)
     {
         // LCOV_EXCL_START
@@ -138,8 +138,7 @@ deleteProposal(ApplyView& view, SLE::pointer const& sleProposal, beast::Journal 
         view,
         sleOwner,
         sleProposal,
-        proposalOwnerCount(sleProposal->getFieldObject(sfProposedTransaction)),
-        j);
+        proposalOwnerCount(sleProposal->getFieldObject(sfProposedTransaction)));
 
     view.erase(sleProposal);
     return tesSUCCESS;

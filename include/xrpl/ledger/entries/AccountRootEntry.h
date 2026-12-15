@@ -23,7 +23,7 @@ namespace xrpl {
  * A signed change to the owner count and the account count of an account,
  * applied before a reserve is calculated.
  */
-struct Adjustment
+struct ReserveAdjustment
 {
     std::int32_t ownerCountDelta = 0;
     std::int32_t accountCountDelta = 0;
@@ -50,25 +50,31 @@ public:
     /**
      * Returns the account reserve, in drops.
      *
-     * Actual owner count can be adjusted by delta in ownerCountAdj
-     * Actual reserve count can be adjusted by delta in accountCountAdj
      * The reserve is calculated as:
-     * (ownerCount + "sponsoring object count" - "sponsored object count" + additionalOwnerCount) *
-     * increment + (1 if not sponsored account + sponsoringAccountCount) * "reserve base"
+     * (ownerCount + "sponsoring object count" - "sponsored object count" +
+     * adj.ownerCountDelta) * increment + (1 if not sponsored account + sponsoringAccountCount +
+     * adj.accountCountDelta) * "reserve base"
      *
      * @param adj Adjustment to the owner/account count (default: 0/0). Positive to add, negative
      * to subtract.
      * @return The account reserve amount in drops
+     * @throws std::logic_error if this entry does not exist. The member also fails an assertion
+     * first.
      */
     [[nodiscard]] XRPAmount
-    reserve(Adjustment adj = {}) const;
+    reserve(ReserveAdjustment adj = {}) const;
 
     /**
-     * Return number of the objects which reserve is covered by the account (so called "owner
-     * count"). Actual owner count can be adjusted by delta in ownerCountAdj.
+     * Returns the number of objects for which this account pays the reserve (the owner count),
+     * adjusted by ownerCountAdj. Objects that the account sponsors are added, and objects that
+     * another account sponsors for it are subtracted. The result is clamped to the range of
+     * std::uint32_t.
      *
-     * @param ownerCountAdj Adjustment to the owner count (default: 0)
+     * @param ownerCountAdj Adjustment to the owner count (default: 0). Positive to add, negative
+     * to subtract.
      * @return The adjusted owner count
+     * @throws std::logic_error if this entry does not exist. The member also fails an assertion
+     * first.
      */
     [[nodiscard]] std::uint32_t
     ownerCount(std::int32_t ownerCountAdj = 0) const;
@@ -78,8 +84,7 @@ public:
      *
      * @param ctx The apply-view context (view + tx)
      * @param accBalance The account's balance
-     * @param sponsorSle The sponsor's ledger entry, or nullopt if the account pays its own
-     * reserve
+     * @param sponsor The sponsor's ledger entry, or nullptr if the account pays its own reserve
      * @param adj Adjustment to the owner/account count. Positive to add, negative to subtract.
      * @param insufReserveCode The transaction result code to return if the reserve is
      * insufficient (default: tecINSUFFICIENT_RESERVE).
@@ -88,13 +93,15 @@ public:
      * few remaining owner counts. tefINTERNAL if this entry does not exist.
      * @note A reserve-sponsored transaction that has neither a sponsor signature nor a sponsorship
      * object triggers UNREACHABLE and returns tecINTERNAL.
+     * @note ctx.view must be the view of this entry, and of the sponsor entry if there is one.
+     * @throws std::logic_error if the sponsor entry does not exist.
      */
     [[nodiscard]] TER
     checkReserve(
         ApplyViewContext ctx,
         XRPAmount accBalance,
-        std::optional<AccountRootEntry<ReadView>> const& sponsorSle,
-        Adjustment adj,
+        AccountRootEntry<ApplyView> const* sponsor,
+        ReserveAdjustment adj,
         TER insufReserveCode = tecINSUFFICIENT_RESERVE) const;
 
     /**
@@ -114,7 +121,7 @@ public:
      * getEffectiveTxReserveSponsor if the sponsor cannot be resolved.
      */
     [[nodiscard]] TER
-    checkReserve(ApplyViewContext ctx, XRPAmount accBalance, Adjustment adj) const;
+    checkReserve(ApplyViewContext ctx, XRPAmount accBalance, ReserveAdjustment adj) const;
 
     /**
      * Returns true if and only if this entry is a pseudo-account of any kind
@@ -122,7 +129,6 @@ public:
      *
      * Returns false if the entry:
      * - is NOT a pseudo-account OR
-     * - is NOT a ltACCOUNT_ROOT OR
      * - does not exist
      *
      * @return true if and only if this entry is a pseudo-account of any kind.
@@ -140,21 +146,24 @@ public:
      * before ledger entries are added or removed. Positive to add, negative
      * to subtract.
      *
+     * The member logs to the journal of this entry. An entry that has no journal logs nothing.
+     *
      * @param ownerCountAdj Positive to add to count, negative to reduce count
-     * @return The liquid XRP amount available to the account
+     * @return The liquid XRP amount available to the account, or zero if this entry does not
+     * exist.
      */
     [[nodiscard]] XRPAmount
-    xrpLiquid(std::int32_t ownerCountAdj = 0) const;
+    xrpLiquid(std::int32_t ownerCountAdj) const;
 
     /**
      * Returns true if this account has the global freeze flag set.
      *
-     * @return true if this account has the global freeze flag set.
+     * @return true if this account exists and has the global freeze flag set, false otherwise.
      */
     [[nodiscard]] bool
     isGlobalFrozen() const
     {
-        return this->sleRef().isFlag(lsfGlobalFreeze);
+        return this->exists() && this->sleRef().isFlag(lsfGlobalFreeze);
     }
 
     /**
@@ -178,10 +187,10 @@ public:
      * - Checks that the entry exists.
      * - If the entry requires a destination tag, checks that there is a tag.
      *
-     * @param hasDestinationTag Whether the transaction supplies a destination tag
+     * @param hasDestinationTag Whether the transaction supplies a destination tag.
      * @return tecNO_DST if the entry does not exist; tecDST_TAG_NEEDED if the
      *         entry requires a destination tag and hasDestinationTag is false;
-     *         tesSUCCESS otherwise
+     *         tesSUCCESS otherwise.
      */
     [[nodiscard]] TER
     checkDestinationAndTag(bool hasDestinationTag) const
@@ -202,16 +211,20 @@ public:
      *
      * This helper does not create a ledger object. It updates reserve accounting
      * after the caller has created/updated an object.
-     * If sponsorSle is provided, this also adjusts the account's sponsored count
+     * If sponsor is provided, this also adjusts the account's sponsored count
      * and the sponsor's sponsoring count.
      *
-     * @param sponsorSle The sponsor's ledger entry, or nullptr if unsponsored
+     * The member uses the view and the journal of this entry. If this entry does not exist, it
+     * fails an assertion and then does nothing.
+     *
      * @param count Amount to add to the owner count
+     * @param sponsor The sponsor's ledger entry, or nullptr if unsponsored. It must be an entry
+     * over the view of this entry.
      * @note Fails an assertion, and then does nothing, if count is zero or does not fit in
      * std::int32_t.
      */
     void
-    increaseOwnerCount(AccountRootEntry<ApplyView>* sponsorSle, std::uint32_t count)
+    increaseOwnerCount(std::uint32_t count, AccountRootEntry<ApplyView>* sponsor = nullptr)
         requires Base::kIsWritable;
 
     /**
@@ -222,6 +235,9 @@ public:
      * this when the sponsor is the transaction's reserve sponsor for this account
      * (the common create path). Deletion paths, which derive the sponsor from an
      * object's sfSponsor field, should keep using the explicit overload.
+     *
+     * The member uses the view and the journal of this entry, and ctx.view must be that view. If
+     * this entry does not exist, it fails an assertion and then does nothing.
      *
      * @param ctx The apply-view context (view + tx)
      * @param count Amount to add to the owner count
@@ -240,13 +256,17 @@ public:
      * owner-count changes whose sponsor cannot be derived from an object's
      * sfSponsor field.
      *
-     * @param sponsorSle The sponsor's ledger entry, or nullptr if unsponsored
+     * The member uses the view and the journal of this entry. If this entry does not exist, it
+     * fails an assertion and then does nothing.
+     *
      * @param count Amount to remove from the owner count
+     * @param sponsor The sponsor's ledger entry, or nullptr if unsponsored. It must be an entry
+     * over the view of this entry.
      * @note Fails an assertion, and then does nothing, if count is zero or does not fit in
      * std::int32_t.
      */
     void
-    decreaseOwnerCount(AccountRootEntry<ApplyView>* sponsorSle, std::uint32_t count)
+    decreaseOwnerCount(std::uint32_t count, AccountRootEntry<ApplyView>* sponsor = nullptr)
         requires Base::kIsWritable;
 
     /**
@@ -255,15 +275,20 @@ public:
      * @param view The ledger view to create the pseudo-account in
      * @param pseudoOwnerKey The key of the object that owns the pseudo-account,
      *                       stored into ownerField
-     * @param ownerField The field linking the pseudo-account to its owner
-     * @return The newly created pseudo-account, or tecDUPLICATE if an account
-     *         already exists at the derived pseudo-account address
-     * @note The list of valid ownerField values is maintained in AccountRootHelpers.cpp. The caller
-     *       must check the necessary amendments before using a field. createPseudoAccount does
-     *       **not** check them.
+     * @param ownerField The field linking the pseudo-account to its owner. It must be a field that
+     *                   carries the SField::kSmdPseudoAccount flag.
+     * @param j The journal that the returned entry logs to
+     * @return The newly created pseudo-account, or tecDUPLICATE if every candidate address that
+     *         pseudoAccountAddress() derives for pseudoOwnerKey is already in use
+     * @note The caller must check the necessary amendments before using a field.
+     *       createPseudoAccount does **not** check them.
      */
     [[nodiscard]] static std::expected<AccountRootEntry<ApplyView>, TER>
-    createPseudoAccount(ApplyView& view, UInt256 const& pseudoOwnerKey, SField const& ownerField)
+    createPseudoAccount(
+        ApplyView& view,
+        UInt256 const& pseudoOwnerKey,
+        SField const& ownerField,
+        beast::Journal j)
         requires Base::kIsWritable;
 
 private:
@@ -272,11 +297,11 @@ private:
      *
      * Shared by increaseOwnerCount and decreaseOwnerCount.
      *
-     * @param sponsorSle The sponsor's ledger entry, or nullptr if unsponsored
+     * @param sponsor The sponsor's ledger entry, or nullptr if unsponsored
      * @param adjustment Positive to add to the owner count, negative to subtract
      */
     void
-    adjustOwnerCountSigned(AccountRootEntry<ApplyView>* sponsorSle, std::int32_t adjustment)
+    adjustOwnerCountSigned(AccountRootEntry<ApplyView>* sponsor, std::int32_t adjustment)
         requires Base::kIsWritable;
 };
 

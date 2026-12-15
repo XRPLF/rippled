@@ -142,9 +142,9 @@ isAnyFrozen(
 Rate
 transferRate(ReadView const& view, MPTID const& issuanceID)
 {
-    // fee is 0-50,000 (0-50%), rate is 1,000,000,000-2,000,000,000
-    // For example, if transfer fee is 50% then 10,000 * 50,000 = 500,000
-    // which represents 50% of 1,000,000,000
+    // The fee is 0-50,000 (0-50%) and the rate is 1,000,000,000-1,500,000,000.
+    // The rate is 1,000,000,000 + 10,000 * fee. For example, a 50% fee is
+    // 50,000, so the rate is 1,000,000,000 + 500,000,000 = 1,500,000,000.
     if (auto const sle = view.read(keylet::mptokenIssuance(issuanceID));
         sle && sle->isFieldPresent(sfTransferFee))
     {
@@ -232,7 +232,7 @@ authorizeMPToken(
                     keylet::ownerDir(account), (*sleMpt)[sfOwnerNode], sleMpt->key(), false))
                 return tecINTERNAL;  // LCOV_EXCL_LINE
 
-            decreaseOwnerCountForObject(ctx.view, sleAcct, sleMpt, 1, journal);
+            decreaseOwnerCountForObject(ctx.view, sleAcct, sleMpt, 1);
 
             ctx.view.erase(sleMpt);
             return tesSUCCESS;
@@ -258,8 +258,8 @@ authorizeMPToken(
         // budget), so this check always runs for sponsored transactions.
         if (sponsorSle || sleAcct.ownerCount() >= 2)
         {
-            if (auto const ret =
-                    sleAcct.checkReserve(ctx, priorBalance, sponsorSle, {.ownerCountDelta = 1});
+            if (auto const ret = sleAcct.checkReserve(
+                    ctx, priorBalance, sponsorPtr(sponsorSle), {.ownerCountDelta = 1});
                 !isTesSuccess(ret))
                 return ret;
         }
@@ -286,7 +286,7 @@ authorizeMPToken(
         ctx.view.insert(mptoken);
 
         // Update owner count.
-        sleAcct.increaseOwnerCount(sponsorSle ? &*sponsorSle : nullptr, 1);
+        sleAcct.increaseOwnerCount(1, sponsorPtr(sponsorSle));
         addSponsorToLedgerEntry(mptoken, rawSleOrNull(sponsorSle));
 
         return tesSUCCESS;
@@ -410,7 +410,7 @@ requireAuth(
         if (depth >= kMaxAssetCheckDepth)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::MPTokenHelpers::requireAuth : reached asset check depth");
+            UNREACHABLE("xrpl::requireAuth : reached asset check depth");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
@@ -636,7 +636,7 @@ canTransfer(
         if (depth >= kMaxAssetCheckDepth)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::MPTokenHelpers::canTransfer : reached asset check depth");
+            UNREACHABLE("xrpl::canTransfer : reached asset check depth");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
@@ -682,7 +682,7 @@ canTrade(ReadView const& view, Asset const& asset, std::uint8_t depth)
                 if (depth >= kMaxAssetCheckDepth)
                 {
                     // LCOV_EXCL_START
-                    UNREACHABLE("xrpl::MPTokenHelpers::canTrade : reached asset check depth");
+                    UNREACHABLE("xrpl::canTrade : reached asset check depth");
                     return tecINTERNAL;
                     // LCOV_EXCL_STOP
                 }
@@ -1030,7 +1030,7 @@ checkCreateMPT(
         std::optional<AccountRootEntryW> sponsorAccSle;
         if (sponsorSle)
             sponsorAccSle.emplace(sponsorSle->getAccountID(sfAccount), view);
-        sleAcct.increaseOwnerCount(sponsorAccSle ? &*sponsorAccSle : nullptr, 1);
+        sleAcct.increaseOwnerCount(1, sponsorPtr(sponsorAccSle));
     }
     return tesSUCCESS;
 }

@@ -10,15 +10,6 @@
 
 namespace xrpl {
 
-/*
-
-TODO
-----
-
-- Use Journal for logging
-
-*/
-
 //------------------------------------------------------------------------------
 
 LoadMonitor::Stats::Stats() : latencyAvg(0), latencyPeak(0)
@@ -104,7 +95,7 @@ LoadMonitor::addLoadSample(LoadEvent const& s)
 /**
  * Add multiple samples
  * @param count The number of samples to add
- * @param latencyMS The total number of milliseconds
+ * @param latency The total latency of the samples
  */
 void
 LoadMonitor::addSamples(int count, std::chrono::milliseconds latency)

@@ -1,3 +1,4 @@
+// cspell:words underlyings
 #include <xrpl/tx/transactors/vault/VaultCreate.h>
 
 #include <xrpl/basics/Log.h>
@@ -147,11 +148,8 @@ VaultCreate::preclaim(PreclaimContext const& ctx)
     // Check for pseudo-account issuers - we do not want a vault to hold such
     // assets (e.g. MPT shares to other vaults or AMM LPTokens) as they would be
     // impossible to clawback (should the need arise)
-    if (!vaultAsset.native())
-    {
-        if (isPseudoAccount(ctx.view, vaultAsset.getIssuer()))
-            return tecWRONG_ASSET;
-    }
+    if (!vaultAsset.native() && isPseudoAccount(ctx.view, vaultAsset.getIssuer()))
+        return tecWRONG_ASSET;
 
     // Cannot create Vault for an Asset frozen for the vault owner
     if (isFrozen(ctx.view, account, vaultAsset))
@@ -217,11 +215,11 @@ VaultCreate::doApply()
     if (auto ter = dirLink(view(), accountID_, vault))
         return ter;
     // We will create Vault and PseudoAccount, hence increase OwnerCount by 2
-    owner.increaseOwnerCount(nullptr, 2);
+    owner.increaseOwnerCount(2);
     if (preFeeBalance_ < owner.reserve())
         return tecINSUFFICIENT_RESERVE;
 
-    auto maybePseudo = AccountRootEntryW::createPseudoAccount(view(), vault->key(), sfVaultID);
+    auto maybePseudo = AccountRootEntryW::createPseudoAccount(view(), vault->key(), sfVaultID, j_);
     if (!maybePseudo)
         return maybePseudo.error();  // LCOV_EXCL_LINE
     auto const& pseudo = *maybePseudo;
