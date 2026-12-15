@@ -222,12 +222,11 @@ MPTokenIssuanceEntry<ViewT>::canTrade(std::uint8_t depth) const
         if (depth >= kMaxAssetCheckDepth)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::MPTokenHelpers::canTrade : reached asset check depth");
+            UNREACHABLE("xrpl::MPTokenIssuanceEntry::canTrade : reached asset check depth");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
-        auto const sleHolding =
-            view.read(keylet::unchecked(this->sleRef().getFieldH256(sfReferenceHolding)));
+        auto const sleHolding = view.read(keylet::unchecked(this->sleRef().at(sfReferenceHolding)));
         if (!sleHolding)
             return tefINTERNAL;  // LCOV_EXCL_LINE
 

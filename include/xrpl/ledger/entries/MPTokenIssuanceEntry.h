@@ -216,8 +216,11 @@ public:
      *
      * @param depth Current recursion depth; callers outside the
      *              tradability checks should pass 0.
-     * @return tesSUCCESS if the MPT may be traded, tecOBJECT_NOT_FOUND, or
-     *         tecNO_PERMISSION otherwise.
+     * @return tesSUCCESS if the MPT may be traded, tecOBJECT_NOT_FOUND if the
+     *         issuance does not exist, tecNO_PERMISSION if lsfMPTCanTrade is
+     *         not set (or the underlying asset of a vault share cannot be
+     *         traded), tefINTERNAL if sfReferenceHolding points to a missing
+     *         entry, or tecINTERNAL if @p depth reaches kMaxAssetCheckDepth.
      */
     [[nodiscard]] TER
     canTrade(std::uint8_t depth = 0) const;
