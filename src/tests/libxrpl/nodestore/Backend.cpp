@@ -62,51 +62,50 @@ parallelFor(std::size_t n, std::size_t numThreads, Work work)
 
 }  // namespace
 
-class BackendTypeTest : public ::testing::TestWithParam<std::string>
+struct BackendTypeTest : public ::testing::TestWithParam<std::string>
 {
-protected:
-    void
-    SetUp() override
+public:
+    BackendTypeTest()
     {
-        params_.set("type", GetParam());
-        params_.set("path", tempDir_.path());
+        params.set("type", GetParam());
+        params.set("path", tempDir.path());
 
         beast::XorShiftEngine rng(kSeedValue);
-        batch_ = createPredictableBatch(kNumObjects, rng());
+        batch = createPredictableBatch(kNumObjects, rng());
     }
 
     std::unique_ptr<Backend>
     makeOpenBackend()
     {
-        auto backend = Manager::instance().makeBackend(params_, megabytes(4), scheduler_, journal_);
+        auto backend = Manager::instance().makeBackend(params, megabytes(4), scheduler, journal);
         backend->open();
         return backend;
     }
 
-    DummyScheduler scheduler_;
-    TempDir const tempDir_;
-    beast::Journal const journal_{TestSink::instance()};
-    Section params_;
-    Batch batch_;
+    DummyScheduler scheduler;
+    TempDir const tempDir;
+    beast::Journal const journal{TestSink::instance()};
+    Section params;
+    Batch batch;
 };
 
 TEST_P(BackendTypeTest, store_and_fetch)
 {
     auto backend = makeOpenBackend();
-    storeBatch(*backend, batch_);
+    storeBatch(*backend, batch);
 
     {
         SCOPED_TRACE("read in original order");
-        auto const copy = fetchCopyOfBatch(*backend, batch_);
-        EXPECT_EQ(batch_, copy);
+        auto const copy = fetchCopyOfBatch(*backend, batch);
+        EXPECT_EQ(batch, copy);
     }
 
     {
         SCOPED_TRACE("read in shuffled order");
         beast::XorShiftEngine rng(kSeedValue);
-        std::shuffle(batch_.begin(), batch_.end(), rng);
-        auto const copy = fetchCopyOfBatch(*backend, batch_);
-        EXPECT_EQ(batch_, copy);
+        std::shuffle(batch.begin(), batch.end(), rng);
+        auto const copy = fetchCopyOfBatch(*backend, batch);
+        EXPECT_EQ(batch, copy);
     }
 }
 
@@ -114,15 +113,15 @@ TEST_P(BackendTypeTest, persists_after_reopen)
 {
     {
         auto backend = makeOpenBackend();
-        storeBatch(*backend, batch_);
+        storeBatch(*backend, batch);
     }
 
     // re-open a fresh backend instance over the same path
     auto backend = makeOpenBackend();
-    auto copy = fetchCopyOfBatch(*backend, batch_);
-    std::ranges::sort(batch_, LessThan{});
+    auto copy = fetchCopyOfBatch(*backend, batch);
+    std::ranges::sort(batch, LessThan{});
     std::ranges::sort(copy, LessThan{});
-    EXPECT_EQ(batch_, copy);
+    EXPECT_EQ(batch, copy);
 }
 
 // missing-key path. Replaces the correctness half of Timing_test::doMissing
@@ -131,8 +130,8 @@ TEST_P(BackendTypeTest, persists_after_reopen)
 TEST_P(BackendTypeTest, fetch_missing)
 {
     auto backend = makeOpenBackend();
-    // deliberately do NOT store batch_ — every key must be absent
-    fetchMissing(*backend, batch_);
+    // deliberately do NOT store batch — every key must be absent
+    fetchMissing(*backend, batch);
 }
 
 // concurrent store/fetch correctness. Replaces the correctness half of the
@@ -153,16 +152,16 @@ TEST_P(BackendTypeTest, concurrent_store_and_fetch)
         auto backend = makeOpenBackend();
 
         // concurrent stores of disjoint objects
-        parallelFor(batch_.size(), numThreads, [&](std::size_t i) { backend->store(batch_[i]); });
+        parallelFor(batch.size(), numThreads, [&](std::size_t i) { backend->store(batch[i]); });
 
         // concurrent fetches, each verifying its object round-trips. Worker
         // threads only touch an atomic counter; the EXPECT runs on the main
         // thread after join to avoid relying on cross-thread assertion support.
         std::atomic<std::size_t> mismatches{0};
-        parallelFor(batch_.size(), numThreads, [&](std::size_t i) {
+        parallelFor(batch.size(), numThreads, [&](std::size_t i) {
             std::shared_ptr<NodeObject> result;
-            if (backend->fetch(batch_[i]->getHash(), &result) != Status::Ok || !result ||
-                !isSame(result, batch_[i]))
+            if (backend->fetch(batch[i]->getHash(), &result) != Status::Ok || !result ||
+                !isSame(result, batch[i]))
             {
                 ++mismatches;
             }

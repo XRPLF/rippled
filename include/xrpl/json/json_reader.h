@@ -1,3 +1,4 @@
+// cspell:words endverbatim
 #pragma once
 
 #include <xrpl/json/json_forwards.h>
@@ -202,8 +203,6 @@ Reader::parse(Value& root, BufferSequence const& bs)
 
 /**
  * @brief Read from 'sin' into 'root'.
- *
- * Always keep comments from the input JSON.
  *
  * This can be used to read a file into a particular sub-object.
  * For example:
