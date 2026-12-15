@@ -42,8 +42,15 @@ public:
     {
     }
 
-    // Build a LoanState from the three tracked fields. The Loan ledger object
-    // always holds rounded values.
+    /**
+     * @brief Build a LoanState from the three tracked fields: TotalValueOutstanding,
+     * PrincipalOutstanding, and ManagementFeeOutstanding. The Loan ledger object always holds
+     * rounded values.
+     *
+     * @note Include <xrpl/ledger/helpers/LendingHelpers.h> to call this function.
+     *
+     * @return The loan's state.
+     */
     [[nodiscard]] LoanState
     state() const;
 
