@@ -122,7 +122,7 @@ TER
 PaymentChannelCreate::doApply()
 {
     auto const account = ctx_.tx[sfAccount];
-    auto sle = AccountRootEntryW(account, ctx_.view(), j_);
+    AccountRootEntryW sle(account, ctx_.view(), j_);
     if (!sle)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

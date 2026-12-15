@@ -81,7 +81,7 @@ PermissionedDomainSet::preclaim(PreclaimContext const& ctx)
 TER
 PermissionedDomainSet::doApply()
 {
-    auto ownerSle = AccountRootEntryW(accountID_, view(), ctx_.journal);
+    AccountRootEntryW ownerSle(accountID_, view(), ctx_.journal);
     if (!ownerSle)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

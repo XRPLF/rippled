@@ -207,7 +207,7 @@ authorizeMPToken(
     std::uint32_t flags,
     std::optional<AccountID> holderID)
 {
-    auto sleAcct = AccountRootEntryW(account, ctx.view, journal);
+    AccountRootEntryW sleAcct(account, ctx.view, journal);
     if (!sleAcct)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -1021,7 +1021,7 @@ checkCreateMPT(
         {
             return err;
         }
-        auto sleAcct = AccountRootEntryW(holder, view, j);
+        AccountRootEntryW sleAcct(holder, view, j);
         if (!sleAcct)
         {
             return tecINTERNAL;
