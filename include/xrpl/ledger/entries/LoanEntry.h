@@ -44,14 +44,26 @@ public:
     {
     }
 
-    // Build a LoanState from the three tracked fields. The Loan ledger object
-    // always holds rounded values.
+    /**
+     * @brief Build a LoanState from the three tracked fields: TotalValueOutstanding,
+     * PrincipalOutstanding, and ManagementFeeOutstanding. The Loan ledger object always holds
+     * rounded values.
+     *
+     * @note Include <xrpl/ledger/helpers/LendingHelpers.h> to call this function.
+     *
+     * @return The loan's state.
+     */
     [[nodiscard]] LoanState
     state() const;
 
-    // Returns true if the loan's next payment is late per protocol rules. The
-    // boundary is amendment-gated: with fixCleanup3_4_0 the due date must be
-    // strictly in the past, otherwise the exact due-date instant counts as late.
+    /**
+     * @brief Check whether the loan's next payment is late, per protocol rules.
+     *
+     * The boundary depends on the fixCleanup3_4_0 amendment. With it, the due date must be
+     * strictly in the past. Without it, the exact due-date instant also counts as late.
+     *
+     * @return True if the next payment is late, false otherwise.
+     */
     [[nodiscard]] bool
     isPaymentLate() const;
 
