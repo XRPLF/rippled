@@ -107,10 +107,14 @@ parseCheckpointLog(std::string const& messages)
     std::smatch match;
     if (!std::regex_search(messages, match, kPattern))
         return std::nullopt;
-    CheckpointLog log{.file = match[1].str()};
-    if (!beast::lexicalCastChecked(log.frames, match[2].str()) ||
-        !beast::lexicalCastChecked(log.written, match[3].str()))
-        return std::nullopt;
+    // The result is built in place, so the return statement copies or moves nothing.
+    std::optional<CheckpointLog> log{std::in_place};
+    log->file = match[1].str();
+    if (!beast::lexicalCastChecked(log->frames, match[2].str()) ||
+        !beast::lexicalCastChecked(log->written, match[3].str()))
+    {
+        log.reset();
+    }
     return log;
 }
 
