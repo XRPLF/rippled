@@ -44,6 +44,10 @@ public:
      * @return           @c true if @p timeField is set and the indicated time
      *                   is in the past relative to the view's parent close
      *                   time; @c false otherwise.
+     *
+     * @note With fixCleanup3_2_0, the comparison uses @c after(), which is
+     *       strict; before it, a time equal to the parent close time counts
+     *       as expired.
      */
     [[nodiscard]] bool
     isExpired(std::optional<std::uint32_t> timeField) const;
@@ -56,6 +60,8 @@ public:
      *
      * @return tesSUCCESS on success; tefBAD_LEDGER if a directory removal
      *         fails; tefINTERNAL if the source account SLE cannot be found.
+     *
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] TER
     removeFromLedger()
