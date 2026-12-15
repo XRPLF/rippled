@@ -40,6 +40,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace xrpl::node_store {
 
@@ -223,6 +224,12 @@ public:
         close();
     }
 
+    /**
+     * Open the RocksDB database.
+     *
+     * @param createIfMissing Create the database files if necessary.
+     * @throws std::runtime_error if RocksDB cannot open or create the database.
+     */
     void
     open(bool createIfMissing) override
     {
@@ -236,15 +243,15 @@ public:
             return;
             // LCOV_EXCL_STOP
         }
-        rocksdb::DB* localDb = nullptr;
+        std::unique_ptr<rocksdb::DB> localDb;
         options.create_if_missing = createIfMissing;
         rocksdb::Status const status = rocksdb::DB::Open(options, name, &localDb);
-        if (!status.ok() || (localDb == nullptr))
+        if (!status.ok() || !localDb)
         {
             Throw<std::runtime_error>(
                 std::format("Unable to open/create RocksDB: {}", status.ToString()));
         }
-        db.reset(localDb);
+        db = std::move(localDb);
     }
 
     bool

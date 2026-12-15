@@ -41,7 +41,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: ghcr.io/xrplf/xrpld/nix-ubuntu:sha-235164e
+    container: ghcr.io/xrplf/xrpld/nix-ubuntu:sha-d10aba2
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,7 +79,7 @@ jobs:
           path: ${{ env.BUILD_DIR }}/docs/html
 
   deploy:
-    if: ${{ github.repository == 'XRPLF/rippled' && github.event_name == 'push' }}
+    if: ${{ (github.repository == 'XRPLF/rippled' || github.repository == 'XRPLF/xrpld') && github.event_name == 'push' }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
