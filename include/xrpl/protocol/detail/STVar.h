@@ -62,7 +62,7 @@ public:
 
     STVar(DefaultObjectT, SField const& name);
     STVar(NonPresentObjectT, SField const& name);
-    STVar(SerialIter& sit, SField const& name, int depth = 0);
+    STVar(SerialIter& sit, SField const& name, std::size_t depth = 0);
 
     STBase&
     get()
@@ -129,7 +129,7 @@ private:
     template <typename... Args>
         requires ValidConstructSTArgs<Args...>
     void
-    constructST(SerializedTypeID id, int depth, Args&&... arg);
+    constructST(SerializedTypeID id, std::size_t depth, Args&&... arg);
 
     [[nodiscard]] bool
     onHeap() const

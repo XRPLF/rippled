@@ -1,3 +1,5 @@
+<!-- cspell:words signingkey -->
+
 The XRP Ledger has many and diverse stakeholders, and everyone deserves
 a chance to contribute meaningful changes to the code that runs the
 XRPL.
@@ -18,7 +20,7 @@ The following branches exist in the main project repository:
   where fixes for that line are developed.
 - `release/*` (e.g. `release/3.4.x`): Release branches, one per release line,
   holding the latest public release candidate or release for that line.
-  Releases are published as [tagged releases](https://github.com/XRPLF/rippled/releases).
+  Releases are published as [tagged releases](https://github.com/XRPLF/xrpld/releases).
 
 See [RELEASING.md](./RELEASING.md) for how these branches are used.
 
@@ -199,6 +201,11 @@ it. `.github/scripts/strategy-matrix/` lists the configurations per event.
 - "Merge CI": the same configurations as "Ready to merge", for a pull request
   that is not ready to merge yet. It works on a draft as well, and it wins
   over "Ready to merge" when both are set.
+- "Full CI": every configuration, as the nightly and manual runs build them.
+  It works on a draft as well, and it wins over "Merge CI" and
+  "Ready to merge".
+
+A pull request that changes only documentation and repository metadata builds nothing, even with "Ready to merge". Only "Merge CI" and "Full CI" force a build for it. The merge queue always builds. A change starts a build only if it touches a path in `files` in `.github/workflows/on-pr.yml`, other than a Markdown file below the repository root. `.github/workflows/on-trigger.yml` must list the same paths. The root `README.md` and `LICENSE.md` still start a build, because packages include them. The rename check runs whenever CI runs, even when nothing else builds, since it also checks Markdown files.
 
 ### "Ready to merge"
 
@@ -374,10 +381,10 @@ specifying both of them. e.g.
 
 ```
 $ git remote -v | grep upstream
-upstream        https://github.com/XRPLF/rippled.git (fetch)
-upstream        https://github.com/XRPLF/rippled.git (push)
-upstream-push   git@github.com:XRPLF/rippled.git (fetch)
-upstream-push   git@github.com:XRPLF/rippled.git (push)
+upstream        https://github.com/XRPLF/xrpld.git (fetch)
+upstream        https://github.com/XRPLF/xrpld.git (push)
+upstream-push   git@github.com:XRPLF/xrpld.git (fetch)
+upstream-push   git@github.com:XRPLF/xrpld.git (push)
 
 $ git config remotes.upstreams
 upstream upstream-push
@@ -452,7 +459,7 @@ are described in [RELEASING.md](./RELEASING.md).
 
 [contrib]: https://docs.github.com/en/get-started/quickstart/contributing-to-projects
 [squash]: https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/about-pull-request-merges#squash-and-merge-your-commits
-[forking]: https://github.com/XRPLF/rippled/fork
-[xrpld]: https://github.com/XRPLF/rippled
+[forking]: https://github.com/XRPLF/xrpld/fork
+[xrpld]: https://github.com/XRPLF/xrpld
 [signing]: https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification
 [setup-upstreams]: ./bin/git/setup-upstreams.sh

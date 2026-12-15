@@ -441,7 +441,7 @@ struct FlowMPT_test : public beast::unit_test::Suite
                     env.require(Balance(bob, eur(999)));
 
                     // Show that bob's USD offer is now a blocker.
-                    SLE::const_pointer const usdOffer = env.le(bobUsdOffer);
+                    SLE::ConstPointer const usdOffer = env.le(bobUsdOffer);
                     if (BEAST_EXPECT(usdOffer))
                     {
                         std::uint64_t const bookRate = [&usdOffer] {
@@ -585,7 +585,6 @@ struct FlowMPT_test : public beast::unit_test::Suite
                     Path(~usd, ~eur),
                     Sendmax(XRP(40)),
                     Txflags(tfPartialPayment));
-                // +1 for fset in helperIssueIOU
                 using TEur = std::decay_t<decltype(eur)>;
                 auto const fee = txFee(env, 3);
                 // bob pays 25% on 40USD (40 since sendmax is 40XRP)
@@ -1271,6 +1270,91 @@ struct FlowMPT_test : public beast::unit_test::Suite
     }
 
     void
+    testStepInputSumOverflow(FeatureBitset features)
+    {
+        // The sum of the offers' IOU inputs in a BookStep is not representable,
+        // though each input is. With fixCleanup3_5_0 the strand fails;
+        // without it the payment fails with tecINTERNAL.
+        testcase("BookStep input sum overflow");
+
+        using namespace jtx;
+
+        Account const gw("gateway");
+        Account const eurGW("eur_gateway");
+        Account const maker1("maker1");
+        Account const maker2("maker2");
+        Account const alice("alice");
+        Account const bob("bob");
+        std::vector<Account> smallMakers;
+        smallMakers.reserve(8);
+        for (int i = 0; i < 8; ++i)
+            smallMakers.emplace_back("small" + std::to_string(i));
+
+        for (auto const& f : {
+                 features,
+                 features - featureMPTokensV2,
+                 features - fixCleanup3_5_0 - featureMPTokensV2,
+             })
+        {
+            Env env(*this, f);
+
+            env.fund(XRP(10'000), gw, eurGW, maker1, maker2, alice, bob);
+            for (auto const& maker : smallMakers)
+                env.fund(XRP(10'000), maker);
+            env.close();
+
+            auto const usd = gw["USD"];
+            auto const eur = eurGW["EUR"];
+            STAmount const usdMax{usd.issue(), STAmount::kMaxValue, STAmount::kMaxOffset};
+            // Same quality. usdBig + usdBig is not representable.
+            STAmount const usdBig{usd.issue(), 6, 95};
+            STAmount const usdSmall{usd.issue(), 3, 94};
+
+            env.trust(usdMax, maker1, maker2, alice);
+            env.trust(eur(1'000), maker1, maker2, bob);
+            for (auto const& maker : smallMakers)
+            {
+                env.trust(usdMax, maker);
+                env.trust(eur(1'000), maker);
+            }
+            env.close();
+
+            env(pay(gw, alice, usdMax));
+            env(pay(eurGW, maker1, eur(100)));
+            env(pay(eurGW, maker2, eur(100)));
+            env(offer(maker1, usdBig, eur(100)));
+            env(offer(maker2, usdBig, eur(100)));
+            for (auto const& maker : smallMakers)
+            {
+                env(pay(eurGW, maker, eur(5)));
+                env(offer(maker, usdSmall, eur(5)));
+            }
+            env.close();
+
+            env(pay(alice, bob, eur(1'000)),
+                Path(~eur),
+                Sendmax(usdMax),
+                Txflags(tfPartialPayment),
+                Ter(f[fixCleanup3_5_0] ? TER{tecPATH_DRY} : TER{tecINTERNAL}));
+            env.close();
+
+            // Nothing changes
+            env.require(
+                Balance(bob, eur(0)),
+                Balance(alice, usdMax),
+                Balance(maker1, eur(100)),
+                Balance(maker2, eur(100)));
+            BEAST_EXPECT(isOffer(env, maker1, usdBig, eur(100)));
+            BEAST_EXPECT(isOffer(env, maker2, usdBig, eur(100)));
+            for (auto const& maker : smallMakers)
+            {
+                env.require(Balance(maker, eur(5)));
+                BEAST_EXPECT(isOffer(env, maker, usdSmall, eur(5)));
+            }
+        }
+    }
+
+    void
     testFalseDry(FeatureBitset features)
     {
         testcase("falseDryChanges");
@@ -1364,10 +1448,10 @@ struct FlowMPT_test : public beast::unit_test::Suite
     }
 
     // Helper function that returns the Offers on an account.
-    static std::vector<SLE::const_pointer>
+    static std::vector<SLE::ConstPointer>
     offersOnAccount(jtx::Env& env, jtx::Account account)
     {
-        std::vector<SLE::const_pointer> result;
+        std::vector<SLE::ConstPointer> result;
         forEachItem(*env.current(), account, [&result](SLE::ConstRef sle) {
             if (sle->getType() == ltOFFER)
                 result.push_back(sle);
@@ -1542,8 +1626,6 @@ struct FlowMPT_test : public beast::unit_test::Suite
         // amount of money to move.  Fortunately the new code's
         // re-execute check catches the problem and throws out the
         // transaction.
-        //
-        // The old payment code handles the payment correctly.
         using namespace jtx;
 
         auto const test = [&](auto&& issue1, auto&& issue2) {
@@ -3064,6 +3146,7 @@ struct FlowMPT_test : public beast::unit_test::Suite
         testBookStepInputAboveMaximumAmountWithFee(features);
         testBookStepMissingIssuance(features);
         testConsumeOfferOverflow(features);
+        testStepInputSumOverflow(features);
         testSelfPayment1(features);
         testSelfPayment2(features);
         testSelfFundedXRPEndpoint(false, features);
