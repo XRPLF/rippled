@@ -7,9 +7,9 @@ Build-Depends:
  binutils,
  debhelper-compat (= 13)
 Standards-Version: 4.7.0
-Homepage: https://github.com/XRPLF/rippled
-Vcs-Git: https://github.com/XRPLF/rippled.git
-Vcs-Browser: https://github.com/XRPLF/rippled
+Homepage: https://github.com/XRPLF/xrpld
+Vcs-Git: https://github.com/XRPLF/xrpld.git
+Vcs-Browser: https://github.com/XRPLF/xrpld
 
 Package: @PKG@
 Architecture: any
