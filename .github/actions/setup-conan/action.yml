@@ -35,6 +35,13 @@ runs:
       run: |
         conan profile show --profile ci
 
+    # Conan creates remotes.json lazily, and on Windows the replace right after
+    # creation in "conan remote add" can fail with "Access is denied".
+    - name: Create the remotes file
+      shell: bash
+      run: |
+        conan remote list
+
     - name: Add a remote
       shell: bash
       env:

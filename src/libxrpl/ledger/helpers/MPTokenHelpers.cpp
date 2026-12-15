@@ -48,6 +48,15 @@ isGlobalFrozen(ReadView const& view, MPTIssue const& mptIssue)
 }
 
 bool
+isGlobalFrozen(SLE const& issuanceSle)
+{
+    XRPL_ASSERT(
+        issuanceSle.getType() == ltMPTOKEN_ISSUANCE, "xrpl::isGlobalFrozen : MPTokenIssuance SLE");
+
+    return issuanceSle.isFlag(lsfMPTLocked);
+}
+
+bool
 isIndividualFrozen(ReadView const& view, AccountID const& account, MPTIssue const& mptIssue)
 {
     if (auto const sle = view.read(keylet::mptoken(mptIssue.getMptID(), account)))
@@ -97,12 +106,9 @@ isFrozen(ReadView const& view, AccountID const& account, SLE const& sle, std::ui
         return isVaultPseudoAccountFrozen(view, account, MPTIssue{mptID}, depth);
     }
 
-    // Non-owning pointer (aliasing constructor): the caller owns sle for the
-    // whole call, so this avoids copying the SLE.
-    MPTokenIssuanceEntryR const issuanceSle(SLE::const_pointer(SLE::const_pointer{}, &sle), view);
     MPTIssue const mptIssue{sle[sfSequence], sle[sfIssuer]};
-    return issuanceSle.isGlobalFrozen() || isIndividualFrozen(view, account, mptIssue) ||
-        isVaultPseudoAccountFrozen(view, account, issuanceSle, depth);
+    return isGlobalFrozen(sle) || isIndividualFrozen(view, account, mptIssue) ||
+        isVaultPseudoAccountFrozen(view, account, sle, depth);
 }
 
 [[nodiscard]] bool
@@ -136,9 +142,9 @@ isAnyFrozen(
 Rate
 transferRate(ReadView const& view, MPTID const& issuanceID)
 {
-    // fee is 0-50,000 (0-50%), rate is 1,000,000,000-2,000,000,000
-    // For example, if transfer fee is 50% then 10,000 * 50,000 = 500,000
-    // which represents 50% of 1,000,000,000
+    // The fee is 0-50,000 (0-50%) and the rate is 1,000,000,000-1,500,000,000.
+    // The rate is 1,000,000,000 + 10,000 * fee. For example, a 50% fee is
+    // 50,000, so the rate is 1,000,000,000 + 500,000,000 = 1,500,000,000.
     if (auto const sle = MPTokenIssuanceEntryR(issuanceID, view);
         sle && sle->isFieldPresent(sfTransferFee))
     {
@@ -404,7 +410,7 @@ requireAuth(
         if (depth >= kMaxAssetCheckDepth)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::MPTokenHelpers::requireAuth : reached asset check depth");
+            UNREACHABLE("xrpl::requireAuth : reached asset check depth");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
@@ -575,16 +581,22 @@ enforceMPTokenAuthorization(
 [[nodiscard]] Asset
 assetOfHolding(MPTokenIssuanceEntryR const& sleShareIssuance, SLE const& sleHolding)
 {
+    XRPL_ASSERT_PARTS(sleShareIssuance.exists(), "xrpl::assetOfHolding", "not SLE MPTokenIssuance");
+    return assetOfHolding(*sleShareIssuance, sleHolding);
+}
+
+[[nodiscard]] Asset
+assetOfHolding(SLE const& sleShareIssuance, SLE const& sleHolding)
+{
     XRPL_ASSERT_PARTS(
         sleHolding.getType() == ltRIPPLE_STATE || sleHolding.getType() == ltMPTOKEN,
         "xrpl::assetOfHolding",
         "unexpected holding type");
-    XRPL_ASSERT_PARTS(sleShareIssuance.exists(), "xrpl::assetOfHolding", "not SLE MPTokenIssuance");
 
     if (sleHolding.getType() == ltMPTOKEN)
         return MPTIssue{sleHolding.getFieldH192(sfMPTokenIssuanceID)};
 
-    auto const vaultPseudo = sleShareIssuance->at(sfIssuer);
+    auto const vaultPseudo = sleShareIssuance.at(sfIssuer);
     auto const lowLimit = sleHolding.getFieldAmount(sfLowLimit);
     auto const highLimit = sleHolding.getFieldAmount(sfHighLimit);
     auto const& iouIssuer =
@@ -626,7 +638,7 @@ canTransfer(
         if (depth >= kMaxAssetCheckDepth)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::MPTokenHelpers::canTransfer : reached asset check depth");
+            UNREACHABLE("xrpl::canTransfer : reached asset check depth");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
@@ -672,7 +684,7 @@ canTrade(ReadView const& view, Asset const& asset, std::uint8_t depth)
                 if (depth >= kMaxAssetCheckDepth)
                 {
                     // LCOV_EXCL_START
-                    UNREACHABLE("xrpl::MPTokenHelpers::canTrade : reached asset check depth");
+                    UNREACHABLE("xrpl::canTrade : reached asset check depth");
                     return tecINTERNAL;
                     // LCOV_EXCL_STOP
                 }
