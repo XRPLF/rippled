@@ -211,7 +211,7 @@ deleteSponsorship(ApplyView& view, SLE::Ref sle, beast::Journal j)
 
     // The sponsor owns the Sponsorship object, so deletion releases the
     // sponsor's owner reserve.
-    AccountRootEntryW sponsorAccSle(sponsorID, view);
+    AccountRootEntryW sponsorAccSle(sponsorID, view, j);
     if (!sponsorAccSle)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 

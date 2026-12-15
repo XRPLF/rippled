@@ -111,7 +111,7 @@ VaultDelete::doApply()
         return ter;
 
     auto const& pseudoID = vault->at(sfAccount);
-    auto pseudoAcct = AccountRootEntryW(pseudoID, view());
+    AccountRootEntryW pseudoAcct(pseudoID, view(), j_);
     if (!pseudoAcct)
     {
         // LCOV_EXCL_START
@@ -206,7 +206,7 @@ VaultDelete::doApply()
         // LCOV_EXCL_STOP
     }
 
-    auto owner = AccountRootEntryW(ownerID, view());
+    AccountRootEntryW owner(ownerID, view(), j_);
     if (!owner)
     {
         // LCOV_EXCL_START
