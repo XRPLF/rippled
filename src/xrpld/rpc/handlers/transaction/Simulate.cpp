@@ -1,5 +1,5 @@
-#include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/OpenLedger.h>
+#include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/rpc/Context.h>
@@ -62,7 +62,7 @@ getAutofillSequence(json::Value const& txJson, rpc::JsonContext& context)
         return std::unexpected(
             rpc::makeError(RpcSrcActMalformed, rpc::invalidFieldMessage("tx.Account")));
     }
-    SLE::const_pointer const sle =
+    SLE::ConstPointer const sle =
         context.app.getOpenLedger().current()->read(keylet::account(*srcAddressID));
     if (!hasTicketSeq && !sle)
     {
@@ -79,7 +79,8 @@ getAutofillSequence(json::Value const& txJson, rpc::JsonContext& context)
 static std::optional<json::Value>
 autofillSignature(json::Value& sigObject, std::string const& fieldPrefix = "tx")
 {
-    if (!sigObject.isMember(jss::SigningPubKey))
+    bool const isInnerMultiSig = fieldPrefix != "tx" && sigObject.isMember(jss::Signers);
+    if (!sigObject.isMember(jss::SigningPubKey) && !isInnerMultiSig)
     {
         // autofill SigningPubKey
         sigObject[jss::SigningPubKey] = "";

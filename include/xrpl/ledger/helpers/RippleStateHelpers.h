@@ -215,6 +215,23 @@ addEmptyHolding(
     Issue const& issue,
     beast::Journal journal);
 
+/**
+ * Removes an empty holding of an XRP or IOU asset.
+ *
+ * For XRP, this only checks that the account balance is zero. For an IOU, this
+ * removes the trust line if @p accountID holds no balance on it; if @p accountID
+ * is the issuer, the line is removed whatever its balance.
+ *
+ * @param ctx The context of the applying transaction.
+ * @param accountID The account that holds the asset.
+ * @param issue The asset.
+ * @param journal The journal to log to.
+ * @return tesSUCCESS if the holding is removed, or for XRP with a zero
+ *         balance. tecHAS_OBLIGATIONS if the account holds a non-zero
+ *         balance. tecOBJECT_NOT_FOUND if @p accountID is not the issuer and
+ *         has no trust line. tecINTERNAL if the account does not exist. For
+ *         an IOU, any error of RippleStateEntry::removeIfEmpty().
+ */
 [[nodiscard]] TER
 removeEmptyHolding(
     ApplyViewContext ctx,
@@ -223,16 +240,37 @@ removeEmptyHolding(
     beast::Journal journal);
 
 /**
- * Delete trustline to AMM. The passed `sle` must be obtained from a prior
- * call to view.peek(). Fail if neither side of the trustline is AMM or
- * if ammAccountID is seated and is not one of the trustline's side.
+ * Options for deleteAMMTrustLine().
+ */
+struct DeleteAMMTrustLineOptions
+{
+    EraseMode eraseMode = EraseMode::Normal;
+};
+
+/**
+ * Delete a trust line to an AMM.
+ *
+ * @param view The view to apply the deletion to.
+ * @param sleState The trust line to delete. It must exist and must have been
+ *        peeked from @p view.
+ * @param ammAccountID If set, the AMM account that must be one side of the
+ *        trust line.
+ * @param j The journal to log to.
+ * @param options Options for the deletion.
+ * @return tesSUCCESS if the trust line is deleted. terNO_AMM if neither side
+ *         of the trust line is an AMM account, or if @p ammAccountID is set
+ *         and is not a side of the trust line. tecINTERNAL if @p sleState is
+ *         not a trust line, if an account on either side does not exist, if
+ *         both sides are AMM accounts, or if the AMM side has no reserve
+ *         flag. The error from the removal if it fails.
  */
 [[nodiscard]] TER
 deleteAMMTrustLine(
     ApplyView& view,
     RippleStateEntryW& sleState,
     std::optional<AccountID> const& ammAccountID,
-    beast::Journal j);
+    beast::Journal j,
+    DeleteAMMTrustLineOptions options = {});
 
 /**
  * Delete AMMs MPToken. The passed `sle` must be obtained from a prior
@@ -241,7 +279,7 @@ deleteAMMTrustLine(
 [[nodiscard]] TER
 deleteAMMMPToken(
     ApplyView& view,
-    SLE::pointer sleMPT,
+    SLE::Pointer sleMPT,
     AccountID const& ammAccountID,
     beast::Journal j);
 
