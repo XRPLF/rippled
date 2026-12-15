@@ -185,7 +185,7 @@ OracleSet::preclaim(PreclaimContext const& ctx)
 static bool
 adjustOracleOwnerCount(ApplyContext& ctx, int count)
 {
-    XRPL_ASSERT(std::abs(count) <= 2, "xrpl::adjustOracleOwnerCount abs(counter) <= 2");
+    XRPL_ASSERT(std::abs(count) <= 2, "xrpl::adjustOracleOwnerCount : abs(counter) <= 2");
 
     if (auto const sleAccount = ctx.view().peek(keylet::account(ctx.tx[sfAccount])))
     {

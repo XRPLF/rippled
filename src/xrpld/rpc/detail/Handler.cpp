@@ -369,7 +369,7 @@ constexpr auto kHandlerArray = std::to_array<Handler>({
     {
         .name = method::kOwnerInfo,
         .valueMethod = Method::of<&byRef<&doOwnerInfo>>(),
-        .role = Role::USER,
+        .role = Role::ADMIN,
         .condition = Condition::NeedsCurrentLedger,
     },
     {
