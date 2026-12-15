@@ -63,7 +63,7 @@ LoanBrokerEntry<ViewT>::adjustOwnerCount(std::int32_t delta)
         this->applyView(),
         this->mutableRawSle(),
         sfOwnerCount,
-        this->sleRef().getAccountID(sfAccount),
+        this->sleRef().at(sfAccount),
         delta,
         this->journal());
 }

@@ -314,6 +314,15 @@ namespace detail {
  * Exposed for LoanBrokerEntry::adjustOwnerCount(), which reuses this to
  * adjust a LoanBroker's (non-reserve-backed) sfOwnerCount the same way
  * this file's reserve-backed owner-count fields are adjusted.
+ *
+ * @param view The apply view. `sle` is updated in it.
+ * @param sle The ledger entry that holds the count.
+ * @param sfield The owner-count field to adjust.
+ * @param accID The account the count belongs to, used for logging.
+ * @param ownerCountAdj Amount to add (positive) or remove (negative).
+ * @param j Journal for logging.
+ *
+ * @return The new value of `sfield`.
  */
 std::uint32_t
 adjustOwnerCountImpl(
