@@ -221,6 +221,16 @@ private:
     std::optional<std::vector<std::shared_ptr<STTx const>>> batchTxns_;
 };
 
+/**
+ * Whether every element of each array in an object, at any depth, is wrapped
+ * in the element field its array declares.
+ *
+ * @param st The object to check.
+ * @param reason Set to "<Array> element is <Field>." when the check fails.
+ */
+bool
+isArrayElementOkay(STObject const& st, std::string& reason);
+
 bool
 passesLocalChecks(STTx const& tx, std::string&);
 

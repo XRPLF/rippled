@@ -16,7 +16,7 @@ VaultVersion
 VaultEntry<ViewT>::version() const
 {
     XRPL_ASSERT(this->exists(), "xrpl::VaultEntry::version : valid Vault sle");
-    return decodeVaultVersion(this->sleRef()[~sfLEVersion]);
+    return decodeVaultVersion(this->sleRef().at(~sfLEVersion));
 }
 
 template <typename ViewT>

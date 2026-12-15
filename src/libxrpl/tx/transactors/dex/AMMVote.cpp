@@ -4,12 +4,12 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/Sandbox.h>
-#include <xrpl/ledger/helpers/AMMHelpers.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/protocol/AMMCore.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STArray.h>
@@ -55,18 +55,17 @@ AMMVote::preflight(PreflightContext const& ctx)
 TER
 AMMVote::preclaim(PreclaimContext const& ctx)
 {
-    auto const ammSle = ctx.view.read(keylet::amm(ctx.tx[sfAsset], ctx.tx[sfAsset2]));
-    if (!ammSle)
+    AMMEntryR const ammEntry(ctx.tx[sfAsset], ctx.tx[sfAsset2], ctx.view, ctx.j);
+    if (!ammEntry)
     {
         JLOG(ctx.j.debug()) << "AMM Vote: Invalid asset pair.";
         return terNO_AMM;
     }
-    if (ammSle->getFieldAmount(sfLPTokenBalance) == beast::kZero)
+    if (ammEntry->at(sfLPTokenBalance) == beast::kZero)
     {
         return tecAMM_EMPTY;
     }
-    if (auto const lpTokensNew = ammLPHolds(ctx.view, *ammSle, ctx.tx[sfAccount], ctx.j);
-        lpTokensNew == beast::kZero)
+    if (auto const lpTokensNew = ammEntry.lpHolds(ctx.tx[sfAccount]); lpTokensNew == beast::kZero)
     {
         JLOG(ctx.j.debug()) << "AMM Vote: account is not LP.";
         return tecAMM_INVALID_TOKENS;
@@ -79,11 +78,11 @@ static std::pair<TER, bool>
 applyVote(ApplyContext const& ctx, Sandbox& sb, AccountID const& accountID, beast::Journal j)
 {
     auto const feeNew = ctx.tx[sfTradingFee];
-    auto const ammSle = sb.peek(keylet::amm(ctx.tx[sfAsset], ctx.tx[sfAsset2]));
-    if (!ammSle)
+    AMMEntryW ammEntry(ctx.tx[sfAsset], ctx.tx[sfAsset2], sb, j);
+    if (!ammEntry)
         return {tecINTERNAL, false};
-    STAmount const lptAMMBalance = (*ammSle)[sfLPTokenBalance];
-    auto const lpTokensNew = ammLPHolds(sb, *ammSle, accountID, ctx.journal);
+    STAmount const lptAMMBalance = ammEntry->at(sfLPTokenBalance);
+    auto const lpTokensNew = ammEntry.lpHolds(accountID);
     std::optional<STAmount> minTokens;
     std::size_t minPos{0};
     AccountID minAccount{0};
@@ -98,10 +97,10 @@ applyVote(ApplyContext const& ctx, Sandbox& sb, AccountID const& accountID, beas
     // per current total tokens balance and each LP tokens balance.
     // Find the entry with the least tokens and whether the account
     // has the vote entry.
-    for (auto const& entry : ammSle->getFieldArray(sfVoteSlots))
+    for (auto const& entry : ammEntry->getFieldArray(sfVoteSlots))
     {
         auto const entryAccount = entry[sfAccount];
-        auto lpTokens = ammLPHolds(sb, *ammSle, entryAccount, ctx.journal);
+        auto lpTokens = ammEntry.lpHolds(entryAccount);
         if (lpTokens == beast::kZero)
         {
             JLOG(j.debug()) << "AMMVote::applyVote, accountID " << entryAccount << " is not LP";
@@ -192,16 +191,16 @@ applyVote(ApplyContext const& ctx, Sandbox& sb, AccountID const& accountID, beas
         }
     }
 
-    XRPL_ASSERT(ammSle->isFieldPresent(sfAuctionSlot), "xrpl::applyVote : has auction slot");
+    XRPL_ASSERT(ammEntry->isFieldPresent(sfAuctionSlot), "xrpl::applyVote : has auction slot");
 
     // Update the vote entries and the trading/discounted fee.
-    ammSle->setFieldArray(sfVoteSlots, updatedVoteSlots);
+    ammEntry->setFieldArray(sfVoteSlots, updatedVoteSlots);
     if (auto const fee = static_cast<std::int64_t>(num / den))
     {
-        ammSle->setFieldU16(sfTradingFee, fee);
-        if (ammSle->isFieldPresent(sfAuctionSlot))
+        ammEntry->setFieldU16(sfTradingFee, fee);
+        if (ammEntry->isFieldPresent(sfAuctionSlot))
         {
-            auto& auctionSlot = ammSle->peekFieldObject(sfAuctionSlot);
+            auto& auctionSlot = ammEntry->peekFieldObject(sfAuctionSlot);
             if (auto const discountedFee = fee / kAuctionSlotDiscountedFeeFraction)
             {
                 auctionSlot.setFieldU16(sfDiscountedFee, discountedFee);
@@ -214,16 +213,16 @@ applyVote(ApplyContext const& ctx, Sandbox& sb, AccountID const& accountID, beas
     }
     else
     {
-        if (ammSle->isFieldPresent(sfTradingFee))
-            ammSle->makeFieldAbsent(sfTradingFee);
-        if (ammSle->isFieldPresent(sfAuctionSlot))
+        if (ammEntry->isFieldPresent(sfTradingFee))
+            ammEntry->makeFieldAbsent(sfTradingFee);
+        if (ammEntry->isFieldPresent(sfAuctionSlot))
         {
-            auto& auctionSlot = ammSle->peekFieldObject(sfAuctionSlot);
+            auto& auctionSlot = ammEntry->peekFieldObject(sfAuctionSlot);
             if (auctionSlot.isFieldPresent(sfDiscountedFee))
                 auctionSlot.makeFieldAbsent(sfDiscountedFee);
         }
     }
-    sb.update(ammSle);
+    ammEntry.updateInView();
 
     return {tesSUCCESS, true};
 }

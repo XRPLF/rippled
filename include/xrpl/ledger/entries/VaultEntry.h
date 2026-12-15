@@ -46,7 +46,7 @@ public:
      * LEVersion is the single point every accounting and rounding helper
      * should call to decide which protocol a Vault follows. It is written
      * at VaultCreate and is not updated afterwards, so a Vault created
-     * under an older amendment keeps that behaviour after later amendments
+     * under an older amendment keeps that behavior after later amendments
      * activate. Absent sfLEVersion resolves to VaultVersion::Legacy.
      *
      * @return The Vault's LEVersion, or VaultVersion::Legacy if the field is
