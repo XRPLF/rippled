@@ -17,6 +17,8 @@
 
 namespace xrpl::detail {
 
+namespace {
+
 template <class T>
 class TestUserTypeMember
 {
@@ -59,6 +61,8 @@ public:
     }
 };
 
+}  // namespace
+
 }  // namespace xrpl::detail
 
 //------------------------------------------------------------------------------
@@ -81,6 +85,8 @@ using TestHardenedUnorderedMultimap = std::unordered_multimap<T, int, HardenedHa
 
 }  // namespace detail
 
+namespace {
+
 template <std::size_t Bits, class UInt = std::uint64_t>
 class UnsignedInteger
 {
@@ -98,14 +104,14 @@ private:
     std::array<UInt, kSize> vec_;
 
 public:
-    using value_type = UInt;
+    using ValueType = UInt;
 
     static std::size_t const kBits = Bits;
     static std::size_t const kBytes = kBits / 8;
 
     template <class Int>
     static UnsignedInteger
-    fronumber(Int v)
+    fromNumber(Int v)
     {
         UnsignedInteger result;
         for (std::size_t i(1); i < kSize; ++i)
@@ -128,6 +134,7 @@ public:
 
     template <class Hasher>
     friend void
+    // NOLINTNEXTLINE(readability-identifier-naming)
     hash_append(Hasher& h, UnsignedInteger const& a) noexcept
     {
         using beast::hash_append;
@@ -149,13 +156,15 @@ using Sha256T = UnsignedInteger<256, std::size_t>;
 static_assert(Sha256T::kBits == 256, "sha256_t must have 256 bits");
 #endif
 
+}  // namespace
+
 }  // namespace xrpl
 
 //------------------------------------------------------------------------------
 
 namespace xrpl {
 
-class HardenedHashTest : public ::testing::Test
+struct HardenedHashTest : public ::testing::Test
 {
 public:
     template <class T>

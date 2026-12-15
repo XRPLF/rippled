@@ -7,7 +7,6 @@
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
-#include <xrpl/resource/Fees.h>
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapAddNode.h>
 #include <xrpl/shamap/SHAMapNodeID.h>
@@ -160,13 +159,13 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         auto const peer = std::make_shared<ChargeRecordingPeer>();
 
         // The root alone leaves the set incomplete, so accepting it asks for the level below.
-        auto const rootResult = acquire->takeNodes({{SHAMapNodeID{}, chain.nodeAt(0)}}, peer);
+        auto const rootResult = acquire->takeNodes({{SHAMapNodeID{}, chain.nodeAt(0)}}, peer, true);
         BEAST_EXPECT(rootResult.isUseful());
         int const requestsWhileIncomplete = peerSetPtr->requests();
         BEAST_EXPECT(requestsWhileIncomplete > 0);
 
         // The rest of the chain, ending in the leaf.
-        auto const result = acquire->takeNodes(chain.nodesBelowRoot(), peer);
+        auto const result = acquire->takeNodes(chain.nodesBelowRoot(), peer, true);
         BEAST_EXPECT(result.isUseful());
         BEAST_EXPECT(!result.isInvalid());
 
@@ -183,7 +182,8 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
 
         // A reply arriving after the set is finished is left alone, and the asking stays stopped.
         // init() stayed uncalled, so the set above is what settled the acquisition.
-        BEAST_EXPECT(wasIgnored(acquire->takeNodes({{SHAMapNodeID{}, chain.nodeAt(0)}}, peer)));
+        BEAST_EXPECT(
+            wasIgnored(acquire->takeNodes({{SHAMapNodeID{}, chain.nodeAt(0)}}, peer, true)));
         BEAST_EXPECT(peerSetPtr->requests() == requestsWhileIncomplete);
     }
 
@@ -210,12 +210,13 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
 
         // The first peer answers with the root only.
         auto const peerA = std::make_shared<ChargeRecordingPeer>();
-        inbound.gotData(setHash, peerA, packetFor(chain, {{SHAMapNodeID{}, chain.nodeAt(0)}}));
+        inbound.gotData(
+            setHash, peerA, packetFor(chain, {{SHAMapNodeID{}, chain.nodeAt(0)}}), true);
         BEAST_EXPECT(peerA->charges().empty());
 
         // The second answers with everything the first left out, and finishes the set.
         auto const peerB = std::make_shared<ChargeRecordingPeer>();
-        inbound.gotData(setHash, peerB, packetFor(chain, chain.nodesBelowRoot()));
+        inbound.gotData(setHash, peerB, packetFor(chain, chain.nodesBelowRoot()), true);
         BEAST_EXPECT(peerB->charges().empty());
 
         auto const delivered = waitForDeliveredSet(env, setHash);
@@ -242,7 +243,7 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
             env.app(), UInt256{42}, std::make_unique<RequestCountingPeerSet>());
         auto const peer = std::make_shared<ChargeRecordingPeer>();
 
-        auto const result = acquire->takeNodes({{SHAMapNodeID{}, chain.nodeAt(0)}}, peer);
+        auto const result = acquire->takeNodes({{SHAMapNodeID{}, chain.nodeAt(0)}}, peer, true);
         BEAST_EXPECTS(tallyIs(result, 0, 1, 0), result.get());
 
         // A mismatched root tells the acquisition only that this peer's answer is wrong, so the
@@ -250,7 +251,8 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         BEAST_EXPECT(acquire->isMapValid());
 
         // Still alive: the next packet is examined rather than waved through.
-        BEAST_EXPECT(!wasIgnored(acquire->takeNodes({{SHAMapNodeID{}, chain.nodeAt(0)}}, peer)));
+        BEAST_EXPECT(
+            !wasIgnored(acquire->takeNodes({{SHAMapNodeID{}, chain.nodeAt(0)}}, peer, true)));
     }
 
     /**
@@ -258,8 +260,7 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
      *
      * This is what an honest second responder to the initial fan-out sends:
      * trigger() broadcasts to every tracked peer, so several answer the same
-     * request and all but the first carry data the map already holds, so they
-     * go uncharged.
+     * request and all but the first carry data the map already holds.
      *
      * Covers the root specifically, which takeNodes() short-circuits on
      * haveRoot_ without consulting the map. A repeated non-root node takes the
@@ -284,12 +285,12 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
 
         // The first responder supplies the root, which is genuinely useful.
         auto const firstPeer = std::make_shared<ChargeRecordingPeer>();
-        inbound.gotData(setHash, firstPeer, rootPacket);
+        inbound.gotData(setHash, firstPeer, rootPacket, true);
         BEAST_EXPECT(firstPeer->charges().empty());
 
-        // The second sends the same root. It answered what we asked, so it goes uncharged.
+        // The second sends the same root, which adds nothing.
         auto const secondPeer = std::make_shared<ChargeRecordingPeer>();
-        inbound.gotData(setHash, secondPeer, rootPacket);
+        inbound.gotData(setHash, secondPeer, rootPacket, true);
         BEAST_EXPECT(secondPeer->charges().empty());
     }
 
@@ -314,7 +315,8 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         BEAST_EXPECT(inbound.getSet(setHash, true) == nullptr);
 
         auto const rootPeer = std::make_shared<ChargeRecordingPeer>();
-        inbound.gotData(setHash, rootPeer, packetFor(chain, {{SHAMapNodeID{}, chain.nodeAt(0)}}));
+        inbound.gotData(
+            setHash, rootPeer, packetFor(chain, {{SHAMapNodeID{}, chain.nodeAt(0)}}), true);
         BEAST_EXPECT(rootPeer->charges().empty());
 
         // Depth 1 alone, so the set stays incomplete and the acquisition keeps examining data
@@ -322,29 +324,27 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         auto const level1 = packetFor(chain, {{chain.idAt(1), chain.nodeAt(1)}});
 
         auto const firstPeer = std::make_shared<ChargeRecordingPeer>();
-        inbound.gotData(setHash, firstPeer, level1);
+        inbound.gotData(setHash, firstPeer, level1, true);
         BEAST_EXPECT(firstPeer->charges().empty());
 
         auto const secondPeer = std::make_shared<ChargeRecordingPeer>();
-        inbound.gotData(setHash, secondPeer, level1);
+        inbound.gotData(setHash, secondPeer, level1, true);
         BEAST_EXPECT(secondPeer->charges().empty());
     }
 
     /**
-     * A reply whose node data cannot be deserialized is charged for.
+     * A reply whose node data cannot be deserialized is dropped, not charged:
+     * through a relay on an older release it need not come from the peer that
+     * was asked.
      *
-     * gotData() rejects the packet before the acquisition is handed
-     * anything, so this pins the charge on the dispatch layer rather than
-     * on takeNodes(). It also gives this suite's "was not charged"
-     * assertions their teeth: a harness that recorded no charge at all
-     * would satisfy all of them and fail only here.
+     * gotData() rejects the packet before the acquisition is handed anything.
      *
      * @param env The environment to run in.
      */
     void
-    testUndeserializableNodeIsCharged(jtx::Env& env)
+    testUndeserializableNodeIsNotCharged(jtx::Env& env)
     {
-        testcase("A reply with undeserializable node data is charged");
+        testcase("A reply with undeserializable node data is not charged");
 
         DeepChain const chain{nextSeed()};
         auto& inbound = env.app().getInboundTransactions();
@@ -362,27 +362,26 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         node->set_nodedata("\xff", 1);
         node->set_id(SHAMapNodeID{}.getRawString());
 
+        // Even a reply to a request made of this peer is not charged.
         auto const peer = std::make_shared<ChargeRecordingPeer>();
-        inbound.gotData(setHash, peer, packet);
+        inbound.gotData(setHash, peer, packet, true);
 
-        BEAST_EXPECT(peer->charges() == std::vector{resource::kFeeInvalidData});
+        BEAST_EXPECT(peer->charges().empty());
     }
 
     /**
-     * A well-formed reply whose root hashes to a different set is charged for.
+     * A well-formed reply whose root hashes to a different set is not charged.
      *
-     * The counterpart to testUndeserializableNodeIsCharged(), which gotData()
+     * The counterpart to testUndeserializableNodeIsNotCharged(), which gotData()
      * rejects before the acquisition sees it. This reply deserializes cleanly
-     * and reaches takeNodes(), whose invalid verdict gotData() turns into the
-     * charge. testBadRootKeepsAcquireAlive() reads that verdict directly, so
-     * this is the case that pins the charge made from it.
+     * and reaches takeNodes(), which finds it invalid.
      *
      * @param env The environment to run in.
      */
     void
-    testMismatchedRootThroughGotDataIsCharged(jtx::Env& env)
+    testMismatchedRootThroughGotDataIsNotCharged(jtx::Env& env)
     {
-        testcase("A well-formed reply with a mismatched root is charged");
+        testcase("A well-formed reply with a mismatched root is not charged");
 
         // The set being acquired, and an unrelated chain whose root cannot hash to it.
         DeepChain const chain{nextSeed()};
@@ -397,19 +396,21 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         auto const packet = packetFor(
             stranger, {{SHAMapNodeID{}, stranger.nodeAt(0)}}, protocol::liTS_CANDIDATE, setHash);
 
+        // Even a reply to a request made of this peer is not charged.
         auto const peer = std::make_shared<ChargeRecordingPeer>();
-        inbound.gotData(setHash, peer, packet);
+        inbound.gotData(setHash, peer, packet, true);
 
-        BEAST_EXPECT(peer->charges() == std::vector{resource::kFeeInvalidData});
+        BEAST_EXPECT(peer->charges().empty());
     }
 
     /**
      * init() passes hasTxSet() to addPeers() as its candidate filter.
      *
      * init() hands addPeers() hasTxSet(hash_) as its hasItem callback and
-     * trigger() as its onPeerAdded callback. The harness selects on that
-     * callback while the real peer set only scores with it, so this pins which
-     * callbacks the acquisition supplies, not how many peers production asks.
+     * trigger() as its onPeerAdded callback. The harness always selects on that
+     * callback, while the real peer set does so only before kNormTimeouts, so
+     * this pins which callbacks the acquisition supplies, not how many peers
+     * production asks.
      *
      * @param env The environment to run in.
      */
@@ -482,7 +483,9 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         // rejections from piling up on one.
         auto const probe = [&] {
             return wasIgnored(acquire->takeNodes(
-                {{SHAMapNodeID{}, chain.nodeAt(0)}}, std::make_shared<ChargeRecordingPeer>()));
+                {{SHAMapNodeID{}, chain.nodeAt(0)}},
+                std::make_shared<ChargeRecordingPeer>(),
+                true));
         };
 
         // kNormTimeouts (4) intervals in, onTimer() broadcasts with no peer of its own to ask. Past
@@ -508,8 +511,8 @@ struct TransactionAcquire_test : public beast::unit_test::Suite
         testBadRootKeepsAcquireAlive(env);
         testDuplicateRootReplyIsFree(env);
         testDuplicateNonRootReplyIsFree(env);
-        testUndeserializableNodeIsCharged(env);
-        testMismatchedRootThroughGotDataIsCharged(env);
+        testUndeserializableNodeIsNotCharged(env);
+        testMismatchedRootThroughGotDataIsNotCharged(env);
         testInitFiltersCandidatesByHasTxSet(env);
 
         // Last: the only case that waits out a whole timeout chain.
