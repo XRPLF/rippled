@@ -50,12 +50,13 @@ public:
      * @param account the account whose limit is returned.
      * @param issuer the account on the other side of the line.
      * @return the limit @p account sets on this line.
+     *
+     * @throws std::logic_error if this entry does not exist.
      */
     [[nodiscard]] STAmount
     creditLimit(AccountID const& account, AccountID const& issuer) const
     {
-        STAmount result =
-            this->sleRef().getFieldAmount(account < issuer ? sfLowLimit : sfHighLimit);
+        STAmount result = this->sleRef().at(account < issuer ? sfLowLimit : sfHighLimit);
         result.get<Issue>().account = account;
         return result;
     }
@@ -67,11 +68,13 @@ public:
      * @param account the account whose balance is returned.
      * @param issuer the account on the other side of the line.
      * @return the balance @p account holds on this line.
+     *
+     * @throws std::logic_error if this entry does not exist.
      */
     [[nodiscard]] STAmount
     creditBalance(AccountID const& account, AccountID const& issuer) const
     {
-        STAmount result = this->sleRef().getFieldAmount(sfBalance);
+        STAmount result = this->sleRef().at(sfBalance);
         if (account < issuer)
             result.negate();
         result.get<Issue>().account = account;

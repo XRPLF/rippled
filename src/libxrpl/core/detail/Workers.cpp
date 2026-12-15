@@ -42,7 +42,6 @@ Workers::getNumberOfThreads() const noexcept
 // VFALCO NOTE if this function is called quickly to reduce then
 //             increase the number of threads, it could result in
 //             more paused threads being created than expected.
-//
 void
 Workers::setNumberOfThreads(int numberOfThreads)
 {
@@ -67,7 +66,6 @@ Workers::setNumberOfThreads(int numberOfThreads)
             {
                 // If we got here then the worker thread is at [1]
                 // This will unblock their call to wait()
-                //
                 worker->notify();
             }
             else
@@ -172,7 +170,6 @@ Workers::Worker::run()
     {
         // Increment the count of active workers, and if
         // we are the first one then reset the "all paused" event
-        //
         if (++workers_.activeCount_ == 1)
         {
             std::scoped_lock const lk{workers_.mut_};
@@ -185,12 +182,10 @@ Workers::Worker::run()
             beast::setCurrentThreadName(threadName_);
 
             // Acquire a task or "internal task."
-            //
             workers_.semaphore_.wait();
 
             // See if there's a pause request. This
             // counts as an "internal task."
-            //
             int pauseCount = workers_.pauseCount_.load();
 
             if (pauseCount > 0)
@@ -210,7 +205,6 @@ Workers::Worker::run()
 
             // We couldn't pause so we must have gotten
             // unblocked in order to process a task.
-            //
             ++workers_.runningTaskCount_;
             workers_.callback_.processTask(instance_);
 
@@ -230,12 +224,10 @@ Workers::Worker::run()
         // Any worker that goes into the paused list must
         // guarantee that it will eventually block on its
         // event object.
-        //
         workers_.paused_.pushFront(this);
 
         // Decrement the count of active workers, and if we
         // are the last one then signal the "all paused" event.
-        //
         if (--workers_.activeCount_ == 0)
         {
             std::scoped_lock const lk{workers_.mut_};

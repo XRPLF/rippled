@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -77,13 +78,12 @@ getAccountObjects(
     Keylet const firstNFTPage = keylet::nftokenPageMin(account);
 
     // we need to check the marker to see if it is an NFTTokenPage index.
-    if (iterateNFTPages && entryIndex.isNonZero())
+    // if it is we will try to iterate the pages up to the limit
+    // and then change over to the owner directory
+    if (iterateNFTPages && entryIndex.isNonZero() &&
+        firstNFTPage.key != (entryIndex & ~nft::kPageMask))
     {
-        // if it is we will try to iterate the pages up to the limit
-        // and then change over to the owner directory
-
-        if (firstNFTPage.key != (entryIndex & ~nft::kPageMask))
-            iterateNFTPages = false;
+        iterateNFTPages = false;
     }
 
     auto& jvObjects = (jvResult[jss::account_objects] = json::ValueType::Array);
@@ -197,7 +197,7 @@ getAccountObjects(
             if (!sleNode)
             {
                 // LCOV_EXCL_START
-                UNREACHABLE("xrpl::doAccountObjects : null SLE");
+                UNREACHABLE("xrpl::getAccountObjects : null SLE");
                 continue;
                 // LCOV_EXCL_STOP
             }
@@ -301,31 +301,34 @@ doAccountObjects(rpc::JsonContext& context)
         {
             json::StaticString name;
             LedgerEntryType type;
+            bool isDeletionBlocker;
         } static constexpr kDeletionBlockers[] = {
-            {.name = jss::check, .type = ltCHECK},
-            {.name = jss::escrow, .type = ltESCROW},
-            {.name = jss::nft_page, .type = ltNFTOKEN_PAGE},
-            {.name = jss::payment_channel, .type = ltPAYCHAN},
-            {.name = jss::state, .type = ltRIPPLE_STATE},
-            {.name = jss::mpt_issuance, .type = ltMPTOKEN_ISSUANCE},
-            {.name = jss::mptoken, .type = ltMPTOKEN},
-            {.name = jss::permissioned_domain, .type = ltPERMISSIONED_DOMAIN},
-            {.name = jss::vault, .type = ltVAULT},
-            {.name = jss::sponsorship, .type = ltSPONSORSHIP},
-            {.name = jss::transaction_proposal, .type = ltTRANSACTION_PROPOSAL},
+#pragma push_macro("LEDGER_ENTRY")
+#undef LEDGER_ENTRY
+
+#define LEDGER_ENTRY(tag, value, name, rpcName, deletionBlocker, ...) \
+    {jss::rpcName, tag, deletionBlocker == DeletionBlocker::Yes},
+
+#include <xrpl/protocol/detail/ledger_entries.macro>
+
+#undef LEDGER_ENTRY
+#pragma pop_macro("LEDGER_ENTRY")
         };
 
         typeFilter.emplace();
         typeFilter->reserve(std::size(kDeletionBlockers));
 
-        for (auto [name, type] : kDeletionBlockers)
+        for (auto [name, type, isDeletionBlocker] : kDeletionBlockers)
         {
-            if (params.isMember(jss::type) && name != params[jss::type])
+            if (isDeletionBlocker)
             {
-                continue;
-            }
+                if (params.isMember(jss::type) && name != params[jss::type])
+                {
+                    continue;
+                }
 
-            typeFilter->push_back(type);
+                typeFilter->push_back(type);
+            }
         }
     }
     else

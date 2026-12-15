@@ -12,10 +12,10 @@
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>  // IWYU pragma: keep
-#include <openssl/ossl_typ.h>
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 #include <openssl/ssl.h>
+#include <openssl/types.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 
@@ -358,8 +358,6 @@ makeSslContext(std::string const& cipherList)
 {
     auto context = openssl::detail::getContext(cipherList);
     openssl::detail::initAnonymous(*context);
-    // VFALCO NOTE, It seems the WebSocket context never has
-    // set_verify_mode called, for either setting of WEBSOCKET_SECURE
     context->set_verify_mode(boost::asio::ssl::verify_none);
     return context;
 }
