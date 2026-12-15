@@ -100,6 +100,8 @@ public:
      * Returns true if either side deep-froze this line.
      *
      * @return true if either side deep-froze this line.
+     *
+     * @throws std::logic_error if this entry does not exist.
      */
     [[nodiscard]] bool
     isDeepFrozen() const
