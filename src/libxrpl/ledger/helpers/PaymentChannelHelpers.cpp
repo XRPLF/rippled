@@ -52,7 +52,7 @@ closeChannel(SLE::Ref slep, ApplyView& view, UInt256 const& key, beast::Journal 
     }
 
     // Transfer amount back to owner, decrement owner count
-    auto sle = AccountRootEntryW(src, view);
+    AccountRootEntryW sle(src, view, j);
     if (!sle)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

@@ -214,9 +214,9 @@ removeSignersFromLedger(
         // LCOV_EXCL_STOP
     }
 
-    AccountRootEntryW accountSle(accountKeylet, view);
-    decreaseOwnerCountForObject(
-        view, accountSle, signers, removeFromOwnerCount, registry.getJournal("View"));
+    auto const viewJ = registry.getJournal("View");
+    AccountRootEntryW accountSle(accountKeylet, view, viewJ);
+    decreaseOwnerCountForObject(view, accountSle, signers, removeFromOwnerCount, viewJ);
 
     view.erase(signers);
 
