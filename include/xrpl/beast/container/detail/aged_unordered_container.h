@@ -425,6 +425,15 @@ private:
             vec_.resize(ContType::suggested_upper_bucket_count(0));
         }
 
+        Buckets(Buckets const&) = default;
+        Buckets(Buckets&&) = default;
+
+        // Only a function that takes the container can replace the buckets.
+        Buckets&
+        operator=(Buckets const&) = delete;
+        Buckets&
+        operator=(Buckets&&) = delete;
+
         operator BucketTraits()
         {
             return BucketTraits(&vec_[0], vec_.size());
