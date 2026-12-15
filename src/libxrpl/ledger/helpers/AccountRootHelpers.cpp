@@ -389,7 +389,7 @@ decreaseOwnerCountForObject(
     if (!validObjectType)
         return;  // LCOV_EXCL_LINE
 
-    auto sponsorSle = getLedgerEntryReserveSponsor(view, objectSle);
+    auto sponsorSle = getLedgerEntryReserveSponsor(view, objectSle, j);
     decreaseOwnerCount(view, accountSle, sponsorSle ? &*sponsorSle : nullptr, count, j);
 }
 
@@ -420,7 +420,7 @@ checkReserve(
     AccountRootEntryR const& accSle,
     XRPAmount accBalance,
     std::optional<AccountRootEntryR> const& sponsorSle,
-    Adjustment adj,
+    ReserveAdjustment adj,
     beast::Journal j,
     TER insufReserveCode)
 {
@@ -484,7 +484,7 @@ checkReserve(
     ApplyViewContext ctx,
     AccountRootEntryR const& accSle,
     XRPAmount accBalance,
-    Adjustment adj,
+    ReserveAdjustment adj,
     beast::Journal j)
 {
     auto const sponsorExp = getEffectiveTxReserveSponsor(ctx, accSle);

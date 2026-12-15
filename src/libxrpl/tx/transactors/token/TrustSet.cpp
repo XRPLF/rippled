@@ -179,7 +179,7 @@ TrustSet::preclaim(PreclaimContext const& ctx)
         return temDST_IS_SRC;
 
     // This might be nullptr
-    auto const sleDst = AccountRootEntryR(uDstAccountID, ctx.view);
+    AccountRootEntryR const sleDst(uDstAccountID, ctx.view);
     if (!sleDst)
         return tecNO_DST;
 
@@ -316,7 +316,7 @@ TrustSet::doApply()
     // well. A person with no intention of using the gateway
     // could use the extra XRP for their own purposes.
 
-    auto sponsorExp = getTxReserveSponsor(ctx_.getApplyViewContext());
+    auto sponsorExp = getTxReserveSponsor(ctx_.getApplyViewContext(), j_);
     if (!sponsorExp)
         return sponsorExp.error();  // LCOV_EXCL_LINE
     auto& sponsorSle = *sponsorExp;
@@ -349,7 +349,7 @@ TrustSet::doApply()
 
     auto const viewJ = ctx_.registry.get().getJournal("View");
 
-    auto sleDst = AccountRootEntryW(uDstAccountID, view());
+    AccountRootEntryW sleDst(uDstAccountID, view(), j_);
 
     if (!sleDst)
     {
@@ -518,8 +518,9 @@ TrustSet::doApply()
         bool bReserveIncrease = false;
 
         auto currentHighSponsor =
-            getLedgerEntryReserveSponsor(view(), sleRippleState, sfHighSponsor);
-        auto currentLowSponsor = getLedgerEntryReserveSponsor(view(), sleRippleState, sfLowSponsor);
+            getLedgerEntryReserveSponsor(view(), sleRippleState, j_, sfHighSponsor);
+        auto currentLowSponsor =
+            getLedgerEntryReserveSponsor(view(), sleRippleState, j_, sfLowSponsor);
 
         if (bSetAuth)
         {

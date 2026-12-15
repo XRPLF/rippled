@@ -14,16 +14,17 @@ namespace xrpl {
 
 template <typename ViewT>
 XRPAmount
-AccountRootEntry<ViewT>::reserve(Adjustment adj) const
+AccountRootEntry<ViewT>::reserve(ReserveAdjustment adj) const
 {
     auto const& view = this->readView();
     auto const j = this->journal();
 
-    XRPL_ASSERT(this->exists(), "xrpl::accountReserve : valid sle");
+    XRPL_ASSERT(this->exists(), "xrpl::AccountRootEntry::reserve : entry exists");
 
     if (!view.rules().enabled(featureSponsor))
     {
-        XRPL_ASSERT(adj.accountCountDelta == 0, "xrpl::accountReserve : no account count delta");
+        XRPL_ASSERT(
+            adj.accountCountDelta == 0, "xrpl::AccountRootEntry::reserve : no account count delta");
         return view.fees().accountReserve(this->sleRef().at(sfOwnerCount) + adj.ownerCountDelta, 1);
     }
     std::uint32_t const currentOwnerCount = ownerCount(*this, j, adj.ownerCountDelta);

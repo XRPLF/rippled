@@ -17,7 +17,7 @@ namespace xrpl {
  * A signed change to the owner count and the account count of an account,
  * applied before a reserve is calculated.
  */
-struct Adjustment
+struct ReserveAdjustment
 {
     std::int32_t ownerCountDelta = 0;
     std::int32_t accountCountDelta = 0;
@@ -44,18 +44,19 @@ public:
     /**
      * Returns the account reserve, in drops.
      *
-     * Actual owner count can be adjusted by delta in ownerCountAdj
-     * Actual reserve count can be adjusted by delta in accountCountAdj
      * The reserve is calculated as:
-     * (ownerCount + "sponsoring object count" - "sponsored object count" + additionalOwnerCount) *
-     * increment + (1 if not sponsored account + sponsoringAccountCount) * "reserve base"
+     * (ownerCount + "sponsoring object count" - "sponsored object count" +
+     * adj.ownerCountDelta) * increment + (1 if not sponsored account + sponsoringAccountCount +
+     * adj.accountCountDelta) * "reserve base"
      *
      * @param adj Adjustment to the owner/account count (default: 0/0). Positive to add, negative
      * to subtract.
      * @return The account reserve amount in drops
+     * @throws std::logic_error if this entry does not exist. The member also fails an assertion
+     * first.
      */
     [[nodiscard]] XRPAmount
-    reserve(Adjustment adj = {}) const;
+    reserve(ReserveAdjustment adj = {}) const;
 };
 
 using AccountRootEntryR = AccountRootEntry<ReadView>;

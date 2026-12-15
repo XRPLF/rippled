@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
@@ -55,24 +56,26 @@ getTxReserveSponsorID(STTx const& tx);
  * Return a mutable SLE for the transaction's reserve sponsor account.
  *
  * @param ctx The apply-view context (view + tx)
+ * @param j The journal that the returned entry logs to
  * @return The sponsor account entry, nullopt if the tx is not
  *         reserve-sponsored, or tecINTERNAL if the sponsor account cannot
  *         be loaded (an already-checked invariant).
  */
 std::expected<std::optional<AccountRootEntryW>, TER>
-getTxReserveSponsor(ApplyViewContext ctx);
+getTxReserveSponsor(ApplyViewContext ctx, beast::Journal j);
 
 /**
  * Return a read-only SLE for the transaction's reserve sponsor account.
  *
  * @param view The ledger read view
  * @param tx   The transaction to inspect
+ * @param j    The journal that the returned entry logs to
  * @return The sponsor account entry, nullopt if the tx is not
  *         reserve-sponsored, or tecINTERNAL if the sponsor account cannot
  *         be loaded (an already-checked invariant).
  */
 std::expected<std::optional<AccountRootEntryR>, TER>
-getTxReserveSponsor(ReadView const& view, STTx const& tx);
+getTxReserveSponsor(ReadView const& view, STTx const& tx, beast::Journal j);
 
 /**
  * The transaction's reserve sponsor for the given account, if applicable.
@@ -82,6 +85,8 @@ getTxReserveSponsor(ReadView const& view, STTx const& tx);
  * own (non-pseudo) account; otherwise it returns nullopt. This is
  * the single source of truth for the "sponsor applies to tx.Account only" rule
  * that the sponsor-deriving helper overloads in AccountRootHelpers rely on.
+ *
+ * The returned sponsor entry logs to the journal of accountSle.
  *
  * @param ctx The apply-view context (view + tx)
  * @param accountSle The account whose sponsor is being resolved
@@ -105,6 +110,7 @@ getLedgerEntryReserveSponsorID(SLE::ConstRef sle, SF_ACCOUNT const& field = sfSp
  *
  * @param view  The mutable apply view
  * @param sle   The ledger entry whose sponsor field is inspected
+ * @param j     The journal that the returned entry logs to
  * @param field The field that holds the sponsor AccountID (defaults to sfSponsor)
  * @return The sponsor account entry, or nullopt if the entry is unsponsored.
  */
@@ -112,6 +118,7 @@ std::optional<AccountRootEntryW>
 getLedgerEntryReserveSponsor(
     ApplyView& view,
     SLE::ConstRef sle,
+    beast::Journal j,
     SF_ACCOUNT const& field = sfSponsor);
 
 /**

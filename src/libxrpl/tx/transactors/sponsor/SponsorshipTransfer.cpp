@@ -218,14 +218,14 @@ TER
 SponsorshipTransfer::preclaim(PreclaimContext const& ctx)
 {
     auto const objectID = ctx.tx[~sfObjectID];
-    auto const newSponsorSleExpected = getTxReserveSponsor(ctx.view, ctx.tx);
+    auto const newSponsorSleExpected = getTxReserveSponsor(ctx.view, ctx.tx, ctx.j);
     if (!newSponsorSleExpected)
         return newSponsorSleExpected.error();  // LCOV_EXCL_LINE
     auto const newSponsorSle = *newSponsorSleExpected;
 
     auto const account = ctx.tx[sfAccount];
     auto const sponseeID = ctx.tx[~sfSponsee].value_or(account);
-    auto const sponseeSle = AccountRootEntryR(sponseeID, ctx.view);
+    AccountRootEntryR const sponseeSle(sponseeID, ctx.view);
     if (!sponseeSle)
     {
         // If it is ending sponsorship, sfSponsee is user input, return terNO_ACCOUNT if it does not
@@ -306,7 +306,7 @@ SponsorshipTransfer::doApply()
     auto const objectID = ctx_.tx[~sfObjectID];
 
     auto const sponseeID = ctx_.tx[~sfSponsee].value_or(accountID_);
-    auto sponseeSle = AccountRootEntryW(sponseeID, view());
+    AccountRootEntryW sponseeSle(sponseeID, view(), ctx_.journal);
     if (!sponseeSle)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
