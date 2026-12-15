@@ -26,7 +26,15 @@ namespace credentials {
 // (and any future pre-authorization modes) as part of authorization (all the
 // transfer funds transactions)
 
-// Check if credential sfExpiration field has passed ledger's parentCloseTime
+/**
+ * @brief Check whether a credential's sfExpiration has passed.
+ *
+ * @param sleCredential Credential entry to check.
+ * @param closed Ledger close time to compare against, normally the parent
+ *        close time.
+ * @return true if the credential has an expiration at or before `closed`;
+ *         false if it has no expiration or has not expired yet.
+ */
 bool
 checkExpired(CredentialEntryR const& sleCredential, NetClock::TimePoint const& closed);
 
@@ -38,7 +46,21 @@ struct DeleteSLEOptions
     EraseMode eraseMode = EraseMode::Normal;
 };
 
-// Actually remove a credentials object from the ledger.
+/**
+ * @brief Remove a credential from the ledger.
+ *
+ * Deletes the credential from the issuer's and subject's owner directories,
+ * adjusts owner counts, and erases the entry.
+ *
+ * @param sleCredential Credential entry to remove. Its view is used for all
+ *        changes.
+ * @param j Journal for diagnostics.
+ * @param options Erase mode. With EraseMode::Persistent the erase survives a
+ *        tec reset of the view.
+ * @return tesSUCCESS on success; tecNO_ENTRY if the entry does not exist;
+ *         tecINTERNAL if an owner account is missing; tefBAD_LEDGER if the
+ *         entry is not in an owner directory.
+ */
 [[nodiscard]] TER
 deleteSLE(CredentialEntryW& sleCredential, beast::Journal j, DeleteSLEOptions options = {});
 
@@ -46,10 +68,22 @@ deleteSLE(CredentialEntryW& sleCredential, beast::Journal j, DeleteSLEOptions op
 NotTEC
 checkFields(STTx const& tx, Rules const& rules, beast::Journal j);
 
-// Accessing the ledger to check if provided credentials are valid. Do not use
-// in doApply (only in preclaim) since it does not remove expired credentials.
-// If you call it in preclaim, you also must call verifyDepositPreauth in
-// doApply
+/**
+ * @brief Check that the credentials in a transaction exist, belong to `src`,
+ * and are accepted.
+ *
+ * Do not use in doApply (only in preclaim), since it does not remove expired
+ * credentials. If you call it in preclaim, you must also call
+ * verifyDepositPreauth in doApply.
+ *
+ * @param tx Transaction containing optional sfCredentialIDs.
+ * @param view Read-only ledger view.
+ * @param src Account that must be the subject of every credential.
+ * @param j Journal for diagnostics.
+ * @return tesSUCCESS if all credentials are valid; tecBAD_CREDENTIALS if one
+ *         does not exist, does not belong to `src`, or is not accepted;
+ *         tecINTERNAL if an ID is zero.
+ */
 TER
 valid(STTx const& tx, ReadView const& view, AccountID const& src, beast::Journal j);
 

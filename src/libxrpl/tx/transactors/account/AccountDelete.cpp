@@ -174,7 +174,7 @@ removeCredentialFromLedger(
     beast::Journal j)
 {
     CredentialEntryW sleDel(delIndex, view, j);
-    return credentials::deleteSLE(view, sleDel, j);
+    return credentials::deleteSLE(sleDel, j);
 }
 
 TER
