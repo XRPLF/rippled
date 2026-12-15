@@ -425,12 +425,11 @@ private:
             vec_.resize(ContType::suggested_upper_bucket_count(0));
         }
 
+        // No assignment, because only a function that takes the container can replace the buckets.
         Buckets(Buckets const&) = default;
-        Buckets(Buckets&&) = default;
-
-        // Only a function that takes the container can replace the buckets.
         Buckets&
         operator=(Buckets const&) = delete;
+        Buckets(Buckets&&) = default;
         Buckets&
         operator=(Buckets&&) = delete;
 

@@ -119,7 +119,7 @@ TEST(AgedUnorderedContainer, clear_keeps_the_container_usable)
     EXPECT_TRUE(map.empty());
 
     fill(map, kMany / 2);
-    expectFilled(map, kMany / 2);
+    ASSERT_NO_FATAL_FAILURE(expectFilled(map, kMany / 2));
 }
 
 TEST(AgedUnorderedContainer, copy_assignment_to_a_container_with_more_buckets)
@@ -131,11 +131,11 @@ TEST(AgedUnorderedContainer, copy_assignment_to_a_container_with_more_buckets)
     fill(source, 1);
 
     target = source;
-    expectFilled(target, 1);
-    expectFilled(source, 1);
+    ASSERT_NO_FATAL_FAILURE(expectFilled(target, 1));
+    ASSERT_NO_FATAL_FAILURE(expectFilled(source, 1));
 
     fill(target, kMany / 2);
-    expectFilled(target, kMany / 2);
+    ASSERT_NO_FATAL_FAILURE(expectFilled(target, kMany / 2));
 }
 
 TEST(AgedUnorderedContainer, assignment_that_cannot_allocate_keeps_the_container_usable)
@@ -171,10 +171,10 @@ TEST(AgedUnorderedContainer, move_assignment_to_a_container_with_more_buckets)
     fill(source, 1);
 
     target = std::move(source);
-    expectFilled(target, 1);
+    ASSERT_NO_FATAL_FAILURE(expectFilled(target, 1));
 
     fill(target, kMany / 2);
-    expectFilled(target, kMany / 2);
+    ASSERT_NO_FATAL_FAILURE(expectFilled(target, kMany / 2));
 }
 
 }  // namespace beast
