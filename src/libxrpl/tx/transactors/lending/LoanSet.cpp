@@ -797,7 +797,7 @@ LoanSet::doApply()
         return tecMAX_SEQUENCE_REACHED;
     view.update(brokerSle);
 
-    SLE::pointer const loanSle = loan.mutableRawSle();
+    SLE::Pointer const loanSle = loan.mutableRawSle();
     // Put the loan into the pseudo-account's directory
     if (auto const ter = dirLink(view, brokerPseudo, loanSle, sfLoanBrokerNode))
         return ter;
