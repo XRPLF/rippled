@@ -430,12 +430,6 @@ private:
             return BucketTraits(&vec_[0], vec_.size());
         }
 
-        void
-        clear()
-        {
-            vec_.clear();
-        }
-
         [[nodiscard]] SizeType
         maxBucketCount() const
         {
@@ -955,6 +949,9 @@ public:
     //
     //--------------------------------------------------------------------------
 
+    /**
+     * Remove every element. The buckets stay.
+     */
     void
     clear();
 
@@ -2191,7 +2188,6 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         unlinkAndDeleteElement(&*iter++);
     chronological.list_.clear();
     cont_.clear();
-    buck_.clear();
 }
 
 // map, set
