@@ -1,6 +1,7 @@
 #include <xrpl/ledger/entries/CredentialEntry.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
@@ -23,21 +24,26 @@ CredentialEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
     if (!this->exists())
         return tecNO_ENTRY;
 
-    auto const delSLE = [this](AccountID const& account, SField const& node, bool isOwner) -> TER {
+    auto const delSLE = [this](
+                            AccountID const& account, SF_UINT64 const& node, bool isOwner) -> TER {
         AccountRootEntryW sleAccount(account, this->applyView(), this->journal());
         if (!sleAccount)
         {
             // LCOV_EXCL_START
-            JLOG(this->journal().fatal()) << "Internal error: can't retrieve Owner account.";
+            JLOG(this->journal().fatal())
+                << "CredentialEntry::removeFromLedger: can't retrieve owner account.";
+            UNREACHABLE("xrpl::CredentialEntry::removeFromLedger : owner account exists");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
 
-        std::uint64_t const page = this->sleRef().getFieldU64(node);
+        // Remove the entry from the owner directory.
+        std::uint64_t const page = this->sleRef().at(node);
         if (!this->applyView().dirRemove(keylet::ownerDir(account), page, this->key(), false))
         {
             // LCOV_EXCL_START
-            JLOG(this->journal().fatal()) << "Unable to delete Credential from owner.";
+            JLOG(this->journal().fatal())
+                << "CredentialEntry::removeFromLedger: unable to delete credential from owner.";
             return tefBAD_LEDGER;
             // LCOV_EXCL_STOP
         }
@@ -55,8 +61,8 @@ CredentialEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
         return tesSUCCESS;
     };
 
-    auto const issuer = this->sleRef().getAccountID(sfIssuer);
-    auto const subject = this->sleRef().getAccountID(sfSubject);
+    auto const issuer = this->sleRef().at(sfIssuer);
+    auto const subject = this->sleRef().at(sfSubject);
     bool const accepted = this->sleRef().isFlag(lsfAccepted);
 
     auto err = delSLE(issuer, sfIssuerNode, !accepted || (subject == issuer));
@@ -70,7 +76,7 @@ CredentialEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
             return err;
     }
 
-    // Remove object from ledger
+    // Remove the entry from the ledger.
     if (eraseMode == EraseMode::Persistent)
     {
         this->applyView().erasePersistent(this->mutableRawSle());
