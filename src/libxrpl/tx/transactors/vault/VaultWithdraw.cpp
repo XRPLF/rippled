@@ -589,6 +589,7 @@ VaultWithdraw::doApply()
         assetsWithdrawn = allAvailable;
     }
 
+    // Only fails pre-fixLendingProtocolV1_2: with it the rate is always kParityRate.
     auto const assetsDelivered = subtractTransferFee(assetsWithdrawn, rate);
     if (assetsWithdrawn > beast::kZero && assetsDelivered == beast::kZero)
     {
