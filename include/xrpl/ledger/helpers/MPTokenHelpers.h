@@ -410,6 +410,11 @@ isMPTOverflow(
  * TakerPays may overflow OutstandingAmount. Redeeming step, in BookStep's
  * TakerGets redeems the offer's owner funds, essentially balancing out
  * the overflow, unless the offer's owner is the issuer.
+ *
+ * @param view The ledger to read.
+ * @param issue The MPT the issuer sells.
+ * @return The amount the issuer may still self-issue, or zero if the issuance
+ *         does not exist.
  */
 [[nodiscard]] STAmount
 issuerFundsToSelfIssue(ReadView const& view, MPTIssue const& issue);

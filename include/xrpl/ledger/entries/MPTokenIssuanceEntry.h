@@ -131,6 +131,7 @@ public:
      * self-sold, as tracked by the view's balanceHookSelfIssueMPT().
      *
      * @return the amount the issuer may still self-issue.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] STAmount
     issuerFundsToSelfIssue() const;
