@@ -33,7 +33,7 @@ transferFeeAsRate(std::uint16_t fee)
 STAmount
 multiply(STAmount const& amount, Rate const& rate)
 {
-    XRPL_ASSERT(rate.value, "xrpl::nft::multiply : nonzero rate input");
+    XRPL_ASSERT(rate.value, "xrpl::multiply : nonzero rate input");
 
     if (rate == kParityRate)
         return amount;
@@ -44,7 +44,7 @@ multiply(STAmount const& amount, Rate const& rate)
 STAmount
 multiplyRound(STAmount const& amount, Rate const& rate, bool roundUp)
 {
-    XRPL_ASSERT(rate.value, "xrpl::nft::multiplyRound : nonzero rate input");
+    XRPL_ASSERT(rate.value, "xrpl::multiplyRound : nonzero rate input");
 
     if (rate == kParityRate)
         return amount;
@@ -55,7 +55,7 @@ multiplyRound(STAmount const& amount, Rate const& rate, bool roundUp)
 STAmount
 multiplyRound(STAmount const& amount, Rate const& rate, Asset const& asset, bool roundUp)
 {
-    XRPL_ASSERT(rate.value, "xrpl::nft::multiplyRound(Issue) : nonzero rate input");
+    XRPL_ASSERT(rate.value, "xrpl::multiplyRound(Asset) : nonzero rate input");
 
     if (rate == kParityRate)
     {
@@ -68,7 +68,7 @@ multiplyRound(STAmount const& amount, Rate const& rate, Asset const& asset, bool
 STAmount
 divide(STAmount const& amount, Rate const& rate)
 {
-    XRPL_ASSERT(rate.value, "xrpl::nft::divide : nonzero rate input");
+    XRPL_ASSERT(rate.value, "xrpl::divide : nonzero rate input");
 
     if (rate == kParityRate)
         return amount;
@@ -79,7 +79,7 @@ divide(STAmount const& amount, Rate const& rate)
 STAmount
 divideRound(STAmount const& amount, Rate const& rate, bool roundUp)
 {
-    XRPL_ASSERT(rate.value, "xrpl::nft::divideRound : nonzero rate input");
+    XRPL_ASSERT(rate.value, "xrpl::divideRound : nonzero rate input");
 
     if (rate == kParityRate)
         return amount;
@@ -90,7 +90,7 @@ divideRound(STAmount const& amount, Rate const& rate, bool roundUp)
 STAmount
 divideRound(STAmount const& amount, Rate const& rate, Asset const& asset, bool roundUp)
 {
-    XRPL_ASSERT(rate.value, "xrpl::nft::divideRound(Issue) : nonzero rate input");
+    XRPL_ASSERT(rate.value, "xrpl::divideRound(Asset) : nonzero rate input");
 
     if (rate == kParityRate)
         return amount;

@@ -1,5 +1,9 @@
 # By default, anyone can review changes.
 
-# The CI tooling team should review changes to the CI configuration.
+# The CI tooling team should review changes to the CI configuration. The levelization results are
+# generated files that change together with the source code, which do not need their review.
 /.github/ @XRPLF/ci-tooling
+/.github/scripts/levelization/results/
+
+# The C++ guideline maintainers should review changes to the C++ guidelines.
 /docs/cpp/ @bthomee @godexsoft @kuznetsss @mathbunnyru @nbougalis @ximinez

@@ -750,7 +750,8 @@ deleteAMMTrustLine(
     ApplyView& view,
     RippleStateEntryW& sleState,
     std::optional<AccountID> const& ammAccountID,
-    beast::Journal j)
+    beast::Journal j,
+    DeleteAMMTrustLineOptions options)
 {
     if (!sleState || sleState->getType() != ltRIPPLE_STATE)
         return tecINTERNAL;  // LCOV_EXCL_LINE
@@ -786,7 +787,8 @@ deleteAMMTrustLine(
     auto const uFlags = !ammLow ? lsfLowReserve : lsfHighReserve;
     bool const hasReserve = sleState->isFlag(uFlags);
 
-    if (auto const ter = sleState.removeFromLedger(low, high); !isTesSuccess(ter))
+    if (auto const ter = sleState.removeFromLedger(low, high, options.eraseMode);
+        !isTesSuccess(ter))
     {
         JLOG(j.error()) << "deleteAMMTrustLine: failed to delete the trustline.";
         return ter;
@@ -803,7 +805,7 @@ deleteAMMTrustLine(
 TER
 deleteAMMMPToken(
     ApplyView& view,
-    SLE::pointer sleMpt,
+    SLE::Pointer sleMpt,
     AccountID const& ammAccountID,
     beast::Journal j)
 {
