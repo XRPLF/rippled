@@ -17,7 +17,7 @@ namespace xrpl {
 
 template <typename ViewT>
 TER
-CredentialEntry<ViewT>::removeFromLedger()
+CredentialEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
     requires Base::kIsWritable
 {
     if (!this->exists())
@@ -71,7 +71,14 @@ CredentialEntry<ViewT>::removeFromLedger()
     }
 
     // Remove object from ledger
-    this->eraseFromView();
+    if (eraseMode == EraseMode::Persistent)
+    {
+        this->applyView().erasePersistent(this->mutableRawSle());
+    }
+    else
+    {
+        this->eraseFromView();
+    }
 
     return tesSUCCESS;
 }

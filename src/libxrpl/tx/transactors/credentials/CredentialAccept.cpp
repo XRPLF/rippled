@@ -114,7 +114,7 @@ CredentialAccept::doApply()
     {
         JLOG(j_.trace()) << "Credential is expired: " << sleCred->getText();
         // delete expired credentials even if the transaction failed
-        auto const err = sleCred.removeFromLedger();
+        auto const err = sleCred.removeFromLedger(EraseMode::Persistent);
         return isTesSuccess(err) ? tecEXPIRED : err;
     }
 

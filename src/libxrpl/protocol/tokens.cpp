@@ -1,4 +1,3 @@
-//
 /* The base58 encoding & decoding routines in the b58_ref namespace are taken
  * from Bitcoin but have been modified from the original.
  *
@@ -136,16 +135,16 @@ static constexpr std::array<int, 256> const kAlphabetReverse = [] {
 }();
 
 template <class Hasher>
-static Hasher::result_type
+static Hasher::ResultType
 digest(void const* data, std::size_t size) noexcept
 {
     Hasher h;
     h(data, size);
-    return static_cast<Hasher::result_type>(h);
+    return static_cast<Hasher::ResultType>(h);
 }
 
 template <class Hasher, class T, std::size_t N>
-static Hasher::result_type
+static Hasher::ResultType
 digest(std::array<T, N> const& v)
     requires(sizeof(T) == 1)
 {
@@ -154,7 +153,7 @@ digest(std::array<T, N> const& v)
 
 // Computes a double digest (e.g. digest of the digest)
 template <class Hasher, class... Args>
-static Hasher::result_type
+static Hasher::ResultType
 digest2(Args const&... args)
 {
     return digest<Hasher>(digest<Hasher>(args...));
@@ -509,8 +508,7 @@ b58ToB256Be(std::string_view input, std::span<std::uint8_t> out)
     auto const numPartialCoeffs = (partialCoeffLen != 0u) ? 1 : 0;
     auto const numB5810Coeffs = numFullCoeffs + numPartialCoeffs;
     XRPL_ASSERT(
-        numB5810Coeffs <= b5810Coeff.size(),
-        "xrpl::b58_fast::detail::b58_to_b256_be : maximum coeff");
+        numB5810Coeffs <= b5810Coeff.size(), "xrpl::b58_fast::detail::b58ToB256Be : maximum coeff");
     for (unsigned char const c : input.substr(0, partialCoeffLen))
     {
         auto const curVal = ::xrpl::kAlphabetReverse[c];

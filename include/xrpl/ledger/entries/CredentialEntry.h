@@ -60,9 +60,10 @@ public:
 
     // Remove this credential's SLE from the ledger: delete it from the
     // issuer's (and, unless it is the same account, the subject's) owner
-    // directory, adjust owner counts, and erase the SLE.
+    // directory, adjust owner counts, and erase the SLE. With
+    // EraseMode::Persistent the erase survives a tec reset of the view.
     [[nodiscard]] TER
-    removeFromLedger()
+    removeFromLedger(EraseMode eraseMode = EraseMode::Normal)
         requires Base::kIsWritable;
 
     // Check whether this credential belongs to src and is accepted.

@@ -1,4 +1,7 @@
 
+#include <test/jtx/ReorderFields.h>
+
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/random.h>
 #include <xrpl/beast/unit_test/suite.h>
@@ -152,6 +155,37 @@ class STValidation_test : public beast::unit_test::Suite
 
 public:
     void
+    testCanonicalOrder()
+    {
+        testcase("Deserialization: Canonical Field Order");
+
+        auto const lookup = [](PublicKey const& pk) { return calcNodeID(pk); };
+
+        // Parse a known-good, canonically ordered validation, then rebuild it
+        // with its fields reversed on the wire.
+        SerialIter sit{kPayload8};
+        auto const canonical = std::make_shared<STValidation>(
+            sit, lookup, STValidation::DeserializeOptions{.checkSignature = false});
+        Blob const reordered = test::jtx::reverseFieldOrder(*canonical);
+
+        // Sanity: the reordered encoding is genuinely different bytes.
+        BEAST_EXPECT(makeSlice(reordered) != makeSlice(canonical->getSerialized()));
+
+        // Rejected, since a validation must be in canonical order.
+        try
+        {
+            SerialIter sitReordered{makeSlice(reordered)};
+            auto const val = std::make_shared<STValidation>(
+                sitReordered, lookup, STValidation::DeserializeOptions{.checkSignature = false});
+            fail("Expected exception not thrown from reordered validation");
+        }
+        catch (std::exception const& ex)
+        {
+            BEAST_EXPECT(strcmp(ex.what(), "Fields in object are not in canonical order") == 0);
+        }
+    }
+
+    void
     testDeserialization()
     {
         testcase("Deserialization");
@@ -163,10 +197,7 @@ public:
             auto const val = std::make_shared<STValidation>(
                 sit,
                 [](PublicKey const& pk) { return calcNodeID(pk); },
-                STValidation::DeserializeOptions{
-                    .checkSignature = true,
-                    .requireCanonicalOrder = false,
-                });
+                STValidation::DeserializeOptions{.checkSignature = true});
 
             BEAST_EXPECT(val);
             BEAST_EXPECT(val->isFieldPresent(sfLedgerSequence));
@@ -189,10 +220,7 @@ public:
             auto const val = std::make_shared<xrpl::STValidation>(
                 sit,
                 [](PublicKey const& pk) { return calcNodeID(pk); },
-                STValidation::DeserializeOptions{
-                    .checkSignature = false,
-                    .requireCanonicalOrder = false,
-                });
+                STValidation::DeserializeOptions{.checkSignature = false});
             fail("An exception should have been thrown");
         }
         catch (std::exception const& ex)
@@ -206,10 +234,7 @@ public:
             auto const val = std::make_shared<xrpl::STValidation>(
                 sit,
                 [](PublicKey const& pk) { return calcNodeID(pk); },
-                STValidation::DeserializeOptions{
-                    .checkSignature = false,
-                    .requireCanonicalOrder = false,
-                });
+                STValidation::DeserializeOptions{.checkSignature = false});
             fail("An exception should have been thrown");
         }
         catch (std::exception const& ex)
@@ -223,10 +248,7 @@ public:
             auto const val = std::make_shared<xrpl::STValidation>(
                 sit,
                 [](PublicKey const& pk) { return calcNodeID(pk); },
-                STValidation::DeserializeOptions{
-                    .checkSignature = false,
-                    .requireCanonicalOrder = false,
-                });
+                STValidation::DeserializeOptions{.checkSignature = false});
             fail("An exception should have been thrown");
         }
         catch (std::exception const& ex)
@@ -240,10 +262,7 @@ public:
             auto const val = std::make_shared<xrpl::STValidation>(
                 sit,
                 [](PublicKey const& pk) { return calcNodeID(pk); },
-                STValidation::DeserializeOptions{
-                    .checkSignature = false,
-                    .requireCanonicalOrder = false,
-                });
+                STValidation::DeserializeOptions{.checkSignature = false});
             fail("An exception should have been thrown");
         }
         catch (std::exception const& ex)
@@ -259,10 +278,7 @@ public:
             auto const val = std::make_shared<STValidation>(
                 sit,
                 [](PublicKey const& pk) { return calcNodeID(pk); },
-                STValidation::DeserializeOptions{
-                    .checkSignature = false,
-                    .requireCanonicalOrder = false,
-                });
+                STValidation::DeserializeOptions{.checkSignature = false});
             fail("Expected exception not thrown from validation");
         }
         catch (std::exception const& ex)
@@ -276,10 +292,7 @@ public:
             auto const val = std::make_shared<STValidation>(
                 sit,
                 [](PublicKey const& pk) { return calcNodeID(pk); },
-                STValidation::DeserializeOptions{
-                    .checkSignature = false,
-                    .requireCanonicalOrder = false,
-                });
+                STValidation::DeserializeOptions{.checkSignature = false});
             fail("Expected exception not thrown from validation");
         }
         catch (std::exception const& ex)
@@ -294,10 +307,7 @@ public:
             auto const val = std::make_shared<STValidation>(
                 sit,
                 [](PublicKey const& pk) { return calcNodeID(pk); },
-                STValidation::DeserializeOptions{
-                    .checkSignature = false,
-                    .requireCanonicalOrder = false,
-                });
+                STValidation::DeserializeOptions{.checkSignature = false});
 
             fail("Expected exception not thrown from validation");
         }
@@ -329,10 +339,7 @@ public:
                 auto const val = std::make_shared<STValidation>(
                     sit,
                     [](PublicKey const& pk) { return calcNodeID(pk); },
-                    STValidation::DeserializeOptions{
-                        .checkSignature = true,
-                        .requireCanonicalOrder = false,
-                    });
+                    STValidation::DeserializeOptions{.checkSignature = true});
 
                 fail("Mutated validation signature checked out: offset=" + std::to_string(i));
             }
@@ -347,6 +354,7 @@ public:
     run() override
     {
         testDeserialization();
+        testCanonicalOrder();
     }
 };
 
