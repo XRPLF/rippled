@@ -7,6 +7,7 @@
 #include <xrpl/ledger/entries/SLEBase.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SeqProxy.h>
 
@@ -59,11 +60,7 @@ public:
     }
 
 private:
-    TicketEntry(
-        typename Base::NewEntryTag tag,
-        Keylet const& key,
-        ApplyView& view,
-        beast::Journal j)
+    TicketEntry(Base::NewEntryTag tag, Keylet const& key, ApplyView& view, beast::Journal j)
         requires Base::kIsWritable
         : Base(tag, key, view, j)
     {
