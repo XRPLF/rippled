@@ -430,6 +430,24 @@ private:
             return BucketTraits(&vec_[0], vec_.size());
         }
 
+        /**
+         * Replace the buckets of an empty container with new ones.
+         *
+         * @param alloc The allocator of the new buckets.
+         * @param c The container, which refers to the new buckets on return.
+         */
+        template <class Container>
+        void
+        reset(Allocator const& alloc, Container& c)
+        {
+            Buckets fresh(alloc);
+            c.rehash(fresh);
+            // A move construction keeps the address of the buckets and cannot throw.
+            std::destroy_at(&vec_);
+            std::construct_at(&vec_, std::move(fresh.vec_));
+            maxLoadFactor_ = fresh.maxLoadFactor_;
+        }
+
         [[nodiscard]] SizeType
         maxBucketCount() const
         {
@@ -1356,18 +1374,6 @@ private:
         return size() + additional > bucketCount() * maxLoadFactor();
     }
 
-    /**
-     * Give the empty container new buckets from its allocator.
-     */
-    void
-    resetBuckets()
-    {
-        // The container refers to the old buckets until the rehash.
-        Buckets const old(std::move(buck_));
-        buck_ = Buckets(config_.alloc());
-        cont_.rehash(buck_);
-    }
-
     void
     maybeRehash(SizeType additional)
     {
@@ -2039,7 +2045,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         SizeType const n(other.size());
         clear();
         config_ = other.config_;
-        resetBuckets();
+        buck_.reset(config_.alloc(), cont_);
         maybeRehash(n);
         insertUnchecked(other.begin(), other.end());
     }
@@ -2062,7 +2068,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     SizeType const n(other.size());
     clear();
     config_ = std::move(other.config_);
-    resetBuckets();
+    buck_.reset(config_.alloc(), cont_);
     maybeRehash(n);
     insertUnchecked(other.begin(), other.end());
     other.clear();

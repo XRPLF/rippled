@@ -5,6 +5,9 @@
 
 #include <chrono>
 #include <cstddef>
+#include <functional>
+#include <memory>
+#include <new>
 #include <utility>
 
 namespace beast {
@@ -48,6 +51,62 @@ expectFilled(Map const& map, std::size_t count)
     }
 }
 
+// Set to make the next allocation of a FailingAllocator throw.
+bool gFailNextAllocation = false;
+
+/**
+ * An allocator that throws std::bad_alloc on request.
+ *
+ * @tparam T The type to allocate.
+ */
+template <class T>
+struct FailingAllocator
+{
+    // Required by std::allocator_traits.
+    // NOLINTNEXTLINE(readability-identifier-naming)
+    using value_type = T;
+
+    FailingAllocator() = default;
+
+    template <class U>
+    FailingAllocator(FailingAllocator<U> const&) noexcept
+    {
+    }
+
+    /**
+     * Allocate storage, or throw if gFailNextAllocation is set.
+     *
+     * @param count The number of objects.
+     * @return The storage.
+     */
+    T*
+    allocate(std::size_t count)
+    {
+        if (std::exchange(gFailNextAllocation, false))
+            throw std::bad_alloc();
+        return std::allocator<T>().allocate(count);
+    }
+
+    /**
+     * Free storage.
+     *
+     * @param pointer The storage.
+     * @param count The number of objects.
+     */
+    void
+    deallocate(T* pointer, std::size_t count) noexcept
+    {
+        std::allocator<T>().deallocate(pointer, count);
+    }
+
+    template <class U>
+    bool
+    operator==(FailingAllocator<U> const&) const noexcept
+    {
+        return true;
+    }
+};
+
 }  // namespace
 
 TEST(AgedUnorderedContainer, clear_keeps_the_container_usable)
@@ -77,6 +136,30 @@ TEST(AgedUnorderedContainer, copy_assignment_to_a_container_with_more_buckets)
 
     fill(target, kMany / 2);
     expectFilled(target, kMany / 2);
+}
+
+TEST(AgedUnorderedContainer, assignment_that_cannot_allocate_keeps_the_container_usable)
+{
+    using FailingMap = AgedUnorderedMap<
+        std::size_t,
+        std::size_t,
+        std::chrono::steady_clock,
+        std::hash<std::size_t>,
+        std::equal_to<std::size_t>,
+        FailingAllocator<std::pair<std::size_t const, std::size_t>>>;
+
+    Clock clock;
+    FailingMap target(clock);
+    for (auto i = 0uz; i < kMany; ++i)
+        target.emplace(i, i);
+    FailingMap const source(clock);
+
+    gFailNextAllocation = true;
+    EXPECT_THROW(target = source, std::bad_alloc);
+
+    for (auto i = 0uz; i < kMany / 2; ++i)
+        target.emplace(i, i);
+    EXPECT_EQ(target.size(), kMany / 2);
 }
 
 TEST(AgedUnorderedContainer, move_assignment_to_a_container_with_more_buckets)
