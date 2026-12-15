@@ -16,7 +16,7 @@ class Xrpl(ConanFile):
 
     license = "ISC"
     author = "John Freeman <jfreeman@ripple.com>"
-    url = "https://github.com/xrplf/rippled"
+    url = "https://github.com/xrplf/xrpld"
     description = "The XRP Ledger"
     settings = "os", "compiler", "build_type", "arch"
     options: ClassVar[dict[str, list[bool]]] = {
@@ -137,7 +137,7 @@ class Xrpl(ConanFile):
         self.requires("sqlite3/3.54.1", force=True)
         # Only the xrpld executable uses it, not libxrpl. Keep it private, so
         # libxrpl consumers neither get it nor conflict with their own version.
-        self.requires("xrpl-rpc-spec/0.1.29", visible=False)
+        self.requires("xrpl-rpc-spec/0.1.30", visible=False)
         self.requires("xxhash/0.8.4", transitive_headers=True)
 
     exports_sources = (
@@ -182,6 +182,12 @@ class Xrpl(ConanFile):
         tc.variables["static"] = self.options.static
         tc.variables["unity"] = self.options.unity
         tc.variables["xrpld"] = self.options.xrpld
+        # The include folders of the dependencies, for the sanitizer ignore list.
+        tc.variables["DEPENDENCY_INCLUDE_DIRS"] = ";".join(
+            include_dir.replace("\\", "/")
+            for dep in self.dependencies.filter({"build": False}).values()
+            for include_dir in dep.cpp_info.aggregated_components().includedirs
+        )
         tc.generate()
 
     def build(self):

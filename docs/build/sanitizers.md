@@ -53,6 +53,10 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > that sets its own optimization level keeps it.
 
    > [!NOTE]
+   > With Clang, UBSan builds also get the `unsigned-integer-overflow` check, which reports defined behavior.
+   > Only xrpld is compiled with it. The Conan packages are compiled without it.
+
+   > [!NOTE]
    > With GCC, a single sanitizer links its runtime statically (`-static-libasan` and friends),
    > so a system GCC needs the static runtime libraries installed.
    > Combining UBSan with ASan or TSan keeps the shared runtimes.
@@ -74,7 +78,7 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
 ### Build steps:
 
 ```bash
-cd /path/to/rippled
+cd /path/to/xrpld
 rm -rf .build
 mkdir .build
 cd .build
@@ -250,7 +254,7 @@ debug info of the binary and a symbolizer on `PATH`. Without them, a frame of a 
 
 - **Purpose**: Suppress undefinedbehaviorSanitizer errors
 - **Format**: `<error_type>:<pattern>` (e.g., `unsigned-integer-overflow:protobuf`)
-- **Covers**: Unsigned overflows in every Conan package (one pattern for the Conan home), in OpenSSL and in the standard library, and a few other findings in third-party libraries
+- **Covers**: Unsigned overflows in the standard library and in xrpld code that wraps by design, and a few other findings in third-party libraries
 - More info [UBSan suppressions](https://clang.llvm.org/docs/SanitizerSpecialCaseList.html).
 
 ### [`tsan.supp`](../../sanitizers/suppressions/tsan.supp)
@@ -266,8 +270,12 @@ debug info of the binary and a symbolizer on `PATH`. Without them, a frame of a 
 - **Usage**: Passed via `-fsanitize-ignorelist=absolute/path/to/sanitizer-ignorelist.txt`
 - **Format**: `<entity>:<glob>` (e.g. `src:*Workers.cpp`)
 - **Note**: An entry above the first section applies to every sanitizer. An
-  entry below a section header, such as `[address]` or `[memory]`, applies to
-  that sanitizer only.
+  entry below a section header, such as `[address]`, applies to that sanitizer
+  only.
+- **Note**: A UBSan build with Clang gets a second ignorelist,
+  `sanitizer-ignorelist-conan.txt` in the build folder. CMake generates it from
+  the include folders of the Conan packages, and it turns the
+  `unsigned-integer-overflow` check off for their headers.
 - **Note**: Not a suppressions file. Clang looks up only the entities `src`,
   `fun`, `global`, `type` and `mainfile`, so a `race:` or `deadlock:` entry
   parses but does nothing. Those belong in `tsan.supp`.

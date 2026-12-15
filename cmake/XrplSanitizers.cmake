@@ -47,6 +47,36 @@ separate_arguments(
     "${SANITIZERS_LINKER_FLAGS}"
 )
 
+# The check reports defined behavior, which the dependencies use by design.
+if(is_any_clang AND SANITIZERS MATCHES "undefinedbehavior")
+    set(xrpld_only_flag "-fsanitize=unsigned-integer-overflow")
+    list(APPEND sanitizers_compiler_flags "${xrpld_only_flag}")
+    list(APPEND sanitizers_linker_flags "${xrpld_only_flag}")
+    message(STATUS "  xrpld only: ${xrpld_only_flag}")
+
+    # xrpld compiles the headers of the dependencies, so an ignore list turns
+    # the check off for them. conanfile.py puts the include folders of the
+    # packages in DEPENDENCY_INCLUDE_DIRS.
+    set(conan_ignorelist "[unsigned-integer-overflow]\n")
+    foreach(include_dir IN LISTS DEPENDENCY_INCLUDE_DIRS)
+        string(APPEND conan_ignorelist "src:${include_dir}/*\n")
+    endforeach()
+    set(conan_ignorelist_path
+        "${PROJECT_BINARY_DIR}/sanitizer-ignorelist-conan.txt"
+    )
+    file(
+        CONFIGURE
+        OUTPUT "${conan_ignorelist_path}"
+        CONTENT "${conan_ignorelist}"
+        @ONLY
+    )
+    list(
+        APPEND sanitizers_compiler_flags
+        "-fsanitize-ignorelist=${conan_ignorelist_path}"
+    )
+    message(STATUS "  Conan ignorelist: ${conan_ignorelist_path}")
+endif()
+
 target_compile_options(
     common
     INTERFACE
