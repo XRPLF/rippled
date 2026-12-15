@@ -271,6 +271,19 @@ checkDepositFreeze(
 //
 //------------------------------------------------------------------------------
 
+/**
+ * Gets the trust line between @p account and @p issuer for a balance query.
+ *
+ * @param view The ledger to read from.
+ * @param account The account holding the IOU.
+ * @param currency The currency of the trust line.
+ * @param issuer The issuer of the IOU.
+ * @param zeroIfFrozen Whether to treat a frozen, deep-frozen, or
+ *        non-transferable trust line as missing.
+ * @param j The journal to log to.
+ * @return The trust line. An empty entry if the line does not exist, or if
+ *         @p zeroIfFrozen is ZeroIfFrozen and the line is unusable.
+ */
 static RippleStateEntryR
 getLineIfUsable(
     ReadView const& view,
