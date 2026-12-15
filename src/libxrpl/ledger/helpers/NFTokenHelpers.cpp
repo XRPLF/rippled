@@ -45,6 +45,16 @@
 
 namespace xrpl::nft {
 
+/**
+ * Finds the page that would hold the token with ID @p id.
+ *
+ * @param view the ledger view to read from.
+ * @param owner the account that owns the token.
+ * @param id the ID of the token.
+ * @return the first page of @p owner whose key is greater than the page key
+ *         for @p id, or an empty entry if there is no such page. The page may
+ *         not hold the token.
+ */
 static NFTokenPageEntryR
 locatePage(ReadView const& view, AccountID const& owner, UInt256 const& id)
 {
@@ -58,6 +68,16 @@ locatePage(ReadView const& view, AccountID const& owner, UInt256 const& id)
         Keylet(ltNFTOKEN_PAGE, view.succ(first.key, last.key.next()).value_or(last.key)), view);
 }
 
+/**
+ * Finds the page that would hold the token with ID @p id, for modification.
+ *
+ * @param view the ledger view to peek from.
+ * @param owner the account that owns the token.
+ * @param id the ID of the token.
+ * @return the first page of @p owner whose key is greater than the page key
+ *         for @p id, or an empty entry if there is no such page. The page may
+ *         not hold the token.
+ */
 static NFTokenPageEntryW
 locatePage(ApplyView& view, AccountID const& owner, UInt256 const& id)
 {
@@ -71,6 +91,18 @@ locatePage(ApplyView& view, AccountID const& owner, UInt256 const& id)
         Keylet(ltNFTOKEN_PAGE, view.succ(first.key, last.key.next()).value_or(last.key)), view);
 }
 
+/**
+ * Finds the page that the token with ID @p id belongs on, and makes room on
+ * it. Creates the page, or splits a full page, if needed.
+ *
+ * @param view the ledger view to modify.
+ * @param owner the account that owns the token.
+ * @param id the ID of the token.
+ * @param createCallback called once for each page that is created.
+ * @return the page the token belongs on, or std::nullopt if @p owner cannot
+ *         store the token because the matching pages are full of equivalent
+ *         tokens.
+ */
 static std::optional<NFTokenPageEntryW>
 getPageForToken(
     ApplyView& view,
@@ -197,7 +229,7 @@ getPageForToken(
     {
         np->setFieldH256(sfPreviousPageMin, *ppm);
 
-        if (NFTokenPageEntryW p3{Keylet(ltNFTOKEN_PAGE, *ppm), view})
+        if (NFTokenPageEntryW p3(Keylet(ltNFTOKEN_PAGE, *ppm), view))
         {
             p3->setFieldH256(sfNextPageMin, np->key());
             p3.updateInView();
@@ -269,6 +301,16 @@ insertToken(ApplyView& view, AccountID owner, STObject&& nft)
     return tesSUCCESS;
 }
 
+/**
+ * Merges the tokens of @p p1 into @p p2, if they fit, and erases @p p1.
+ *
+ * @param view the ledger view to modify.
+ * @param p1 the page that comes first in the directory.
+ * @param p2 the page that follows @p p1.
+ * @return true if the pages were merged, false if they do not fit together.
+ * @throws std::runtime_error if the pages are out of order, are not
+ *         adjacent, or a linked page cannot be found.
+ */
 static bool
 mergePages(ApplyView& view, NFTokenPageEntryW& p1, NFTokenPageEntryW& p2)
 {
@@ -428,7 +470,7 @@ removeToken(
 
                 // Also fix up the NextPageMin link in the new Previous.
                 // NOLINTNEXTLINE(bugprone-unchecked-optional-access) link set above
-                auto newPrev = loadPage(curr, sfPreviousPageMin).value();
+                NFTokenPageEntryW newPrev = loadPage(curr, sfPreviousPageMin).value();
                 newPrev->at(sfNextPageMin) = curr->key();
                 newPrev.updateInView();
             }

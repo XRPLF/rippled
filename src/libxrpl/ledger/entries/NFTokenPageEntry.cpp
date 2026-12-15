@@ -26,7 +26,7 @@ NFTokenPageEntry<ViewT>::insertToken(STObject&& nft)
         arr.pushBack(std::move(nft));
 
         arr.sort([](STObject const& o1, STObject const& o2) {
-            return nft::compareTokens(o1.getFieldH256(sfNFTokenID), o2.getFieldH256(sfNFTokenID));
+            return nft::compareTokens(o1.at(sfNFTokenID), o2.at(sfNFTokenID));
         });
 
         this->sleRef().setFieldArray(sfNFTokens, arr);
