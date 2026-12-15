@@ -49,8 +49,6 @@ hasSponsorshipBudget(
     std::optional<STAmount> const& feeAmountDelta,
     std::optional<std::int32_t> const& remainingOwnerCountDelta)
 {
-    // sfFeeAmountDelta and sfRemainingOwnerCountDelta must be non-negative when creating a new
-    // Sponsorship object.
     if (!sponsorshipSle)
     {
         if (feeAmountDelta.has_value() && *feeAmountDelta <= beast::kZero)
@@ -165,7 +163,7 @@ SponsorshipSet::preclaim(PreclaimContext const& ctx)
     if (sponseeID == sponsorID)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
-    auto const sponsorAccSle = AccountRootEntryR(sponsorID, ctx.view);
+    AccountRootEntryR const sponsorAccSle(sponsorID, ctx.view);
     if (!sponsorAccSle)
         return tecNO_DST;
 
@@ -213,7 +211,7 @@ deleteSponsorship(ApplyView& view, SLE::Ref sle, beast::Journal j)
 
     // The sponsor owns the Sponsorship object, so deletion releases the
     // sponsor's owner reserve.
-    auto sponsorAccSle = AccountRootEntryW(sponsorID, view);
+    AccountRootEntryW sponsorAccSle(sponsorID, view, j);
     if (!sponsorAccSle)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -232,7 +230,7 @@ deleteSponsorship(ApplyView& view, SLE::Ref sle, beast::Journal j)
         // LCOV_EXCL_STOP
     }
 
-    decreaseOwnerCountForObject(view, sponsorAccSle, sle, 1, j);
+    decreaseOwnerCountForObject(view, sponsorAccSle, sle, 1);
 
     // Return any prefunded fee amount to the sponsor before erasing the object.
     if (sle->isFieldPresent(sfFeeAmount))
@@ -267,7 +265,7 @@ SponsorshipSet::createSponsorship(
     // checked in preclaim.
     XRPL_ASSERT(
         !feeAmountDelta.has_value() || *feeAmountDelta > beast::kZero,
-        "xrpl::SponsorshipSet::doApply : new sponsorship has positive fee amount");
+        "xrpl::SponsorshipSet::createSponsorship : new sponsorship has positive fee amount");
 
     (*newSle)[sfOwner] = sponsorID;
     (*newSle)[sfSponsee] = sponseeID;
@@ -280,7 +278,7 @@ SponsorshipSet::createSponsorship(
     if (auto const ret = sponsorAccSle.checkReserve(
             ctx_.getApplyViewContext(),
             sponsorBalanceAfterFee.xrp(),
-            reserveSponsorAccSle,
+            sponsorPtr(reserveSponsorAccSle),
             {.ownerCountDelta = 1},
             tecUNFUNDED);
         !isTesSuccess(ret))
@@ -322,7 +320,7 @@ SponsorshipSet::createSponsorship(
     (*newSle)[sfSponseeNode] = *sponseePage;
 
     // NOLINTNEXTLINE(readability-suspicious-call-argument)
-    sponsorAccSle.increaseOwnerCount(reserveSponsorAccSle ? &*reserveSponsorAccSle : nullptr, 1);
+    sponsorAccSle.increaseOwnerCount(1, sponsorPtr(reserveSponsorAccSle));
     if (reserveSponsorAccSle.has_value())
         addSponsorToLedgerEntry(newSle, reserveSponsorAccSle->rawSle());
 
@@ -361,7 +359,7 @@ SponsorshipSet::doApply()
     auto const maxFee = ctx_.tx[~sfMaxFee];
     auto const remainingOwnerCountDelta = ctx_.tx[~sfRemainingOwnerCountDelta];
 
-    auto reserveSponsorAccSle = getTxReserveSponsor(ctx_.getApplyViewContext());
+    auto reserveSponsorAccSle = getTxReserveSponsor(ctx_.getApplyViewContext(), ctx_.journal);
     if (!reserveSponsorAccSle)
         return reserveSponsorAccSle.error();  // LCOV_EXCL_LINE
 
@@ -391,7 +389,7 @@ SponsorshipSet::doApply()
         if (auto const ret = sponsorAccSle.checkReserve(
                 ctx_.getApplyViewContext(),
                 (*sponsorAccSle)[sfBalance]->xrp(),
-                *reserveSponsorAccSle,
+                sponsorPtr(*reserveSponsorAccSle),
                 // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
                 {},
                 tecUNFUNDED);

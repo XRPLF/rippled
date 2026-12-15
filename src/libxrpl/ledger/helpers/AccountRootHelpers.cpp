@@ -179,8 +179,7 @@ decreaseOwnerCountForObject(
     ApplyView& view,
     AccountRootEntryW& accountSle,
     SLE::Ref objectSle,
-    std::uint32_t count,
-    beast::Journal j)
+    std::uint32_t count)
 {
     XRPL_ASSERT(objectSle, "xrpl::decreaseOwnerCountForObject : valid object sle");
     if (!objectSle)
@@ -191,8 +190,8 @@ decreaseOwnerCountForObject(
     if (!validObjectType)
         return;  // LCOV_EXCL_LINE
 
-    auto sponsorSle = getLedgerEntryReserveSponsor(view, objectSle);
-    accountSle.decreaseOwnerCount(sponsorSle ? &*sponsorSle : nullptr, count);
+    auto sponsorSle = getLedgerEntryReserveSponsor(view, objectSle, accountSle.journal());
+    accountSle.decreaseOwnerCount(count, sponsorPtr(sponsorSle));
 }
 
 void
@@ -228,7 +227,7 @@ pseudoAccountAddress(ReadView const& view, UInt256 const& pseudoOwnerKey)
         RipeshaHasher rsh;
         auto const hash = sha512Half(i, view.header().parentHash, pseudoOwnerKey);
         rsh(hash.data(), hash.size());
-        AccountID const ret = AccountID::fromRaw(static_cast<RipeshaHasher::result_type>(rsh));
+        AccountID const ret = AccountID::fromRaw(static_cast<RipeshaHasher::ResultType>(rsh));
         if (!AccountRootEntryR(ret, view).exists())
             return ret;
     }
@@ -278,7 +277,7 @@ isPseudoAccount(AccountRootEntryR const& sleAcct)
            });
 }
 
-std::expected<SLE::pointer, TER>
+std::expected<SLE::Pointer, TER>
 createPseudoAccount(ApplyView& view, UInt256 const& pseudoOwnerKey, SField const& ownerField)
 {
     [[maybe_unused]]

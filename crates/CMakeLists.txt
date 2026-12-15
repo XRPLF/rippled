@@ -5,7 +5,7 @@ corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml)
 # The generated C++ lands in the build tree, so put a .clang-tidy next to it to
 # keep clang-tidy from analyzing code we don't own.
 configure_file(
-    generated.clang-tidy
+    "${PROJECT_SOURCE_DIR}/cmake/generated.clang-tidy"
     "${CMAKE_CURRENT_BINARY_DIR}/.clang-tidy"
     COPYONLY
 )
@@ -52,7 +52,10 @@ function(add_xrpl_crate name)
     # Generated cxxbridge headers don't exist at configure time; CMake 3.28+
     # validates INTERFACE_SOURCES on consuming targets. Clear it to skip the
     # existence check — build-time ordering is enforced by the custom commands.
-    set_target_properties(${name}_cxxbridge PROPERTIES INTERFACE_SOURCES "")
+    set_target_properties(
+        ${name}_cxxbridge
+        PROPERTIES INTERFACE_SOURCES "" SYSTEM ON
+    )
     if(have_no_warn_duplicate_libraries)
         target_link_options(
             ${name}_cxxbridge

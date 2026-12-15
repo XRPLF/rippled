@@ -67,37 +67,36 @@ importBackends()
 
 // Shared setup for the parameterized Database tests: builds the node params,
 // journal and a predictable batch per test, mirroring Backend.cpp's fixture.
-class NodeStoreDatabaseTestBase : public ::testing::TestWithParam<std::string>
+struct NodeStoreDatabaseTestBase : public ::testing::TestWithParam<std::string>
 {
-protected:
-    void
-    SetUp() override
+public:
+    NodeStoreDatabaseTestBase()
     {
-        nodeParams_.set("type", GetParam());
-        nodeParams_.set("path", nodeDb_.path());
+        nodeParams.set("type", GetParam());
+        nodeParams.set("path", nodeDb.path());
 
         beast::XorShiftEngine rng(kSeedValue);
-        batch_ = createPredictableBatch(kNumObjects, rng());
+        batch = createPredictableBatch(kNumObjects, rng());
     }
 
     std::unique_ptr<Database>
     makeDatabase()
     {
-        return Manager::instance().makeDatabase(megabytes(4), scheduler_, 2, nodeParams_, journal_);
+        return Manager::instance().makeDatabase(megabytes(4), scheduler, 2, nodeParams, journal);
     }
 
-    DummyScheduler scheduler_;
-    TempDir const nodeDb_;
-    beast::Journal const journal_{TestSink::instance()};
-    Section nodeParams_;
-    Batch batch_;
+    DummyScheduler scheduler;
+    TempDir const nodeDb;
+    beast::Journal const journal{TestSink::instance()};
+    Section nodeParams;
+    Batch batch;
 };
 
-class NodeStoreDatabaseTest : public NodeStoreDatabaseTestBase
+struct NodeStoreDatabaseTest : public NodeStoreDatabaseTestBase
 {
 };
 
-class NodeStoreDatabasePersistenceTest : public NodeStoreDatabaseTestBase
+struct NodeStoreDatabasePersistenceTest : public NodeStoreDatabaseTestBase
 {
 };
 
@@ -105,20 +104,20 @@ TEST_P(NodeStoreDatabaseTest, store_and_fetch)
 {
     auto db = makeDatabase();
 
-    storeBatch(*db, batch_);
+    storeBatch(*db, batch);
 
     {
         SCOPED_TRACE("read in original order");
-        auto const copy = fetchCopyOfBatch(*db, batch_);
-        EXPECT_EQ(batch_, copy);
+        auto const copy = fetchCopyOfBatch(*db, batch);
+        EXPECT_EQ(batch, copy);
     }
 
     {
         SCOPED_TRACE("read in shuffled order");
         beast::XorShiftEngine rng(kSeedValue);
-        std::shuffle(batch_.begin(), batch_.end(), rng);
-        auto const copy = fetchCopyOfBatch(*db, batch_);
-        EXPECT_EQ(batch_, copy);
+        std::shuffle(batch.begin(), batch.end(), rng);
+        auto const copy = fetchCopyOfBatch(*db, batch);
+        EXPECT_EQ(batch, copy);
     }
 }
 
@@ -126,16 +125,16 @@ TEST_P(NodeStoreDatabasePersistenceTest, round_trip)
 {
     {
         auto db = makeDatabase();
-        storeBatch(*db, batch_);
+        storeBatch(*db, batch);
     }
 
     // re-open without the ephemeral db
     auto db = makeDatabase();
 
-    auto copy = fetchCopyOfBatch(*db, batch_);
-    std::ranges::sort(batch_, LessThan{});
+    auto copy = fetchCopyOfBatch(*db, batch);
+    std::ranges::sort(batch, LessThan{});
     std::ranges::sort(copy, LessThan{});
-    EXPECT_EQ(batch_, copy);
+    EXPECT_EQ(batch, copy);
 }
 
 // missing-key path at the Database layer. Mirrors Backend's fetch_missing —
@@ -145,7 +144,7 @@ TEST_P(NodeStoreDatabaseTest, fetch_missing)
     auto db = makeDatabase();
 
     // never store: every key must be absent
-    fetchMissing(*db, batch_);
+    fetchMissing(*db, batch);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -299,7 +298,7 @@ TEST(NodeStoreDatabase, stop_completes_every_read_once)
     EXPECT_EQ(late.calls, 1);
 }
 
-class DatabaseImportTest : public ::testing::TestWithParam<std::string>
+struct DatabaseImportTest : public ::testing::TestWithParam<std::string>
 {
 };
 

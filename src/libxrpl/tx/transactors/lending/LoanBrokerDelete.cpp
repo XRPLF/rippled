@@ -170,7 +170,7 @@ LoanBrokerDelete::doApply()
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     }
 
-    auto owner = AccountRootEntryW(accountID_, view());
+    AccountRootEntryW owner(accountID_, view(), j_);
     if (!owner)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
@@ -182,7 +182,7 @@ LoanBrokerDelete::doApply()
     {
         // Decreases the owner count by two: one for the LoanBroker object, and one
         // for the pseudo-account.
-        decreaseOwnerCountForObject(view(), owner, broker, 2, j_);
+        decreaseOwnerCountForObject(view(), owner, broker, 2);
     }
 
     {
@@ -233,7 +233,7 @@ LoanBrokerDelete::doApply()
     brokerPseudoSLE.eraseFromView();
 
     if (!fix350Enabled)
-        decreaseOwnerCountForObject(view(), owner, broker, 2, j_);
+        decreaseOwnerCountForObject(view(), owner, broker, 2);
 
     view().erase(broker);
 

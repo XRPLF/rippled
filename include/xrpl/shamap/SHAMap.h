@@ -18,6 +18,8 @@
 #include <xrpl/shamap/SHAMapNodeID.h>
 #include <xrpl/shamap/SHAMapTreeNode.h>
 
+#include <boost/container/small_vector.hpp>
+
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -170,6 +172,14 @@ public:
      * The depth of the hash map: data is only present in the leaves
      */
     static constexpr unsigned int kLeafDepth = 64;
+
+    /**
+     * Path entries a NodePathStack holds without allocating. With hashed keys,
+     * a path holds about log16(leaf count) + 2 entries: a mean of 7.5-8 and a
+     * maximum of 13-14 for 10M-30M leaves. About 2 paths in a million are
+     * deeper than 12; those spill to the heap.
+     */
+    static constexpr std::size_t kInlinePathDepth = 12;
 
     using DeltaItem =
         std::pair<boost::intrusive_ptr<SHAMapItem const>, boost::intrusive_ptr<SHAMapItem const>>;
@@ -621,7 +631,8 @@ private:
         }
 
     private:
-        std::stack<std::pair<SHAMapTreeNodePtr, SHAMapNodeID>> stack_;
+        using Entry = std::pair<SHAMapTreeNodePtr, SHAMapNodeID>;
+        std::stack<Entry, boost::container::small_vector<Entry, kInlinePathDepth>> stack_;
     };
 
     using DeltaRef =
@@ -1014,16 +1025,16 @@ SHAMap::setUnbacked()
 class SHAMap::ConstIterator
 {
 public:
-    using iterator_category = std::forward_iterator_tag;
-    using difference_type = std::ptrdiff_t;
-    using value_type = SHAMapItem;
-    using reference = value_type const&;
-    using pointer = value_type const*;
+    using IteratorCategory = std::forward_iterator_tag;
+    using DifferenceType = std::ptrdiff_t;
+    using ValueType = SHAMapItem;
+    using Reference = ValueType const&;
+    using Pointer = ValueType const*;
 
 private:
     NodePathStack stack_;
     SHAMap const* map_ = nullptr;
-    pointer item_ = nullptr;
+    Pointer item_ = nullptr;
 
 public:
     ConstIterator() = delete;
@@ -1034,9 +1045,9 @@ public:
 
     ~ConstIterator() = default;
 
-    reference
+    Reference
     operator*() const;
-    pointer
+    Pointer
     operator->() const;
 
     ConstIterator&
@@ -1047,7 +1058,7 @@ public:
 private:
     explicit ConstIterator(SHAMap const* map);
     ConstIterator(SHAMap const* map, std::nullptr_t);
-    ConstIterator(SHAMap const* map, pointer item, NodePathStack&& stack);
+    ConstIterator(SHAMap const* map, Pointer item, NodePathStack&& stack);
 
     friend bool
     operator==(ConstIterator const& x, ConstIterator const& y);
@@ -1066,18 +1077,18 @@ inline SHAMap::ConstIterator::ConstIterator(SHAMap const* map, std::nullptr_t) :
 {
 }
 
-inline SHAMap::ConstIterator::ConstIterator(SHAMap const* map, pointer item, NodePathStack&& stack)
+inline SHAMap::ConstIterator::ConstIterator(SHAMap const* map, Pointer item, NodePathStack&& stack)
     : stack_(std::move(stack)), map_(map), item_(item)
 {
 }
 
-inline SHAMap::ConstIterator::reference
+inline SHAMap::ConstIterator::Reference
 SHAMap::ConstIterator::operator*() const
 {
     return *item_;
 }
 
-inline SHAMap::ConstIterator::pointer
+inline SHAMap::ConstIterator::Pointer
 SHAMap::ConstIterator::operator->() const
 {
     return item_;
