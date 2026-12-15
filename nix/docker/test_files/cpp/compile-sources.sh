@@ -83,7 +83,8 @@ echo "=== Checking that a clang ASan report names its source lines ==="
 symbolized="$(mktemp)"
 clang++ -std=c++23 -O1 -g -pthread -fsanitize=address "${src_dir}/asan.cpp" -o "${symbolized}"
 report="$("${symbolized}" 2>&1 || true)"
-grep 'asan.cpp:[0-9]' <<<"${report}"
+echo "${report}"
+[[ "${report}" =~ asan\.cpp:[0-9] ]]
 
 echo "=== All binaries compiled ==="
 
