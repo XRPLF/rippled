@@ -88,8 +88,6 @@ setVersion(json::Value& parent, unsigned int apiVersion, bool betaEnabled)
  * Note that APIInvalidVersion will be returned if
  * 1) the version number field has a wrong format
  * 2) the version number retrieved is out of the supported range
- * 3) the version number is unspecified and
- *    APIVersionIfUnspecified is out of the supported range
  *
  * @param jv a Json value that may or may not specify
  *        the api version number

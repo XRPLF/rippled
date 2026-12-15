@@ -9,7 +9,7 @@
 # Roots are matched by SHA-256 fingerprint, needing only bash, base64 and
 # sha256sum (nixos/nix has no awk). Only plain CERTIFICATE blocks are checked:
 # OpenSSL's TRUSTED CERTIFICATE blocks carry their own trust settings, which is
-# how nixpkgs' cacert marks a blacklisted root as rejected.
+# how nixpkgs' cacert ships roots not trusted for server auth.
 
 set -euo pipefail
 
