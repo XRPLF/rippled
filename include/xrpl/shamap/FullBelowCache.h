@@ -29,7 +29,7 @@ private:
 public:
     static constexpr auto kDefaultCacheTargetSize = 0;
 
-    using key_type = UInt256;
+    using KeyType = UInt256;
     using ClockType = CacheType::ClockType;
 
     /**
@@ -38,7 +38,7 @@ public:
      * @param name A label for diagnostics and stats reporting.
      * @param collector The collector to use for reporting stats.
      * @param targetSize The cache target size.
-     * @param targetExpirationSeconds The expiration time for items.
+     * @param expiration The expiration time for items.
      */
     BasicFullBelowCache(
         std::string const& name,
@@ -90,7 +90,7 @@ public:
      * @return `true` If the key exists.
      */
     bool
-    touchIfExists(key_type const& key)
+    touchIfExists(KeyType const& key)
     {
         return cache_.touchIfExists(key);
     }
@@ -104,7 +104,7 @@ public:
      * @param key The key to insert.
      */
     void
-    insert(key_type const& key)
+    insert(KeyType const& key)
     {
         cache_.insert(key);
     }

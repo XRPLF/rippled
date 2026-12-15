@@ -1,7 +1,9 @@
 #include <xrpld/overlay/Compression.h>
 #include <xrpld/overlay/Message.h>
+#include <xrpld/overlay/detail/MessageRejection.h>
 #include <xrpld/overlay/detail/ProtocolMessage.h>
 
+#include <xrpl/basics/contract.h>
 #include <xrpl/beast/unit_test/suite.h>
 
 #include <boost/asio/buffer.hpp>
@@ -15,6 +17,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,9 +42,15 @@ class ProtocolMessage_test : public beast::unit_test::Suite
         }
 
         void
-        onMessageUnknown(std::uint16_t type)
+        onMessageUnknown(std::uint16_t type, std::size_t)
         {
             ++unknownCount;
+            lastType = type;
+        }
+
+        void
+        onMessageRejected(std::uint16_t type, RejectedSize const&, MessageRejection)
+        {
             lastType = type;
         }
 
@@ -75,6 +84,12 @@ class ProtocolMessage_test : public beast::unit_test::Suite
         {
             return std::numeric_limits<std::size_t>::max();
         }
+
+        [[nodiscard]] static bool
+        cluster()
+        {
+            return false;
+        }
     };
 
     // Wire bytes: `type` (2 bytes) + unknown field tag (2 bytes) + length varint (2 bytes, as these
@@ -85,6 +100,14 @@ class ProtocolMessage_test : public beast::unit_test::Suite
     static constexpr std::size_t kMinimumPingSizeCompressedWithEmptyUnknownField =
         compression::kHeaderBytesCompressed + kPingProtoOverheadWithUnknownLen;
 
+    /**
+     * Build the wire bytes of a ping message with an unknown field.
+     *
+     * @param unknownFieldSize The size of the unknown length-delimited field, or 0 for none.
+     * @param compressed Whether to build the compressed wire format.
+     * @return The message header followed by the payload.
+     * @throws std::runtime_error if the ping message cannot be serialized.
+     */
     static std::vector<std::uint8_t>
     makePingBuffer(std::size_t unknownFieldSize, bool compressed = false)
     {
@@ -107,7 +130,8 @@ class ProtocolMessage_test : public beast::unit_test::Suite
         // uncompressed bytes. Roll it by hand here to get a compressed
         // ping message on the wire.
         auto payload = std::string{};
-        ping.SerializeToString(&payload);
+        if (!ping.SerializeToString(&payload))
+            Throw<std::runtime_error>("Cannot serialize the ping message");
 
         auto deflated = std::vector<std::uint8_t>{};
         auto const deflatedSize = compression::compress(
@@ -155,8 +179,7 @@ class ProtocolMessage_test : public beast::unit_test::Suite
     invoke(std::vector<std::uint8_t> const& buffer, TestHandler& handler)
     {
         auto const seq = std::array<boost::asio::const_buffer, 1>{boost::asio::buffer(buffer)};
-        auto hint = 0uz;
-        return invokeProtocolMessage(seq, handler, hint);
+        return invokeProtocolMessage(seq, handler);
     }
 
     void
