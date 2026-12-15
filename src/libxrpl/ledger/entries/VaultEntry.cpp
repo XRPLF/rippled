@@ -24,7 +24,7 @@ VaultKind
 VaultEntry<ViewT>::kind() const
 {
     XRPL_ASSERT(this->exists(), "xrpl::VaultEntry::kind : valid Vault sle");
-    auto const vaultKind = this->sleRef()[~sfVaultKind];
+    auto const vaultKind = this->sleRef().at(~sfVaultKind);
     if (vaultKind && *vaultKind == std::to_underlying(VaultKind::ClosedEnded))
         return VaultKind::ClosedEnded;
     return VaultKind::OpenEnded;
