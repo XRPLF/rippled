@@ -1743,9 +1743,16 @@ computeOverpaymentComponents(
     return result;
 }
 
-/* Derives the two rate values every make*Payment() helper needs: the
+/**
+ * Derives the two rate values every make*Payment() helper needs: the
  * broker's management fee rate, and the loan's periodic (per-payment-period)
  * interest rate.
+ *
+ * @param loan The Loan being paid.
+ * @param brokerSle The LoanBroker that owns the Loan.
+ *
+ * @return The broker's management fee rate and the loan's periodic interest
+ * rate.
  */
 std::pair<TenthBips16, Number>
 loanRatesFor(SLE::ConstRef loan, LoanBrokerEntryR const& brokerSle)
@@ -1757,9 +1764,20 @@ loanRatesFor(SLE::ConstRef loan, LoanBrokerEntryR const& brokerSle)
     return {managementFeeRate, periodicRate};
 }
 
-/* Handles a full (early payoff) payment. Implements the "full payment"
+/**
+ * Handles a full (early payoff) payment. Implements the "full payment"
  * branch of the make_payment function from the XLS-66 spec, Section
  * 3.2.4.4.
+ *
+ * @param asset The Loan's asset.
+ * @param view The view, used for rules and the parent close time.
+ * @param loan The Loan being paid.
+ * @param brokerSle The LoanBroker that owns the Loan.
+ * @param amount The amount the borrower sent.
+ * @param j Journal for logging.
+ *
+ * @return The parts the payment is split into, or the error TER from
+ * computeFullPayment (for example, `tecTOO_SOON` or `tecINSUFFICIENT_PAYMENT`).
  */
 std::expected<LoanPaymentParts, TER>
 makeFullPayment(
@@ -1782,9 +1800,20 @@ makeFullPayment(
     return std::unexpected(fullPaymentComponents.error());
 }
 
-/* Handles a late payment (past due date, with the late-payment flag set).
+/**
+ * Handles a late payment (past due date, with the late-payment flag set).
  * Implements the "late payment" branch of the make_payment function from
  * the XLS-66 spec, Section 3.2.4.4.
+ *
+ * @param asset The Loan's asset.
+ * @param view The view, used for rules and the parent close time.
+ * @param loan The Loan being paid.
+ * @param brokerSle The LoanBroker that owns the Loan.
+ * @param amount The amount the borrower sent.
+ * @param j Journal for logging.
+ *
+ * @return The parts the payment is split into, or the error TER from
+ * computeLatePayment (for example, `tecTOO_SOON` or `tecINSUFFICIENT_PAYMENT`).
  */
 std::expected<LoanPaymentParts, TER>
 makeLatePayment(
@@ -1816,9 +1845,22 @@ makeLatePayment(
     return std::unexpected(latePaymentComponents.error());
 }
 
-/* Handles regular scheduled payments, including an optional overpayment tail.
+/**
+ * Handles regular scheduled payments, including an optional overpayment tail.
  * Implements the "regular" and "overpayment" branches of the make_payment
  * function from the XLS-66 spec, Section 3.2.4.4.
+ *
+ * @param asset The Loan's asset.
+ * @param view The view, used for rules and the parent close time.
+ * @param loan The Loan being paid.
+ * @param brokerSle The LoanBroker that owns the Loan.
+ * @param amount The amount the borrower sent.
+ * @param paymentType `Regular`, or `Overpayment` to apply any excess to
+ * principal.
+ * @param j Journal for logging.
+ *
+ * @return The parts the payment is split into, or an error TER (for example,
+ * `tecINSUFFICIENT_PAYMENT`).
  */
 std::expected<LoanPaymentParts, TER>
 makeRegularPayment(
@@ -2401,12 +2443,6 @@ computeLoanProperties(
     };
 }
 
-/*
- * This is the main function to make a loan payment.
- * This function handles regular, late, full, and overpayments.
- * It is an implementation of the make_payment function from the XLS-66
- * spec. Section 3.2.4.4
- */
 std::expected<LoanPaymentParts, TER>
 loanMakePayment(
     Asset const& asset,

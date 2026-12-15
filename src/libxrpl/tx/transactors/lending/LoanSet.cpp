@@ -187,7 +187,7 @@ LoanSet::checkSign(PreclaimContext const& ctx)
         if (auto const c = ctx.tx.at(~sfCounterparty))
             return c;
 
-        if (auto const broker = LoanBrokerEntryR(ctx.tx[sfLoanBrokerID], ctx.view))
+        if (LoanBrokerEntryR const broker{ctx.tx[sfLoanBrokerID], ctx.view})
             return broker->at(sfOwner);
         return std::nullopt;
     }();
