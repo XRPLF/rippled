@@ -47,6 +47,20 @@ public:
         beast::Journal const& j) override;
 
 private:
+    /**
+     * Computes the assets to recover and the shares to burn for a clawback.
+     *
+     * @param vault The Vault.
+     * @param sleShareIssuance The MPTokenIssuance of the Vault's shares.
+     * @param holder The account whose shares are burned.
+     * @param clawbackAmount The requested amount, in the Vault's Asset. Zero means all of the
+     * holder's shares.
+     *
+     * @return The pair of assets recovered and shares destroyed; tecINTERNAL if a share/asset
+     * conversion fails or the amount's asset does not match the Vault's; tecHAS_OBLIGATIONS if the
+     * clawback would burn every share while AssetsDeployed is non-zero; tecPATH_DRY if Number
+     * arithmetic overflows; otherwise the error from clampVaultOutflow.
+     */
     std::expected<std::pair<STAmount, STAmount>, TER>
     assetsToClawback(
         VaultEntryW& vault,
