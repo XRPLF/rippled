@@ -80,12 +80,12 @@ MPTokenEntry<ViewT>::hasObligations() const
 {
     auto const& sle = this->sleRef();
 
-    if (sle[sfMPTAmount] != 0 ||
+    if (sle.at(sfMPTAmount) != 0 ||
         (this->readView().rules().enabled(fixCleanup3_1_3) &&
          sle[~sfLockedAmount].value_or(0) != 0))
         return true;
 
-    // Don't delete if the token still has confidential balances
+    // Don't delete if the token still has confidential balances.
     return sle.isFieldPresent(sfConfidentialBalanceInbox) ||
         sle.isFieldPresent(sfConfidentialBalanceSpending) ||
         sle.isFieldPresent(sfIssuerEncryptedBalance) ||
