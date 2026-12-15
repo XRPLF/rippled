@@ -5,6 +5,8 @@
 # This file is sorted in reverse chronological order, with the most recent commits at the top.
 # The commits listed here are ignored by git blame, which is useful for formatting-only commits that would otherwise obscure the history of changes to a file.
 
+# chore: Fix misc-const-correctness (#8546)
+e071f0a28d1d4579a1aea9290188bd4ec1d50447
 # chore: CamelCase for typedef/using in `clang-tidy` (#8177)
 97a1824537d20d82d25bf151a37a7a4532ebf085
 # chore: Rename CamelCase namespaces to snake_case (#7933)
@@ -19,6 +21,24 @@ a830ab10efed8d3e59ef2fc15d66efdf9c6bb0d8
 7afdd71a54d562b32a50b29a5aa00bb997dc9053
 # refactor: Enable clang-tidy `readability-identifier-naming` check (#6571)
 8995564ed6b9e453e144bb663303072a3c1ba305
+# chore: Enable clang-tidy v21 new checks (#7031)
+f7275b7ad98d54b59be8498ac2fbbf29f215f7a8
+# chore: Enable clang-tidy modernize-use-nodiscard check (#7015)
+4dc923dcc5793d7c4f9a95c9a754b7a211301507
+# chore: Enable clang-tidy modernize checks (#6975)
+ce3951bbb3a1167d95f89abf3bb9c371b2ae4b48
+# chore: Enable clang-tidy include cleaner (#6947)
+653a383ff5baaa6d2e6d16cd9310c2fd9201a8b2
+# chore: Enable clang-tidy readability checks (#6930)
+f1a5ba43adcb74ce039749ac80ad10ed88df74ea
+# chore: Enable clang-tidy `coreguidelines` checks (#6698)
+29e49abd3c268e8abcebc4cfefc4a8dc7ddc47fa
+# chore: Enable clang-tidy misc checks (#6655)
+2502befb424dc0edbf79e14c2dc70b466829ebb3
+# refactor: Enable more clang-tidy readability checks (#6595)
+0eedefbf455ca893fae6832f52e0aa46408b78d2
+# refactor: Add simple clang-tidy readability checks (#6556)
+57e4cbbcd977c7fecb9df1b52a72b5a1d8ff4cf8
 # refactor: Enable remaining clang-tidy `cppcoreguidelines` checks (#6538)
 72f4cb097f626b08b02fc3efcb4aa11cb2e7adb8
 # refactor: Rename system name from 'ripple' to 'xrpld' (#6347)
