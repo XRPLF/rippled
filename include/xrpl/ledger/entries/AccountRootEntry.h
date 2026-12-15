@@ -167,8 +167,8 @@ public:
     [[nodiscard]] Rate
     transferRate() const
     {
-        if (this->sleRef().isFieldPresent(sfTransferRate))
-            return Rate{this->sleRef().getFieldU32(sfTransferRate)};
+        if (auto const rate = this->sleRef().at(~sfTransferRate))
+            return Rate{*rate};
         return kParityRate;
     }
 
