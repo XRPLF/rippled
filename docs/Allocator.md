@@ -8,6 +8,19 @@ the `jemalloc` option it uses [`jemalloc`](https://jemalloc.net) instead.
 binaries, where it replaces `malloc`, `free` and the C++ `new` and `delete`
 operators, so the binaries need no additional library at run time.
 
+## When to use jemalloc
+
+`jemalloc` is designed to limit memory fragmentation and to scale with the
+number of threads. Both matter to `xrpld`, a long-running server in which many
+threads allocate and free memory. `jemalloc` can also
+[profile the heap](#heap-profiling), which shows where the memory in use was
+allocated.
+
+Whether `jemalloc` improves on the system allocator depends on the workload,
+so compare the memory usage and the performance of `xrpld` with both allocators
+before relying on it. CI builds and tests `xrpld` only with the system
+allocator.
+
 ## Building xrpld with jemalloc
 
 Enable the option when installing the dependencies. Conan then also installs
@@ -15,8 +28,10 @@ Enable the option when installing the dependencies. Conan then also installs
 generates:
 
 ```bash
-conan install .. --output-folder . --build missing --settings build_type=Release --options '&:jemalloc=True'
+conan install .. --output-folder . --build missing --settings build_type=${BUILD_TYPE} --options '&:jemalloc=True'
 ```
+
+`${BUILD_TYPE}` stands for the build type, `Release` or `Debug`.
 
 Then configure and build as described in
 [BUILD.md](../BUILD.md#build-and-test). When the option is in effect, CMake
@@ -50,10 +65,8 @@ on heap profiling in general are available on the `jemalloc` site:
 Heap profiling needs an `xrpld` that uses `jemalloc` as its memory allocator,
 with `jemalloc`'s profiler compiled in. Enable the `jemalloc` option, and also
 the `enable_prof` option of the `jemalloc` package, which is off by default:
-
-```bash
-conan install .. --output-folder . --build missing --settings build_type=Release --options '&:jemalloc=True' --options 'jemalloc/*:enable_prof=True'
-```
+append `--options 'jemalloc/*:enable_prof=True'` to the `conan install` command
+[above](#building-xrpld-with-jemalloc).
 
 Then configure and build as described in [BUILD.md](../BUILD.md#build-and-test).
 

@@ -304,15 +304,8 @@ builds may be faster for incremental builds, and can be helpful for detecting
 ### jemalloc
 
 To use [`jemalloc`](https://jemalloc.net) instead of the system memory
-allocator, enable the `jemalloc` option when running `conan install`:
-
-```bash
-conan install .. --output-folder . --build missing --settings build_type=Release --options '&:jemalloc=True'
-```
-
-You can then build and test as usual.
-
-See [Allocator docs](./docs/Allocator.md) for more details.
+allocator, enable the `jemalloc` option when running `conan install`, as
+described in the [Allocator doc](./docs/Allocator.md).
 
 ### Rust crates
 
