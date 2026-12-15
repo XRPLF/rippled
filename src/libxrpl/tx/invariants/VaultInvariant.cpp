@@ -1168,7 +1168,7 @@ ValidVault::finalize(
                             << "Invariant failed: deposit must change depositor balance";
                         return false;
                     }
-                    // Same rounding rule as VaultDeposit's roundsToZeroForDepositor under
+                    // Same rounding rule as roundsToZeroForDepositor (VaultHelpers) under
                     // fixLendingProtocolV1_2; change both together.
                     auto const depositorScale = computeCoarsestScale({*maybeAccDeltaAssets});
                     auto const localMinScale = std::max(minScale, depositorScale);

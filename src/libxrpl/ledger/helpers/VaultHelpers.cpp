@@ -491,6 +491,46 @@ checkOptionalVaultInflow(SLE::ConstRef vault, STAmount const& amount)
     return tesSUCCESS;
 }
 
+[[nodiscard]] bool
+roundsToZeroForDepositor(
+    ReadView const& view,
+    AccountID const& account,
+    STAmount const& assets,
+    beast::Journal j)
+{
+    if (assets.integral())
+        return false;
+
+    auto const balance = accountHolds(
+        view,
+        account,
+        assets.asset(),
+        FreezeHandling::ZeroIfFrozen,
+        AuthHandling::ZeroIfUnauthorized,
+        j,
+        SpendableHandling::SimpleBalance);
+
+    STAmount const after = balance - assets;
+    bool const unchanged = [&] {
+        if (after == balance)
+            return true;
+        if (!view.rules().enabled(fixLendingProtocolV1_2) || account == assets.getIssuer())
+            return false;
+        auto const coarserScale = std::max(balance.exponent(), after.exponent());
+        return roundToAsset(
+                   assets.asset(),
+                   Number(after) - Number(balance),
+                   coarserScale,
+                   Number::RoundingMode::ToNearest) == beast::kZero;
+    }();
+    if (!unchanged)
+        return false;
+
+    JLOG(j.warn()) << "Deposit amount " << assets.getFullText()
+                   << " leaves the depositor's balance " << balance.getFullText() << " unchanged";
+    return true;
+}
+
 [[nodiscard]] Number
 vaultOpenZoneCapacity(SLE::ConstRef vault, Number const& roundedAmount)
 {
