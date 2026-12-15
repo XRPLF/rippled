@@ -23,7 +23,6 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
-#include <optional>
 
 namespace xrpl {
 
