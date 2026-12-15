@@ -42,7 +42,7 @@ namespace xrpl {
 bool
 isGlobalFrozen(ReadView const& view, MPTIssue const& mptIssue)
 {
-    if (auto const sle = MPTokenIssuanceEntryR(mptIssue.getMptID(), view))
+    if (MPTokenIssuanceEntryR const sle(mptIssue.getMptID(), view); sle)
         return isGlobalFrozen(sle);
     return false;
 }
@@ -151,7 +151,7 @@ transferRate(ReadView const& view, MPTID const& issuanceID)
     // The fee is 0-50,000 (0-50%) and the rate is 1,000,000,000-1,500,000,000.
     // The rate is 1,000,000,000 + 10,000 * fee. For example, a 50% fee is
     // 50,000, so the rate is 1,000,000,000 + 500,000,000 = 1,500,000,000.
-    if (auto const sle = MPTokenIssuanceEntryR(issuanceID, view);
+    if (MPTokenIssuanceEntryR const sle(issuanceID, view);
         sle && sle->isFieldPresent(sfTransferFee))
     {
         auto const fee = sle->getFieldU16(sfTransferFee);
@@ -1070,7 +1070,7 @@ std::int64_t
 availableMPTAmount(MPTokenIssuanceEntryR const& sleIssuance)
 {
     auto const max = maxMPTAmount(*sleIssuance);
-    auto const outstanding = (*sleIssuance)[sfOutstandingAmount];
+    auto const outstanding = sleIssuance->at(sfOutstandingAmount);
     return max - outstanding;
 }
 

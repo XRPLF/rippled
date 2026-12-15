@@ -41,6 +41,16 @@ VaultWithdraw::checkExtraFeatures(PreflightContext const& ctx)
         (ctx.rules.enabled(featureCredentials) && ctx.rules.enabled(fixCleanup3_4_0));
 }
 
+/**
+ * Decides whether a withdrawal waives the vault's unrealized-loss discount.
+ *
+ * @param view The ledger view.
+ * @param account The account withdrawing.
+ * @param issuance The MPTokenIssuance entry for the vault's shares.
+ * @return WaiveUnrealizedLoss::Yes if fixCleanup3_2_0 is enabled and
+ *         @p account is the sole shareholder, WaiveUnrealizedLoss::No
+ *         otherwise.
+ */
 static WaiveUnrealizedLoss
 shouldWaiveWithdrawal(
     ReadView const& view,
