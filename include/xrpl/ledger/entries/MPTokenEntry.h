@@ -150,6 +150,9 @@ public:
      * finishes or is canceled. Removes the field when it reaches zero. Does
      * not change MPTAmount or the issuance.
      *
+     * @note The locked amount was set when the escrow was created, so a
+     *       missing or too small LockedAmount means the ledger is corrupt.
+     *
      * @param grossAmount The amount to remove from LockedAmount.
      * @return tesSUCCESS, or tecINTERNAL if there is no LockedAmount or it
      *         would underflow

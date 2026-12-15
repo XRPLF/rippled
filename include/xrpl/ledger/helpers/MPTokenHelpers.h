@@ -295,6 +295,23 @@ lockEscrowMPT(
     STAmount const& saAmount,
     beast::Journal j);
 
+/**
+ * Releases an escrowed MPT amount: removes @p grossAmount from the grantor's
+ * LockedAmount and from the issuance's LockedAmount, and credits
+ * @p netAmount to the grantee. If the grantee is the issuer, the issuance's
+ * OutstandingAmount decreases instead. A transfer fee is the difference
+ * between @p grossAmount and @p netAmount.
+ *
+ * @param view The apply view to modify.
+ * @param uGrantorID The holder that funded the escrow. Must not be the issuer.
+ * @param uGranteeID The account that receives the funds.
+ * @param netAmount The amount the grantee receives.
+ * @param grossAmount The amount that was locked.
+ * @param j Journal for logging.
+ * @return tesSUCCESS, tecOBJECT_NOT_FOUND if the issuance or an MPToken does
+ *         not exist, or tecINTERNAL if @p uGrantorID is the issuer or an
+ *         amount would underflow or overflow
+ */
 TER
 unlockEscrowMPT(
     ApplyView& view,
