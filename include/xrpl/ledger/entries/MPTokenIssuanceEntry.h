@@ -54,6 +54,7 @@ public:
      * Returns true if the issuance is locked (lsfMPTLocked).
      *
      * @return true if lsfMPTLocked is set, false otherwise.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] bool
     isGlobalFrozen() const
@@ -66,6 +67,7 @@ public:
      * field is absent. Never exceeds 2**63-1.
      *
      * @return the maximum amount that may be outstanding for this issuance.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] std::int64_t
     maxAmount() const;
@@ -77,12 +79,13 @@ public:
      * is always <= |MaximumAmount - OutstandingAmount|.
      *
      * @return the amount of this issuance still available to be issued.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] std::int64_t
     availableAmount() const
     {
         auto const max = maxAmount();
-        auto const outstanding = this->sleRef()[sfOutstandingAmount];
+        auto const outstanding = this->sleRef().at(sfOutstandingAmount);
         return max - outstanding;
     }
 };

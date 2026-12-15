@@ -42,7 +42,7 @@ namespace xrpl {
 bool
 isGlobalFrozen(ReadView const& view, MPTIssue const& mptIssue)
 {
-    if (auto const sle = MPTokenIssuanceEntryR(mptIssue.getMptID(), view))
+    if (MPTokenIssuanceEntryR const sle(mptIssue.getMptID(), view); sle)
         return sle.isGlobalFrozen();
     return false;
 }
@@ -145,7 +145,7 @@ transferRate(ReadView const& view, MPTID const& issuanceID)
     // The fee is 0-50,000 (0-50%) and the rate is 1,000,000,000-1,500,000,000.
     // The rate is 1,000,000,000 + 10,000 * fee. For example, a 50% fee is
     // 50,000, so the rate is 1,000,000,000 + 500,000,000 = 1,500,000,000.
-    if (auto const sle = MPTokenIssuanceEntryR(issuanceID, view);
+    if (MPTokenIssuanceEntryR const sle(issuanceID, view);
         sle && sle->isFieldPresent(sfTransferFee))
     {
         auto const fee = sle->getFieldU16(sfTransferFee);
@@ -581,7 +581,8 @@ enforceMPTokenAuthorization(
 [[nodiscard]] Asset
 assetOfHolding(MPTokenIssuanceEntryR const& sleShareIssuance, SLE const& sleHolding)
 {
-    XRPL_ASSERT_PARTS(sleShareIssuance.exists(), "xrpl::assetOfHolding", "not SLE MPTokenIssuance");
+    XRPL_ASSERT_PARTS(
+        sleShareIssuance.exists(), "xrpl::assetOfHolding", "MPTokenIssuance entry exists");
     return assetOfHolding(*sleShareIssuance, sleHolding);
 }
 

@@ -113,7 +113,7 @@ ConfidentialMPTHolderKeyUpdate::preclaim(PreclaimContext const& ctx)
     auto const account = ctx.tx[sfAccount];
     auto const mptIssuanceID = ctx.tx[sfMPTokenIssuanceID];
 
-    auto const sleIssuance = MPTokenIssuanceEntryR(mptIssuanceID, ctx.view);
+    MPTokenIssuanceEntryR const sleIssuance(mptIssuanceID, ctx.view);
     if (!sleIssuance)
         return tecOBJECT_NOT_FOUND;
 
