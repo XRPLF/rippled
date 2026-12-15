@@ -208,7 +208,7 @@ VaultCreate::doApply()
     auto const& tx = ctx_.tx;
     auto const applyViewContext = ctx_.getApplyViewContext();
     auto const sequence = tx.getSeqProxy();
-    auto owner = AccountRootEntryW(accountID_, view(), j_);
+    AccountRootEntryW owner(accountID_, view(), j_);
     if (!owner)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

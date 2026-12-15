@@ -90,6 +90,11 @@ adjustOwnerCountImpl(
  * Returns the number of account reserves funded by this account: 1 for itself
  * (0 if sponsored by another account) plus the count of accounts it sponsors.
  * Shared by AccountRootEntry::reserve() and xrpLiquid().
+ *
+ * @param sle The account entry
+ * @param accountCountAdj Positive to add to the count, negative to reduce it
+ * @param j Journal for logging
+ * @return The account count, clamped to the range of std::uint32_t
  */
 std::uint32_t
 accountCountImpl(AccountRootEntryR const& sle, std::int32_t accountCountAdj, beast::Journal j);
