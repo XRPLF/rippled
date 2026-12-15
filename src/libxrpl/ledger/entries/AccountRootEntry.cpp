@@ -44,10 +44,10 @@ AccountRootEntry<ViewT>::ownerCount(std::int32_t ownerCountAdj) const
 
     XRPL_ASSERT(this->exists(), "xrpl::ownerCount : sle is account root");
 
-    AccountID const id = this->sleRef().getAccountID(sfAccount);
-    std::uint32_t const currentOwnerCount = this->sleRef()[sfOwnerCount];
-    std::uint32_t const sponsoredOwnerCount = this->sleRef()[sfSponsoredOwnerCount];
-    std::uint32_t const sponsoringOwnerCount = this->sleRef()[sfSponsoringOwnerCount];
+    AccountID const id = this->sleRef().at(sfAccount);
+    std::uint32_t const currentOwnerCount = this->sleRef().at(sfOwnerCount);
+    std::uint32_t const sponsoredOwnerCount = this->sleRef().at(sfSponsoredOwnerCount);
+    std::uint32_t const sponsoringOwnerCount = this->sleRef().at(sfSponsoringOwnerCount);
 
     XRPL_ASSERT(
         currentOwnerCount >= sponsoredOwnerCount,
