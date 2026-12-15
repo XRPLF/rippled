@@ -172,9 +172,11 @@ class LedgerRPC_test : public beast::unit_test::Suite
         }
 
         {
-            // unrecognized string arg -- error
-            auto const jrr = env.rpc("ledger", "arbitrary_text")[jss::result];
-            checkErrorValue(jrr, "lgrNotFound", RpcLgrNotFound, "ledgerNotFound");
+            // An unrecognized string argument. The command line client
+            // rejects it before it sends a request, so the error has no
+            // "result" member.
+            auto const jrr = env.rpc("ledger", "arbitrary_text");
+            checkErrorValue(jrr, "lgrIdxMalformed", RpcLgrIdxMalformed, "Ledger index malformed.");
         }
 
         {

@@ -369,22 +369,6 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     })",
     },
     {
-        "account_currencies: invalid second argument.",
-        __LINE__,
-        {"account_currencies", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "yup"},
-        RPCCallTestData::Exception::NoException,
-        R"({
-    "method" : "account_currencies",
-    "params" : [
-      {
-         "api_version" : %API_VER%,
-         "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-         "ledger_index" : 0
-      }
-    ]
-    })",
-    },
-    {
         "account_currencies: invalid accountID.",
         __LINE__,
         {
@@ -788,12 +772,11 @@ static RPCCallTestData const kRpcCallTestArray[] = {
         R"({
     "method" : "account_lines",
     "params" : [
-       {
-         "api_version" : %API_VER%,
-         "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-         "ledger_index" : 0,
-         "peer" : "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA"
-       }
+      {
+         "error" : "lgrIdxMalformed",
+         "error_code" : 58,
+         "error_message" : "Ledger index malformed."
+      }
     ]
     })",
     },
@@ -992,36 +975,34 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     {
         // Note: there is code in place to return rpcLGR_IDX_MALFORMED.  That
         // cannot currently occur because jvParseLedger() always returns true.
-        "account_objects: invalid ledger selection 1.",
+        "account_objects: invalid ledger selection.",
         __LINE__,
         {"account_objects", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "no_ledger"},
         RPCCallTestData::Exception::NoException,
         R"({
     "method" : "account_objects",
     "params" : [
-       {
-         "api_version" : %API_VER%,
-         "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-         "ledger_index" : 0
-       }
+      {
+         "error" : "lgrIdxMalformed",
+         "error_code" : 58,
+         "error_message" : "Ledger index malformed."
+      }
     ]
     })",
     },
     {
-        // Note: there is code in place to return rpcLGR_IDX_MALFORMED.  That
-        // cannot currently occur because jvParseLedger() always returns true.
-        "account_objects: invalid ledger selection 2.",
+        "account_objects: invalid account and invalid ledger selection.",
         __LINE__,
-        {"account_objects", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "no_ledger"},
+        {"account_objects", "", "no_ledger"},
         RPCCallTestData::Exception::NoException,
         R"({
     "method" : "account_objects",
     "params" : [
-       {
-         "api_version" : %API_VER%,
-         "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-         "ledger_index" : 0
-       }
+      {
+         "error" : "actMalformed",
+         "error_code" : 35,
+         "error_message" : "Account malformed."
+      }
     ]
     })",
     },
@@ -1183,42 +1164,6 @@ static RPCCallTestData const kRpcCallTestArray[] = {
           "error" : "actMalformed",
           "error_code" : 35,
           "error_message" : "Account malformed."
-       }
-    ]
-    })",
-    },
-    {
-        // Note: there is code in place to return rpcLGR_IDX_MALFORMED.  That
-        // cannot currently occur because jvParseLedger() always returns true.
-        "account_offers: invalid ledger selection 1.",
-        __LINE__,
-        {"account_offers", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "no_ledger"},
-        RPCCallTestData::Exception::NoException,
-        R"({
-    "method" : "account_offers",
-    "params" : [
-       {
-         "api_version" : %API_VER%,
-         "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-         "ledger_index" : 0
-       }
-    ]
-    })",
-    },
-    {
-        // Note: there is code in place to return rpcLGR_IDX_MALFORMED.  That
-        // cannot currently occur because jvParseLedger() always returns true.
-        "account_offers: invalid ledger selection 2.",
-        __LINE__,
-        {"account_offers", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "no_ledger"},
-        RPCCallTestData::Exception::NoException,
-        R"({
-    "method" : "account_offers",
-    "params" : [
-       {
-         "api_version" : %API_VER%,
-         "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-         "ledger_index" : 0
        }
     ]
     })",
@@ -1495,11 +1440,11 @@ static RPCCallTestData const kRpcCallTestArray[] = {
         R"({
     "method" : "account_tx",
     "params" : [
-       {
-         "api_version" : %API_VER%,
-         "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-         "ledger_index" : 0
-       }
+      {
+         "error" : "lgrIdxMalformed",
+         "error_code" : 58,
+         "error_message" : "Ledger index malformed."
+      }
     ]
     })",
     },
@@ -1933,16 +1878,9 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     "method" : "book_offers",
     "params" : [
       {
-         "api_version" : %API_VER%,
-         "issuer" : "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
-         "ledger_index" : 0,
-         "taker_gets" : {
-            "currency" : "EUR",
-            "issuer" : "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA"
-         },
-         "taker_pays" : {
-            "currency" : "USD"
-         }
+         "error" : "lgrIdxMalformed",
+         "error_code" : 58,
+         "error_message" : "Ledger index malformed."
       }
     ]
     })",
@@ -2869,10 +2807,9 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     "method" : "deposit_authorized",
     "params" : [
       {
-         "api_version" : %API_VER%,
-         "destination_account" : "destination_account_NotValidated",
-         "ledger_index" : 0,
-         "source_account" : "source_account_NotValidated"
+         "error" : "lgrIdxMalformed",
+         "error_code" : 58,
+         "error_message" : "Ledger index malformed."
       }
     ]
     })",
@@ -3965,8 +3902,9 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     "method" : "ledger",
     "params" : [
       {
-         "api_version" : %API_VER%,
-         "ledger_index" : 0
+         "error" : "lgrIdxMalformed",
+         "error_code" : 58,
+         "error_message" : "Ledger index malformed."
       }
     ]
     })",
@@ -3980,8 +3918,9 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     "method" : "ledger",
     "params" : [
       {
-         "api_version" : %API_VER%,
-         "ledger_index" : 0
+         "error" : "lgrIdxMalformed",
+         "error_code" : 58,
+         "error_message" : "Ledger index malformed."
       }
     ]
     })",
@@ -3995,8 +3934,9 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     "method" : "ledger",
     "params" : [
       {
-         "api_version" : %API_VER%,
-         "ledger_index" : 0
+         "error" : "lgrIdxMalformed",
+         "error_code" : 58,
+         "error_message" : "Ledger index malformed."
       }
     ]
     })",
@@ -4078,6 +4018,25 @@ static RPCCallTestData const kRpcCallTestArray[] = {
          "error" : "badSyntax",
          "error_code" : 1,
          "error_message" : "Syntax error."
+      }
+    ]
+    })",
+    },
+
+    // ledger_entry
+    // --------------------------------------------------------------
+    {
+        "ledger_entry: invalid ledger selection.",
+        __LINE__,
+        {"ledger_entry", "abc", "not_a_ledger"},
+        RPCCallTestData::Exception::NoException,
+        R"({
+    "method" : "ledger_entry",
+    "params" : [
+      {
+         "error" : "lgrIdxMalformed",
+         "error_code" : 58,
+         "error_message" : "Ledger index malformed."
       }
     ]
     })",
@@ -4663,42 +4622,6 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     ]
     })",
     },
-    {
-        // Note: there is code in place to return rpcLGR_IDX_MALFORMED.  That
-        // cannot currently occur because jvParseLedger() always returns true.
-        "owner_info: invalid ledger selection.",
-        __LINE__,
-        {"owner_info", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "no_ledger"},
-        RPCCallTestData::Exception::NoException,
-        R"({
-    "method" : "owner_info",
-    "params" : [
-       {
-         "api_version" : %API_VER%,
-         "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-         "ledger_index" : 0
-       }
-    ]
-    })",
-    },
-    {
-        // Note: there is code in place to return rpcLGR_IDX_MALFORMED.  That
-        // cannot currently occur because jvParseLedger() always returns true.
-        "owner_info: invalid ledger selection.",
-        __LINE__,
-        {"owner_info", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "no_ledger"},
-        RPCCallTestData::Exception::NoException,
-        R"({
-    "method" : "owner_info",
-    "params" : [
-       {
-         "account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-         "api_version" : %API_VER%,
-         "ledger_index" : 0
-       }
-    ]
-    })",
-    },
 
     // peers
     // -----------------------------------------------------------------------
@@ -5099,38 +5022,6 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     })",
     },
     {
-        "ripple_path_find: ledger index too small.",
-        __LINE__,
-        {"ripple_path_find", R"({"json_argument":true})", "-1"},
-        RPCCallTestData::Exception::NoException,
-        R"({
-    "method" : "ripple_path_find",
-    "params" : [
-      {
-        "api_version" : %API_VER%,
-        "json_argument" : true,
-         "ledger_index" : 0
-      }
-    ]
-    })",
-    },
-    {
-        "ripple_path_find: ledger index too big.",
-        __LINE__,
-        {"ripple_path_find", R"({"json_argument":true})", "4294967296"},
-        RPCCallTestData::Exception::NoException,
-        R"({
-    "method" : "ripple_path_find",
-    "params" : [
-      {
-         "api_version" : %API_VER%,
-         "json_argument" : true,
-         "ledger_index" : 0
-      }
-    ]
-    })",
-    },
-    {
         "ripple_path_find: invalid text ledger index.",
         __LINE__,
         {"ripple_path_find", R"({"json_argument":true})", "cur"},
@@ -5139,9 +5030,9 @@ static RPCCallTestData const kRpcCallTestArray[] = {
     "method" : "ripple_path_find",
     "params" : [
       {
-         "api_version" : %API_VER%,
-         "json_argument" : true,
-         "ledger_index" : 0
+         "error" : "lgrIdxMalformed",
+         "error_code" : 58,
+         "error_message" : "Ledger index malformed."
       }
     ]
     })",
@@ -6329,6 +6220,29 @@ static RPCCallTestData const kRpcCallTestArray[] = {
          "error" : "badSyntax",
          "error_code" : 1,
          "error_message" : "Syntax error."
+      }
+    ]
+    })",
+    },
+
+    // vault_info
+    // --------------------------------------------------------------
+    {
+        "vault_info: invalid ledger selection.",
+        __LINE__,
+        {
+            "vault_info",
+            "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+            "not_a_ledger",
+        },
+        RPCCallTestData::Exception::NoException,
+        R"({
+    "method" : "vault_info",
+    "params" : [
+      {
+         "error" : "lgrIdxMalformed",
+         "error_code" : 58,
+         "error_message" : "Ledger index malformed."
       }
     ]
     })",
