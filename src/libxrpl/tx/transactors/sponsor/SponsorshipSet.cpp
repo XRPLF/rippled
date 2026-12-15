@@ -264,7 +264,12 @@ SponsorshipSet::doApply()
     if (ctx_.tx.isFlag(tfDeleteObject))
     {
         if (!sponsorship)
-            return tecINTERNAL;  // LCOV_EXCL_LINE
+        {
+            // LCOV_EXCL_START
+            UNREACHABLE("xrpl::SponsorshipSet::doApply : missing Sponsorship to delete");
+            return tecINTERNAL;
+            // LCOV_EXCL_STOP
+        }
 
         return sponsorship.removeFromLedger();
     }
@@ -360,7 +365,7 @@ SponsorshipSet::doApply()
     }
 
     // Apply requested flag changes.
-    auto flags = sponsorship->getFieldU32(sfFlags);
+    std::uint32_t flags = sponsorship->at(sfFlags);
     if (ctx_.tx.isFlag(tfSponsorshipSetRequireSignForFee))
         flags |= lsfSponsorshipRequireSignForFee;
 
@@ -373,7 +378,7 @@ SponsorshipSet::doApply()
     if (ctx_.tx.isFlag(tfSponsorshipClearRequireSignForReserve))
         flags &= ~lsfSponsorshipRequireSignForReserve;
 
-    if (flags != sponsorship->getFieldU32(sfFlags))
+    if (flags != sponsorship->at(sfFlags))
         sponsorship->at(sfFlags) = flags;
 
     sponsorship.updateInView();

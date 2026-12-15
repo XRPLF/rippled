@@ -43,14 +43,14 @@ public:
      * Callers handle the out-of-range results: a negative value is clamped to
      * zero (field absent) and overflow is rejected in preclaim.
      *
-     * @param remainingOwnerCountDelta The requested change, if any
-     * @return The current RemainingOwnerCount plus the delta
+     * @param remainingOwnerCountDelta The requested change, if any.
+     * @return The current RemainingOwnerCount plus the delta.
      */
     [[nodiscard]] std::int64_t
     totalRemainingOwnerCount(std::optional<std::int32_t> const& remainingOwnerCountDelta) const
     {
         std::uint32_t const currentCount =
-            this->exists() ? this->sleRef()[~sfRemainingOwnerCount].value_or(0u) : 0u;
+            this->exists() ? this->sleRef().at(~sfRemainingOwnerCount).value_or(0u) : 0u;
         return static_cast<std::int64_t>(currentCount) + remainingOwnerCountDelta.value_or(0);
     }
 
@@ -61,10 +61,10 @@ public:
      * A missing entry (object creation) requires both deltas, when present,
      * to be positive.
      *
-     * @param feeAmountDelta The requested FeeAmount change, if any
-     * @param remainingOwnerCountDelta The requested RemainingOwnerCount change, if any
+     * @param feeAmountDelta The requested FeeAmount change, if any.
+     * @param remainingOwnerCountDelta The requested RemainingOwnerCount change, if any.
      * @return True if the resulting FeeAmount or RemainingOwnerCount would be
-     *     positive; false otherwise
+     *     positive; false otherwise.
      */
     [[nodiscard]] bool
     hasBudget(
@@ -75,8 +75,9 @@ public:
      * Consumes the sponsor's pre-funded reserve budget: lowers
      * RemainingOwnerCount by delta and updates the entry.
      *
-     * @param delta The number of owner reserves to consume
-     * @return tesSUCCESS, or tefINTERNAL if the count is too low
+     * @param delta The number of owner reserves to consume.
+     * @return tesSUCCESS on success, or tefINTERNAL if RemainingOwnerCount is
+     *     lower than delta.
      */
     [[nodiscard]] TER
     decrementPrefundedReserveCount(std::uint32_t delta)
@@ -89,7 +90,8 @@ public:
      *
      * The sponsor and sponsee are read from sfOwner and sfSponsee.
      *
-     * @return tesSUCCESS, or tecINTERNAL / tefBAD_LEDGER on failure
+     * @return tesSUCCESS on success; tecINTERNAL if the entry or the sponsor's
+     *     AccountRoot is missing; tefBAD_LEDGER if a directory removal fails.
      */
     [[nodiscard]] TER
     removeFromLedger()

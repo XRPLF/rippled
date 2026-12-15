@@ -51,6 +51,19 @@ public:
         beast::Journal const& j) override;
 
 private:
+    /**
+     * Creates the Sponsorship, links it into the sponsor's and sponsee's
+     * directories, and charges the sponsor for any pre-funded fee and reserve.
+     *
+     * @param sponsorship The not-yet-existing Sponsorship entry to create.
+     * @param sponsorID The sponsor, who owns the Sponsorship.
+     * @param sponseeID The sponsee.
+     * @param sponsorAccSle The sponsor's AccountRoot.
+     * @param reserveSponsorAccSle The AccountRoot that sponsors the reserve of
+     *     the Sponsorship.
+     * @return tesSUCCESS on success; tecUNFUNDED if the sponsor cannot fund the
+     *     FeeAmount or the reserve; tecDIR_FULL if a directory is full.
+     */
     TER
     createSponsorship(
         SponsorshipEntryW& sponsorship,

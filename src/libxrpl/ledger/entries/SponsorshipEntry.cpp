@@ -34,7 +34,7 @@ SponsorshipEntry<ViewT>::hasBudget(
     // If the transaction omits a field, it keeps whatever the existing object holds,
     // so fall back to the current SLE value when the tx does not set it.
     STAmount const currentFee =
-        this->exists() ? this->sleRef()[~sfFeeAmount].value_or(STAmount{0}) : STAmount{0};
+        this->exists() ? this->sleRef().at(~sfFeeAmount).value_or(STAmount{0}) : STAmount{0};
     STAmount const newFee = currentFee + feeAmountDelta.value_or(STAmount{0});
 
     std::int64_t const newCount = totalRemainingOwnerCount(remainingOwnerCountDelta);
@@ -50,12 +50,13 @@ SponsorshipEntry<ViewT>::decrementPrefundedReserveCount(std::uint32_t const delt
     if (delta == 0)
         return tesSUCCESS;  // LCOV_EXCL_LINE
 
-    auto const currentReserveCount = this->sleRef().getFieldU32(sfRemainingOwnerCount);
+    auto const currentReserveCount = this->sleRef().at(~sfRemainingOwnerCount).valueOr(0u);
     if (currentReserveCount < delta)
     {
         // LCOV_EXCL_START
-        // Already verified by checkReserve (sufficient RemainingOwnerCount)
-        UNREACHABLE("xrpl::decrementPrefundedReserveCount : invalid reserve count");
+        // Already verified by checkReserve (sufficient RemainingOwnerCount).
+        UNREACHABLE(
+            "xrpl::SponsorshipEntry::decrementPrefundedReserveCount : invalid reserve count");
         return tefINTERNAL;
         // LCOV_EXCL_STOP
     }
@@ -71,33 +72,45 @@ SponsorshipEntry<ViewT>::removeFromLedger()
     requires Base::kIsWritable
 {
     if (!this->exists())
-        return tecINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::SponsorshipEntry::removeFromLedger : missing Sponsorship");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
     auto& view = this->applyView();
     auto const j = this->journal();
 
-    auto const sponsorID = this->sleRef()[sfOwner];
-    auto const sponseeID = this->sleRef()[sfSponsee];
+    auto const sponsorID = this->sleRef().at(sfOwner);
+    auto const sponseeID = this->sleRef().at(sfSponsee);
 
     // The sponsor owns the Sponsorship object, so deletion releases the
     // sponsor's owner reserve.
     AccountRootEntryW sponsorAccSle(sponsorID, view, j);
     if (!sponsorAccSle)
-        return tecINTERNAL;  // LCOV_EXCL_LINE
-
-    if (!view.dirRemove(
-            keylet::ownerDir(sponsorID), this->sleRef()[sfOwnerNode], this->key(), false))
     {
         // LCOV_EXCL_START
-        JLOG(j.fatal()) << "Unable to delete Sponsorship from sponsor.";
+        UNREACHABLE("xrpl::SponsorshipEntry::removeFromLedger : missing sponsor account");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
+
+    if (!view.dirRemove(
+            keylet::ownerDir(sponsorID), this->sleRef().at(sfOwnerNode), this->key(), false))
+    {
+        // LCOV_EXCL_START
+        JLOG(j.fatal())
+            << "SponsorshipEntry::removeFromLedger: Unable to delete Sponsorship from sponsor.";
         return tefBAD_LEDGER;
         // LCOV_EXCL_STOP
     }
     if (!view.dirRemove(
-            keylet::ownerDir(sponseeID), this->sleRef()[sfSponseeNode], this->key(), false))
+            keylet::ownerDir(sponseeID), this->sleRef().at(sfSponseeNode), this->key(), false))
     {
         // LCOV_EXCL_START
-        JLOG(j.fatal()) << "Unable to delete Sponsorship from sponsee.";
+        JLOG(j.fatal())
+            << "SponsorshipEntry::removeFromLedger: Unable to delete Sponsorship from sponsee.";
         return tefBAD_LEDGER;
         // LCOV_EXCL_STOP
     }
@@ -107,7 +120,8 @@ SponsorshipEntry<ViewT>::removeFromLedger()
     // Return any prefunded fee amount to the sponsor before erasing the object.
     if (this->sleRef().isFieldPresent(sfFeeAmount))
     {
-        sponsorAccSle->at(sfBalance) += this->sleRef().getFieldAmount(sfFeeAmount);
+        STAmount const feeAmount = this->sleRef().at(sfFeeAmount);
+        sponsorAccSle->at(sfBalance) += feeAmount;
         sponsorAccSle.updateInView();
     }
 
