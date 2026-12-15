@@ -220,7 +220,7 @@ makeFeaturesRequestHeader(
  *  If the request has a feature that we support enabled
  *  and the feature's configuration is enabled then enable this feature in
  *  the response header.
- * @param header request's header
+ * @param headers request's headers
  * @param comprEnabled if true then compression feature is enabled
  * @param ledgerReplayEnabled if true then ledger-replay feature is enabled
  * @param txReduceRelayEnabled if true then transaction reduce-relay feature is

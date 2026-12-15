@@ -68,12 +68,12 @@ OracleDelete::deleteOracle(
         // LCOV_EXCL_STOP
     }
 
-    auto sleOwner = AccountRootEntryW(account, view);
+    AccountRootEntryW sleOwner(account, view, j);
     if (!sleOwner)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     std::uint32_t const count = calculateOracleReserve(sle);
-    decreaseOwnerCountForObject(view, sleOwner, sle, count, j);
+    decreaseOwnerCountForObject(view, sleOwner, sle, count);
     view.erase(sle);
 
     return tesSUCCESS;

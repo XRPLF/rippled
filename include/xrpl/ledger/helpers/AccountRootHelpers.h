@@ -112,57 +112,13 @@ accountCountImpl(AccountRootEntryR const& sle, std::int32_t accountCountAdj, bea
  * @return The account reserve amount in drops
  */
 [[nodiscard]] inline XRPAmount
-accountReserve(ReadView const& view, AccountID const& id, beast::Journal j, Adjustment adj = {})
+accountReserve(
+    ReadView const& view,
+    AccountID const& id,
+    beast::Journal j,
+    ReserveAdjustment adj = {})
 {
     return AccountRootEntryR(id, view, j).reserve(adj);
-}
-
-/**
- * Convenience overload that accepts AccountID instead of SLE references.
- *
- * @param view The apply view for making changes
- * @param account The account ID
- * @param sponsor The optional sponsor account ID
- * @param count Amount to add to the owner count
- * @param j Journal for logging
- */
-inline void
-increaseOwnerCount(
-    ApplyView& view,
-    AccountID const& account,
-    std::optional<AccountID> const& sponsor,
-    std::uint32_t count,
-    beast::Journal j)
-{
-    AccountRootEntryW accountSle(account, view, j);
-    std::optional<AccountRootEntryW> sponsorSle;
-    if (sponsor)
-        sponsorSle.emplace(*sponsor, view);
-    accountSle.increaseOwnerCount(sponsorSle ? &*sponsorSle : nullptr, count);
-}
-
-/**
- * Convenience overload that accepts AccountID instead of SLE references.
- *
- * @param view The apply view for making changes
- * @param account The account ID
- * @param sponsor The optional sponsor account ID
- * @param count Amount to remove from the owner count
- * @param j Journal for logging
- */
-inline void
-decreaseOwnerCount(
-    ApplyView& view,
-    AccountID const& account,
-    std::optional<AccountID> const& sponsor,
-    std::uint32_t count,
-    beast::Journal j)
-{
-    AccountRootEntryW accountSle(account, view, j);
-    std::optional<AccountRootEntryW> sponsorSle;
-    if (sponsor)
-        sponsorSle.emplace(*sponsor, view);
-    accountSle.decreaseOwnerCount(sponsorSle ? &*sponsorSle : nullptr, count);
 }
 
 /**
@@ -173,19 +129,19 @@ decreaseOwnerCount(
  * when removing an existing object whose reserve sponsor is stored on that
  * object.
  *
+ * The sponsor entry logs to the journal of accountSle.
+ *
  * @param view The apply view for making changes
  * @param accountSle The account's ledger entry
  * @param objectSle The object's ledger entry
  * @param count Amount to remove from the owner count
- * @param j Journal for logging
  */
 void
 decreaseOwnerCountForObject(
     ApplyView& view,
     AccountRootEntryW& accountSle,
     SLE::Ref objectSle,
-    std::uint32_t count,
-    beast::Journal j);
+    std::uint32_t count);
 
 /**
  * Convenience overload that accepts AccountID instead of account SLE reference.
@@ -204,8 +160,8 @@ decreaseOwnerCountForObject(
     std::uint32_t count,
     beast::Journal j)
 {
-    AccountRootEntryW accountSle(account, view);
-    decreaseOwnerCountForObject(view, accountSle, objectSle, count, j);
+    AccountRootEntryW accountSle(account, view, j);
+    decreaseOwnerCountForObject(view, accountSle, objectSle, count);
 }
 
 /**
@@ -279,7 +235,7 @@ isPseudoAccount(ReadView const& view, AccountID const& accountId)
  * before using a field. The amendment check is **not** performed in
  * createPseudoAccount.
  */
-[[nodiscard]] std::expected<SLE::pointer, TER>
+[[nodiscard]] std::expected<SLE::Pointer, TER>
 createPseudoAccount(ApplyView& view, UInt256 const& pseudoOwnerKey, SField const& ownerField);
 
 /**

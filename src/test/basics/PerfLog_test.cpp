@@ -648,8 +648,6 @@ public:
             std::this_thread::sleep_for(microseconds{10});
 
             // Verify that every entry in jobs appears twice in currents.
-            // If we sort by duration_us they should be in the order the
-            // rpcStart() call was made.
             std::vector<Cur> const currents{getSortedCurrent(perfLog->currentJson()[jss::jobs])};
             BEAST_EXPECT(currents.size() == (i + 1) * 2);
 

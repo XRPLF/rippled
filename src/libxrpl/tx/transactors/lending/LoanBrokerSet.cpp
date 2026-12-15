@@ -328,7 +328,7 @@ LoanBrokerSet::doApply()
 
         // Increases the owner count by two: one for the LoanBroker object, and
         // one for the pseudo-account.
-        owner.increaseOwnerCount(nullptr, 2);
+        owner.increaseOwnerCount(2);
         if (preFeeBalance_ < owner.reserve())
             return tecINSUFFICIENT_RESERVE;
 
