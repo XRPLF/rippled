@@ -108,7 +108,7 @@ EscrowCancel::doApply()
         }
     }
 
-    auto sle = AccountRootEntryW(account, ctx_.view());
+    AccountRootEntryW sle(account, ctx_.view(), ctx_.journal);
     STAmount const amount = escrow->getFieldAmount(sfAmount);
 
     auto const reserveToSubtract = calculateAdditionalReserve((*escrow)[~sfBytecode]);

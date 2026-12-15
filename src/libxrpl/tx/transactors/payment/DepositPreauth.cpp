@@ -291,7 +291,7 @@ DepositPreauth::removeFromLedger(ApplyView& view, UInt256 const& preauthIndex, b
     }
 
     // If we succeeded, update the DepositPreauth owner's reserve.
-    AccountRootEntryW sleOwner(account, view);
+    AccountRootEntryW sleOwner(account, view, j);
     if (!sleOwner)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

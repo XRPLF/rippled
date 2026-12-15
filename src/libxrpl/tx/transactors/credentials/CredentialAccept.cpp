@@ -89,7 +89,7 @@ CredentialAccept::doApply()
 
     // Both exist as credential object exist itself (checked in preclaim)
     AccountRootEntryW sleSubject(accountID_, view(), j_);
-    auto sleIssuer = AccountRootEntryW(issuer, view());
+    AccountRootEntryW sleIssuer(issuer, view(), j_);
 
     if (!sleSubject || !sleIssuer)
         return tefINTERNAL;  // LCOV_EXCL_LINE

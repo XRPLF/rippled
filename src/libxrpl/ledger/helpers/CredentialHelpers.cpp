@@ -83,7 +83,7 @@ deleteSLE(ApplyView& view, SLE::Ref sleCredential, beast::Journal j, DeleteSLEOp
 
     auto const delSLE = [&view, &sleCredential, j](
                             AccountID const& account, SField const& node, bool isOwner) -> TER {
-        auto sleAccount = AccountRootEntryW(account, view);
+        AccountRootEntryW sleAccount(account, view, j);
         if (!sleAccount)
         {
             // LCOV_EXCL_START
