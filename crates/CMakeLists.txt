@@ -52,7 +52,10 @@ function(add_xrpl_crate name)
     # Generated cxxbridge headers don't exist at configure time; CMake 3.28+
     # validates INTERFACE_SOURCES on consuming targets. Clear it to skip the
     # existence check — build-time ordering is enforced by the custom commands.
-    set_target_properties(${name}_cxxbridge PROPERTIES INTERFACE_SOURCES "")
+    set_target_properties(
+        ${name}_cxxbridge
+        PROPERTIES INTERFACE_SOURCES "" SYSTEM ON
+    )
     if(have_no_warn_duplicate_libraries)
         target_link_options(
             ${name}_cxxbridge
