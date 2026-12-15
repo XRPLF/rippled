@@ -61,6 +61,9 @@ public:
      * @return tesSUCCESS on success; tefBAD_LEDGER if a directory removal
      *         fails; tefINTERNAL if the source account SLE cannot be found.
      *
+     * @note On tesSUCCESS, the entry is empty (the SLE is erased from the
+     *       view), so any further access to it throws.
+     *
      * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] TER
