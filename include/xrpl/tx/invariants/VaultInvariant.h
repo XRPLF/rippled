@@ -76,6 +76,9 @@ namespace xrpl {
  *     pseudo-account gives up
  *   - any other LoanManage changes neither AssetsAvailable nor
  *     YieldUnrealized
+ * - FixedPrecision, fixLendingProtocolV1_2: a VaultClawback that does not
+ *   change the vault's balance from an empty vault (the owner burning shares)
+ *   changes neither AssetsAvailable nor AssetsTotal
  *
  * Immutability of VaultKind, SubscriptionDate and RedemptionDate is enforced
  * by NoModifiedUnmodifiableFields (see InvariantCheck.cpp). From

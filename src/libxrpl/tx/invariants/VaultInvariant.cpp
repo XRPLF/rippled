@@ -1755,6 +1755,19 @@ ValidVault::finalize(
                         "Invariant failed: clawback must change vault balance";
                     return false;  // That's all we can do
                 }
+                else if (
+                    fixLending12Enabled && afterVault.version == VaultVersion::FixedPrecision &&
+                    isVaultEmpty(beforeVault) &&
+                    (afterVault.assetsAvailable != beforeVault.assetsAvailable ||
+                     afterVault.assetsTotal != beforeVault.assetsTotal))
+                {
+                    // The owner burns the shares of an empty vault. No assets move, so none of the
+                    // vault's amounts may change. The checks above every transaction type already
+                    // keep AssetsDeployed, LossUnrealized and YieldUnrealized.
+                    JLOG(j.fatal()) << "Invariant failed: clawback from an empty vault must not "
+                                       "change vault amounts";
+                    result = false;
+                }
 
                 // We don't need to round shares, they are integral MPT
                 auto const maybeAccountDeltaShares = deltaShares(tx[sfHolder]);
