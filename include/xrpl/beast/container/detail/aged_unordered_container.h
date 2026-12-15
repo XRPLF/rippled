@@ -413,11 +413,16 @@ private:
      */
     class Table
     {
-    public:
         using VecType = std::vector<
             BucketType,
             typename std::allocator_traits<Allocator>::template rebind_alloc<BucketType>>;
 
+        float maxLoadFactor_ = 1.f;
+        // The hash table refers to the buckets, so the buckets must exist for longer.
+        VecType vec_;
+        ContType mutable cont_;
+
+    public:
         /**
          * @param config The hash function, the key comparison and the allocator of the table.
          */
@@ -430,10 +435,10 @@ private:
         {
         }
 
-        Table(Table&& other) = default;
         Table(Table const&) = delete;
         Table&
         operator=(Table const&) = delete;
+        Table(Table&& other) = default;
         Table&
         operator=(Table&&) = delete;
 
@@ -539,11 +544,6 @@ private:
         {
             rehash(ContType::suggested_upper_bucket_count(n));
         }
-
-    private:
-        float maxLoadFactor_ = 1.f;
-        VecType vec_;
-        ContType mutable cont_;
     };
 
     template <class... Args>

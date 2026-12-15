@@ -187,12 +187,12 @@ TEST(AgedUnorderedContainer, swap_exchanges_the_elements_and_the_buckets)
         fill(other, kMany);
 
         kept.swap(other);
-        expectFilled(other, 1);
+        ASSERT_NO_FATAL_FAILURE(expectFilled(other, 1));
     }
 
-    expectFilled(kept, kMany);
+    ASSERT_NO_FATAL_FAILURE(expectFilled(kept, kMany));
     fill(kept, 2 * kMany);
-    expectFilled(kept, 2 * kMany);
+    ASSERT_NO_FATAL_FAILURE(expectFilled(kept, 2 * kMany));
 }
 
 }  // namespace beast
