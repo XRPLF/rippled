@@ -24,9 +24,10 @@ RippleStateEntry<ViewT>::removeFromLedger(
     auto& view = this->applyView();
     auto const j = this->journal();
 
-    // Detect legacy dirs.
-    std::uint64_t const uLowNode = this->sleRef().at(~sfLowNode).value_or(0);
-    std::uint64_t const uHighNode = this->sleRef().at(~sfHighNode).value_or(0);
+    // Detect legacy dirs. A line without the hint fields uses page 0.
+    SLE const& sle = this->sleRef();
+    std::uint64_t const uLowNode = sle.at(~sfLowNode).value_or(0);
+    std::uint64_t const uHighNode = sle.at(~sfHighNode).value_or(0);
 
     JLOG(j.trace()) << "RippleStateEntry::removeFromLedger: Deleting ripple line: low";
 
