@@ -37,7 +37,7 @@ accountInDomain(ReadView const& view, AccountID const& account, Domain const& do
         return false;
 
     // domain owner is in the domain
-    if (domain->getAccountID(sfOwner) == account)
+    if (domain->at(sfOwner) == account)
         return true;
 
     auto const& credentials = domain->getFieldArray(sfAcceptedCredentials);

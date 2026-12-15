@@ -52,9 +52,21 @@ checkFields(STTx const& tx, Rules const& rules, beast::Journal j);
 TER
 valid(STTx const& tx, ReadView const& view, AccountID const& src, beast::Journal j);
 
-// Check if subject has any credential matching the given domain. If you call it
-// in preclaim and it returns tecEXPIRED, you should call verifyValidDomain in
-// doApply. This will ensure that expired credentials are deleted.
+/**
+ * @brief Check whether subject has an accepted credential matching the domain.
+ *
+ * If you call it in preclaim and it returns tecEXPIRED, you should call
+ * verifyValidDomain in doApply. This ensures that expired credentials are
+ * deleted.
+ *
+ * @param domain Permissioned domain entry, read from the same view as the
+ *        credentials.
+ * @param subject Account whose credentials are checked.
+ * @return tesSUCCESS if subject has an accepted, unexpired credential that the
+ *         domain lists; tecOBJECT_NOT_FOUND if the domain entry does not
+ *         exist; tecEXPIRED if no such credential is valid and at least one
+ *         matching credential is expired; tecNO_AUTH otherwise.
+ */
 TER
 validDomain(PermissionedDomainEntryR const& domain, AccountID const& subject);
 
@@ -74,8 +86,20 @@ checkArray(STArray const& credentials, unsigned maxSize, beast::Journal j);
 
 }  // namespace credentials
 
-// Check expired credentials and for credentials matching DomainID of the ledger
-// object
+/**
+ * @brief Check whether account has an accepted credential matching the domain,
+ *        and delete its expired credentials.
+ *
+ * @param view Ledger view to modify.
+ * @param account Account whose credentials are checked.
+ * @param domain Permissioned domain entry listing the accepted credentials.
+ * @param j Journal for logging.
+ * @return tesSUCCESS if account has an accepted, unexpired credential that the
+ *         domain lists; tecOBJECT_NOT_FOUND if the domain entry does not
+ *         exist; tecEXPIRED if no such credential is valid and an expired
+ *         credential was found; tecNO_PERMISSION if no matching credential
+ *         exists; otherwise the error from credentials::removeExpired.
+ */
 TER
 verifyValidDomain(
     ApplyView& view,
