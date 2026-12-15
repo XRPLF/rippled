@@ -555,6 +555,47 @@ class InvariantsVaultLending_test : public InvariantsBase
         }
     }
 
+    // A LoanPay credits AssetsAvailable with what never reached the vault (FV_M4_58).
+    void
+    testLoanPayVaultConservation()
+    {
+        testcase("LoanPay must change vault balance and AssetsAvailable together");
+        using namespace jtx;
+
+        std::optional<Keylet> vaultKeylet;
+        STTx const loanPay{
+            ttLOAN_PAY, [](STObject& tx) { tx.setFieldAmount(sfAmount, XRPAmount(1)); }};
+        auto const creditWithoutBalance = [&](Account const&, Account const&, ApplyContext& ac) {
+            auto const sleVault = ac.view().peek(*vaultKeylet);
+            if (!sleVault)
+                return false;
+            sleVault->at(sfAssetsAvailable) += Number(1);
+            sleVault->at(sfAssetsTotal) += Number(1);
+            ac.view().update(sleVault);
+            return true;
+        };
+
+        doInvariantCheck(
+            makeEnv(testableAmendments()),
+            {"loan transaction must change vault balance and assets available by equal amount"},
+            creditWithoutBalance,
+            XRPAmount{},
+            loanPay,
+            // ValidVault checks only a successful transaction.
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            precloseXrpVault(vaultKeylet));
+
+        // Not checked without fixLendingProtocolV1_2.
+        doInvariantCheck(
+            makeEnv(testableAmendments() - fixLendingProtocolV1_2),
+            {},
+            creditWithoutBalance,
+            XRPAmount{},
+            loanPay,
+            {tesSUCCESS, tesSUCCESS},
+            precloseXrpVault(vaultKeylet));
+    }
+
 public:
     void
     run() override
@@ -562,6 +603,7 @@ public:
         testForceBurnAssetFields();
         testNonVaultTxAndInheritedTransfer();
         testLoanBrokerDebtMaximumOwnerCount();
+        testLoanPayVaultConservation();
     }
 };
 
