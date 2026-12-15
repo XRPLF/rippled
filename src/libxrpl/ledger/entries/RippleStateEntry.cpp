@@ -13,7 +13,10 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -75,23 +78,21 @@ RippleStateEntry<ViewT>::create(
     bool const bSrcHigh,
     AccountID const& uSrcAccountID,
     AccountID const& uDstAccountID,
-    UInt256 const& uIndex,      // ripple state entry
-    SLE::Ref sleAccount,        // the account being set.
-    bool const bAuth,           // authorize account.
-    bool const bNoRipple,       // others cannot ripple through
-    bool const bFreeze,         // funds cannot leave
-    bool bDeepFreeze,           // can neither receive nor send funds
-    STAmount const& saBalance,  // balance of account being set.
-                                // Issuer should be noAccount()
-    STAmount const& saLimit,    // limit for account being set.
-                                // Issuer should be the account being set.
+    UInt256 const& uIndex,
+    SLE::Ref sleAccount,
+    bool const bAuth,
+    bool const bNoRipple,
+    bool const bFreeze,
+    bool bDeepFreeze,
+    STAmount const& saBalance,
+    STAmount const& saLimit,
     std::uint32_t uQualityIn,
     std::uint32_t uQualityOut,
     SLE::Ref sponsorSle,
     beast::Journal j)
     requires Base::kIsWritable
 {
-    JLOG(j.trace()) << "trustCreate: " << to_string(uSrcAccountID) << ", "
+    JLOG(j.trace()) << "RippleStateEntry::create: " << to_string(uSrcAccountID) << ", "
                     << to_string(uDstAccountID) << ", " << saBalance.getFullText();
 
     auto const& uLowAccountID = !bSrcHigh ? uSrcAccountID : uDstAccountID;
@@ -99,7 +100,7 @@ RippleStateEntry<ViewT>::create(
     if (uLowAccountID == uHighAccountID)
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::trustCreate : trust line to self");
+        UNREACHABLE("xrpl::RippleStateEntry::create : trust line to self");
         if (view.rules().enabled(featureLendingProtocol))
             return tecINTERNAL;
         // LCOV_EXCL_STOP
@@ -124,13 +125,13 @@ RippleStateEntry<ViewT>::create(
     bool const bSetDst = saLimit.getIssuer() == uDstAccountID;
     bool const bSetHigh = bSrcHigh ^ bSetDst;
 
-    XRPL_ASSERT(sleAccount, "xrpl::trustCreate : non-null SLE");
+    XRPL_ASSERT(sleAccount, "xrpl::RippleStateEntry::create : non-null SLE");
     if (!sleAccount)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
     XRPL_ASSERT(
-        sleAccount->getAccountID(sfAccount) == (bSetHigh ? uHighAccountID : uLowAccountID),
-        "xrpl::trustCreate : matching account ID");
+        sleAccount->at(sfAccount) == (bSetHigh ? uHighAccountID : uLowAccountID),
+        "xrpl::RippleStateEntry::create : matching account ID");
     AccountRootEntryW const slePeer(bSetHigh ? uLowAccountID : uHighAccountID, view);
     if (!slePeer)
         return tecNO_TARGET;
@@ -171,7 +172,7 @@ RippleStateEntry<ViewT>::create(
 
     if (!slePeer->isFlag(lsfDefaultRipple))
     {
-        // The other side's default is no rippling
+        // The other side's default is no rippling.
         uFlags |= (bSetHigh ? lsfLowNoRipple : lsfHighNoRipple);
     }
 
@@ -181,7 +182,7 @@ RippleStateEntry<ViewT>::create(
     addSponsorToLedgerEntry(
         sleRippleState.mutableRawSle(), sponsorSle, bSetHigh ? sfHighSponsor : sfLowSponsor);
 
-    // ONLY: Create ripple balance.
+    // Create the ripple balance.
     sleRippleState->setFieldAmount(sfBalance, bSetHigh ? -saBalance : saBalance);
 
     view.creditHookIOU(uSrcAccountID, uDstAccountID, saBalance, saBalance.zeroed());

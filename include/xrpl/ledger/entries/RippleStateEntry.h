@@ -154,9 +154,7 @@ public:
         requires Base::kIsWritable;
 
     /**
-     * Create a trust line
-     *
-     * This can set an initial balance.
+     * Creates a trust line. This can set an initial balance.
      *
      * @param view the view to apply the trust line creation to.
      * @param bSrcHigh true if the source account is the high side of the
@@ -186,7 +184,7 @@ public:
      * @return tesSUCCESS, tecDIR_FULL if either owner directory is full,
      * tefINTERNAL if @p sleAccount is null, tecNO_TARGET if the peer account
      * does not exist, or tecINTERNAL if the line would be to self and the
-     * lending protocol is enabled
+     * lending protocol is enabled.
      */
     [[nodiscard]] static TER
     create(
@@ -194,16 +192,14 @@ public:
         bool const bSrcHigh,
         AccountID const& uSrcAccountID,
         AccountID const& uDstAccountID,
-        UInt256 const& uIndex,      // --> ripple state entry
-        SLE::Ref sleAccount,        // --> the account being set.
-        bool const bAuth,           // --> authorize account.
-        bool const bNoRipple,       // --> others cannot ripple through
-        bool const bFreeze,         // --> funds cannot leave
-        bool bDeepFreeze,           // --> can neither receive nor send funds
-        STAmount const& saBalance,  // --> balance of account being set.
-                                    // Issuer should be noAccount()
-        STAmount const& saLimit,    // --> limit for account being set.
-                                    // Issuer should be the account being set.
+        UInt256 const& uIndex,
+        SLE::Ref sleAccount,
+        bool const bAuth,
+        bool const bNoRipple,
+        bool const bFreeze,
+        bool bDeepFreeze,
+        STAmount const& saBalance,
+        STAmount const& saLimit,
         std::uint32_t uQualityIn,
         std::uint32_t uQualityOut,
         SLE::Ref sponsorSle,
