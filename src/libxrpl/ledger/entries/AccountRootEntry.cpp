@@ -128,7 +128,7 @@ AccountRootEntry<ViewT>::checkReserve(
                     return insufReserveCode;
             }
 
-            auto const sponsorBalance = sponsor->at(sfBalance)->xrp();
+            auto const sponsorBalance = sponsor->at(sfBalance).xrp();
             XRPAmount const sponsorReserve = sponsor.reserve(adj);
 
             if (sponsorBalance < sponsorReserve)
