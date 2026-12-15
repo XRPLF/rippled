@@ -30,13 +30,16 @@ Tools scoped to a single dev shell rather than to `commonPackages` do not appear
 here: `check-tools.sh` keys those off `XRPL_DEVSHELL`, and none of the three
 environments above is such a shell. Adding to one needs no snapshot update.
 
+`msan-clang` and `msan-clang++` are the exception: the `nix-ubuntu` image has
+them, so they are in the two Linux snapshots.
+
 ## Regenerating
 
 The two Linux snapshots come from the `nix-ubuntu` image (Docker or a compatible
-runtime such as Apple `container`). The image tag is pinned in `linux.json`:
+runtime such as Apple `container`). The image is pinned in `linux.json`:
 
 ```bash
-img="ghcr.io/xrplf/xrpld/nix-ubuntu:$(jq -r .image_tag .github/scripts/strategy-matrix/linux.json)"
+img=$(jq -r '.image.build | split("{distro}") | join("ubuntu")' .github/scripts/strategy-matrix/linux.json)
 
 for arch in amd64 arm64; do
     container run --rm -i -e CHECK_TOOLS_SKIP_CLONE=1 -a "${arch}" --entrypoint bash "${img}" -s \

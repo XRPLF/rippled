@@ -47,9 +47,9 @@ findToken(ReadView const& view, AccountID const& owner, UInt256 const& nftokenID
 struct TokenAndPage
 {
     STObject token;
-    SLE::pointer page;
+    SLE::Pointer page;
 
-    TokenAndPage(STObject token, SLE::pointer page) : token(std::move(token)), page(std::move(page))
+    TokenAndPage(STObject token, SLE::Pointer page) : token(std::move(token)), page(std::move(page))
     {
     }
 };
@@ -72,6 +72,14 @@ TER
 removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID, SLE::Ref page);
 
 /**
+ * Options for deleteTokenOffer().
+ */
+struct DeleteTokenOfferOptions
+{
+    EraseMode eraseMode = EraseMode::Normal;
+};
+
+/**
  * Deletes the given token offer.
  *
  * An offer is tracked in two separate places:
@@ -80,9 +88,11 @@ removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID, S
  *     - The owner directory of the account that placed the offer.
  *
  * The offer also consumes one incremental reserve.
+ *
+ * @param options Options for the delete.
  */
 bool
-deleteTokenOffer(ApplyView& view, NFTokenOfferEntryW& offer);
+deleteTokenOffer(ApplyView& view, NFTokenOfferEntryW& offer, DeleteTokenOfferOptions options = {});
 
 /**
  * Repairs the links in an NFTokenPage directory.

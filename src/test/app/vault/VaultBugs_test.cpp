@@ -1,3 +1,4 @@
+// cspell:words overcredits
 #include <test/app/vault/VaultTestBase.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/CaptureLogs.h>
@@ -999,7 +1000,6 @@ private:
             //   - preclaim sees 100 + 1000 = 1100, passes (>= 500)
             //   - doApply transfers 500, depositor's trust-line balance
             //     becomes -400
-            //   - sanity check at VaultDeposit.cpp:256 fires
             //   - tx returns tefINTERNAL (BUG — should be tesSUCCESS.
             auto const depositTx =
                 vault.deposit({.depositor = depositor, .id = keylet.key, .amount = usd(500)});
@@ -1465,7 +1465,7 @@ private:
             if (!BEAST_EXPECT(loanBefore))
                 return std::nullopt;
             std::uint32_t const dueDate = loanBefore->at(sfNextPaymentDueDate);
-            env.close(NetClock::time_point{NetClock::duration{dueDate}} + std::chrono::seconds{1});
+            env.close(NetClock::TimePoint{NetClock::Duration{dueDate}} + std::chrono::seconds{1});
         }
 
         env(manage(owner, loanKeylet.key, tfLoanImpair), Ter(tesSUCCESS));
@@ -1686,7 +1686,7 @@ private:
             if (!BEAST_EXPECT(loanBefore))
                 return;
             std::uint32_t const dueDate = loanBefore->at(sfNextPaymentDueDate);
-            env.close(NetClock::time_point{NetClock::duration{dueDate}} + 1s);
+            env.close(NetClock::TimePoint{NetClock::Duration{dueDate}} + 1s);
 
             env(manage(owner, loanKeylet.key, tfLoanImpair), Ter(tesSUCCESS));
             env.close();
@@ -1730,7 +1730,7 @@ private:
             }
 
             std::uint32_t const redemptionDate = vaultImpaired->at(sfRedemptionDate);
-            env.close(NetClock::time_point{NetClock::duration{redemptionDate}} + 1s);
+            env.close(NetClock::TimePoint{NetClock::Duration{redemptionDate}} + 1s);
 
             env(vault.withdraw({.depositor = alice, .id = vaultKeylet.key, .amount = redeemShares}),
                 Ter(expected));
@@ -1899,7 +1899,7 @@ private:
         if (!BEAST_EXPECT(loanBefore))
             return;
         std::uint32_t const dueDate = loanBefore->at(sfNextPaymentDueDate);
-        env.close(NetClock::time_point{NetClock::duration{dueDate}} + 1s);
+        env.close(NetClock::TimePoint{NetClock::Duration{dueDate}} + 1s);
 
         env(manage(owner, loanKeylet.key, tfLoanImpair), Ter(tesSUCCESS));
         env.close();
@@ -1923,7 +1923,7 @@ private:
         STAmount const redeemShares{MPTIssue{shareId}, Number(1)};
 
         std::uint32_t const redemptionDate = vaultImpaired->at(sfRedemptionDate);
-        env.close(NetClock::time_point{NetClock::duration{redemptionDate}} + 1s);
+        env.close(NetClock::TimePoint{NetClock::Duration{redemptionDate}} + 1s);
 
         env(vault.withdraw({.depositor = alice, .id = vaultKeylet.key, .amount = redeemShares}),
             Ter(tesSUCCESS));
@@ -2017,7 +2017,7 @@ private:
             if (!BEAST_EXPECT(loanBefore))
                 return;
             std::uint32_t const dueDate = loanBefore->at(sfNextPaymentDueDate);
-            env.close(NetClock::time_point{NetClock::duration{dueDate}} + 1s);
+            env.close(NetClock::TimePoint{NetClock::Duration{dueDate}} + 1s);
 
             env(manage(owner, loanKeylet.key, tfLoanImpair), Ter(tesSUCCESS));
             env.close();
@@ -2039,7 +2039,7 @@ private:
             STAmount const redeemShares{MPTIssue{shareId}, Number(1)};
 
             std::uint32_t const redemptionDate = vaultImpaired->at(sfRedemptionDate);
-            env.close(NetClock::time_point{NetClock::duration{redemptionDate}} + 1s);
+            env.close(NetClock::TimePoint{NetClock::Duration{redemptionDate}} + 1s);
 
             auto const aliceBalanceBefore = env.balance(alice);
             auto const sponsorBalanceBefore = env.balance(sponsor);

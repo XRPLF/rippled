@@ -36,7 +36,6 @@ public:
 
     ConsensusTransSetSF(Application& app, NodeCache& nodeCache);
 
-    // Note that the nodeData is overwritten by this call
     void
     gotNode(
         bool fromFilter,
