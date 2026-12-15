@@ -70,7 +70,7 @@ public:
         auto arr = this->sleRef().getFieldArray(sfNFTokens);
 
         auto x = std::ranges::find_if(
-            arr, [&id](STObject const& obj) { return (obj[sfNFTokenID] == id); });
+            arr, [&id](STObject const& obj) { return (obj.at(sfNFTokenID) == id); });
 
         if (x == arr.end())
             return std::nullopt;
