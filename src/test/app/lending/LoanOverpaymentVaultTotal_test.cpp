@@ -22,6 +22,8 @@
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TxFlags.h>
 
+#include <boost/multiprecision/cpp_int.hpp>
+
 #include <cstdint>
 #include <optional>
 #include <ostream>
@@ -37,7 +39,8 @@ namespace xrpl {
 // per case, so manual. The VaultBalance withdrawal_total tests cover the helper quickly.
 class LoanOverpaymentVaultTotal_test : public LoanFixedPrecisionBase
 {
-    using Int = __int128;
+    // A portable 128-bit integer: MSVC has no __int128.
+    using Int = boost::multiprecision::int128_t;
 
     static Int
     toInt(Number const& n)
@@ -85,7 +88,7 @@ class LoanOverpaymentVaultTotal_test : public LoanFixedPrecisionBase
         return d;
     }
 
-    static constexpr Int kMaxRep = 9'223'372'036'854'775'807LL;
+    static inline Int const kMaxRep{9'223'372'036'854'775'807LL};
 
     // The spacing of Numbers around v (Large330): v / step must not exceed 2^63 - 1.
     static Int
