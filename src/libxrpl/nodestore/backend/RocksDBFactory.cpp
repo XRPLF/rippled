@@ -40,6 +40,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace xrpl::node_store {
 
@@ -63,11 +64,11 @@ public:
     static void
     threadEntry(void* ptr)
     {
-        ThreadParams const* const p(reinterpret_cast<ThreadParams*>(ptr));
+        // Take back the parameters StartThread handed off, freeing them before the thread runs.
+        std::unique_ptr<ThreadParams const> p{static_cast<ThreadParams const*>(ptr)};
         auto const f = p->f;
-
-        void* a(p->a);
-        delete p;
+        void* const a = p->a;
+        p.reset();
 
         static std::atomic<std::size_t> kN;
         std::size_t const id(++kN);
@@ -79,8 +80,8 @@ public:
     void
     StartThread(void (*f)(void*), void* a) override
     {
-        auto* const p = new ThreadParams(f, a);
-        EnvWrapper::StartThread(&RocksDBEnv::threadEntry, p);
+        auto p = std::make_unique<ThreadParams>(f, a);
+        EnvWrapper::StartThread(&RocksDBEnv::threadEntry, p.release());
     }
 };
 
@@ -223,6 +224,12 @@ public:
         close();
     }
 
+    /**
+     * Open the RocksDB database.
+     *
+     * @param createIfMissing Create the database files if necessary.
+     * @throws std::runtime_error if RocksDB cannot open or create the database.
+     */
     void
     open(bool createIfMissing) override
     {
@@ -236,15 +243,15 @@ public:
             return;
             // LCOV_EXCL_STOP
         }
-        rocksdb::DB* localDb = nullptr;
+        std::unique_ptr<rocksdb::DB> localDb;
         options.create_if_missing = createIfMissing;
         rocksdb::Status const status = rocksdb::DB::Open(options, name, &localDb);
-        if (!status.ok() || (localDb == nullptr))
+        if (!status.ok() || !localDb)
         {
             Throw<std::runtime_error>(
                 std::format("Unable to open/create RocksDB: {}", status.ToString()));
         }
-        db.reset(localDb);
+        db = std::move(localDb);
     }
 
     bool
@@ -301,7 +308,6 @@ public:
             else
             {
                 // Decoding failed, probably corrupted!
-                //
                 status = Status::DataCorrupt;
             }
         }

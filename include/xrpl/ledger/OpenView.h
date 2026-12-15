@@ -83,10 +83,10 @@ private:
     // Use boost::pmr functionality instead of std::pmr
     // functions b/c clang does not support pmr yet (as-of 9/2020)
     using TxsMap = std::map<
-        key_type,
+        Key,
         TxData,
         std::less<>,
-        boost::container::pmr::polymorphic_allocator<std::pair<key_type const, TxData>>>;
+        boost::container::pmr::polymorphic_allocator<std::pair<Key const, TxData>>>;
 
     // monotonic_resource_ must outlive `items_`. Make a pointer so it may be
     // easily moved.
@@ -102,6 +102,11 @@ private:
      * In batch mode, the number of transactions already executed.
      */
     std::size_t baseTxCount_ = 0;
+
+    /**
+     * Open ledger only: the number of inner transactions of inserted batches.
+     */
+    std::size_t innerTxCount_ = 0;
 
     bool open_ = true;
 
@@ -199,10 +204,25 @@ public:
     txCount() const;
 
     /**
+     * Add the number of inner transactions of an inserted batch.
+     *
+     * Has no effect unless this is an open ledger view.
+     */
+    void
+    addInnerTxCount(std::size_t count);
+
+    /**
      * Apply changes.
+     * Use apply(OpenView) when applying to OpenView to carry on innerTxCount_
      */
     void
     apply(TxsRawView& to) const;
+
+    /**
+     * Apply changes, including the inner transaction count.
+     */
+    void
+    apply(OpenView& to) const;
 
     // ReadView
 
@@ -218,10 +238,10 @@ public:
     bool
     exists(Keylet const& k) const override;
 
-    std::optional<key_type>
-    succ(key_type const& key, std::optional<key_type> const& last = std::nullopt) const override;
+    std::optional<Key>
+    succ(Key const& key, std::optional<Key> const& last = std::nullopt) const override;
 
-    SLE::const_pointer
+    SLE::ConstPointer
     read(Keylet const& k) const override;
 
     std::unique_ptr<SlesType::IterBase>
@@ -240,10 +260,10 @@ public:
     txsEnd() const override;
 
     bool
-    txExists(key_type const& key) const override;
+    txExists(Key const& key) const override;
 
     TxType
-    txRead(key_type const& key) const override;
+    txRead(Key const& key) const override;
 
     // RawView
 
@@ -263,7 +283,7 @@ public:
 
     void
     rawTxInsert(
-        key_type const& key,
+        Key const& key,
         std::shared_ptr<Serializer const> const& txn,
         std::shared_ptr<Serializer const> const& metaData) override;
 };

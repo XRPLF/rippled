@@ -288,7 +288,8 @@ SHAMapStoreImp::copyNode(std::uint64_t& nodeCount, SHAMapTreeNode const& node)
         node.getHash().asUInt256(), 0, node_store::FetchType::Synchronous, true);
     if (!obj)
     {
-        XRPL_ASSERT(node.cowid() == 0, "SHAMapStoreImp::copyNode : rescued node must be clean");
+        XRPL_ASSERT(
+            node.cowid() == 0, "xrpl::SHAMapStoreImp::copyNode : rescued node must be clean");
         // Reachable from the validated state map in memory, but present in
         // neither backend: its only on-disk copy lived in a backend removed by
         // an earlier rotation, and it was never rewritten because it is clean
@@ -302,11 +303,8 @@ SHAMapStoreImp::copyNode(std::uint64_t& nodeCount, SHAMapTreeNode const& node)
         JLOG(journal_.warn()) << "copyNode: re-stored node missing from both backends, hash="
                               << hash << " type=" << static_cast<int>(node.getType());
     }
-    if ((++nodeCount % checkHealthInterval_) == 0u)
-    {
-        if (healthWait() != HealthResult::KeepGoing)
-            return false;
-    }
+    if ((++nodeCount % checkHealthInterval_) == 0u && healthWait() != HealthResult::KeepGoing)
+        return false;
 
     return true;
 }
@@ -859,7 +857,7 @@ SHAMapStoreImp::healthWait()
         return HealthResult::Expired;
     });
 
-    XRPL_ASSERT(lock.owns_lock(), "SHAMapStoreImp::healthWait : lock held");
+    XRPL_ASSERT(lock.owns_lock(), "xrpl::SHAMapStoreImp::healthWait : lock held");
     if (result == HealthResult::KeepGoing)
         lastSuccessfulHealthCheck_ = index;
 
