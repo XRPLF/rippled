@@ -31,8 +31,8 @@ namespace {
 
 using Key = std::string;
 using Mapped = int;
-using Clock = std::chrono::steady_clock;
-using TestClock = ManualClock<Clock>;
+using BaseClock = std::chrono::steady_clock;
+using TestClock = ManualClock<BaseClock>;
 
 static_assert(std::is_same_v<AgedSet<Key>, detail::AgedOrderedContainer<false, false, Key, void>>);
 static_assert(
@@ -211,7 +211,7 @@ using Ordered = detail::AgedOrderedContainer<
     Cont::IsMapType::value,
     Key,
     typename Cont::MappedType,
-    Clock,
+    BaseClock,
     Compare,
     Allocator>;
 
@@ -233,7 +233,7 @@ using Unordered = detail::AgedUnorderedContainer<
     Cont::IsMapType::value,
     Key,
     typename Cont::MappedType,
-    Clock,
+    BaseClock,
     Hash,
     KeyEqual,
     Allocator>;
@@ -318,8 +318,8 @@ struct SameKey
 };
 
 /**
- * Check the size of a container and of each of its iterator ranges. For an unordered container,
- * also check that each element in a bucket is one of the expected values.
+ * Check the elements of a container and the size of each of its iterator ranges. For an
+ * unordered container, also check that each element in a bucket is one of the expected values.
  *
  * @tparam Cont The container type, which can be const.
  * @tparam ExpectedValues The type of the list of expected values.
@@ -331,6 +331,13 @@ void
 expectRanges(Cont& c, ExpectedValues const& expected)
 {
     ASSERT_EQ(c.size(), expected.size());
+
+    // An unordered container gives no iteration order.
+    Values<Cont> actual(c.begin(), c.end());
+    Values<Cont> wanted(expected.begin(), expected.end());
+    std::ranges::sort(actual);
+    std::ranges::sort(wanted);
+    EXPECT_EQ(actual, wanted);
 
     auto const count = static_cast<std::ptrdiff_t>(expected.size());
     EXPECT_EQ(std::distance(c.begin(), c.end()), count);
