@@ -171,11 +171,14 @@ public:
      * sets none. Rate specifies the fee as fractions of 1 billion. For
      * example, 1% transfer rate is represented as 1,010,000,000.
      *
-     * @return This account's IOU transfer fee, or kParityRate if it sets none.
+     * @return This account's IOU transfer fee, or kParityRate if it sets none or if this entry
+     * does not exist.
      */
     [[nodiscard]] Rate
     transferRate() const
     {
+        if (!this->exists())
+            return kParityRate;
         if (auto const rate = this->sleRef().at(~sfTransferRate))
             return Rate{*rate};
         return kParityRate;

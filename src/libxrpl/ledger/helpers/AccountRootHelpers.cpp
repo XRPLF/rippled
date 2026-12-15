@@ -123,12 +123,7 @@ adjustOwnerCountImpl(
 Rate
 transferRate(ReadView const& view, AccountID const& issuer)
 {
-    auto const sle = AccountRootEntryR(issuer, view);
-
-    if (sle)
-        return sle.transferRate();
-
-    return kParityRate;
+    return AccountRootEntryR(issuer, view).transferRate();
 }
 
 void
