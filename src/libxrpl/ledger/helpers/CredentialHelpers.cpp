@@ -51,7 +51,7 @@ removeExpired(ApplyView& view, STVector256 const& arr, beast::Journal const j)
         {
             JLOG(j.trace()) << "Credentials are expired. Cred: " << sleCred->getText();
             // delete expired credentials even if the transaction failed
-            auto const err = sleCred.removeFromLedger();
+            auto const err = sleCred.removeFromLedger(EraseMode::Persistent);
             if (view.rules().enabled(fixCleanup3_1_3) && !isTesSuccess(err))
                 return std::unexpected(err);
             foundExpired = true;
@@ -317,15 +317,12 @@ checkDepositPreauth(
 
     if (sleDst && ((sleDst->getFlags() & lsfDepositAuth) != 0u))
     {
-        if (src != dst)
+        if (src != dst && !DepositPreauthEntryR(dst, src, view))
         {
-            if (!DepositPreauthEntryR(dst, src, view))
-            {
-                return !tx.isFieldPresent(sfCredentialIDs)
-                    ? tecNO_PERMISSION
-                    : credentials::authorizedDepositPreauth(
-                          view, tx.getFieldV256(sfCredentialIDs), dst);
-            }
+            return !tx.isFieldPresent(sfCredentialIDs)
+                ? tecNO_PERMISSION
+                : credentials::authorizedDepositPreauth(
+                      view, tx.getFieldV256(sfCredentialIDs), dst);
         }
     }
 

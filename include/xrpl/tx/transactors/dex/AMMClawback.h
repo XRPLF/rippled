@@ -3,6 +3,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STTx.h>
@@ -61,17 +62,21 @@ private:
      * asset2's amount will be calculated according to the current proportion.
      * Since it is two-asset withdrawal, tfee is omitted.
      * @param view
+     * @param ammEntry AMM ledger entry
+     * @param holder LP account whose LP tokens are clawed back
      * @param ammAccount current AMM account
      * @param amountBalance current AMM asset1 balance
      * @param amount2Balance current AMM asset2 balance
      * @param lptAMMBalance current AMM LPT balance
+     * @param holdLPtokens LPT balance of holder
      * @param amount asset1 withdraw amount
-     * @return
+     * @return The result code, the new LPToken balance of the AMM, and the
+     *         withdrawn amounts of asset1 and asset2.
      */
     std::tuple<TER, STAmount, STAmount, std::optional<STAmount>>
     equalWithdrawMatchingOneAmount(
         Sandbox& view,
-        SLE const& ammSle,
+        AMMEntryR const& ammEntry,
         AccountID const& holder,
         AccountID const& ammAccount,
         STAmount const& amountBalance,

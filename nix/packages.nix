@@ -1,3 +1,4 @@
+# cspell:words clangbuildanalyzer gnumake nettools truststore
 {
   pkgs,
   # With the custom glibc, the clang tools (clang-tidy, ...) parse code with the
@@ -23,22 +24,6 @@ let
       inherit (import ./linux.nix { inherit pkgs customGlibc; }) clang;
     }
   );
-
-  # In LLVM 22, run-clang-tidy.py moved from share/clang/ to bin/, so nixpkgs
-  # clang-tools no longer links it. Wrap it manually.
-  runClangTidy = pkgs.writeShellScriptBin "run-clang-tidy" ''
-    exec ${pkgs.python3}/bin/python3 ${llvmPackages.clang-unwrapped}/bin/run-clang-tidy "$@"
-  '';
-
-  # Distrusts the roots of the compromised eMudhra intermediates;
-  # see https://emudhra.we-have-a-problem.com/.
-  # TODO: revert to plain pkgs.cacert once nixpkgs ships cacert >= 3.131.1.
-  cacert = pkgs.cacert.override {
-    blacklist = [
-      "Comodo AAA Services root"
-      "emSign ECC Root CA - G3"
-    ];
-  };
 
   # Conan 2.33 is the first release whose settings.yml accepts clang 23.
   # TODO: drop once nixpkgs ships it.
@@ -113,18 +98,13 @@ let
       "clang-tidy"
       "clang-apply-replacements"
       "clang-format"
+      "run-clang-tidy"
     ];
-  };
-  runClangTidyLink = mkVersionedToolLinks {
-    name = "run-clang-tidy";
-    package = runClangTidy;
-    version = llvmVersion;
-    tools = [ "run-clang-tidy" ];
   };
 in
 {
+  inherit (pkgs) cacert;
   inherit
-    cacert
     gccVersion
     llvmVersion
     gccPackage
@@ -136,7 +116,6 @@ in
   commonPackages =
     (with pkgs; [
       clangToolLinks
-      runClangTidyLink
       ccache
       clangbuildanalyzer
       clangTools
@@ -163,7 +142,6 @@ in
       pkg-config
       pre-commit
       python3
-      runClangTidy
       vim
       zip
     ])
