@@ -138,12 +138,12 @@ public:
     /**
      * Returns true if this account has the global freeze flag set.
      *
-     * @return true if this account has the global freeze flag set.
+     * @return true if this account exists and has the global freeze flag set, false otherwise.
      */
     [[nodiscard]] bool
     isGlobalFrozen() const
     {
-        return this->sleRef().isFlag(lsfGlobalFreeze);
+        return this->exists() && this->sleRef().isFlag(lsfGlobalFreeze);
     }
 
     /**

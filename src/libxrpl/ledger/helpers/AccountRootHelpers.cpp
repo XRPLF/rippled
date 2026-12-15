@@ -31,11 +31,7 @@ namespace xrpl {
 bool
 isGlobalFrozen(ReadView const& view, AccountID const& issuer)
 {
-    if (isXRP(issuer))
-        return false;
-    if (auto const sle = AccountRootEntryR(issuer, view))
-        return sle.isGlobalFrozen();
-    return false;
+    return !isXRP(issuer) && AccountRootEntryR(issuer, view).isGlobalFrozen();
 }
 
 namespace detail {
