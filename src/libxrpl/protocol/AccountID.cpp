@@ -68,7 +68,8 @@ public:
 
         auto ret = encodeBase58Token(TokenType::AccountID, id.data(), id.size());
 
-        XRPL_ASSERT(ret.size() <= 38, "xrpl::detail::AccountIdCache : maximum result size");
+        XRPL_ASSERT(
+            ret.size() <= 38, "xrpl::detail::AccountIdCache::toBase58 : maximum result size");
 
         {
             std::scoped_lock const lock(sl);
@@ -148,11 +149,11 @@ parseBase58(std::string const& s)
 AccountID
 calcAccountID(PublicKey const& pk)
 {
-    static_assert(AccountID::kBytes == sizeof(RipeshaHasher::result_type));
+    static_assert(AccountID::kBytes == sizeof(RipeshaHasher::ResultType));
 
     RipeshaHasher rsh;
     rsh(pk.data(), pk.size());
-    return AccountID::fromRaw(static_cast<RipeshaHasher::result_type>(rsh));
+    return AccountID::fromRaw(static_cast<RipeshaHasher::ResultType>(rsh));
 }
 
 AccountID const&
