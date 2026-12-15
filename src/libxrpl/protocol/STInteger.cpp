@@ -211,10 +211,10 @@ STUInt64::getJson(JsonOptions) const
 
     if (auto const& fName = getFName(); fName.shouldMeta(SField::kSmdBaseTen))
     {
-        return convertToString(value_, 10);  // Convert to base 10
+        return convertToString(value_, 10);
     }
 
-    return convertToString(value_, 16);  // Convert to base 16
+    return convertToString(value_, 16);
 }
 
 //------------------------------------------------------------------------------

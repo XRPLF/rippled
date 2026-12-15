@@ -309,13 +309,7 @@ public:
 
         // Attempt to find the first and last valid port separators
         auto const findPortSeparator = [](char const c) -> bool {
-            if (std::isspace(static_cast<unsigned char>(c)))
-                return true;
-
-            if (c == ':')
-                return true;
-
-            return false;
+            return std::isspace(static_cast<unsigned char>(c)) != 0 || c == ':';
         };
 
         auto const hostLast = std::find_if(hostFirst, portLast, findPortSeparator);

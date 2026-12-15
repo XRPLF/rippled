@@ -107,13 +107,11 @@ class ClosureCounter_test : public beast::unit_test::Suite
         {
         }
 
-        // Copy constructor
         TrackedString(TrackedString const& rhs)
             : copies(rhs.copies + 1), moves(rhs.moves), str(rhs.str)
         {
         }
 
-        // Move constructor
         TrackedString(TrackedString&& rhs) noexcept
             : copies(rhs.copies), moves(rhs.moves + 1), str(std::move(rhs.str))
         {
