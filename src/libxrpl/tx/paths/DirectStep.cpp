@@ -10,6 +10,7 @@
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/AmountConversions.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/IOUAmount.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
@@ -391,7 +392,26 @@ DirectIOfferCrossingStep::quality(ReadView const&, QualityDirection qDir)
 std::pair<IOUAmount, DebtDirection>
 DirectIPaymentStep::maxFlow(ReadView const& sb, IOUAmount const&) const
 {
-    return maxPaymentFlow(sb);
+    auto const flow = maxPaymentFlow(sb);
+
+    // DirectIPaymentStep::check() runs once, when the strand is built, and only
+    // refuses an unauthorized line that is empty. It allows the step when src_
+    // holds dst_'s IOU, even if dst_ is not authorized, because redeeming needs
+    // no authorization. While the payment flows, that balance can run out, and
+    // the step would then start issuing src_'s own IOU to dst_. A line where
+    // dst_ already holds src_'s IOU passes check() too, and would keep growing.
+    // Either way dst_ would then hold src_'s IOU without authorization, so the
+    // step returns zero and goes dry.
+    // Pseudo-accounts, such as an AMM account, are treated as authorized, as in
+    // requireAuth.
+    if (issues(flow.second) && sb.rules().enabled(fixCleanup3_6_0) &&
+        !isTesSuccess(requireAuth(sb, Issue{currency_, src_}, dst_, AuthType::StrongAuth)) &&
+        !isPseudoAccount(sb, dst_))
+    {
+        return {IOUAmount(beast::kZero), DebtDirection::Issues};
+    }
+
+    return flow;
 }
 
 std::pair<IOUAmount, DebtDirection>
@@ -514,7 +534,7 @@ DirectStepI<TDerived>::revImp(
     auto const [srcQOut, dstQIn] = qualities(sb, srcDebtDir, StrandDirection::Reverse);
     XRPL_ASSERT(
         static_cast<TDerived const*>(this)->verifyDstQualityIn(dstQIn),
-        "xrpl::DirectStepI : valid destination quality");
+        "xrpl::DirectStepI::revImp : valid destination quality");
 
     Issue const srcToDstIss(currency_, redeems(srcDebtDir) ? dst_ : src_);
 
@@ -899,6 +919,24 @@ DirectStepI<TDerived>::check(StrandContext const& ctx) const
             JLOG(j_.debug()) << "DirectStepI: loop detected: Index: " << ctx.strandSize << ' '
                              << *this;
             return temBAD_PATH_LOOP;
+        }
+    }
+
+    // As in the offer stream, an unauthorized holder may neither receive the
+    // LPToken from the AMM nor give it back through the AMM.
+    if (ctx.view.rules().enabled(fixCleanup3_5_0))
+    {
+        bool const fromAmm = sleSrc->isFieldPresent(sfAMMID);
+        auto const& holder = fromAmm ? dst_ : src_;
+        auto const& lpTokenIssuer = fromAmm ? src_ : dst_;
+        if (auto const ter =
+                checkLPTokenAuthorization(ctx.view, holder, Issue{currency_, lpTokenIssuer});
+            !isTesSuccess(ter))
+        {
+            JLOG(j_.debug()) << "DirectStepI: cannot move an LPToken for an account not "
+                                "authorized for the AMM's assets. holder: "
+                             << holder;
+            return ter;
         }
     }
 

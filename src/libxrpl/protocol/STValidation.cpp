@@ -33,6 +33,16 @@ STValidation::move(std::size_t n, void* buf)
     return emplace(n, buf, std::move(*this));
 }
 
+STObject
+STValidation::deserializeInCanonicalOrder(SerialIter& sit)
+{
+    STObject obj{sfValidation};
+    obj.reserve(validationFormat().size());
+    obj.set(sit, 0, /* requireCanonicalOrder */ true);
+    obj.applyTemplate(validationFormat());  // May throw
+    return obj;
+}
+
 SOTemplate const&
 STValidation::validationFormat()
 {
@@ -85,13 +95,13 @@ STValidation::getConsensusHash() const
     return getFieldH256(sfConsensusHash);
 }
 
-NetClock::time_point
+NetClock::TimePoint
 STValidation::getSignTime() const
 {
-    return NetClock::time_point{NetClock::duration{getFieldU32(sfSigningTime)}};
+    return NetClock::TimePoint{NetClock::Duration{getFieldU32(sfSigningTime)}};
 }
 
-NetClock::time_point
+NetClock::TimePoint
 STValidation::getSeenTime() const noexcept
 {
     return seenTime_;

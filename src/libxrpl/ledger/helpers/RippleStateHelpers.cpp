@@ -301,7 +301,8 @@ trustDelete(
     SLE::Ref sleRippleState,
     AccountID const& uLowAccountID,
     AccountID const& uHighAccountID,
-    beast::Journal j)
+    beast::Journal j,
+    TrustDeleteOptions options)
 {
     // Detect legacy dirs.
     std::uint64_t const uLowNode = sleRippleState->getFieldU64(sfLowNode);
@@ -325,7 +326,14 @@ trustDelete(
     removeSponsorFromLedgerEntry(sleRippleState, sfLowSponsor);
 
     JLOG(j.trace()) << "trustDelete: Deleting ripple line: state";
-    view.erase(sleRippleState);
+    if (options.eraseMode == EraseMode::Persistent)
+    {
+        view.erasePersistent(sleRippleState);
+    }
+    else
+    {
+        view.erase(sleRippleState);
+    }
 
     return tesSUCCESS;
 }
@@ -339,7 +347,7 @@ trustDelete(
 static bool
 updateTrustLine(
     ApplyView& view,
-    SLE::pointer state,
+    SLE::Pointer state,
     bool bSenderHigh,
     AccountID const& sender,
     STAmount const& before,
@@ -797,9 +805,10 @@ removeEmptyHolding(
 TER
 deleteAMMTrustLine(
     ApplyView& view,
-    SLE::pointer sleState,
+    SLE::Pointer sleState,
     std::optional<AccountID> const& ammAccountID,
-    beast::Journal j)
+    beast::Journal j,
+    DeleteAMMTrustLineOptions options)
 {
     if (!sleState || sleState->getType() != ltRIPPLE_STATE)
         return tecINTERNAL;  // LCOV_EXCL_LINE
@@ -830,7 +839,9 @@ deleteAMMTrustLine(
     auto const sponsorSle =
         getLedgerEntryReserveSponsor(view, sleState, !ammLow ? sfLowSponsor : sfHighSponsor);
 
-    if (auto const ter = trustDelete(view, sleState, low, high, j); !isTesSuccess(ter))
+    if (auto const ter =
+            trustDelete(view, sleState, low, high, j, {.eraseMode = options.eraseMode});
+        !isTesSuccess(ter))
     {
         JLOG(j.error()) << "deleteAMMTrustLine: failed to delete the trustline.";
         return ter;
@@ -848,7 +859,7 @@ deleteAMMTrustLine(
 TER
 deleteAMMMPToken(
     ApplyView& view,
-    SLE::pointer sleMpt,
+    SLE::Pointer sleMpt,
     AccountID const& ammAccountID,
     beast::Journal j)
 {

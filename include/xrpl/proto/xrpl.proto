@@ -1,5 +1,14 @@
+// cspell:words nodedata
 syntax = "proto2";
 package protocol;
+
+// Peers check each message against MessageLimits (src/xrpld/overlay/detail/MessageLimits.h)
+// before parsing it. A new field needs more than a change here if it is sent more than
+// kMaxUnknownFields times in one message, is added to TMManifest, or is a singular message field:
+// see kMaxUnknownFields, MessageLimits<TMManifests> and kMaxNestedUnknownFields there. A repeated
+// field must be in its message's kRepeated (TMCluster's are exempt), only a message type no other
+// message holds may have one, and none may be a scalar or enum (packable); ProtocolMessage_test
+// checks all three.
 
 enum MessageType {
   // Previously used - don't reuse.
@@ -26,10 +35,6 @@ enum MessageType {
   mtHAVE_TRANSACTIONS = 63;
   mtTRANSACTIONS = 64;
 }
-
-// token, iterations, target, challenge = issue demand for proof of work
-// token, response = give solution to proof of work
-// token, result = report result of pow
 
 //------------------------------------------------------------------------------
 
@@ -79,10 +84,6 @@ message TMLink {
 message TMPublicKey {
   required bytes publicKey = 1;
 }
-
-// A transaction can have only one input and one output.
-// If you want to send an amount that is greater than any single address of yours
-// you must first combine coins from one address to another.
 
 enum TransactionStatus {
   tsNEW = 1;        // origin node did/could not validate
