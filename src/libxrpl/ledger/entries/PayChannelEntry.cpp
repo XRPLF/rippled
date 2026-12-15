@@ -57,7 +57,7 @@ PayChannelEntry<ViewT>::removeFromLedger()
     if (!sle)
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::PayChannelEntry::removeFromLedger : source account exists");
+        UNREACHABLE("xrpl::PayChannelEntry::removeFromLedger : source account missing");
         return tefINTERNAL;
         // LCOV_EXCL_STOP
     }
