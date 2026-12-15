@@ -1,0 +1,14 @@
+// Generated from cmake/SanitizerHooks.cpp.in by cmake/XrplSanitizers.cmake.
+// The @name@ runtime calls these at startup; *SAN_OPTIONS overrides them.
+
+extern "C" char const* __@name@_default_options();
+extern "C" char const* __@name@_default_options()
+{
+    return R"xrpl(@options@)xrpl";
+}
+
+extern "C" char const* __@name@_default_suppressions();
+extern "C" char const* __@name@_default_suppressions()
+{
+    return R"xrpl(@suppressions@)xrpl";
+}

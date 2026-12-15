@@ -4,6 +4,9 @@
 #if !defined(TYPED_SFIELD)
 #error "undefined macro: TYPED_SFIELD"
 #endif
+#if !defined(ARRAY_SFIELD)
+#error "undefined macro: ARRAY_SFIELD"
+#endif
 
 // A code marked "reserved" is not assigned to a field. Do not reuse a reserved
 // code until a year or two after its field was removed, so that no supported
@@ -420,27 +423,27 @@ UNTYPED_SFIELD(sfProposedTransaction,    OBJECT,    39)
 // ARRAY/1 is reserved for end of array
 // sfSigningAccounts has never been used.
 //UNTYPED_SFIELD(sfSigningAccounts,        ARRAY,      2)
-UNTYPED_SFIELD(sfSigners,                ARRAY,      3, SField::kSmdDefault, SField::kNotSigning)
-UNTYPED_SFIELD(sfSignerEntries,          ARRAY,      4)
-UNTYPED_SFIELD(sfTemplate,               ARRAY,      5)
+ARRAY_SFIELD(sfSigners,                              3, sfSigner, SField::kSmdDefault, SField::kNotSigning)
+ARRAY_SFIELD(sfSignerEntries,                        4, sfSignerEntry)
+ARRAY_SFIELD(sfTemplate,                             5, sfTemplateEntry)
 UNTYPED_SFIELD(sfNecessary,              ARRAY,      6)
 UNTYPED_SFIELD(sfSufficient,             ARRAY,      7)
 UNTYPED_SFIELD(sfAffectedNodes,          ARRAY,      8)
-UNTYPED_SFIELD(sfMemos,                  ARRAY,      9)
-UNTYPED_SFIELD(sfNFTokens,               ARRAY,     10)
+ARRAY_SFIELD(sfMemos,                                9, sfMemo)
+ARRAY_SFIELD(sfNFTokens,                            10, sfNFToken)
 // 11 reserved
-UNTYPED_SFIELD(sfVoteSlots,              ARRAY,     12)
-UNTYPED_SFIELD(sfAdditionalBooks,        ARRAY,     13)
+ARRAY_SFIELD(sfVoteSlots,                           12, sfVoteEntry)
+ARRAY_SFIELD(sfAdditionalBooks,                     13, sfBook)
 
 // array of objects (uncommon)
-UNTYPED_SFIELD(sfMajorities,             ARRAY,     16)
-UNTYPED_SFIELD(sfDisabledValidators,     ARRAY,     17)
+ARRAY_SFIELD(sfMajorities,                          16, sfMajority)
+ARRAY_SFIELD(sfDisabledValidators,                  17, sfDisabledValidator)
 // 18 to 23 reserved
-UNTYPED_SFIELD(sfPriceDataSeries,        ARRAY,     24)
-UNTYPED_SFIELD(sfAuthAccounts,           ARRAY,     25)
-UNTYPED_SFIELD(sfAuthorizeCredentials,   ARRAY,     26)
-UNTYPED_SFIELD(sfUnauthorizeCredentials, ARRAY,     27)
-UNTYPED_SFIELD(sfAcceptedCredentials,    ARRAY,     28)
-UNTYPED_SFIELD(sfPermissions,            ARRAY,     29)
-UNTYPED_SFIELD(sfRawTransactions,        ARRAY,     30)
-UNTYPED_SFIELD(sfBatchSigners,           ARRAY,     31, SField::kSmdDefault, SField::kNotSigning)
+ARRAY_SFIELD(sfPriceDataSeries,                     24, sfPriceData)
+ARRAY_SFIELD(sfAuthAccounts,                        25, sfAuthAccount)
+ARRAY_SFIELD(sfAuthorizeCredentials,                26, sfCredential)
+ARRAY_SFIELD(sfUnauthorizeCredentials,              27, sfCredential)
+ARRAY_SFIELD(sfAcceptedCredentials,                 28, sfCredential)
+ARRAY_SFIELD(sfPermissions,                         29, sfPermission)
+ARRAY_SFIELD(sfRawTransactions,                     30, sfRawTransaction)
+ARRAY_SFIELD(sfBatchSigners,                        31, sfBatchSigner, SField::kSmdDefault, SField::kNotSigning)
