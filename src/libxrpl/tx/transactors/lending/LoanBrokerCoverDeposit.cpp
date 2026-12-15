@@ -197,6 +197,11 @@ LoanBrokerCoverDeposit::doApply()
         // LCOV_EXCL_STOP
     }
 
+    // The cover must not be credited for a debit the depositor's balance cannot represent.
+    if (fixLending12OnFixedPrecision(view().rules(), vault) &&
+        roundsToZeroForDepositor(view(), accountID_, amount, j_))
+        return tecPRECISION_LOSS;
+
     // Transfer assets from depositor to pseudo-account.
     if (auto ter =
             accountSend(view(), accountID_, brokerPseudoID, amount, j_, {}, WaiveTransferFee::Yes))

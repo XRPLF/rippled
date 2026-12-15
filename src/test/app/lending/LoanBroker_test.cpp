@@ -1,3 +1,4 @@
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
@@ -3632,9 +3633,11 @@ class LoanBroker_test : public beast::unit_test::Suite
             env.fund(XRP(100'000), issuer, alice);
             env.close();
 
+            // Below 10^10, so alice's balance moves in steps of at most 10^-6 and every deposit
+            // here is debited from it in full.
             PrettyAsset const iou = issuer["IOU"];
-            env(trust(alice, iou(Number{1, 20})));
-            env(pay(issuer, alice, iou(Number{1, 19})));
+            env(trust(alice, iou(Number{1, 10})));
+            env(pay(issuer, alice, iou(Number{95, 8})));
             env.close();
 
             Vault const vault{env};
@@ -3809,6 +3812,82 @@ class LoanBroker_test : public beast::unit_test::Suite
             "LoanBrokerCoverDeposit cover above the largest MPT amount "
             "(post-fixLendingProtocolV1_2)");
         runScenario(fixedPrecision, tecLIMIT_EXCEEDED);
+    }
+
+    // A cover deposit the depositor's trust line cannot represent: the owner holds 10^15 IOU, so
+    // its balance moves in steps of 0.1 while the FixedPrecision cover is on a 10^-6 grid. With
+    // fixLendingProtocolV1_2 the deposit fails with tecPRECISION_LOSS. Before it, the cover is
+    // credited while the owner's balance stays where it was. A normal-size deposit is the control.
+    void
+    testFixedPrecisionCoverDepositBelowDepositorScale()
+    {
+        using namespace jtx;
+        using namespace loan_broker;
+
+        FeatureBitset const fixedPrecision{all_ | featureLendingProtocolV1_1};
+
+        auto const run = [&](FeatureBitset const& features, std::string const& label) {
+            testcase("FixedPrecision cover deposit below the depositor's scale (" + label + ")");
+            bool const fixEnabled = features[fixLendingProtocolV1_2];
+
+            Account const issuer{"issuer"};
+            Account const alice{"alice"};
+            Env env{*this, features};
+            env.fund(XRP(100'000), issuer, alice);
+            env.close();
+
+            PrettyAsset const iou = issuer["IOU"];
+            env(trust(alice, iou(Number{1, 16})));
+            env(pay(issuer, alice, iou(Number{1, 15})));
+            env.close();
+
+            Vault const vault{env};
+            [[maybe_unused]] auto [createTx, vaultKeylet, subscriptionDate] =
+                vault.createClosedEnded({.owner = alice, .asset = iou});
+            createTx[sfScale] = 6;
+            env(createTx);
+            env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = iou(100)}));
+            vault.closePastSubscription(subscriptionDate);
+            if (auto const vaultSle = env.le(vaultKeylet); BEAST_EXPECT(vaultSle))
+                BEAST_EXPECT(getVaultVersion(vaultSle) == VaultVersion::FixedPrecision);
+
+            auto const brokerKeylet =
+                keylet::loanBroker(alice.id(), SeqProxy::rawSequence(env.seq(alice)));
+            env(set(alice, vaultKeylet.key));
+            env.close();
+
+            auto const coverAvailable = [&] {
+                auto const broker = env.le(brokerKeylet);
+                BEAST_EXPECT(broker);
+                return broker ? broker->at(sfCoverAvailable) : Number{0};
+            };
+            auto const aliceBalance = [&] { return Number(env.balance(alice, iou).value()); };
+
+            // 10^-3 is on the cover grid but below the owner's 0.1 step.
+            Number const dust{1, -3};
+            {
+                Number const coverBefore = coverAvailable();
+                Number const aliceBefore = aliceBalance();
+                env(coverDeposit(alice, brokerKeylet.key, iou(dust)),
+                    Ter(fixEnabled ? TER{tecPRECISION_LOSS} : TER{tesSUCCESS}));
+                env.close();
+                BEAST_EXPECT(aliceBalance() == aliceBefore);
+                BEAST_EXPECT(coverAvailable() - coverBefore == (fixEnabled ? Number{0} : dust));
+            }
+
+            // Control: a deposit the owner's balance can represent moves both sides.
+            {
+                Number const coverBefore = coverAvailable();
+                Number const aliceBefore = aliceBalance();
+                env(coverDeposit(alice, brokerKeylet.key, iou(10)));
+                env.close();
+                BEAST_EXPECT(aliceBefore - aliceBalance() == Number{10});
+                BEAST_EXPECT(coverAvailable() - coverBefore == Number{10});
+            }
+        };
+
+        run(fixedPrecisionAsIn350(fixedPrecision), "pre-fixLendingProtocolV1_2");
+        run(fixedPrecision, "post-fixLendingProtocolV1_2");
     }
 
     // Exercises canApplyToBrokerCover (fixCleanup3_2_0): a deposit, withdraw,
@@ -4338,6 +4417,7 @@ public:
         testFixedPrecisionCoverDepositAboveXrpRange();
         testFixedPrecisionCoverDepositAboveMptRange();
         testCoverPrecisionGuard();
+        testFixedPrecisionCoverDepositBelowDepositorScale();
 
         testLoanBrokerSetDebtMaximum();
         testLoanBrokerCoverDepositNullVault();
