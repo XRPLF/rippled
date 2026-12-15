@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: xrpld
-Source: https://github.com/XRPLF/rippled
+Source: https://github.com/XRPLF/xrpld
 
 Files: *
 Copyright: 2011-present, the XRP Ledger developers
