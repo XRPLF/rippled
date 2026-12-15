@@ -16,11 +16,12 @@ namespace xrpl {
 
 template <typename ViewT>
 TER
-DIDEntry<ViewT>::addToLedger(AccountID const& owner)
+DIDEntry<ViewT>::addToLedger()
     requires Base::kIsWritable
 {
     auto& view = this->applyView();
     auto const j = this->journal();
+    AccountID const owner = this->sleRef()[sfAccount];
 
     AccountRootEntryW sleAccount(owner, view, j);
     if (!sleAccount)
@@ -52,11 +53,12 @@ DIDEntry<ViewT>::addToLedger(AccountID const& owner)
 
 template <typename ViewT>
 TER
-DIDEntry<ViewT>::removeFromLedger(AccountID const& owner)
+DIDEntry<ViewT>::removeFromLedger()
     requires Base::kIsWritable
 {
     auto& view = this->applyView();
     auto const j = this->journal();
+    AccountID const owner = this->sleRef()[sfAccount];
 
     // Remove object from owner directory
     if (!view.dirRemove(keylet::ownerDir(owner), this->sleRef()[sfOwnerNode], this->key(), true))

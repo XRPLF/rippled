@@ -108,7 +108,7 @@ DIDSet::doApply()
         return tecEMPTY_DID;
     }
 
-    return sleDID.addToLedger(accountID_);
+    return sleDID.addToLedger();
 }
 
 void

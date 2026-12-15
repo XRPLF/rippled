@@ -33,25 +33,24 @@ public:
      * Inserts a new DID into the ledger, links it into the owner's directory
      * and increments the owner count.
      *
-     * Call newSLE() and set the DID fields first.
+     * Call newSLE() and set the DID fields, including sfAccount, first. The
+     * owner is read from sfAccount.
      *
-     * @param owner The account that owns the DID
      * @return tesSUCCESS, or tecINSUFFICIENT_RESERVE / tecDIR_FULL /
      *         tefINTERNAL on failure
      */
     [[nodiscard]] TER
-    addToLedger(AccountID const& owner)
+    addToLedger()
         requires Base::kIsWritable;
 
     /**
      * Removes the DID from the owner's directory, decrements the owner count
-     * and erases the DID from the ledger.
+     * and erases the DID from the ledger. The owner is read from sfAccount.
      *
-     * @param owner The account that owns the DID
      * @return tesSUCCESS, or tefBAD_LEDGER / tecINTERNAL on failure
      */
     [[nodiscard]] TER
-    removeFromLedger(AccountID const& owner)
+    removeFromLedger()
         requires Base::kIsWritable;
 };
 

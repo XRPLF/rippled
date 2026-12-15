@@ -25,7 +25,7 @@ DIDDelete::doApply()
     if (!sleDID)
         return tecNO_ENTRY;
 
-    return sleDID.removeFromLedger(accountID_);
+    return sleDID.removeFromLedger();
 }
 
 void
