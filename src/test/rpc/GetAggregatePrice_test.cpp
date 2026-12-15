@@ -22,6 +22,7 @@
 #include <xrpl/protocol/jss.h>
 
 #include <cstdint>
+#include <format>
 #include <map>
 #include <memory>
 #include <optional>
@@ -594,7 +595,7 @@ public:
         BEAST_EXPECT(!empty.isMember(jss::ledger_current_index));
 
         expectPrice(request(element(documentID, account)));
-        expectPrice(request(element("+" + std::to_string(oracle.documentID()), account)));
+        expectPrice(request(element(std::format("+{}", oracle.documentID()), account)));
 
         auto withTrim = request(element(documentID, account));
         withTrim[jss::trim] = "+5";
