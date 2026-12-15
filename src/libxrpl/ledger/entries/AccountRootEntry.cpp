@@ -184,25 +184,25 @@ AccountRootEntry<ViewT>::xrpLiquid(std::int32_t ownerCountAdj) const
 
     auto const& view = this->readView();
     auto const j = this->journal();
-    AccountID const id = this->sleRef().getAccountID(sfAccount);
+    AccountID const id = this->sleRef().at(sfAccount);
 
-    // Return balance minus reserve
+    // Return the balance minus the reserve.
     std::uint32_t const currentOwnerCount = detail::confineOwnerCount(
         view.ownerCountHook(id, OwnerCounts(this->rawSle())).count(), ownerCountAdj);
     std::uint32_t const currentAccountCount = detail::accountCountImpl(*this, 0, j);
 
-    // Pseudo-accounts have no reserve requirement
+    // Pseudo-accounts have no reserve requirement.
     auto const reserve = isPseudoAccount()
         ? XRPAmount{0}
         : view.fees().accountReserve(currentOwnerCount, currentAccountCount);
 
-    auto const fullBalance = this->sleRef().getFieldAmount(sfBalance);
+    STAmount const fullBalance = this->sleRef().at(sfBalance);
 
     auto const balance = view.balanceHookIOU(id, xrpAccount(), fullBalance);
 
     STAmount const amount = (balance < reserve) ? STAmount{0} : balance - reserve;
 
-    JLOG(j.trace()) << "accountHolds:" << " account=" << to_string(id)
+    JLOG(j.trace()) << "AccountRootEntry::xrpLiquid:" << " account=" << to_string(id)
                     << " amount=" << amount.getFullText()
                     << " fullBalance=" << fullBalance.getFullText()
                     << " balance=" << balance.getFullText() << " reserve=" << reserve
