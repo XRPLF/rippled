@@ -286,7 +286,8 @@ PaymentSandbox::balanceHookIOU(
     AccountID const& issuer,
     STAmount const& amount) const
 {
-    XRPL_ASSERT(amount.holds<Issue>(), "balanceHookIOU: amount is for Issue");
+    XRPL_ASSERT(
+        amount.holds<Issue>(), "xrpl::PaymentSandbox::balanceHookIOU : amount is for Issue");
 
     /*
     There are two algorithms here. The pre-switchover algorithm takes the
@@ -411,7 +412,7 @@ PaymentSandbox::creditHookIOU(
     STAmount const& amount,
     STAmount const& preCreditBalance)
 {
-    XRPL_ASSERT(amount.holds<Issue>(), "creditHookIOU: amount is for Issue");
+    XRPL_ASSERT(amount.holds<Issue>(), "xrpl::PaymentSandbox::creditHookIOU : amount is for Issue");
 
     tab_.creditIOU(from, to, amount, preCreditBalance);
 }
@@ -424,7 +425,8 @@ PaymentSandbox::creditHookMPT(
     std::uint64_t preCreditBalanceHolder,
     std::int64_t preCreditBalanceIssuer)
 {
-    XRPL_ASSERT(amount.holds<MPTIssue>(), "creditHookMPT: amount is for MPTIssue");
+    XRPL_ASSERT(
+        amount.holds<MPTIssue>(), "xrpl::PaymentSandbox::creditHookMPT : amount is for MPTIssue");
 
     tab_.creditMPT(from, to, amount, preCreditBalanceHolder, preCreditBalanceIssuer);
 }
@@ -452,6 +454,7 @@ PaymentSandbox::apply(RawView& to)
 {
     XRPL_ASSERT(!ps_, "xrpl::PaymentSandbox::apply : non-null sandbox");
     items_.apply(to);
+    applyPersistent(to);
 }
 
 void
@@ -460,6 +463,7 @@ PaymentSandbox::apply(PaymentSandbox& to)
     XRPL_ASSERT(ps_ == &to, "xrpl::PaymentSandbox::apply : matching sandbox");
     items_.apply(to);
     tab_.apply(to.tab_);
+    applyPersistent(to);
 }
 
 XRPAmount

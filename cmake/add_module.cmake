@@ -39,8 +39,8 @@ function(add_module parent name)
         PRIVATE
     )
     # protocol_autogen contains generated headers that are deliberately exempt
-    # from clang-tidy (see ExcludeHeaderFilterRegex in .clang-tidy), so we do not
-    # verify them either.
+    # from clang-tidy, so we do not verify them: they are then only reached via
+    # the symlinks that ExcludeHeaderFilterRegex in .clang-tidy skips.
     if(
         verify_headers
         AND NOT "${parent}/${name}" STREQUAL "xrpl/protocol_autogen"

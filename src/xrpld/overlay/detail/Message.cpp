@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace xrpl {
@@ -22,8 +23,16 @@ Message::Message(
     ::google::protobuf::Message const& message,
     protocol::MessageType type,
     std::optional<PublicKey> const& validator)
-    : category_(static_cast<std::size_t>(TrafficCount::categorize(message, type, false)))
-    , validatorKey_(validator)
+    : Message(message, type, validator, TrafficCount::categorize(message, type, false))
+{
+}
+
+Message::Message(
+    ::google::protobuf::Message const& message,
+    protocol::MessageType type,
+    std::optional<PublicKey> const& validator,
+    TrafficCount::Category category)
+    : category_(std::to_underlying(category)), validatorKey_(validator)
 {
     using namespace xrpl::compression;
 
@@ -31,12 +40,27 @@ Message::Message(
 
     XRPL_ASSERT(messageBytes, "xrpl::Message::Message : non-empty message input");
 
+    // A payload larger than the header can describe is not serialized, and the message is not sent.
+    if (messageBytes > kMaxPayloadBytes)
+    {
+        oversized_ = true;
+        return;
+    }
+
     buffer_.resize(kHeaderBytes + messageBytes);
 
     setHeader(buffer_.data(), messageBytes, type, Algorithm::None, 0);
 
-    if (messageBytes != 0)
-        message.SerializeToArray(buffer_.data() + kHeaderBytes, messageBytes);
+    if (messageBytes != 0 && !message.SerializeToArray(buffer_.data() + kHeaderBytes, messageBytes))
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::Message::Message : message not serialized");
+        // Serialization fails only when the payload does not fit, so the message is not sent.
+        buffer_.clear();
+        oversized_ = true;
+        return;
+        // LCOV_EXCL_STOP
+    }
 
     XRPL_ASSERT(
         getBufferSize() == totalSize(message),
@@ -65,6 +89,9 @@ void
 Message::compress()
 {
     using namespace xrpl::compression;
+    if (oversized())
+        return;
+
     auto const messageBytes = buffer_.size() - kHeaderBytes;
 
     auto type = getType(buffer_.data());
@@ -73,7 +100,6 @@ Message::compress()
         if (messageBytes <= 70)
             return false;
 
-        // NOLINTNEXTLINE(bugprone-switch-missing-default-case)
         switch (type)
         {
             case protocol::mtMANIFESTS:
@@ -96,6 +122,7 @@ Message::compress()
             case protocol::mtPROOF_PATH_RESPONSE:
             case protocol::mtREPLAY_DELTA_REQ:
             case protocol::mtHAVE_TRANSACTIONS:
+            default:
                 break;
         }
         return false;
@@ -115,13 +142,16 @@ Message::compress()
 
         if (compressedSize < (messageBytes - (kHeaderBytesCompressed - kHeaderBytes)))
         {
+            // The buffer was sized for the worst case, so release what compression didn't use.
             bufferCompressed_.resize(kHeaderBytesCompressed + compressedSize);
+            bufferCompressed_.shrink_to_fit();
             // NOLINTNEXTLINE(readability-suspicious-call-argument)
             setHeader(bufferCompressed_.data(), compressedSize, type, Algorithm::LZ4, messageBytes);
         }
         else
         {
-            bufferCompressed_.resize(0);
+            bufferCompressed_.clear();
+            bufferCompressed_.shrink_to_fit();
         }
     }
 }
@@ -170,29 +200,36 @@ Message::setHeader(
     Algorithm compression,
     std::uint32_t uncompressedBytes)
 {
+    XRPL_ASSERT(
+        payloadBytes <= xrpl::compression::kMaxPayloadBytes,
+        "xrpl::Message::setHeader : payload fits the header's size field");
+
     auto h = in;
 
-    auto const pack = [](std::uint8_t*& in, std::uint32_t size) {
-        *in++ = static_cast<std::uint8_t>((size >> 24) & 0x0F);  // leftmost 4 are compression bits
-        *in++ = static_cast<std::uint8_t>((size >> 16) & 0xFF);
-        *in++ = static_cast<std::uint8_t>((size >> 8) & 0xFF);
-        *in++ = static_cast<std::uint8_t>(size & 0xFF);
+    auto const pack = [](std::uint8_t*& in, std::uint32_t value) {
+        *in++ = static_cast<std::uint8_t>((value >> 24) & 0xFF);
+        *in++ = static_cast<std::uint8_t>((value >> 16) & 0xFF);
+        *in++ = static_cast<std::uint8_t>((value >> 8) & 0xFF);
+        *in++ = static_cast<std::uint8_t>(value & 0xFF);
     };
 
-    pack(in, payloadBytes);
+    // The compression and reserved bits share this field's first byte, so the size is held to the
+    // width parseMessageHeader reads back out of it.
+    pack(in, payloadBytes & xrpl::compression::kMaxPayloadBytes);
 
     *in++ = static_cast<std::uint8_t>((type >> 8) & 0xFF);
     *in++ = static_cast<std::uint8_t>(type & 0xFF);
 
     if (compression != Algorithm::None)
     {
+        // A field of its own, so all 32 bits are the size.
         pack(in, uncompressedBytes);
         *h |= static_cast<std::uint8_t>(compression);
     }
 }
 
 std::size_t
-Message::getBufferSize()
+Message::getBufferSize() const
 {
     return buffer_.size();
 }

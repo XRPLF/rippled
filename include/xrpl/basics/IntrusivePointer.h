@@ -46,7 +46,6 @@ struct SharedIntrusiveAdoptNoIncrementTag
 };
 
 //------------------------------------------------------------------------------
-//
 
 template <class T>
 concept CAdoptTag = std::is_same_v<T, SharedIntrusiveAdoptIncrementStrongTag> ||
@@ -284,7 +283,7 @@ public:
     lock() const;
 
     /**
-     * Return true if the strong count is zero.
+     * Return true if the pointer is null or the strong count is zero.
      */
     [[nodiscard]] bool
     expired() const;
@@ -401,7 +400,8 @@ public:
     useCount() const;
 
     /**
-     * Return true if there is a non-zero strong count.
+     * Return true if the pointer is null or the strong count is zero. A
+     * strong pointer is expired only if it is null.
      */
     [[nodiscard]] bool
     expired() const;
