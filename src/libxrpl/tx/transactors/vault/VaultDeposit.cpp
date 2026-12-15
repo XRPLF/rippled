@@ -6,6 +6,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
@@ -211,6 +212,14 @@ VaultDeposit::preclaim(PreclaimContext const& ctx)
 
     if (accountBalance < roundedAmount)
         return tecINSUFFICIENT_FUNDS;
+
+    // A first deposit creates the depositor's share MPToken, in doApply or, for a private Vault,
+    // in enforceMPTokenAuthorization. For an XRP Vault the deposit must leave the reserve for that
+    // new object, which accountHolds does not count. Like the check above, this ignores the fee.
+    if (ctx.view.rules().enabled(fixLendingProtocolV1_2) && vaultAsset.native() &&
+        !ctx.view.exists(keylet::mptoken(mptIssuanceID, account)) &&
+        xrpLiquid(ctx.view, account, 1, ctx.j) < roundedAmount)
+        return tecINSUFFICIENT_RESERVE;
 
     // IOU precision checks
     if (fix320Enabled && !roundedAmount.integral())

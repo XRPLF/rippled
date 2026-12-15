@@ -27,6 +27,7 @@
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
@@ -42,6 +43,7 @@
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/Units.h>
+#include <xrpl/protocol/XRPAmount.h>
 
 #include <chrono>
 #include <cstdint>
@@ -3329,6 +3331,128 @@ private:
         runScenario(all_, temBAD_CURRENCY);
     }
 
+    // A first deposit into an XRP Vault creates the depositor's share MPToken, one more owned
+    // object. Before fixLendingProtocolV1_2 its reserve was not checked, so a deposit of everything
+    // above the current reserve and the fee succeeded and left the depositor one reserve increment
+    // below its new reserve. After it that deposit returns tecINSUFFICIENT_RESERVE, and one reserve
+    // increment less succeeds. A private Vault creates the MPToken for a depositor in its domain,
+    // so it is checked too.
+    void
+    testXrpDepositShareReserve()
+    {
+        using namespace test::jtx;
+
+        auto const runScenario = [this](VaultVersion version, bool isPrivate, bool fixEnabled) {
+            testcase(
+                "XRP VaultDeposit counts the reserve for the share MPToken [" +
+                versionName(version) + (isPrivate ? ", private" : "") + "]" +
+                (fixEnabled ? " (post-fixLendingProtocolV1_2)" : " (pre-fixLendingProtocolV1_2)"));
+
+            // A FixedPrecision Vault is created with the fix, or as in 3.5.0 without it. The other
+            // versions are created without the fix, which is then enabled if the leg needs it.
+            FeatureBitset const createFeatures = [&] {
+                switch (version)
+                {
+                    case VaultVersion::FixedPrecision:
+                        return fixEnabled ? all_ : fixedPrecisionAsIn350(all_);
+                    case VaultVersion::CashBasis:
+                        return withoutFixedPrecision(all_);
+                    case VaultVersion::Legacy:
+                        return withoutFixedPrecision(all_) - featureLendingProtocolV1_1;
+                }
+                return all_;
+            }();
+
+            Env env{*this, createFeatures};
+            Account const owner{"owner"};
+            Account const alice{"alice"};
+            Account const pdOwner{"pdOwner"};
+            Account const credIssuer{"credIssuer"};
+            env.fund(XRP(100'000), owner, alice, pdOwner, credIssuer);
+            env.close();
+
+            Vault const vault{env};
+            auto [tx, keylet] = vault.create({
+                .owner = owner,
+                .asset = xrpIssue(),
+                .flags = isPrivate ? std::optional<std::uint32_t>{tfVaultPrivate} : std::nullopt,
+            });
+            env(tx);
+            env.close();
+            if (auto const sle = env.le(keylet); BEAST_EXPECT(sle != nullptr))
+                BEAST_EXPECT(getVaultVersion(sle) == version);
+            if (fixEnabled && version != VaultVersion::FixedPrecision)
+                enableFixAfterCreate(env, createFeatures | fixLendingProtocolV1_2, keylet);
+
+            if (isPrivate)
+            {
+                // alice is in the Vault's domain, so her first deposit creates her MPToken.
+                std::string const credType = "credential";
+                pdomain::Credential const credential{.issuer = credIssuer, .credType = credType};
+                env(pdomain::setTx(pdOwner, pdomain::Credentials{credential}));
+                auto const domainId = pdomain::getNewDomain(env.meta());
+                auto domainTx = vault.set({.owner = owner, .id = keylet.key});
+                domainTx[sfDomainID] = to_string(domainId);
+                env(domainTx);
+                env(credentials::create(alice, credIssuer, credType));
+                env.close();
+                env(credentials::accept(alice, credIssuer, credType));
+                env.close();
+            }
+
+            auto const share = [&] {
+                auto const sle = env.le(keylet);
+                return MPTIssue(sle->at(sfShareMPTID));
+            }();
+            BEAST_EXPECT(!env.le(keylet::mptoken(share.getMptID(), alice.id())));
+
+            Fees const fees = env.current()->fees();
+            XRPAmount const fee = fees.base;
+            std::uint32_t const ownersBefore = ownerCount(env, alice);
+            XRPAmount const reserveBefore = fees.accountReserve(ownersBefore, 1);
+            XRPAmount const reserveAfter = fees.accountReserve(ownersBefore + 1, 1);
+            auto const xrpBalance = [&] { return env.balance(alice).value().xrp(); };
+            XRPAmount const balance = xrpBalance();
+
+            // Everything above the current reserve and the fee.
+            XRPAmount const deposit = balance - reserveBefore - fee;
+            env(vault.deposit({.depositor = alice, .id = keylet.key, .amount = STAmount{deposit}}),
+                Ter(fixEnabled ? TER{tecINSUFFICIENT_RESERVE} : TER{tesSUCCESS}));
+            env.close();
+
+            if (!fixEnabled)
+            {
+                // The deposit succeeds and leaves alice one reserve increment below her reserve.
+                BEAST_EXPECT(ownerCount(env, alice) == ownersBefore + 1);
+                BEAST_EXPECT(xrpBalance() == reserveAfter - fees.increment);
+                return;
+            }
+
+            // Only the fee is charged, and no MPToken is created.
+            BEAST_EXPECT(ownerCount(env, alice) == ownersBefore);
+            BEAST_EXPECT(xrpBalance() == balance - fee);
+            BEAST_EXPECT(!env.le(keylet::mptoken(share.getMptID(), alice.id())));
+
+            // One reserve increment less leaves the reserve for the MPToken.
+            XRPAmount const smaller = xrpBalance() - reserveBefore - fee - fees.increment;
+            env(vault.deposit({.depositor = alice, .id = keylet.key, .amount = STAmount{smaller}}));
+            env.close();
+            BEAST_EXPECT(ownerCount(env, alice) == ownersBefore + 1);
+            BEAST_EXPECT(xrpBalance() >= reserveAfter);
+            auto const mptoken = env.le(keylet::mptoken(share.getMptID(), alice.id()));
+            BEAST_EXPECT(mptoken && mptoken->at(sfMPTAmount) > 0);
+        };
+
+        for (auto const version :
+             {VaultVersion::FixedPrecision, VaultVersion::CashBasis, VaultVersion::Legacy})
+        {
+            for (bool const fixEnabled : {false, true})
+                runScenario(version, false, fixEnabled);
+        }
+        for (bool const fixEnabled : {false, true})
+            runScenario(VaultVersion::FixedPrecision, true, fixEnabled);
+    }
+
 public:
     void
     run() override
@@ -3362,6 +3486,7 @@ public:
         testBugDepositDustFromPowerOfTenBalance();
         testBugShareWithdrawAboveXrpRange();
         testVaultCreateBadCurrency();
+        testXrpDepositShareReserve();
     }
 };
 
