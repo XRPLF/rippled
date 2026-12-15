@@ -16,13 +16,14 @@ namespace xrpl {
 
 template <typename ViewT>
 TER
-OracleEntry<ViewT>::removeFromLedger(AccountID const& owner)
+OracleEntry<ViewT>::removeFromLedger()
     requires Base::kIsWritable
 {
     if (!this->exists())
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     auto& view = this->applyView();
+    AccountID const owner = this->sleRef()[sfOwner];
 
     if (!view.dirRemove(keylet::ownerDir(owner), this->sleRef()[sfOwnerNode], this->key(), true))
     {

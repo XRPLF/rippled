@@ -159,7 +159,7 @@ removeOracleFromLedger(
     SLE::Ref,
     beast::Journal j)
 {
-    return OracleEntryW(Keylet(ltORACLE, delIndex), view, j).removeFromLedger(account);
+    return OracleEntryW(Keylet(ltORACLE, delIndex), view, j).removeFromLedger();
 }
 
 TER

@@ -48,7 +48,7 @@ TER
 OracleDelete::doApply()
 {
     if (auto oracle = OracleEntryW(accountID_, ctx_.tx[sfOracleDocumentID], ctx_.view(), j_))
-        return oracle.removeFromLedger(accountID_);
+        return oracle.removeFromLedger();
 
     return tecINTERNAL;  // LCOV_EXCL_LINE
 }

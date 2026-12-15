@@ -53,13 +53,12 @@ public:
 
     /**
      * Removes this Oracle from its owner's directory, releases its owner
-     * reserves, and erases it from the view.
+     * reserves, and erases it from the view. The owner is read from sfOwner.
      *
-     * @param owner The Oracle's owner.
      * @return tesSUCCESS, or tecINTERNAL / tefBAD_LEDGER on ledger corruption.
      */
     [[nodiscard]] TER
-    removeFromLedger(AccountID const& owner)
+    removeFromLedger()
         requires Base::kIsWritable;
 };
 
