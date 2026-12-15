@@ -45,7 +45,7 @@ template <class Generator>
 inline void
 rngcpy(void* buffer, std::size_t bytes, Generator& g)
 {
-    using ResultType = typename Generator::result_type;
+    using ResultType = Generator::result_type;
 
     while (bytes > 0)
     {
