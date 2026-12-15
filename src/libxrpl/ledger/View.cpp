@@ -134,7 +134,7 @@ isVaultPseudoAccountFrozenForIssuance(
     if (!mptIssuer->isFieldPresent(sfVaultID))
         return false;  // not a Vault pseudo-account, common case
 
-    VaultEntryR const vault(mptIssuer->getFieldH256(sfVaultID), view);
+    VaultEntryR const vault(mptIssuer->at(sfVaultID), view);
     if (!vault)
     {  // LCOV_EXCL_START
         UNREACHABLE("xrpl::isVaultPseudoAccountFrozenForIssuance : null vault");

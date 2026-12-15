@@ -422,7 +422,7 @@ requireAuth(
 
         if (sleIssuer->isFieldPresent(sfVaultID))
         {
-            VaultEntryR const sleVault(sleIssuer->getFieldH256(sfVaultID), view);
+            VaultEntryR const sleVault(sleIssuer->at(sfVaultID), view);
             if (!sleVault)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 

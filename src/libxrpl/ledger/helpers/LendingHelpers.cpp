@@ -406,9 +406,15 @@ loanPaymentDeltas(LoanPaymentParts const& parts)
 
 namespace {
 
-// Cash-basis accounting applies to Vaults created under
-// featureLendingProtocolV1_1 or a later version. Vaults created before
-// activation keep instant interest recognition forever.
+/**
+ * Checks whether a Vault uses cash-basis accounting. That applies to Vaults created under
+ * featureLendingProtocolV1_1 or a later version. Vaults created before activation keep instant
+ * interest recognition forever.
+ *
+ * @param vaultSle The Vault.
+ *
+ * @return True if the Vault's LEVersion is CashBasis or later.
+ */
 bool
 cashBasisEnabled(VaultEntryR const& vaultSle)
 {
