@@ -1,3 +1,4 @@
+# cspell:words debugsource docdir presetdir sourcedir sysusersdir tmpfilesdir unitdir
 %if "%{?pkg_version}" == ""
 %{error:pkg_version must be defined}
 %endif
@@ -16,7 +17,7 @@ Release:  %{pkg_release}%{?dist}
 Summary:  XRP Ledger daemon%{?pkg_variant: (%{pkg_variant} build)}
 
 License:  ISC
-URL:      https://github.com/XRPLF/rippled
+URL:      https://github.com/XRPLF/xrpld
 
 ExclusiveArch: x86_64 aarch64
 BuildRequires: systemd-rpm-macros

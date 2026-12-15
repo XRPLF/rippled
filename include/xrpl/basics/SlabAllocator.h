@@ -1,3 +1,4 @@
+// cspell:words hugepage
 // Copyright (c) 2022, Nikolaos D. Bougalis <nikb@bougalis.net>
 
 #pragma once
@@ -272,7 +273,7 @@ public:
     {
         XRPL_ASSERT(
             ptr,
-            "xrpl::SlabAllocator::SlabAllocator::deallocate : non-null "
+            "xrpl::SlabAllocator::deallocate : non-null "
             "input");
 
         for (auto slab = slabs_.load(); slab != nullptr; slab = slab->next)
