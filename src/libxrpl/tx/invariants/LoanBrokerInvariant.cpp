@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ReadView.h>
@@ -11,6 +12,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -21,6 +23,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <algorithm>
+#include <cstdint>
 
 namespace xrpl {
 
@@ -45,6 +48,22 @@ ValidLoanBroker::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef a
             deletedBroker_ = before;
         }
     }
+    // Track what the transaction did to each LoanBroker's Loans.
+    if (before && before->getType() == ltLOAN)
+    {
+        auto& loans = loans_[before->at(sfLoanBrokerID)];
+        loans.principalDelta -= before->at(sfPrincipalOutstanding);
+        if (isDelete)
+            ++loans.deleted;
+    }
+    if (!isDelete && after && after->getType() == ltLOAN)
+    {
+        auto& loans = loans_[after->at(sfLoanBrokerID)];
+        loans.principalDelta += after->at(sfPrincipalOutstanding);
+        if (!before)
+            ++loans.created;
+    }
+
     if (after)
     {
         if (after->getType() == ltLOAN_BROKER)
@@ -106,6 +125,64 @@ ValidLoanBroker::goodZeroDirectory(ReadView const& view, SLE::ConstRef dir, beas
     }
 
     return true;
+}
+
+bool
+ValidLoanBroker::finalizeBookkeeping(
+    STTx const& tx,
+    UInt256 const& brokerID,
+    SLE::const_pointer const& before,
+    SLE const& after,
+    SLE::ConstRef vault,
+    beast::Journal const& j) const
+{
+    auto const it = loans_.find(brokerID);
+    LoanChanges const loans = it != loans_.end() ? it->second : LoanChanges{};
+    bool result = true;
+
+    // Only the Loans count towards a LoanBroker's OwnerCount: LoanSet adds one and LoanDelete takes
+    // one off. A created LoanBroker starts at 0.
+    std::int64_t const ownerCountBefore =
+        before ? static_cast<std::int64_t>(before->at(sfOwnerCount)) : 0;
+    if (static_cast<std::int64_t>(after.at(sfOwnerCount)) - ownerCountBefore !=
+        loans.created - loans.deleted)
+    {
+        JLOG(j.fatal()) << "Invariant failed: Loan Broker owner count must change by the loans "
+                           "created less the loans deleted";
+        result = false;
+    }
+
+    // Legacy and CashBasis vaults round DebtTotal to the vault's scale, so it does not follow the
+    // loans exactly there.
+    if (getVaultVersion(vault) != VaultVersion::FixedPrecision)
+        return result;
+
+    // On a FixedPrecision vault DebtTotal is the principal the LoanBroker's Loans owe: LoanSet adds
+    // the principal, LoanPay takes off the principal paid and a default the Loan's whole principal,
+    // all exactly. It never counts interest.
+    Number const debtTotalBefore = before ? Number(before->at(sfDebtTotal)) : Number{};
+    Number const debtTotal = after.at(sfDebtTotal);
+    if (debtTotal - debtTotalBefore != loans.principalDelta)
+    {
+        JLOG(j.fatal()) << "Invariant failed: Loan Broker debt total must change by the change in "
+                           "its loans' PrincipalOutstanding";
+        result = false;
+    }
+
+    // LoanSet and LoanBrokerSet are the transactions that hold DebtTotal to DebtMaximum. Nothing
+    // else is checked: no other transaction raises DebtTotal on a FixedPrecision vault.
+    Number const debtMaximum = after.at(sfDebtMaximum);
+    bool const debtMaximumChanged = !before || Number(before->at(sfDebtMaximum)) != debtMaximum;
+    if ((tx.getTxnType() == ttLOAN_SET ||
+         (tx.getTxnType() == ttLOAN_BROKER_SET && debtMaximumChanged)) &&
+        debtMaximum != beast::kZero && debtTotal > debtMaximum)
+    {
+        JLOG(j.fatal()) << "Invariant failed: Loan Broker debt total must not exceed its debt "
+                           "maximum";
+        result = false;
+    }
+
+    return result;
 }
 
 bool
@@ -193,6 +270,14 @@ ValidLoanBroker::finalize(
             }
         }
     }
+    // fixLendingProtocolV1_2: a LoanBroker whose Loans changed is checked even if the transaction
+    // left it as it was.
+    if (view.rules().enabled(fixLendingProtocolV1_2))
+    {
+        for (auto const& [brokerID, loans] : loans_)
+            brokers_.emplace(brokerID, BrokerInfo{});
+    }
+
     for (auto const& mpt : mpts_)
     {
         auto const account = view.read(keylet::account(mpt->at(sfAccount)));
@@ -278,6 +363,12 @@ ValidLoanBroker::finalize(
             JLOG(j.fatal()) << "Invariant failed: Loan Broker vault ID is invalid";
             return false;
         }
+        // A LoanBroker the transaction did not update is the same before and after.
+        if (view.rules().enabled(fixLendingProtocolV1_2) &&
+            !finalizeBookkeeping(
+                tx, brokerID, broker.brokerAfter ? before : after, *after, vault, j))
+            return false;
+
         auto const& vaultAsset = vault->at(sfAsset);
         auto const pseudoBalance = accountHolds(
             view,

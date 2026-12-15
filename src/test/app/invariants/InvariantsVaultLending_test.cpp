@@ -25,6 +25,7 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
@@ -364,12 +365,203 @@ class InvariantsVaultLending_test : public InvariantsBase
             precloseIouVault(false));
     }
 
+    // A LoanBroker's DebtTotal moves by its loans' principal and stays within a non-zero
+    // DebtMaximum, and its OwnerCount counts its loans (FV_M3_12).
+    void
+    testLoanBrokerDebtMaximumOwnerCount()
+    {
+        testcase("LoanBroker DebtTotal, DebtMaximum and OwnerCount");
+        using namespace jtx;
+
+        std::string const debtRule =
+            "Loan Broker debt total must change by the change in its loans' PrincipalOutstanding";
+        std::string const maximumRule = "Loan Broker debt total must not exceed its debt maximum";
+        std::string const ownerCountRule =
+            "Loan Broker owner count must change by the loans created less the loans deleted";
+
+        std::optional<Keylet> brokerKeylet;
+        Preclose const precloseBroker = [&](Account const& a1, Account const&, Env& env) {
+            brokerKeylet = createLoanBroker(a1, env, PrettyAsset{xrpIssue(), 1'000'000});
+            return true;
+        };
+        // Lets editBroker change the broker.
+        auto const changeBroker = [&](std::function<void(SLE&)> const& editBroker) -> Precheck {
+            return [&, editBroker](Account const&, Account const&, ApplyContext& ac) {
+                auto const sleBroker = ac.view().peek(*brokerKeylet);
+                if (!sleBroker)
+                    return false;
+                editBroker(*sleBroker);
+                ac.view().update(sleBroker);
+                return true;
+            };
+        };
+        // Creates a loan of 100 under the broker and lets editBroker change the broker.
+        auto const createLoan = [&](std::function<void(SLE&)> const& editBroker) -> Precheck {
+            return [&, editBroker](Account const&, Account const& a2, ApplyContext& ac) {
+                auto const sleBroker = ac.view().peek(*brokerKeylet);
+                if (!sleBroker)
+                    return false;
+                auto const sleLoan = makeLoanSle(brokerKeylet->key, 1, a2.id());
+                sleLoan->at(sfPrincipalOutstanding) = Number(100);
+                sleLoan->at(sfTotalValueOutstanding) = Number(100);
+                sleLoan->setFieldU32(sfPaymentRemaining, 1);
+                ac.view().insert(sleLoan);
+                editBroker(*sleBroker);
+                ac.view().update(sleBroker);
+                return true;
+            };
+        };
+        STTx const brokerSet{ttLOAN_BROKER_SET, [](STObject&) {}};
+        STTx const loanSet{
+            ttLOAN_SET, [](STObject& tx) { tx.at(sfPrincipalRequested) = Number(100); }};
+
+        // A LoanBrokerSet that sets a DebtMaximum below DebtTotal, and moves DebtTotal with no
+        // loan.
+        doInvariantCheck(
+            makeEnv(testableAmendments()),
+            {maximumRule, debtRule},
+            changeBroker([](SLE& broker) {
+                broker.at(sfDebtMaximum) = Number(1);
+                broker.at(sfDebtTotal) = Number(2);
+            }),
+            XRPAmount{},
+            brokerSet,
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseBroker,
+            TxAccount::A1);
+
+        // A LoanBrokerSet that counts an object that is not a loan.
+        doInvariantCheck(
+            makeEnv(testableAmendments()),
+            {ownerCountRule},
+            changeBroker([](SLE& broker) { broker.at(sfOwnerCount) += 1; }),
+            XRPAmount{},
+            brokerSet,
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseBroker,
+            TxAccount::A1);
+
+        // A LoanSet that takes DebtTotal past DebtMaximum.
+        doInvariantCheck(
+            makeEnv(testableAmendments()),
+            {maximumRule},
+            createLoan([](SLE& broker) {
+                broker.at(sfDebtMaximum) = Number(50);
+                broker.at(sfDebtTotal) += Number(100);
+                broker.at(sfOwnerCount) += 1;
+            }),
+            XRPAmount{},
+            loanSet,
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseBroker,
+            TxAccount::A1);
+
+        // A LoanSet that books one unit more debt than the loan's principal.
+        doInvariantCheck(
+            makeEnv(testableAmendments()),
+            {debtRule},
+            createLoan([](SLE& broker) {
+                broker.at(sfDebtTotal) += Number(101);
+                broker.at(sfOwnerCount) += 1;
+            }),
+            XRPAmount{},
+            loanSet,
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseBroker,
+            TxAccount::A1);
+
+        // A LoanSet that does not count the loan.
+        doInvariantCheck(
+            makeEnv(testableAmendments()),
+            {ownerCountRule},
+            createLoan([](SLE& broker) { broker.at(sfDebtTotal) += Number(100); }),
+            XRPAmount{},
+            loanSet,
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseBroker,
+            TxAccount::A1);
+
+        // A LoanDelete of a paid-off loan, under a broker with another loan of 5 outstanding.
+        {
+            Env env{*this, testableAmendments()};
+            Account const owner{"owner"};
+            Account const borrower{"borrower"};
+            env.fund(XRP(1000), owner, borrower);
+            auto const keylet = createLoanBroker(owner, env, PrettyAsset{xrpIssue(), 1'000'000});
+            env.close();
+            auto const loanKeylet = keylet::loan(keylet.key, SeqProxy::rawSequence(1));
+            Seed const seed = [&](OpenView& ov) {
+                ov.rawInsert(makeLoanSle(keylet.key, 1, borrower.id()));
+                auto const sleBroker = std::make_shared<SLE>(*ov.read(keylet));
+                sleBroker->at(sfDebtTotal) = Number(5);
+                sleBroker->at(sfOwnerCount) = 2u;
+                ov.rawReplace(sleBroker);
+            };
+            STTx const loanDelete{
+                ttLOAN_DELETE, [&](STObject& tx) { tx.at(sfLoanID) = loanKeylet.key; }};
+            auto const deleteLoan = [&](std::function<void(SLE&)> const& editBroker) -> Change {
+                return [&, editBroker](ApplyContext& ac) {
+                    auto const sleLoan = ac.view().peek(loanKeylet);
+                    auto const sleBroker = ac.view().peek(keylet);
+                    if (!sleLoan || !sleBroker)
+                        return false;
+                    ac.view().erase(sleLoan);
+                    editBroker(*sleBroker);
+                    ac.view().update(sleBroker);
+                    return true;
+                };
+            };
+            struct Case
+            {
+                std::string name;
+                std::function<void(SLE&)> editBroker;
+                std::string expected;
+            };
+            std::vector<Case> const cases{
+                {
+                    .name = "LoanDelete that forgives debt",
+                    .editBroker =
+                        [](SLE& broker) {
+                            broker.at(sfOwnerCount) -= 1;
+                            broker.at(sfDebtTotal) -= Number(1);
+                        },
+                    .expected = debtRule,
+                },
+                {
+                    .name = "LoanDelete that keeps counting the loan",
+                    .editBroker = [](SLE& broker) { broker.at(sfDebtTotal) = Number(5); },
+                    .expected = ownerCountRule,
+                },
+            };
+            for (auto const& c : cases)
+            {
+                auto const outcome = runSeeded(env, loanDelete, seed, deleteLoan(c.editBroker));
+                if (!outcome)
+                    continue;
+                BEAST_EXPECTS(outcome->result == tecINVARIANT_FAILED, c.name);
+                BEAST_EXPECTS(outcome->logs.contains(c.expected), c.name + ": " + outcome->logs);
+            }
+
+            // None of these is checked without fixLendingProtocolV1_2.
+            env.disableFeature(fixLendingProtocolV1_2);
+            env.close();
+            if (auto const outcome =
+                    runSeeded(env, loanDelete, seed, deleteLoan(cases[1].editBroker)))
+            {
+                BEAST_EXPECTS(
+                    !outcome->logs.contains(ownerCountRule) && !outcome->logs.contains(debtRule),
+                    outcome->logs);
+            }
+        }
+    }
+
 public:
     void
     run() override
     {
         testForceBurnAssetFields();
         testNonVaultTxAndInheritedTransfer();
+        testLoanBrokerDebtMaximumOwnerCount();
     }
 };
 

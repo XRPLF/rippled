@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ReadView.h>
@@ -8,6 +9,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 
+#include <cstdint>
 #include <map>
 #include <vector>
 
@@ -24,6 +26,14 @@ namespace xrpl {
  *    `OwnerCount` is zero and its pre-state `DebtTotal` rounds to zero at the
  *    vault's `AssetsTotal` scale, as `LoanBrokerDelete::preclaim` requires.
  * 3. At most one `ltLOAN_BROKER` may be deleted in a single transaction.
+ * 4. Under fixLendingProtocolV1_2:
+ *    - a LoanBroker's `OwnerCount` changes by exactly the number of its Loans
+ *      the transaction created less the number it deleted
+ *    - on a FixedPrecision vault, a LoanBroker's `DebtTotal` changes by exactly
+ *      the change in `PrincipalOutstanding` of its Loans the transaction
+ *      touched (a created Loan counts 0 before, a deleted one 0 after)
+ *    - on a FixedPrecision vault, after a `LoanSet`, or a `LoanBrokerSet` that
+ *      changes `DebtMaximum`, a non-zero `DebtMaximum` is not below `DebtTotal`
  *
  */
 class ValidLoanBroker
@@ -41,6 +51,17 @@ class ValidLoanBroker
     // pseudo-accounts. Key is the brokerID / index. It will be used to find the
     // LoanBroker object if brokerBefore and brokerAfter are nullptr
     std::map<UInt256, BrokerInfo> brokers_;
+    // What the transaction did to the Loans of a LoanBroker.
+    struct LoanChanges
+    {
+        // The sum of the change (after less before) in PrincipalOutstanding. A created Loan
+        // counts 0 before and a deleted one 0 after.
+        Number principalDelta = 0;
+        std::int32_t created = 0;
+        std::int32_t deleted = 0;
+    };
+    // Key is the brokerID.
+    std::map<UInt256, LoanChanges> loans_;
     // The broker whose ledger entry was deleted by this transaction, if any.
     // Only ttLOAN_BROKER_DELETE removes a broker, and it removes exactly one.
     // This is the pre-transaction state, which is what LoanBrokerDelete::preclaim
@@ -59,6 +80,23 @@ class ValidLoanBroker
 
     static bool
     goodZeroDirectory(ReadView const& view, SLE::ConstRef dir, beast::Journal const& j);
+
+    /**
+     * @brief The fixLendingProtocolV1_2 bookkeeping checks for one LoanBroker.
+     *
+     * @param before The LoanBroker before the transaction, or nullptr if the transaction created
+     * it.
+     * @param after The LoanBroker after the transaction.
+     * @param vault The LoanBroker's Vault.
+     */
+    [[nodiscard]] bool
+    finalizeBookkeeping(
+        STTx const& tx,
+        UInt256 const& brokerID,
+        SLE::const_pointer const& before,
+        SLE const& after,
+        SLE::ConstRef vault,
+        beast::Journal const& j) const;
 
 public:
     void

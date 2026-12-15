@@ -117,6 +117,78 @@ class LoanManageFixedPrecision_test : public LoanManageFixedPrecisionBase
         checkVaultLoanSums(env, fixture, {defaulted, kept}, "default with interest");
     }
 
+    // A real LoanSet, LoanPay, default and LoanDelete. After each, the broker's DebtTotal is the
+    // loan's PrincipalOutstanding, its OwnerCount counts the loan, and the vault's YieldUnrealized
+    // is the loan's interest outstanding: what ValidLoanBroker and ValidVault check every step.
+    void
+    testBookkeepingFollowsTheLoan()
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        testcase("Lending: DebtTotal, OwnerCount and YieldUnrealized follow the loan");
+
+        Env env(*this, features());
+        auto const [issuer, owner, depositor, asset] = setupIou(env);
+        auto const fixture = setupLendingVault(
+            env,
+            owner,
+            depositor,
+            asset,
+            Number{1'000},
+            std::chrono::seconds{1'000'000},
+            std::nullopt,
+            TenthBips32(0),
+            TenthBips32(0),
+            TenthBips16(10'000));
+        expectFixedPrecisionVault(env, fixture);
+
+        auto const expectBooked =
+            [&](Keylet const& loanKeylet, std::uint32_t ownerCount, std::string const& label) {
+                auto const brokerSle = env.le(fixture.brokerKeylet);
+                auto const vaultSle = env.le(fixture.vaultKeylet);
+                auto const loanSle = env.le(loanKeylet);
+                if (!BEAST_EXPECT(brokerSle && vaultSle))
+                    return;
+                Number const principal = loanSle ? Number(loanSle->at(sfPrincipalOutstanding)) : 0;
+                Number const interest = loanSle
+                    ? loanSle->at(sfTotalValueOutstanding) - loanSle->at(sfPrincipalOutstanding) -
+                        loanSle->at(sfManagementFeeOutstanding)
+                    : Number{};
+                BEAST_EXPECTS(Number(brokerSle->at(sfDebtTotal)) == principal, label);
+                BEAST_EXPECTS(brokerSle->at(sfOwnerCount) == ownerCount, label);
+                BEAST_EXPECTS(Number(vaultSle->at(sfYieldUnrealized)) == interest, label);
+            };
+
+        auto const loanKeylet =
+            openLoan(env, fixture, Number{300}, 3, {.interestRate = TenthBips32(12'000)});
+        expectBooked(loanKeylet, 1, "after LoanSet");
+        if (auto const loanSle = env.le(loanKeylet); BEAST_EXPECT(loanSle))
+        {
+            BEAST_EXPECT(
+                loanSle->at(sfTotalValueOutstanding) > loanSle->at(sfPrincipalOutstanding));
+        }
+
+        auto const loanSle = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loanSle))
+            return;
+        env(pay(depositor, loanKeylet.key, asset(Number(loanSle->at(sfPeriodicPayment))).value()));
+        env.close();
+        expectBooked(loanKeylet, 1, "after LoanPay");
+        if (auto const paidSle = env.le(loanKeylet); BEAST_EXPECT(paidSle))
+            BEAST_EXPECT(paidSle->at(sfPaymentRemaining) == 2);
+
+        defaultAfterGrace(env, owner, loanKeylet);
+        expectBooked(loanKeylet, 1, "after default");
+        if (auto const defaultedSle = env.le(loanKeylet); BEAST_EXPECT(defaultedSle))
+            BEAST_EXPECT(defaultedSle->isFlag(lsfLoanDefault));
+
+        env(del(owner, loanKeylet.key));
+        env.close();
+        BEAST_EXPECT(!env.le(loanKeylet));
+        expectBooked(loanKeylet, 0, "after LoanDelete");
+    }
+
     void
     testLendingDefaultWithPartialCover()
     {
@@ -2137,6 +2209,7 @@ public:
         testLendingAssetsDeployedDefault();
         testDefaultRemovesOnlyThatLoansScheduledInterest();
         testLendingDefaultWithPartialCover();
+        testBookkeepingFollowsTheLoan();
         testLendingDefaultOfImpairedLoan();
         testLendingImpairUnimpairDefault();
         for (AssetKind const kind : kAssetKinds)

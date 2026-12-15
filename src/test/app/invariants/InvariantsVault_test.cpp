@@ -330,14 +330,16 @@ class InvariantsVault_test : public InvariantsBase
         // Puts a loan of 100 with one payment left under a new closed XRP broker, lets tx change
         // it and runs every invariant. seedLoan completes the loan before tx, and changeLoan is
         // what tx does to it. The vault is created with every amendment, so it is FixedPrecision.
-        // The loan is booked in the vault, which has one share outstanding. A loan transaction
-        // books the change in the vault and then lets changeVault edit it.
+        // The loan is booked in the vault, which has one share outstanding, and in the broker. A
+        // loan transaction books the change in the vault and the broker and then lets changeVault
+        // and changeBroker edit them.
         auto const runLoanChange =
             [&](STTx const& tx,
                 EditLoan const& seedLoan,
                 EditLoan const& changeLoan,
                 std::optional<UInt256> const& disabledAfterSetup = std::nullopt,
-                EditVault const& changeVault = {}) -> std::optional<LoanChangeOutcome> {
+                EditVault const& changeVault = {},
+                EditVault const& changeBroker = {}) -> std::optional<LoanChangeOutcome> {
             Env env{*this, all_};
             Account const a1{"A1"};
             Account const a2{"A2"};
@@ -374,6 +376,11 @@ class InvariantsVault_test : public InvariantsBase
                     *env.le(keylet::mptokenIssuance(sleVault->at(sfShareMPTID))));
                 sleShares->at(sfOutstandingAmount) = std::uint64_t{1};
                 ov.rawReplace(sleShares);
+                // The broker also has a loan of 10 that the transaction does not touch.
+                auto const sleSeededBroker = std::make_shared<SLE>(*env.le(brokerKeylet));
+                sleSeededBroker->at(sfDebtTotal) = sleLoan->at(sfPrincipalOutstanding) + Number(10);
+                sleSeededBroker->at(sfOwnerCount) = 2u;
+                ov.rawReplace(sleSeededBroker);
             }
 
             test::StreamSink sink{beast::Severity::Warning};
@@ -400,6 +407,15 @@ class InvariantsVault_test : public InvariantsBase
                 if (changeVault)
                     changeVault(*sleWrittenVault);
                 ac.view().update(sleWrittenVault);
+
+                auto const sleWrittenBroker = ac.view().peek(brokerKeylet);
+                if (!BEAST_EXPECT(sleWrittenBroker))
+                    return std::nullopt;
+                sleWrittenBroker->at(sfDebtTotal) +=
+                    sleLoan->at(sfPrincipalOutstanding) - loanBefore.at(sfPrincipalOutstanding);
+                if (changeBroker)
+                    changeBroker(*sleWrittenBroker);
+                ac.view().update(sleWrittenBroker);
             }
 
             TER const result = transactor->checkInvariants(
@@ -1146,9 +1162,12 @@ class InvariantsVault_test : public InvariantsBase
         // circuits and returns success without inspecting the loan or the
         // vault. The same state that trips the principal-outstanding check
         // under V1_1 must be silently accepted here. Without V1_1 the Vault is
-        // Legacy, not FixedPrecision, whose AssetsTotal-sync invariant would fire.
+        // Legacy, not FixedPrecision, whose AssetsTotal-sync invariant would fire. The loan has no
+        // broker, which ValidLoanBroker checks from fixLendingProtocolV1_2, so that is off too.
         doInvariantCheck(
-            makeEnv(all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_3),
+            makeEnv(
+                all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_3 -
+                fixLendingProtocolV1_2),
             {},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                 auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
@@ -1807,6 +1826,14 @@ class InvariantsVault_test : public InvariantsBase
                 },
             };
 
+            // Every case also fails with the broker's DebtTotal one off the loan's principal.
+            std::string const debtRule =
+                "Loan Broker debt total must change by the change in its loans' "
+                "PrincipalOutstanding";
+            auto const moveDebt = [](int amount) -> EditVault {
+                return [amount](SLE& broker) { broker.at(sfDebtTotal) += Number(amount); };
+            };
+
             for (auto const& c : cases)
             {
                 if (auto const outcome = runLoanChange(c.tx, c.seedLoan, c.changeLoan))
@@ -1820,6 +1847,15 @@ class InvariantsVault_test : public InvariantsBase
                     BEAST_EXPECTS(outcome->result == tecINVARIANT_FAILED, c.name);
                     BEAST_EXPECTS(
                         outcome->logs.contains(b.expected), c.name + ": " + outcome->logs);
+                }
+                for (int const amount : {1, -1})
+                {
+                    auto const outcome = runLoanChange(
+                        c.tx, c.seedLoan, c.changeLoan, std::nullopt, {}, moveDebt(amount));
+                    if (!outcome)
+                        continue;
+                    BEAST_EXPECTS(outcome->result == tecINVARIANT_FAILED, c.name);
+                    BEAST_EXPECTS(outcome->logs.contains(debtRule), c.name + ": " + outcome->logs);
                 }
             }
         }
@@ -3864,6 +3900,12 @@ class InvariantsVault_test : public InvariantsBase
                 sleLoan->at(sfGracePeriod) = schedule.grace;
                 sleLoan->at(sfTotalValueOutstanding) = Number(100);
                 ac.view().insert(sleLoan);
+                // The broker counts the loan.
+                auto const sleBroker = ac.view().peek(brokerKeylet);
+                if (!BEAST_EXPECT(sleBroker))
+                    continue;
+                sleBroker->at(sfOwnerCount) += 1;
+                ac.view().update(sleBroker);
 
                 auto transactor = makeTransactor(ac);
                 if (!BEAST_EXPECT(transactor))
