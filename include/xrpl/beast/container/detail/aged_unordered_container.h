@@ -408,53 +408,71 @@ private:
         std::reference_wrapper<ClockType> clock;
     };
 
-    class Buckets
+    /**
+     * The hash table together with its bucket array, which the hash table does not own.
+     */
+    class Table
     {
     public:
         using VecType = std::vector<
             BucketType,
             typename std::allocator_traits<Allocator>::template rebind_alloc<BucketType>>;
 
-        Buckets() : maxLoadFactor_(1.f), vec_()
+        /**
+         * @param config The hash function, the key comparison and the allocator of the table.
+         */
+        explicit Table(ConfigT const& config)
+            : vec_(ContType::suggested_upper_bucket_count(0), config.alloc())
+            , cont_(
+                  BucketTraits(vec_.data(), vec_.size()),
+                  std::cref(config.valueHash()),
+                  std::cref(config.keyValueEqual()))
         {
-            vec_.resize(ContType::suggested_upper_bucket_count(0));
         }
 
-        Buckets(Allocator const& alloc) : maxLoadFactor_(1.f), vec_(alloc)
+        Table(Table&& other) = default;
+        Table(Table const&) = delete;
+        Table&
+        operator=(Table const&) = delete;
+        Table&
+        operator=(Table&&) = delete;
+
+        /**
+         * @return The hash table, for the operations on elements.
+         */
+        ContType*
+        operator->() const
         {
-            vec_.resize(ContType::suggested_upper_bucket_count(0));
-        }
-
-        Buckets(Buckets const&) = default;
-        Buckets(Buckets&&) = default;
-
-        // Only a function that takes the container can replace the buckets.
-        Buckets&
-        operator=(Buckets const&) = delete;
-        Buckets&
-        operator=(Buckets&&) = delete;
-
-        operator BucketTraits()
-        {
-            return BucketTraits(&vec_[0], vec_.size());
+            return &cont_;
         }
 
         /**
-         * Replace the buckets of an empty container with new ones.
+         * Exchange the elements and the buckets with another table.
+         *
+         * @param other The other table.
+         */
+        void
+        swap(Table& other) noexcept
+        {
+            std::swap(maxLoadFactor_, other.maxLoadFactor_);
+            vec_.swap(other.vec_);
+            cont_.swap(other.cont_);
+        }
+
+        /**
+         * Replace the buckets of the empty table with new ones.
          *
          * @param alloc The allocator of the new buckets.
-         * @param c The container, which refers to the new buckets on return.
          */
-        template <class Container>
         void
-        reset(Allocator const& alloc, Container& c)
+        reset(Allocator const& alloc)
         {
-            Buckets fresh(alloc);
-            c.rehash(fresh);
+            VecType fresh(ContType::suggested_upper_bucket_count(0), alloc);
+            cont_.rehash(BucketTraits(fresh.data(), fresh.size()));
             // A move construction keeps the address of the buckets and cannot throw.
             std::destroy_at(&vec_);
-            std::construct_at(&vec_, std::move(fresh.vec_));
-            maxLoadFactor_ = fresh.maxLoadFactor_;
+            std::construct_at(&vec_, std::move(fresh));
+            maxLoadFactor_ = 1.f;
         }
 
         [[nodiscard]] SizeType
@@ -475,10 +493,13 @@ private:
             return maxLoadFactor_;
         }
 
-        // count is the number of buckets
-        template <class Container>
+        /**
+         * Change the number of buckets.
+         *
+         * @param count The new number of buckets.
+         */
         void
-        rehash(SizeType count, Container& c)
+        rehash(SizeType count)
         {
             SizeType const size(vec_.size());
             if (count == size)
@@ -490,7 +511,7 @@ private:
                 VecType vec(vec_.get_allocator());
                 std::swap(vec_, vec);
                 vec_.resize(count);
-                c.rehash(BucketTraits(&vec_[0], vec_.size()));
+                cont_.rehash(BucketTraits(vec_.data(), vec_.size()));
                 return;
             }
             // Rehash in place.
@@ -499,27 +520,30 @@ private:
                 // This should not reallocate since
                 // we checked capacity earlier.
                 vec_.resize(count);
-                c.rehash(BucketTraits(&vec_[0], count));
+                cont_.rehash(BucketTraits(vec_.data(), count));
                 return;
             }
             // Resize must happen after rehash otherwise
             // we might destroy non-empty buckets.
-            c.rehash(BucketTraits(&vec_[0], count));
+            cont_.rehash(BucketTraits(vec_.data(), count));
             vec_.resize(count);
         }
 
-        // Resize the buckets to accommodate at least n items.
-        template <class Container>
+        /**
+         * Change the number of buckets to hold a number of elements.
+         *
+         * @param n The number of elements.
+         */
         void
-        resize(SizeType n, Container& c)
+        resize(SizeType n)
         {
-            SizeType const suggested(ContType::suggested_upper_bucket_count(n));
-            rehash(suggested, c);
+            rehash(ContType::suggested_upper_bucket_count(n));
         }
 
     private:
-        float maxLoadFactor_;
+        float maxLoadFactor_ = 1.f;
         VecType vec_;
+        ContType mutable cont_;
     };
 
     template <class... Args>
@@ -559,7 +583,7 @@ private:
     unlinkAndDeleteElement(Element const* p)
     {
         chronological.list_.erase(chronological.list_.iterator_to(*p));
-        cont_.erase(cont_.iterator_to(*p));
+        table_->erase(table_->iterator_to(*p));
         deleteElement(p);
     }
 
@@ -907,44 +931,44 @@ public:
     Iterator
     begin()
     {
-        return Iterator(cont_.begin());
+        return Iterator(table_->begin());
     }
 
     ConstIterator
     begin() const
     {
-        return ConstIterator(cont_.begin());
+        return ConstIterator(table_->begin());
     }
 
     ConstIterator
     cbegin() const
     {
-        return ConstIterator(cont_.begin());
+        return ConstIterator(table_->begin());
     }
 
     Iterator
     end()
     {
-        return Iterator(cont_.end());
+        return Iterator(table_->end());
     }
 
     ConstIterator
     end() const
     {
-        return ConstIterator(cont_.end());
+        return ConstIterator(table_->end());
     }
 
     ConstIterator
     cend() const
     {
-        return ConstIterator(cont_.end());
+        return ConstIterator(table_->end());
     }
 
     Iterator
     iteratorTo(ValueType& value)
     {
         static_assert(std::is_standard_layout_v<Element>, "must be standard layout");
-        return cont_.iterator_to(*reinterpret_cast<Element*>(
+        return table_->iterator_to(*reinterpret_cast<Element*>(
             reinterpret_cast<uint8_t*>(&value) -
             ((std::size_t)std::addressof(((Element*)0)->member))));
     }
@@ -953,7 +977,7 @@ public:
     iteratorTo(ValueType const& value) const
     {
         static_assert(std::is_standard_layout_v<Element>, "must be standard layout");
-        return cont_.iterator_to(*reinterpret_cast<Element const*>(
+        return table_->iterator_to(*reinterpret_cast<Element const*>(
             reinterpret_cast<uint8_t const*>(&value) -
             ((std::size_t)std::addressof(((Element*)0)->member))));
     }
@@ -967,13 +991,13 @@ public:
     bool
     empty() const noexcept
     {
-        return cont_.empty();
+        return table_->empty();
     }
 
     SizeType
     size() const noexcept
     {
-        return cont_.size();
+        return table_->size();
     }
 
     SizeType
@@ -1159,7 +1183,7 @@ public:
     SizeType
     count(K const& k) const
     {
-        return cont_.count(
+        return table_->count(
             k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()));
     }
 
@@ -1169,7 +1193,7 @@ public:
     find(K const& k)
     {
         return Iterator(
-            cont_.find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
+            table_->find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
     }
 
     // VFALCO TODO Respect is_transparent (c++14)
@@ -1178,7 +1202,7 @@ public:
     find(K const& k) const
     {
         return ConstIterator(
-            cont_.find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
+            table_->find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
     }
 
     // VFALCO TODO Respect is_transparent (c++14)
@@ -1186,7 +1210,7 @@ public:
     std::pair<Iterator, Iterator>
     equalRange(K const& k)
     {
-        auto const r(cont_.equal_range(
+        auto const r(table_->equal_range(
             k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
         return std::make_pair(Iterator(r.first), Iterator(r.second));
     }
@@ -1196,7 +1220,7 @@ public:
     std::pair<ConstIterator, ConstIterator>
     equalRange(K const& k) const
     {
-        auto const r(cont_.equal_range(
+        auto const r(table_->equal_range(
             k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
         return std::make_pair(ConstIterator(r.first), ConstIterator(r.second));
     }
@@ -1210,55 +1234,55 @@ public:
     LocalIterator
     begin(SizeType n)
     {
-        return LocalIterator(cont_.begin(n));
+        return LocalIterator(table_->begin(n));
     }
 
     ConstLocalIterator
     begin(SizeType n) const
     {
-        return ConstLocalIterator(cont_.begin(n));
+        return ConstLocalIterator(table_->begin(n));
     }
 
     ConstLocalIterator
     cbegin(SizeType n) const
     {
-        return ConstLocalIterator(cont_.begin(n));
+        return ConstLocalIterator(table_->begin(n));
     }
 
     LocalIterator
     end(SizeType n)
     {
-        return LocalIterator(cont_.end(n));
+        return LocalIterator(table_->end(n));
     }
 
     ConstLocalIterator
     end(SizeType n) const
     {
-        return ConstLocalIterator(cont_.end(n));
+        return ConstLocalIterator(table_->end(n));
     }
 
     ConstLocalIterator
     cend(SizeType n) const
     {
-        return ConstLocalIterator(cont_.end(n));
+        return ConstLocalIterator(table_->end(n));
     }
 
     SizeType
     bucketCount() const
     {
-        return cont_.bucket_count();
+        return table_->bucket_count();
     }
 
     SizeType
     maxBucketCount() const
     {
-        return buck_.maxBucketCount();
+        return table_.maxBucketCount();
     }
 
     SizeType
     bucketSize(SizeType n) const
     {
-        return cont_.bucket_size(n);
+        return table_->bucket_size(n);
     }
 
     SizeType
@@ -1268,7 +1292,7 @@ public:
             bucketCount() != 0,
             "beast::detail::AgedUnorderedContainer::bucket : nonzero bucket "
             "count");
-        return cont_.bucket(k, std::cref(config_.hashFunction()));
+        return table_->bucket(k, std::cref(config_.hashFunction()));
     }
 
     //--------------------------------------------------------------------------
@@ -1280,26 +1304,26 @@ public:
     float
     loadFactor() const
     {
-        return size() / static_cast<float>(cont_.bucket_count());
+        return size() / static_cast<float>(table_->bucket_count());
     }
 
     float
     maxLoadFactor() const
     {
-        return buck_.maxLoadFactor();
+        return table_.maxLoadFactor();
     }
 
     void
     maxLoadFactor(float ml)
     {
-        buck_.maxLoadFactor() = std::max(ml, buck_.maxLoadFactor());
+        table_.maxLoadFactor() = std::max(ml, table_.maxLoadFactor());
     }
 
     void
     rehash(SizeType count)
     {
         count = std::max(count, SizeType(size() / maxLoadFactor()));
-        buck_.rehash(count, cont_);
+        table_.rehash(count);
     }
 
     void
@@ -1387,7 +1411,7 @@ private:
     maybeRehash(SizeType additional)
     {
         if (wouldExceed(additional))
-            buck_.resize(size() + additional, cont_);
+            table_.resize(size() + additional);
         XRPL_ASSERT(
             loadFactor() <= maxLoadFactor(),
             "beast::detail::AgedUnorderedContainer::maybeRehash : maximum "
@@ -1468,8 +1492,7 @@ private:
 
 private:
     ConfigT config_;
-    Buckets buck_;
-    ContType mutable cont_;
+    Table table_;
 };
 
 //------------------------------------------------------------------------------
@@ -1485,8 +1508,7 @@ template <
     class Allocator>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(ClockType& clock)
-    : config_(clock)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock), table_(config_)
 {
 }
 
@@ -1501,8 +1523,7 @@ template <
     class Allocator>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(ClockType& clock, Hash const& hash)
-    : config_(clock, hash)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash), table_(config_)
 {
 }
 
@@ -1517,8 +1538,7 @@ template <
     class Allocator>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(ClockType& clock, KeyEqual const& keyEq)
-    : config_(clock, keyEq)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, keyEq), table_(config_)
 {
 }
 
@@ -1533,9 +1553,7 @@ template <
     class Allocator>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(ClockType& clock, Allocator const& alloc)
-    : config_(clock, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, alloc), table_(config_)
 {
 }
 
@@ -1550,8 +1568,7 @@ template <
     class Allocator>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(ClockType& clock, Hash const& hash, KeyEqual const& keyEq)
-    : config_(clock, hash, keyEq)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash, keyEq), table_(config_)
 {
 }
 
@@ -1566,9 +1583,7 @@ template <
     class Allocator>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(ClockType& clock, Hash const& hash, Allocator const& alloc)
-    : config_(clock, hash, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash, alloc), table_(config_)
 {
 }
 
@@ -1583,9 +1598,7 @@ template <
     class Allocator>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(ClockType& clock, KeyEqual const& keyEq, Allocator const& alloc)
-    : config_(clock, keyEq, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, keyEq, alloc), table_(config_)
 {
 }
 
@@ -1604,9 +1617,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         Hash const& hash,
         KeyEqual const& keyEq,
         Allocator const& alloc)
-    : config_(clock, hash, keyEq, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash, keyEq, alloc), table_(config_)
 {
 }
 
@@ -1622,8 +1633,7 @@ template <
 template <class InputIt>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock)
-    : config_(clock)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock), table_(config_)
 {
     insert(first, last);
 }
@@ -1640,8 +1650,7 @@ template <
 template <class InputIt>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock, Hash const& hash)
-    : config_(clock, hash)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash), table_(config_)
 {
     insert(first, last);
 }
@@ -1658,8 +1667,7 @@ template <
 template <class InputIt>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock, KeyEqual const& keyEq)
-    : config_(clock, keyEq)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, keyEq), table_(config_)
 {
     insert(first, last);
 }
@@ -1676,9 +1684,7 @@ template <
 template <class InputIt>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock, Allocator const& alloc)
-    : config_(clock, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, alloc), table_(config_)
 {
     insert(first, last);
 }
@@ -1700,8 +1706,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         ClockType& clock,
         Hash const& hash,
         KeyEqual const& keyEq)
-    : config_(clock, hash, keyEq)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash, keyEq), table_(config_)
 {
     insert(first, last);
 }
@@ -1723,9 +1728,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         ClockType& clock,
         Hash const& hash,
         Allocator const& alloc)
-    : config_(clock, hash, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash, alloc), table_(config_)
 {
     insert(first, last);
 }
@@ -1747,9 +1750,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         ClockType& clock,
         KeyEqual const& keyEq,
         Allocator const& alloc)
-    : config_(clock, keyEq, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, keyEq, alloc), table_(config_)
 {
     insert(first, last);
 }
@@ -1772,9 +1773,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         Hash const& hash,
         KeyEqual const& keyEq,
         Allocator const& alloc)
-    : config_(clock, hash, keyEq, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash, keyEq, alloc), table_(config_)
 {
     insert(first, last);
 }
@@ -1790,9 +1789,7 @@ template <
     class Allocator>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(AgedUnorderedContainer const& other)
-    : config_(other.config_)
-    , buck_(config_.alloc())
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(other.config_), table_(config_)
 {
     insert(other.cbegin(), other.cend());
 }
@@ -1808,9 +1805,7 @@ template <
     class Allocator>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(AgedUnorderedContainer const& other, Allocator const& alloc)
-    : config_(other.config_, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(other.config_, alloc), table_(config_)
 {
     insert(other.cbegin(), other.cend());
 }
@@ -1826,9 +1821,7 @@ template <
     class Allocator>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(AgedUnorderedContainer&& other)
-    : config_(std::move(other.config_))
-    , buck_(std::move(other.buck_))
-    , cont_(std::move(other.cont_))
+    : config_(std::move(other.config_)), table_(std::move(other.table_))
 {
     chronological.list_ = std::move(other.chronological.list_);
 }
@@ -1847,9 +1840,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
         AgedUnorderedContainer&& other,
         Allocator const& alloc)
-    : config_(std::move(other.config_), alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(std::move(other.config_), alloc), table_(config_)
 {
     insert(other.cbegin(), other.cend());
     other.clear();
@@ -1866,8 +1857,7 @@ template <
     class Allocator>
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
     AgedUnorderedContainer(std::initializer_list<ValueType> init, ClockType& clock)
-    : config_(clock)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock), table_(config_)
 {
     insert(init.begin(), init.end());
 }
@@ -1886,8 +1876,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         std::initializer_list<ValueType> init,
         ClockType& clock,
         Hash const& hash)
-    : config_(clock, hash)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash), table_(config_)
 {
     insert(init.begin(), init.end());
 }
@@ -1906,8 +1895,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         std::initializer_list<ValueType> init,
         ClockType& clock,
         KeyEqual const& keyEq)
-    : config_(clock, keyEq)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, keyEq), table_(config_)
 {
     insert(init.begin(), init.end());
 }
@@ -1926,9 +1914,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         std::initializer_list<ValueType> init,
         ClockType& clock,
         Allocator const& alloc)
-    : config_(clock, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, alloc), table_(config_)
 {
     insert(init.begin(), init.end());
 }
@@ -1948,8 +1934,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         ClockType& clock,
         Hash const& hash,
         KeyEqual const& keyEq)
-    : config_(clock, hash, keyEq)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash, keyEq), table_(config_)
 {
     insert(init.begin(), init.end());
 }
@@ -1969,9 +1954,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         ClockType& clock,
         Hash const& hash,
         Allocator const& alloc)
-    : config_(clock, hash, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash, alloc), table_(config_)
 {
     insert(init.begin(), init.end());
 }
@@ -1991,9 +1974,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         ClockType& clock,
         KeyEqual const& keyEq,
         Allocator const& alloc)
-    : config_(clock, keyEq, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, keyEq, alloc), table_(config_)
 {
     insert(init.begin(), init.end());
 }
@@ -2014,9 +1995,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         Hash const& hash,
         KeyEqual const& keyEq,
         Allocator const& alloc)
-    : config_(clock, hash, keyEq, alloc)
-    , buck_(alloc)
-    , cont_(buck_, std::cref(config_.valueHash()), std::cref(config_.keyValueEqual()))
+    : config_(clock, hash, keyEq, alloc), table_(config_)
 {
     insert(init.begin(), init.end());
 }
@@ -2054,7 +2033,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         SizeType const n(other.size());
         clear();
         config_ = other.config_;
-        buck_.reset(config_.alloc(), cont_);
+        table_.reset(config_.alloc());
         maybeRehash(n);
         insertUnchecked(other.begin(), other.end());
     }
@@ -2077,7 +2056,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     SizeType const n(other.size());
     clear();
     config_ = std::move(other.config_);
-    buck_.reset(config_.alloc(), cont_);
+    table_.reset(config_.alloc());
     maybeRehash(n);
     insertUnchecked(other.begin(), other.end());
     other.clear();
@@ -2119,8 +2098,8 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     requires(MaybeMap && !MaybeMulti)
 {
     auto const iter(
-        cont_.find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
-    if (iter == cont_.end())
+        table_->find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
+    if (iter == table_->end())
         throw std::out_of_range("key not found");
     return iter->value.second;
 }
@@ -2141,8 +2120,8 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     requires(MaybeMap && !MaybeMulti)
 {
     auto const iter(
-        cont_.find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
-    if (iter == cont_.end())
+        table_->find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
+    if (iter == table_->end())
         throw std::out_of_range("key not found");
     return iter->value.second;
 }
@@ -2164,13 +2143,13 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
 {
     maybeRehash(1);
     typename ContType::insert_commit_data d;
-    auto const result(cont_.insert_check(
+    auto const result(table_->insert_check(
         key, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()), d));
     if (result.second)
     {
         Element* const p(newElement(
             std::piecewise_construct, std::forward_as_tuple(key), std::forward_as_tuple()));
-        cont_.insert_commit(*p, d);
+        table_->insert_commit(*p, d);
         chronological.list_.push_back(*p);
         return p->value.second;
     }
@@ -2194,7 +2173,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
 {
     maybeRehash(1);
     typename ContType::insert_commit_data d;
-    auto const result(cont_.insert_check(
+    auto const result(table_->insert_check(
         key, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()), d));
     if (result.second)
     {
@@ -2202,7 +2181,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
             std::piecewise_construct,
             std::forward_as_tuple(std::move(key)),
             std::forward_as_tuple()));
-        cont_.insert_commit(*p, d);
+        table_->insert_commit(*p, d);
         chronological.list_.push_back(*p);
         return p->value.second;
     }
@@ -2226,7 +2205,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     for (auto iter(chronological.list_.begin()); iter != chronological.list_.end();)
         unlinkAndDeleteElement(&*iter++);
     chronological.list_.clear();
-    cont_.clear();
+    table_->clear();
 }
 
 // map, set
@@ -2247,12 +2226,12 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
 {
     maybeRehash(1);
     typename ContType::insert_commit_data d;
-    auto const result(cont_.insert_check(
+    auto const result(table_->insert_check(
         extract(value), std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()), d));
     if (result.second)
     {
         Element* const p(newElement(value));
-        auto const iter(cont_.insert_commit(*p, d));
+        auto const iter(table_->insert_commit(*p, d));
         chronological.list_.push_back(*p);
         return std::make_pair(Iterator(iter), true);
     }
@@ -2278,7 +2257,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     maybeRehash(1);
     Element* const p(newElement(value));
     chronological.list_.push_back(*p);
-    auto const iter(cont_.insert(*p));
+    auto const iter(table_->insert(*p));
     return Iterator(iter);
 }
 
@@ -2299,12 +2278,12 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
 {
     maybeRehash(1);
     typename ContType::insert_commit_data d;
-    auto const result(cont_.insert_check(
+    auto const result(table_->insert_check(
         extract(value), std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()), d));
     if (result.second)
     {
         Element* const p(newElement(std::move(value)));
-        auto const iter(cont_.insert_commit(*p, d));
+        auto const iter(table_->insert_commit(*p, d));
         chronological.list_.push_back(*p);
         return std::make_pair(Iterator(iter), true);
     }
@@ -2329,7 +2308,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     maybeRehash(1);
     Element* const p(newElement(std::move(value)));
     chronological.list_.push_back(*p);
-    auto const iter(cont_.insert(*p));
+    auto const iter(table_->insert(*p));
     return Iterator(iter);
 }
 
@@ -2353,7 +2332,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     // VFALCO NOTE Its unfortunate that we need to
     //             construct element here
     Element* const p(newElement(std::forward<Args>(args)...));
-    auto const result(cont_.insert(*p));
+    auto const result(table_->insert(*p));
     if (result.second)
     {
         chronological.list_.push_back(*p);
@@ -2382,7 +2361,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     maybeRehash(1);
     Element* const p(newElement(std::forward<Args>(args)...));
     chronological.list_.push_back(*p);
-    auto const iter(cont_.insert(*p));
+    auto const iter(table_->insert(*p));
     return Iterator(iter);
 }
 
@@ -2408,14 +2387,14 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     //             construct element here
     Element* const p(newElement(std::forward<Args>(args)...));
     typename ContType::insert_commit_data d;
-    auto const result(cont_.insert_check(
+    auto const result(table_->insert_check(
         extract(p->value),
         std::cref(config_.hashFunction()),
         std::cref(config_.keyValueEqual()),
         d));
     if (result.second)
     {
-        auto const iter(cont_.insert_commit(*p, d));
+        auto const iter(table_->insert_commit(*p, d));
         chronological.list_.push_back(*p);
         return std::make_pair(Iterator(iter), true);
     }
@@ -2476,8 +2455,9 @@ auto
 AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::erase(K const& k)
     -> SizeType
 {
-    auto iter(cont_.find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
-    if (iter == cont_.end())
+    auto iter(
+        table_->find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
+    if (iter == table_->end())
         return 0;
     SizeType n(0);
     for (;;)
@@ -2506,8 +2486,8 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     AgedUnorderedContainer& other) noexcept
 {
     swapData(other);
-    std::swap(chronological, other.chronological);
-    std::swap(cont_, other.cont_);
+    chronological.list_.swap(other.chronological.list_);
+    table_.swap(other.table_);
 }
 
 template <
@@ -2645,12 +2625,12 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     requires(!MaybeMulti)
 {
     typename ContType::insert_commit_data d;
-    auto const result(cont_.insert_check(
+    auto const result(table_->insert_check(
         extract(value), std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()), d));
     if (result.second)
     {
         Element* const p(newElement(value));
-        auto const iter(cont_.insert_commit(*p, d));
+        auto const iter(table_->insert_commit(*p, d));
         chronological.list_.push_back(*p);
         return std::make_pair(Iterator(iter), true);
     }
@@ -2675,7 +2655,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
 {
     Element* const p(newElement(value));
     chronological.list_.push_back(*p);
-    auto const iter(cont_.insert(*p));
+    auto const iter(table_->insert(*p));
     return Iterator(iter);
 }
 

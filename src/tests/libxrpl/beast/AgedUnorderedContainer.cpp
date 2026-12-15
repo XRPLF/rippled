@@ -177,4 +177,22 @@ TEST(AgedUnorderedContainer, move_assignment_to_a_container_with_more_buckets)
     expectFilled(target, kMany / 2);
 }
 
+TEST(AgedUnorderedContainer, swap_exchanges_the_elements_and_the_buckets)
+{
+    Clock clock;
+    Map kept(clock);
+    fill(kept, 1);
+    {
+        Map other(clock);
+        fill(other, kMany);
+
+        kept.swap(other);
+        expectFilled(other, 1);
+    }
+
+    expectFilled(kept, kMany);
+    fill(kept, 2 * kMany);
+    expectFilled(kept, 2 * kMany);
+}
+
 }  // namespace beast
