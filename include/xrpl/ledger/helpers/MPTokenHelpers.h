@@ -248,6 +248,20 @@ addEmptyHolding(
     MPTIssue const& mptIssue,
     beast::Journal journal);
 
+/**
+ * Removes @p accountID's MPToken for @p mptIssue if it holds nothing. The
+ * owner count is decreased and the MPToken is erased.
+ *
+ * @param ctx The apply view context.
+ * @param accountID The holder to remove the MPToken of.
+ * @param mptIssue The MPT whose holding to remove.
+ * @param journal Journal for logging.
+ * @return tesSUCCESS if the MPToken was removed, or if @p accountID is the
+ *         issuer and has no MPToken; tecOBJECT_NOT_FOUND if a non-issuer has
+ *         no MPToken; tecHAS_OBLIGATIONS if the MPToken still holds value
+ *         (see MPTokenEntry::hasObligations()); otherwise an error from
+ *         authorizeMPToken()
+ */
 [[nodiscard]] TER
 removeEmptyHolding(
     ApplyViewContext ctx,

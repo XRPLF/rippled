@@ -30,10 +30,10 @@ MPTokenEntry<ViewT>::isFrozen(AccountID const& account, std::uint8_t depth) cons
     auto const& view = this->readView();
 
     XRPL_ASSERT(
-        this->sleRef()[sfAccount] == account,
+        this->sleRef().at(sfAccount) == account,
         "xrpl::MPTokenEntry::isFrozen : valid MPToken holder");
 
-    MPTID const mptID = this->sleRef()[sfMPTokenIssuanceID];
+    MPTID const mptID = this->sleRef().at(sfMPTokenIssuanceID);
     auto const issuanceSle = view.read(keylet::mptokenIssuance(mptID));
 
     if ((issuanceSle && isGlobalFrozen(*issuanceSle)) || this->sleRef().isFlag(lsfMPTLocked))
@@ -82,12 +82,12 @@ MPTokenEntry<ViewT>::hasObligations() const
 {
     auto const& sle = this->sleRef();
 
-    if (sle[sfMPTAmount] != 0 ||
+    if (sle.at(sfMPTAmount) != 0 ||
         (this->readView().rules().enabled(fixCleanup3_1_3) &&
          sle[~sfLockedAmount].value_or(0) != 0))
         return true;
 
-    // Don't delete if the token still has confidential balances
+    // Don't delete if the token still has confidential balances.
     return sle.isFieldPresent(sfConfidentialBalanceInbox) ||
         sle.isFieldPresent(sfConfidentialBalanceSpending) ||
         sle.isFieldPresent(sfIssuerEncryptedBalance) ||
