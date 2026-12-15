@@ -81,7 +81,7 @@ PaymentChannelFund::doApply()
         ctx_.view().update(slep);
     }
 
-    auto sle = AccountRootEntryW(txAccount, ctx_.view(), j_);
+    AccountRootEntryW sle(txAccount, ctx_.view(), j_);
     if (!sle)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
