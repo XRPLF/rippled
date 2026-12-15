@@ -122,6 +122,8 @@ public:
      *
      * @param sponsorSle The sponsor's ledger entry, or nullptr if unsponsored
      * @param count Amount to add to the owner count
+     * @note Fails an assertion, and then does nothing, if count is zero or does not fit in
+     * std::int32_t.
      */
     void
     increaseOwnerCount(AccountRootEntry<ApplyView>* sponsorSle, std::uint32_t count)
@@ -138,18 +140,30 @@ public:
      *
      * @param ctx The apply-view context (view + tx)
      * @param count Amount to add to the owner count
+     * @note The sponsor is validated by checkReserve before any owner count changes, so a sponsor
+     * that cannot be loaded fails an assertion and is treated as unsponsored.
      */
     void
     increaseOwnerCount(ApplyViewContext ctx, std::uint32_t count)
         requires Base::kIsWritable;
 
 private:
+    /**
+     * Apply a signed change to the owner-count fields, with the reserve hooks.
+     *
+     * Shared by increaseOwnerCount and decreaseOwnerCount.
+     *
+     * @param sponsorSle The sponsor's ledger entry, or nullptr if unsponsored
+     * @param adjustment Positive to add to the owner count, negative to subtract
+     */
     void
     adjustOwnerCountSigned(AccountRootEntry<ApplyView>* sponsorSle, std::int32_t adjustment)
         requires Base::kIsWritable;
 
-    // Temporary: decreaseOwnerCount still lives in AccountRootHelpers and
-    // shares adjustOwnerCountSigned until it moves onto this class.
+    /**
+     * Temporary friend: decreaseOwnerCount still lives in AccountRootHelpers and
+     * shares adjustOwnerCountSigned until it moves onto this class.
+     */
     friend void
     decreaseOwnerCount(
         ApplyView& view,

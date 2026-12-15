@@ -185,7 +185,7 @@ AccountRootEntry<ViewT>::adjustOwnerCountSigned(
         if (!this->exists())
             return;  // LCOV_EXCL_LINE
 
-        auto const accountID = this->sleRef().getAccountID(sfAccount);
+        AccountID const accountID = this->sleRef().at(sfAccount);
 
         XRPL_ASSERT(adjustment, "xrpl::adjustOwnerCountSigned : nonzero adjustment input");
 
@@ -195,7 +195,7 @@ AccountRootEntry<ViewT>::adjustOwnerCountSigned(
         if (sponsorSle != nullptr)
         {
             AccountRootEntry<ApplyView>& sponsor = *sponsorSle;
-            auto const sponsorID = sponsor->getAccountID(sfAccount);
+            AccountID const sponsorID = sponsor->at(sfAccount);
 
             totalOwnerCount.sponsored = detail::adjustOwnerCountImpl(
                 view, this->mutableRawSle(), sfSponsoredOwnerCount, accountID, adjustment, j);
@@ -234,11 +234,11 @@ AccountRootEntry<ViewT>::adjustOwnerCountSigned(
         XRPL_ASSERT(this->exists(), "xrpl::adjustOwnerCountSigned : valid account sle");
         if (!this->exists())
             return;
-        // the remaining are only asserts to preserve existing behavior
+        // The remaining checks are only asserts, to preserve the existing behavior.
         XRPL_ASSERT(sponsorSle == nullptr, "xrpl::adjustOwnerCountSigned : sponsor not enabled");
         XRPL_ASSERT(adjustment, "xrpl::adjustOwnerCount : nonzero adjustment input");
-        std::uint32_t const current{this->sleRef().getFieldU32(sfOwnerCount)};
-        AccountID const id = this->sleRef().getAccountID(sfAccount);
+        std::uint32_t const current{this->sleRef().at(sfOwnerCount)};
+        AccountID const id = this->sleRef().at(sfAccount);
         std::uint32_t const adjusted = detail::confineOwnerCount(current, adjustment, id, j);
 
         OwnerCounts const currentOwnerCount(this->rawSle());

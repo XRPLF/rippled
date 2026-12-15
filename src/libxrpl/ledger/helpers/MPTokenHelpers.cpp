@@ -1021,7 +1021,7 @@ checkCreateMPT(
         {
             return err;
         }
-        auto sleAcct = AccountRootEntryW(holder, view, j);
+        AccountRootEntryW sleAcct(holder, view, j);
         if (!sleAcct)
         {
             return tecINTERNAL;
