@@ -1617,9 +1617,11 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
             case ltOFFER:
                 offerDelete(view(), sle, viewJ);
                 break;
-            case ltNFTOKEN_OFFER:
-                nft::deleteTokenOffer(view(), sle);
+            case ltNFTOKEN_OFFER: {
+                NFTokenOfferEntryW offer(sle->key(), view(), viewJ);
+                nft::deleteTokenOffer(view(), offer);
                 break;
+            }
             case ltCREDENTIAL:
                 if (auto const ter = credentials::deleteSLE(view(), sle, viewJ); !isTesSuccess(ter))
                 {
