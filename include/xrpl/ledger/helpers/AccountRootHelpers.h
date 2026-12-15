@@ -19,8 +19,11 @@ namespace xrpl {
 
 /**
  * Check if the issuer has the global freeze flag set.
+ *
+ * @param view The ledger view to read from
  * @param issuer The account to check
- * @return true if the account has global freeze set
+ * @return true if the account has global freeze set. false if it does not, if the account does
+ * not exist, or if issuer is XRP.
  */
 [[nodiscard]] bool
 isGlobalFrozen(ReadView const& view, AccountID const& issuer);
