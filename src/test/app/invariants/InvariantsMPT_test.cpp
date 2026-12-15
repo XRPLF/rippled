@@ -118,7 +118,6 @@ class InvariantsMPT_test : public InvariantsBase
         doInvariantCheck(
             {{"OutstandingAmount overflow"}},
             [](Account const& a1, Account const&, ApplyContext& ac) {
-                // mptissuance outstanding is negative
                 auto const sle = ac.view().peek(keylet::account(a1.id()));
                 if (!sle)
                     return false;
@@ -135,7 +134,6 @@ class InvariantsMPT_test : public InvariantsBase
         doInvariantCheck(
             {{"invalid OutstandingAmount balance"}},
             [](Account const& a1, Account const& a2, ApplyContext& ac) {
-                // mptissuance outstanding is negative
                 auto const sle = ac.view().peek(keylet::account(a1.id()));
                 if (!sle)
                     return false;

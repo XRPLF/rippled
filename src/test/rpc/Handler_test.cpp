@@ -36,7 +36,7 @@ operator<<(std::ostream& os, std::chrono::nanoseconds ns)
 // Google Benchmark, or something similar. Also, this actually does not belong
 // to unit tests, as it makes little sense to run it in conditions very
 // dissimilar to how xrpld will normally work.
-// TODO as https://github.com/XRPLF/rippled/issues/4765
+// TODO as https://github.com/XRPLF/xrpld/issues/4765
 
 class Handler_test : public beast::unit_test::Suite
 {
