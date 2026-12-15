@@ -42,7 +42,7 @@ namespace xrpl {
 bool
 isGlobalFrozen(ReadView const& view, MPTIssue const& mptIssue)
 {
-    if (auto const sle = MPTokenIssuanceEntryR(mptIssue.getMptID(), view))
+    if (MPTokenIssuanceEntryR const sle(mptIssue.getMptID(), view); sle)
         return sle.isGlobalFrozen();
     return false;
 }
@@ -141,7 +141,7 @@ isAnyFrozen(
 Rate
 transferRate(ReadView const& view, MPTID const& issuanceID)
 {
-    if (auto const sle = MPTokenIssuanceEntryR(issuanceID, view))
+    if (MPTokenIssuanceEntryR const sle(issuanceID, view); sle)
         return sle.transferRate();
     return kParityRate;
 }
@@ -560,7 +560,8 @@ enforceMPTokenAuthorization(
 [[nodiscard]] Asset
 assetOfHolding(MPTokenIssuanceEntryR const& sleShareIssuance, SLE const& sleHolding)
 {
-    XRPL_ASSERT_PARTS(sleShareIssuance.exists(), "xrpl::assetOfHolding", "not SLE MPTokenIssuance");
+    XRPL_ASSERT_PARTS(
+        sleShareIssuance.exists(), "xrpl::assetOfHolding", "MPTokenIssuance entry exists");
     return assetOfHolding(*sleShareIssuance, sleHolding);
 }
 

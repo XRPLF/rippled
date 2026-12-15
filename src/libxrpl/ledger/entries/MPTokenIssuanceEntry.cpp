@@ -32,13 +32,15 @@ template <typename ViewT>
 Rate
 MPTokenIssuanceEntry<ViewT>::transferRate() const
 {
-    // The fee is 0-50,000 (0-50%) and the rate is 1,000,000,000-1,500,000,000.
-    // The rate is 1,000,000,000 + 10,000 * fee. For example, a 50% fee is
-    // 50,000, so the rate is 1,000,000,000 + 500,000,000 = 1,500,000,000.
+    // The fee is 0-50,000 tenths of a basis point (0-50%) and the rate is
+    // 1,000,000,000-1,500,000,000. The rate is 1,000,000,000 + 10,000 * fee.
+    // For example, a 50% fee is 50,000 tenths of a basis point, so the rate is
+    // 1,000,000,000 + 500,000,000 = 1,500,000,000.
     if (this->sleRef().isFieldPresent(sfTransferFee))
     {
-        auto const fee = this->sleRef().getFieldU16(sfTransferFee);
-        XRPL_ASSERT(fee <= kMaxTransferFee, "xrpl::transferRate : fee is too large");
+        auto const fee = this->sleRef().at(sfTransferFee);
+        XRPL_ASSERT(
+            fee <= kMaxTransferFee, "xrpl::MPTokenIssuanceEntry::transferRate : fee is too large");
         return Rate{1'000'000'000u + (10'000 * fee)};
     }
 
@@ -49,7 +51,7 @@ template <typename ViewT>
 STAmount
 MPTokenIssuanceEntry<ViewT>::issuerFundsToSelfIssue() const
 {
-    MPTIssue const issue{this->sleRef()[sfSequence], this->sleRef()[sfIssuer]};
+    MPTIssue const issue{this->sleRef().at(sfSequence), this->sleRef().at(sfIssuer)};
     auto const available = availableAmount();
     return this->readView().balanceHookSelfIssueMPT(issue, available);
 }
@@ -59,7 +61,7 @@ void
 MPTokenIssuanceEntry<ViewT>::issuerSelfDebitHook(std::uint64_t amount)
     requires Base::kIsWritable
 {
-    MPTIssue const issue{this->sleRef()[sfSequence], this->sleRef()[sfIssuer]};
+    MPTIssue const issue{this->sleRef().at(sfSequence), this->sleRef().at(sfIssuer)};
     auto const available = availableAmount();
     this->applyView().issuerSelfDebitHookMPT(issue, amount, available);
 }
@@ -79,15 +81,15 @@ MPTokenIssuanceEntry<ViewT>::isVaultPseudoAccountFrozen(
     {
         // LCOV_EXCL_START
         UNREACHABLE(
-            "xrpl::View::checkVaultPseudoAccountFrozenPreconditions : reached asset check depth");
+            "xrpl::MPTokenIssuanceEntry::isVaultPseudoAccountFrozen : reached asset check depth");
         return true;
         // LCOV_EXCL_STOP
     }
 
     if (!this->exists())
-        return false;  // zero MPToken won't block deletion of MPTokenIssuance
+        return false;  // A zero MPToken won't block deletion of the MPTokenIssuance.
 
-    auto const issuer = this->sleRef().getAccountID(sfIssuer);
+    auto const issuer = this->sleRef().at(sfIssuer);
 
     // Post-fixCleanup3_2_0: vault shares carry sfReferenceHolding pointing
     // to the vault pseudo's MPToken or RippleState for the underlying.
@@ -96,12 +98,13 @@ MPTokenIssuanceEntry<ViewT>::isVaultPseudoAccountFrozen(
     // fall back to the chain lookup below.
     if (this->sleRef().isFieldPresent(sfReferenceHolding))
     {
-        auto const sleHolding =
-            view.read(keylet::unchecked(this->sleRef().getFieldH256(sfReferenceHolding)));
+        auto const sleHolding = view.read(keylet::unchecked(this->sleRef().at(sfReferenceHolding)));
         if (!sleHolding)
         {
             // LCOV_EXCL_START
-            UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : dangling sfReferenceHolding");
+            UNREACHABLE(
+                "xrpl::MPTokenIssuanceEntry::isVaultPseudoAccountFrozen : dangling "
+                "sfReferenceHolding");
             return false;
             // LCOV_EXCL_STOP
         }
@@ -112,18 +115,18 @@ MPTokenIssuanceEntry<ViewT>::isVaultPseudoAccountFrozen(
     if (!mptIssuer)
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : null MPToken issuer");
+        UNREACHABLE("xrpl::MPTokenIssuanceEntry::isVaultPseudoAccountFrozen : null MPToken issuer");
         return false;
         // LCOV_EXCL_STOP
     }
 
     if (!mptIssuer->isFieldPresent(sfVaultID))
-        return false;  // not a Vault pseudo-account, common case
+        return false;  // This is not a Vault pseudo-account, the common case.
 
-    auto const vault = view.read(keylet::vault(mptIssuer->getFieldH256(sfVaultID)));
+    auto const vault = view.read(keylet::vault(mptIssuer->at(sfVaultID)));
     if (vault == nullptr)
     {  // LCOV_EXCL_START
-        UNREACHABLE("xrpl::isVaultPseudoAccountFrozen : null vault");
+        UNREACHABLE("xrpl::MPTokenIssuanceEntry::isVaultPseudoAccountFrozen : null vault");
         return false;
         // LCOV_EXCL_STOP
     }
@@ -135,16 +138,16 @@ template <typename ViewT>
 bool
 MPTokenIssuanceEntry<ViewT>::isSoleShareholder(AccountID const& account) const
 {
-    std::uint64_t const outstanding = this->sleRef()[sfOutstandingAmount];
+    std::uint64_t const outstanding = this->sleRef().at(sfOutstandingAmount);
     if (outstanding == 0)
         return false;
 
-    auto const shareMPTID = makeMptID(this->sleRef()[sfSequence], this->sleRef()[sfIssuer]);
+    auto const shareMPTID = makeMptID(this->sleRef().at(sfSequence), this->sleRef().at(sfIssuer));
     auto const sleToken = this->readView().read(keylet::mptoken(shareMPTID, account));
     if (!sleToken)
         return false;  // LCOV_EXCL_LINE
 
-    return sleToken->getFieldU64(sfMPTAmount) == outstanding;
+    return sleToken->at(sfMPTAmount) == outstanding;
 }
 
 template <typename ViewT>

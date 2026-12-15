@@ -27,12 +27,24 @@ namespace xrpl {
 //
 //------------------------------------------------------------------------------
 
+/**
+ * Returns true if the issuer locked the whole MPT issuance (lsfMPTLocked).
+ *
+ * @param view The ledger to read.
+ * @param mptIssue The MPT whose issuance is checked.
+ * @return `true` if the issuance exists and is locked, `false` if it is not
+ *         locked or does not exist.
+ */
 [[nodiscard]] bool
 isGlobalFrozen(ReadView const& view, MPTIssue const& mptIssue);
 
 /**
- * Same as the entry overload, for a caller that holds only the raw
- * MPTokenIssuance SLE.
+ * Returns true if the issuer locked the whole MPT issuance (lsfMPTLocked).
+ *
+ * @param issuanceSle The MPTokenIssuance SLE.
+ * @return `true` if the issuance is locked.
+ *
+ * @pre @p issuanceSle is an ltMPTOKEN_ISSUANCE SLE.
  */
 [[nodiscard]] bool
 isGlobalFrozen(SLE const& issuanceSle);
@@ -105,10 +117,14 @@ isAnyFrozen(
 //------------------------------------------------------------------------------
 
 /**
- * Returns MPT transfer fee as Rate. Rate specifies
- * the fee as fractions of 1 billion. For example, 1% transfer rate
- * is represented as 1,010,000,000.
- * @param issuanceID MPTokenIssuanceID of MPTTokenIssuance object
+ * Returns the MPT transfer fee as a Rate. The Rate specifies the fee as
+ * fractions of 1 billion. For example, a 1% transfer fee is represented as
+ * 1,010,000,000. TransferFee is in tenths of a basis point.
+ *
+ * @param view The ledger to read.
+ * @param issuanceID The MPTokenIssuanceID of the MPTokenIssuance object.
+ * @return The transfer rate, or parity if the issuance does not exist or has
+ *         no TransferFee.
  */
 [[nodiscard]] Rate
 transferRate(ReadView const& view, MPTID const& issuanceID);
@@ -119,6 +135,15 @@ transferRate(ReadView const& view, MPTID const& issuanceID);
 //
 //------------------------------------------------------------------------------
 
+/**
+ * Checks whether a holding of an MPT may be added.
+ *
+ * @param view The ledger to read.
+ * @param mptIssue The MPT to hold.
+ * @return tesSUCCESS if a holding may be added, tecOBJECT_NOT_FOUND if the
+ *         issuance does not exist, or tecNO_AUTH if lsfMPTCanTransfer is not
+ *         set on the issuance.
+ */
 [[nodiscard]] TER
 canAddHolding(ReadView const& view, MPTIssue const& mptIssue);
 
@@ -179,7 +204,7 @@ enforceMPTokenAuthorization(
  *
  * @pre Both SLEs must exist and @p sleHolding must be of type ltMPTOKEN
  *      or ltRIPPLE_STATE. Passing any other type is undefined behaviour.
- * @param sleShareIssuance  MPTokenIssuance SLE for the vault share token.
+ * @param sleShareIssuance  MPTokenIssuance entry for the vault share token.
  * @param sleHolding        SLE referenced by sfReferenceHolding.
  * @return The underlying Asset (MPTIssue or Issue).
  */
@@ -187,8 +212,7 @@ enforceMPTokenAuthorization(
 assetOfHolding(MPTokenIssuanceEntryR const& sleShareIssuance, SLE const& sleHolding);
 
 /**
- * Same as the entry overload, for a caller that holds only the raw
- * MPTokenIssuance SLE.
+ * @copydoc assetOfHolding(MPTokenIssuanceEntryR const&, SLE const&)
  */
 [[nodiscard]] Asset
 assetOfHolding(SLE const& sleShareIssuance, SLE const& sleHolding);
@@ -326,20 +350,35 @@ checkCreateMPT(
 //------------------------------------------------------------------------------
 
 /**
- * MaximumAmount doesn't exceed 2**63-1
+ * Returns the issuance's MaximumAmount. It never exceeds 2**63-1.
+ *
+ * @param sleIssuance The MPTokenIssuance SLE.
+ * @return The MaximumAmount, or the protocol maximum if the field is absent.
  */
 std::int64_t
 maxMPTAmount(SLE const& sleIssuance);
 
 /**
- * std::nullopt if the issuance doesn't exist.
+ * Returns the MaximumAmount of an issuance, looked up by ID.
+ *
+ * @param view The ledger to read.
+ * @param mptID The MPTokenIssuanceID.
+ * @return The MaximumAmount, or std::nullopt if the issuance does not exist.
  */
 std::optional<std::int64_t>
 maxMPTAmount(ReadView const& view, MPTID const& mptID);
 
 /**
- * OutstandingAmount may overflow and available amount might be negative.
- * But available amount is always <= |MaximumAmount - OutstandingAmount|.
+ * Returns how much of an issuance can still be issued: its maximum amount
+ * minus OutstandingAmount.
+ *
+ * OutstandingAmount may overflow, so the result might be negative. It is
+ * always <= |MaximumAmount - OutstandingAmount|.
+ *
+ * @param view The ledger to read.
+ * @param mptID The MPTokenIssuanceID.
+ * @return The amount still available to issue.
+ * @throws std::runtime_error (tecINTERNAL) if the issuance does not exist.
  */
 std::int64_t
 availableMPTAmount(ReadView const& view, MPTID const& mptID);
@@ -371,6 +410,11 @@ isMPTOverflow(
  * TakerPays may overflow OutstandingAmount. Redeeming step, in BookStep's
  * TakerGets redeems the offer's owner funds, essentially balancing out
  * the overflow, unless the offer's owner is the issuer.
+ *
+ * @param view The ledger to read.
+ * @param issue The MPT the issuer sells.
+ * @return The amount the issuer may still self-issue, or zero if the issuance
+ *         does not exist.
  */
 [[nodiscard]] STAmount
 issuerFundsToSelfIssue(ReadView const& view, MPTIssue const& issue);
@@ -384,6 +428,11 @@ issuerFundsToSelfIssue(ReadView const& view, MPTIssue const& issue);
  * can still consume a zero slice of a funded remainder. The hook must
  * accept 0: first call still snapshots origBalance; a zero debit adds
  * nothing to selfDebit.
+ *
+ * @param view The ledger to update.
+ * @param issue The MPT the issuer sold.
+ * @param amount The amount of the MPT the issuer sold.
+ * @throws std::runtime_error (tecINTERNAL) if the issuance does not exist.
  */
 void
 issuerSelfDebitHookMPT(ApplyView& view, MPTIssue const& issue, std::uint64_t amount);
