@@ -63,6 +63,16 @@ struct TokenAndPage
     {
     }
 };
+
+/**
+ * Finds the token in the owner's token directory, together with its page.
+ *
+ * @param view the ledger view to peek from.
+ * @param owner the account that owns the token.
+ * @param nftokenID the ID of the token to look for.
+ * @return the token and its page, or std::nullopt if @p owner does not hold
+ *         the token.
+ */
 std::optional<TokenAndPage>
 findTokenAndPage(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID);
 
