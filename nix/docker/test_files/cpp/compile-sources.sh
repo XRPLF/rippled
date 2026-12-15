@@ -12,10 +12,11 @@ loader="$(/usr/local/bin/default-loader-path.sh)"
 
 mkdir -p "${dst_dir}"
 
+# Usage: compile <compiler> <name> [<flag>...]
 function compile() {
     local compiler="${1}"
     local name="${2}"
-    local san_flag="${3:-}"
+    local extra_flags=("${@:3}")
 
     local src="${src_dir}/${name}.cpp"
     local binary="${dst_dir}/${name}-${compiler}"
@@ -23,20 +24,23 @@ function compile() {
     echo "=== Compiling ${name} with ${compiler} ==="
     # Always statically link libstdc++ so the test binary does not depend on
     # the host's libstdc++.so.6 version.
-    local compile_cmd="${compiler} -std=c++23 -O1 -g \
-        -pthread \
-        -static-libstdc++ \
-        ${san_flag} \
-        ${src} -o ${binary}"
-    echo "Compile cmd: ${compile_cmd}"
-    eval "${compile_cmd}"
+    local compile_cmd=(
+        "${compiler}" -std=c++23 -O1 -g
+        -pthread
+        -static-libstdc++
+        "${extra_flags[@]}"
+        "${src}" -o "${binary}"
+    )
+    echo "Compile cmd: ${compile_cmd[*]}"
+    "${compile_cmd[@]}"
 
     echo "=== Patching ${binary} to use ${loader} as PT_INTERP ==="
-    local patch_cmd="patchelf --set-interpreter ${loader} --remove-rpath ${binary}"
-    echo "Patch cmd: ${patch_cmd}"
-    eval "${patch_cmd}"
+    local patch_cmd=(patchelf --set-interpreter "${loader}" --remove-rpath "${binary}")
+    echo "Patch cmd: ${patch_cmd[*]}"
+    "${patch_cmd[@]}"
 }
 
+# The flags of each program, as words that whitespace separates.
 declare -A sanitize=(
     [regular]=""
 
@@ -56,13 +60,13 @@ for compiler in g++ clang++ msan-clang++; do
     fi
 
     for name in "${names[@]}"; do
-        san_flag="${sanitize[${name}]}"
+        read -r -a flags <<<"${sanitize[${name}]}"
         # Link the runtime statically, as xrpld does; clang does it by default.
         # A name's part before any '_' is its sanitizer.
-        if [ "${compiler}" = "g++" ] && [ -n "${san_flag}" ]; then
-            san_flag+=" -static-lib${name%%_*}"
+        if [ "${compiler}" = "g++" ] && [ "${#flags[@]}" -gt 0 ]; then
+            flags+=("-static-lib${name%%_*}")
         fi
-        compile "${compiler}" "${name}" "${san_flag}"
+        compile "${compiler}" "${name}" "${flags[@]}"
     done
 done
 

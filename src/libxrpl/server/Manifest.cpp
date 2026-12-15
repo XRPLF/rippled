@@ -1001,7 +1001,7 @@ ManifestCache::promoteToTrusted(PublicKey const& pk)
 }
 
 bool
-ManifestCache::recentlyValidated(PublicKey const& signingKey, Stopwatch::time_point now) const
+ManifestCache::recentlyValidated(PublicKey const& signingKey, Stopwatch::TimePoint now) const
 {
     std::scoped_lock const lock{recentMutex_};
     auto const it = recentValidators_.find(signingKey);
@@ -1009,7 +1009,7 @@ ManifestCache::recentlyValidated(PublicKey const& signingKey, Stopwatch::time_po
 }
 
 void
-ManifestCache::noteUnknownSigner(PublicKey const& signingKey, Stopwatch::time_point now)
+ManifestCache::noteUnknownSigner(PublicKey const& signingKey, Stopwatch::TimePoint now)
 {
     std::scoped_lock const lock{recentMutex_};
 
@@ -1086,7 +1086,7 @@ ManifestCache::trimProbation(std::unique_lock<std::shared_mutex> const& lock)
 
 bool
 ManifestCache::liveSlotAvailable(
-    Stopwatch::time_point now,
+    Stopwatch::TimePoint now,
     std::unique_lock<std::shared_mutex> const& lock)
 {
     // Sweep on the interval even while slots remain.
@@ -1110,15 +1110,15 @@ ManifestCache::liveSlotAvailable(
 }
 
 void
-ManifestCache::sweepLive(Stopwatch::time_point now, std::unique_lock<std::shared_mutex> const& lock)
+ManifestCache::sweepLive(Stopwatch::TimePoint now, std::unique_lock<std::shared_mutex> const& lock)
 {
     auto const lastUseOf = [](UntrustedKeyState const& state) {
-        return Stopwatch::time_point{
-            Stopwatch::duration{state.lastUse.load(std::memory_order_relaxed)}};
+        return Stopwatch::TimePoint{
+            Stopwatch::Duration{state.lastUse.load(std::memory_order_relaxed)}};
     };
 
     // Collect first: evicting below erases from untrustedKeys_.
-    std::vector<std::pair<Stopwatch::time_point, PublicKey>> stale;
+    std::vector<std::pair<Stopwatch::TimePoint, PublicKey>> stale;
     for (auto const& [masterKey, state] : untrustedKeys_)
     {
         if (auto const lastUse = lastUseOf(state);
@@ -1137,7 +1137,7 @@ ManifestCache::sweepLive(Stopwatch::time_point now, std::unique_lock<std::shared
     // probationOrder_ is sorted by lastUse, so with the stale keys sorted the
     // insertion point only moves forward: one pass over the list places all
     // of them, instead of a scan from the front per key.
-    std::ranges::sort(stale, {}, &std::pair<Stopwatch::time_point, PublicKey>::first);
+    std::ranges::sort(stale, {}, &std::pair<Stopwatch::TimePoint, PublicKey>::first);
     auto pos = probationOrder_.begin();
     for (auto const& [lastUse, masterKey] : stale)
     {
