@@ -26,6 +26,7 @@ This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-R
 
 ### Bugfixes
 
+- `tx`: A `ctid` request on a server whose network ID is above 65535 now returns `notSupported` instead of a misleading `wrongNetwork` error. CTIDs can only hold a 16-bit network ID. ([#8868](https://github.com/XRPLF/rippled/issues/8868))
 - `sign`, `submit`, and `simulate`: When fee autofill cannot calculate a fee for the transaction, it uses the open ledger's base fee instead of the server's configured reference fee. The `fee_mult_max` and `fee_div_max` limit uses the same value. ([#8725](https://github.com/XRPLF/rippled/pull/8725))
 
 ## XRP Ledger server version 3.6.0
