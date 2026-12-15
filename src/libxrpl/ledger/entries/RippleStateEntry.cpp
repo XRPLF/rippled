@@ -25,24 +25,27 @@ namespace xrpl {
 
 template <typename ViewT>
 TER
-RippleStateEntry<ViewT>::removeFromLedger(AccountID const& lowAccount, AccountID const& highAccount)
+RippleStateEntry<ViewT>::removeFromLedger(
+    AccountID const& lowAccount,
+    AccountID const& highAccount,
+    EraseMode eraseMode)
     requires Base::kIsWritable
 {
     auto& view = this->applyView();
     auto const j = this->journal();
 
     // Detect legacy dirs.
-    std::uint64_t const uLowNode = this->sleRef().getFieldU64(sfLowNode);
-    std::uint64_t const uHighNode = this->sleRef().getFieldU64(sfHighNode);
+    std::uint64_t const uLowNode = this->sleRef().at(~sfLowNode).value_or(0);
+    std::uint64_t const uHighNode = this->sleRef().at(~sfHighNode).value_or(0);
 
-    JLOG(j.trace()) << "trustDelete: Deleting ripple line: low";
+    JLOG(j.trace()) << "RippleStateEntry::removeFromLedger: Deleting ripple line: low";
 
     if (!view.dirRemove(keylet::ownerDir(lowAccount), uLowNode, this->sleRef().key(), false))
     {
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     }
 
-    JLOG(j.trace()) << "trustDelete: Deleting ripple line: high";
+    JLOG(j.trace()) << "RippleStateEntry::removeFromLedger: Deleting ripple line: high";
 
     if (!view.dirRemove(keylet::ownerDir(highAccount), uHighNode, this->sleRef().key(), false))
     {
@@ -52,8 +55,15 @@ RippleStateEntry<ViewT>::removeFromLedger(AccountID const& lowAccount, AccountID
     removeSponsorFromLedgerEntry(this->mutableRawSle(), sfHighSponsor);
     removeSponsorFromLedgerEntry(this->mutableRawSle(), sfLowSponsor);
 
-    JLOG(j.trace()) << "trustDelete: Deleting ripple line: state";
-    this->eraseFromView();
+    JLOG(j.trace()) << "RippleStateEntry::removeFromLedger: Deleting ripple line: state";
+    if (eraseMode == EraseMode::Persistent)
+    {
+        view.erasePersistent(this->mutableRawSle());
+    }
+    else
+    {
+        this->eraseFromView();
+    }
 
     return tesSUCCESS;
 }

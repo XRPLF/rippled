@@ -55,12 +55,13 @@ public:
      * @param account the account whose limit is returned.
      * @param issuer the account on the other side of the line.
      * @return the limit @p account sets on this line.
+     *
+     * @throws std::logic_error if this entry does not exist.
      */
     [[nodiscard]] STAmount
     creditLimit(AccountID const& account, AccountID const& issuer) const
     {
-        STAmount result =
-            this->sleRef().getFieldAmount(account < issuer ? sfLowLimit : sfHighLimit);
+        STAmount result = this->sleRef().at(account < issuer ? sfLowLimit : sfHighLimit);
         result.get<Issue>().account = account;
         return result;
     }
@@ -72,11 +73,13 @@ public:
      * @param account the account whose balance is returned.
      * @param issuer the account on the other side of the line.
      * @return the balance @p account holds on this line.
+     *
+     * @throws std::logic_error if this entry does not exist.
      */
     [[nodiscard]] STAmount
     creditBalance(AccountID const& account, AccountID const& issuer) const
     {
-        STAmount result = this->sleRef().getFieldAmount(sfBalance);
+        STAmount result = this->sleRef().at(sfBalance);
         if (account < issuer)
             result.negate();
         result.get<Issue>().account = account;
@@ -89,6 +92,8 @@ public:
      * @param account the account whose side of the line is checked.
      * @param issuer the account on the other side of the line.
      * @return true if @p issuer froze this line for @p account.
+     *
+     * @throws std::logic_error if this entry does not exist.
      */
     [[nodiscard]] bool
     isIndividualFrozen(AccountID const& account, AccountID const& issuer) const
@@ -100,6 +105,8 @@ public:
      * Returns true if either side deep-froze this line.
      *
      * @return true if either side deep-froze this line.
+     *
+     * @throws std::logic_error if this entry does not exist.
      */
     [[nodiscard]] bool
     isDeepFrozen() const
@@ -117,6 +124,8 @@ public:
      * @param account the account whose authorization is checked.
      * @param issuer the account on the other side of the line.
      * @return true if @p issuer authorized @p account on this line.
+     *
+     * @throws std::logic_error if this entry does not exist.
      */
     [[nodiscard]] bool
     isAuthorized(AccountID const& account, AccountID const& issuer) const
@@ -126,14 +135,22 @@ public:
 
     /**
      * Removes this line from the owner directories of @p lowAccount and
-     * @p highAccount, clears both sponsors, and erases it.
+     * @p highAccount, clears both sponsors, and erases it. Does not change
+     * the owner counts or the reserve flags.
      *
      * @param lowAccount the account on the low side of the line.
      * @param highAccount the account on the high side of the line.
-     * @return tesSUCCESS, or tefBAD_LEDGER if a directory removal fails
+     * @param eraseMode whether the erase is persistent, so that it survives
+     * the reset of a transaction that ends in a tec result.
+     * @return tesSUCCESS, or tefBAD_LEDGER if a directory removal fails.
+     *
+     * @throws std::logic_error if this entry does not exist.
      */
     [[nodiscard]] TER
-    removeFromLedger(AccountID const& lowAccount, AccountID const& highAccount)
+    removeFromLedger(
+        AccountID const& lowAccount,
+        AccountID const& highAccount,
+        EraseMode eraseMode = EraseMode::Normal)
         requires Base::kIsWritable;
 
     /**
