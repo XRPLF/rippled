@@ -6700,21 +6700,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -6742,21 +6748,27 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
-                {.index = 2,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[1],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
+                {
+                    .index = 2,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[1],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -6785,11 +6797,13 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
             };
             validateClosedLedger(env, testCases);
 
@@ -6817,16 +6831,20 @@ class Batch_test : public beast::unit_test::Suite
             env.close();
 
             std::vector<TestLedgerData> const testCases = {
-                {.index = 0,
-                 .txType = "Batch",
-                 .result = "tesSUCCESS",
-                 .txHash = batchID,
-                 .batchID = std::nullopt},
-                {.index = 1,
-                 .txType = "Payment",
-                 .result = "tesSUCCESS",
-                 .txHash = txIDs[0],
-                 .batchID = batchID},
+                {
+                    .index = 0,
+                    .txType = "Batch",
+                    .result = "tesSUCCESS",
+                    .txHash = batchID,
+                    .batchID = std::nullopt,
+                },
+                {
+                    .index = 1,
+                    .txType = "Payment",
+                    .result = "tesSUCCESS",
+                    .txHash = txIDs[0],
+                    .batchID = batchID,
+                },
             };
             validateClosedLedger(env, testCases);
 
