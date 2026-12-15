@@ -98,6 +98,14 @@ ValidVault::Vault::make(SLE const& from)
     return self;
 }
 
+bool
+ValidVault::Vault::sameAmounts(Vault const& other) const
+{
+    return assetsAvailable == other.assetsAvailable && assetsTotal == other.assetsTotal &&
+        assetsDeployed == other.assetsDeployed && lossUnrealized == other.lossUnrealized &&
+        yieldUnrealized == other.yieldUnrealized;
+}
+
 ValidVault::Shares
 ValidVault::Shares::make(SLE const& from)
 {
@@ -1817,13 +1825,10 @@ ValidVault::finalize(
                 }
                 else if (
                     fixLending12Enabled && afterVault.version == VaultVersion::FixedPrecision &&
-                    isVaultEmpty(beforeVault) &&
-                    (afterVault.assetsAvailable != beforeVault.assetsAvailable ||
-                     afterVault.assetsTotal != beforeVault.assetsTotal))
+                    isVaultEmpty(beforeVault) && !afterVault.sameAmounts(beforeVault))
                 {
                     // The owner burns the shares of an empty vault. No assets move, so none of the
-                    // vault's amounts may change. The checks above every transaction type already
-                    // keep AssetsDeployed, LossUnrealized and YieldUnrealized.
+                    // vault's amounts may change.
                     JLOG(j.fatal()) << "Invariant failed: clawback from an empty vault must not "
                                        "change vault amounts";
                     result = false;

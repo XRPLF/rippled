@@ -81,7 +81,8 @@ namespace xrpl {
  *   the OutstandingAmount of the vault's shares
  * - FixedPrecision, fixLendingProtocolV1_2: a VaultClawback that does not
  *   change the vault's balance from an empty vault (the owner burning shares)
- *   changes neither AssetsAvailable nor AssetsTotal
+ *   changes none of AssetsAvailable, AssetsTotal, AssetsDeployed,
+ *   LossUnrealized and YieldUnrealized
  *
  * Immutability of VaultKind, SubscriptionDate and RedemptionDate is enforced
  * by NoModifiedUnmodifiableFields (see InvariantCheck.cpp). From
@@ -113,6 +114,11 @@ class ValidVault
         std::optional<std::uint32_t> redemptionDate;
 
         Vault static make(SLE const&);
+
+        // Whether AssetsAvailable, AssetsTotal, AssetsDeployed, LossUnrealized and
+        // YieldUnrealized are all the same in both snapshots.
+        [[nodiscard]] bool
+        sameAmounts(Vault const& other) const;
     };
 
     struct Shares final

@@ -144,6 +144,9 @@ class InvariantsVaultLending_test : public InvariantsBase
         if (auto const outcome = runSeeded(env, clawback, emptyVault, burn({})))
             BEAST_EXPECTS(outcome->result == tesSUCCESS, outcome->logs);
 
+        std::string const burnRule = "clawback from an empty vault must not change vault amounts";
+        // Each case breaks the burn rule. The checks on every vault transaction also catch a
+        // change to AssetsDeployed, LossUnrealized or YieldUnrealized, with their own message.
         struct Case
         {
             std::string name;
@@ -158,9 +161,8 @@ class InvariantsVaultLending_test : public InvariantsBase
                         sle.at(sfAssetsAvailable) = Number(5);
                         sle.at(sfAssetsTotal) = Number(5);
                     },
-                .expected = "clawback from an empty vault must not change vault amounts",
+                .expected = burnRule,
             },
-            // The checks on every vault transaction already cover the other amounts.
             {
                 .name = "AssetsDeployed",
                 .editVault =
@@ -187,6 +189,7 @@ class InvariantsVaultLending_test : public InvariantsBase
             if (!outcome)
                 continue;
             BEAST_EXPECTS(outcome->result == tecINVARIANT_FAILED, c.name);
+            BEAST_EXPECTS(outcome->logs.contains(burnRule), c.name + ": " + outcome->logs);
             BEAST_EXPECTS(outcome->logs.contains(c.expected), c.name + ": " + outcome->logs);
         }
 
