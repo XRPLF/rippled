@@ -27,12 +27,24 @@ if [[ "${sanitizer}" == tsan ]]; then
     allowed=66
 fi
 
+# Fail if a process of the package crashed or stopped with a status that is not expected.
+# Usage: check <name> <status> <log>
+check() {
+    if grep -E '[A-Za-z]+Sanitizer:DEADLYSIGNAL' "$3" >/dev/null; then
+        fail "The $1 crashed, and stopped with status $2." "$3"
+    fi
+    if (($2 != 0 && $2 != allowed)); then
+        fail "The $1 stopped with status $2." "$3"
+    fi
+}
+
 config=/etc/xrpld/xrpld.cfg
 xrpld --standalone --silent --conf "${config}" >"${work}/server.log" 2>&1 &
 server=$!
 answered=false
 while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
-    output="$(xrpld --conf "${config}" server_info 2>/dev/null || true)"
+    client_status=0
+    output="$(xrpld --conf "${config}" server_info 2>"${work}/client.log")" || client_status=$?
     if [[ "${output}" == *'"status" : "success"'* ]]; then
         answered=true
         break
@@ -46,12 +58,9 @@ wait "${server}" || status=$?
 if [[ "${answered}" == false ]]; then
     fail "The server did not answer." "${work}/server.log"
 fi
-if grep -E '[A-Za-z]+Sanitizer:DEADLYSIGNAL' "${work}/server.log" >/dev/null; then
-    fail "The server crashed, and stopped with status ${status}." "${work}/server.log"
-fi
-if ((status != 0 && status != allowed)); then
-    fail "The server stopped with status ${status}." "${work}/server.log"
-fi
+# The client is the same binary, so it can have a finding of its own.
+check client "${client_status}" "${work}/client.log"
+check server "${status}" "${work}/server.log"
 echo "The server stopped with status ${status}."
 
 # 'xrpld --sanitizer' causes one finding in a function of ${source_file}. The
