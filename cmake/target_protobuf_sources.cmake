@@ -38,6 +38,11 @@ find_package(Protobuf REQUIRED)
 function(target_protobuf_sources target prefix)
     set(dir "${CMAKE_CURRENT_BINARY_DIR}/pb-${target}")
     file(MAKE_DIRECTORY "${dir}/${prefix}")
+    configure_file(
+        "${PROJECT_SOURCE_DIR}/cmake/generated.clang-tidy"
+        "${dir}/.clang-tidy"
+        COPYONLY
+    )
 
     protobuf_generate(
         TARGET ${target}

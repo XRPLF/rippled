@@ -13,6 +13,14 @@
 
 namespace xrpl {
 /**
+ * Whether a ledger entry blocks deletion of the account that owns it.
+ *
+ * `No` means the entry is owned but does not block, either because AccountDelete removes it or
+ * because it is not an obligation. `Unowned` means no account owns the entry.
+ */
+enum class DeletionBlocker { Yes, No, Unowned };
+
+/**
  * Identifiers for on-ledger objects.
  *
  * Each ledger object requires a unique type identifier, which is stored within the object itself;
