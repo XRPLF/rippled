@@ -802,7 +802,7 @@ Payment::doApply()
 
     // Direct XRP payment.
 
-    auto sleSrc = AccountRootEntryW(accountID_, view(), j_);
+    AccountRootEntryW sleSrc(accountID_, view(), j_);
     if (!sleSrc)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

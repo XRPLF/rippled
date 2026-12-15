@@ -13,6 +13,10 @@
 
 namespace xrpl {
 
+/**
+ * A signed change to the owner count and the account count of an account,
+ * applied before a reserve is calculated.
+ */
 struct Adjustment
 {
     std::int32_t ownerCountDelta = 0;
