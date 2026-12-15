@@ -37,23 +37,42 @@ removeTokenOffersWithLimit(
 
 /**
  * Finds the specified token in the owner's token directory.
+ *
+ * @param view the ledger view to read from.
+ * @param owner the account that owns the token.
+ * @param nftokenID the ID of the token to look for.
+ * @return the token, or std::nullopt if @p owner does not hold it.
  */
 std::optional<STObject>
 findToken(ReadView const& view, AccountID const& owner, UInt256 const& nftokenID);
 
 /**
- * Finds the token in the owner's token directory.  Returns token and page.
+ * A token and the page of the owner's token directory that holds it.
  */
 struct TokenAndPage
 {
     STObject token;
     NFTokenPageEntryW page;
 
+    /**
+     * @param token the token.
+     * @param page the page that holds @p token.
+     */
     TokenAndPage(STObject token, NFTokenPageEntryW page)
         : token(std::move(token)), page(std::move(page))
     {
     }
 };
+
+/**
+ * Finds the token in the owner's token directory, together with its page.
+ *
+ * @param view the ledger view to peek from.
+ * @param owner the account that owns the token.
+ * @param nftokenID the ID of the token to look for.
+ * @return the token and its page, or std::nullopt if @p owner does not hold
+ *         the token.
+ */
 std::optional<TokenAndPage>
 findTokenAndPage(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID);
 
@@ -69,6 +88,16 @@ insertToken(ApplyView& view, AccountID owner, STObject&& nft);
 TER
 removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID);
 
+/**
+ * Removes the token from the given page of the owner's token directory.
+ *
+ * @param view the ledger view to modify.
+ * @param owner the account that owns the token.
+ * @param nftokenID the ID of the token to remove.
+ * @param page the page that is expected to hold the token.
+ * @return tesSUCCESS, or tecNO_ENTRY if @p page does not hold the token.
+ * @throws std::runtime_error if a link between pages is broken.
+ */
 TER
 removeToken(
     ApplyView& view,

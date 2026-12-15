@@ -46,7 +46,7 @@ public:
     {
         for (auto const& t : this->sleRef().getFieldArray(sfNFTokens))
         {
-            if (t[sfNFTokenID] == id)
+            if (t.at(sfNFTokenID) == id)
                 return t;
         }
 
