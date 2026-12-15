@@ -24,8 +24,7 @@ AccountRootEntry<ViewT>::reserve(Adjustment adj) const
     if (!view.rules().enabled(featureSponsor))
     {
         XRPL_ASSERT(adj.accountCountDelta == 0, "xrpl::accountReserve : no account count delta");
-        return view.fees().accountReserve(
-            this->sleRef().getFieldU32(sfOwnerCount) + adj.ownerCountDelta, 1);
+        return view.fees().accountReserve(this->sleRef().at(sfOwnerCount) + adj.ownerCountDelta, 1);
     }
     std::uint32_t const currentOwnerCount = ownerCount(*this, j, adj.ownerCountDelta);
     std::uint32_t const currentAccountCount =
