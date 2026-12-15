@@ -35,6 +35,7 @@ These transaction changes take effect once the `fixLendingProtocolV1_2` amendmen
 - `VaultCreate` transaction: The Investment phase of a closed-ended vault (`RedemptionDate` minus `SubscriptionDate`) must last at least 481 seconds, up from 180, or the transaction returns `temMALFORMED`. Existing vaults are not checked again.
 - `EscrowCreate` transaction: Escrowing vault shares returns `tecNO_PERMISSION`, including shares of vaults created before the amendment.
 - `VaultDeposit`, `VaultWithdraw` and `VaultClawback` transactions: Conversions between assets and shares are exact and round in the vault's favour, so a payout or recovery can be zero.
+- `VaultWithdraw` and `VaultClawback` transactions: On a FixedPrecision vault, the vault total used to price shares (`AssetsTotal` minus `LossUnrealized`) rounds down. This matters only at 2^63 base units (about 9.2·10^18) or more, which overpayment interest can reach.
 - `VaultDeposit` transaction: A deposit that rounds to no change in the depositor's balance returns `tecPRECISION_LOSS`. The asset's issuer is not checked.
 - `VaultWithdraw` and `VaultClawback` transactions: A withdrawal or clawback that burns shares for zero assets returns `tecPRECISION_LOSS` while the vault holds any assets, unless it burns a holder's whole balance of shares that are worth less than one unit of the asset.
 - `VaultWithdraw` transaction: A withdrawal of more shares of an XRP vault than convert to a valid XRP amount returns `tecPATH_DRY`. Previously it returned `tefEXCEPTION`.

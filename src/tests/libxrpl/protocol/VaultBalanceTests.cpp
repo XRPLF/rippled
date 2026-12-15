@@ -6,6 +6,7 @@
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -730,6 +731,99 @@ TEST_F(VaultBalance, credit_to_posterior_available_scale_uses_the_exact_raw_amou
     STAmount const credit = creditToPosteriorAvailableScale(
         vault, Number{12'345'678'901'234'561, -6}, Number::RoundingMode::Downward);
     EXPECT_EQ(credit, iouAmount(Number{1'234'567'890'123'456, -5}));
+}
+
+// The withdrawal total, AssetsAvailable + AssetsDeployed - LossUnrealized, on a FixedPrecision IOU
+// vault at Scale 0. Number is exact below 2^63 - 1; above it a 19-digit mantissa must end in 0.
+// Under fixLendingProtocolV1_2 the difference rounds down; before, it rounds to nearest. With the
+// loss waived nothing is subtracted, so the rules make no difference.
+struct WithdrawalTotalRow
+{
+    char const* name = nullptr;
+    Number available;
+    Number deployed;
+    Number loss;
+    Number withFix;
+    Number withoutFix;
+};
+
+TEST_F(VaultBalance, withdrawal_total_rounding)
+{
+    NumberMantissaScaleGuard const sg(MantissaRange::MantissaScale::Large330);
+    NumberRoundModeGuard const ambient(Number::RoundingMode::ToNearest);
+
+    std::vector<WithdrawalTotalRow> const rows{
+        // Exact: 9 * 10^18 + 123 - 7 = 9,000,000,000,000,000,116.
+        {
+            .name = "below 2^63",
+            .available = Number{9, 18},
+            .deployed = Number{123},
+            .loss = Number{7},
+            .withFix = Number{9'000'000'000'000'000'116},
+            .withoutFix = Number{9'000'000'000'000'000'116},
+        },
+        // The sum floors to 9.5 * 10^18, which is also the exact difference. Down gives the
+        // multiple of 10 below 9,499,999,999,999,999,999; to nearest happens to be exact.
+        {
+            .name = "between 2^63 and 10^19",
+            .available = Number{95, 17},
+            .deployed = Number{1},
+            .loss = Number{1},
+            .withFix = Number{949'999'999'999'999'999, 1},
+            .withoutFix = Number{95, 17},
+        },
+        // As overpayment interest leaves the vault in LoanOverpaymentVaultTotal_test. The exact
+        // difference is 10,508,856,420,457,538,757; to nearest rounds it up.
+        {
+            .name = "past 10^19",
+            .available = Number{1'050'007'999'999'718, 4},
+            .deployed = Number{8'786'420'460'358'760},
+            .loss = Number{10'000'000'000'003},
+            .withFix = Number{1'050'885'642'045'753'875, 1},
+            .withoutFix = Number{1'050'885'642'045'753'876, 1},
+        },
+    };
+
+    for (auto const& row : rows)
+    {
+        SCOPED_TRACE(row.name);
+        auto const vault = iouVault(row.deployed, row.available, Number{0}, 0);
+        vault->at(sfLossUnrealized) = row.loss;
+        EXPECT_EQ(
+            assetsTotalForWithdrawal(vault, rulesWithLendingFix(true), WaiveUnrealizedLoss::No),
+            row.withFix);
+        EXPECT_EQ(
+            assetsTotalForWithdrawal(vault, rulesWithLendingFix(false), WaiveUnrealizedLoss::No),
+            row.withoutFix);
+        for (bool const fixEnabled : {true, false})
+        {
+            EXPECT_EQ(
+                assetsTotalForWithdrawal(
+                    vault, rulesWithLendingFix(fixEnabled), WaiveUnrealizedLoss::Yes),
+                getAssetsTotal(vault));
+        }
+    }
+}
+
+// The "past 10^19" vault above: redeeming 3,999,999,997,003,594 of 8,990,000,000,000,000 shares.
+// They are worth 4,675,798,181,350,539,999 and a fraction; priced from the rounded-up total they
+// paid 4,675,798,181,350,540,000. Now the payout is floored to the 16-digit amount below.
+TEST_F(VaultBalance, withdrawal_payout_past_10e19_not_above_worth)
+{
+    NumberMantissaScaleGuard const sg(MantissaRange::MantissaScale::Large330);
+    NumberRoundModeGuard const ambient(Number::RoundingMode::ToNearest);
+
+    auto const vault =
+        iouVault(Number{8'786'420'460'358'760}, Number{1'050'007'999'999'718, 4}, Number{0}, 0);
+    vault->at(sfLossUnrealized) = Number{10'000'000'000'003};
+    MPTID const shareID = makeMptID(1, issuer_.id());
+    vault->at(sfShareMPTID) = shareID;
+    auto const issuance = std::make_shared<SLE>(keylet::mptokenIssuance(shareID));
+    issuance->at(sfOutstandingAmount) = std::uint64_t{8'990'000'000'000'000};
+    STAmount const shares{MPTIssue{shareID}, Number{3'999'999'997'003'594}};
+    auto const paid = sharesToAssetsWithdraw(vault, issuance, shares, rulesWithLendingFix(true));
+    ASSERT_TRUE(paid);
+    EXPECT_EQ(*paid, iouAmount(Number{4'675'798'181'350'539'000}));
 }
 
 }  // namespace
