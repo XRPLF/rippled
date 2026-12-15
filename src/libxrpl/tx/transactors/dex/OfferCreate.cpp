@@ -578,13 +578,19 @@ OfferCreate::flowCross(
             domainID,
             j_);
 
-        // If stale offers were found remove them.
+        // If stale offers were found remove them. With fixCleanup3_6_0, a
+        // self-crossed offer is removed only because of this transaction, so
+        // its removal is not persistent.
+        bool const fix360Enabled = psb.rules().enabled(fixCleanup3_6_0);
         for (auto const& toRemove : result.removableOffers)
         {
-            if (auto otr = OfferEntryW(toRemove, psb, j_))
-                otr.removeFromLedger();
-            if (auto otr = OfferEntryW(toRemove, psbCancel, j_))
-                otr.removeFromLedger();
+            auto const eraseMode = fix360Enabled && result.selfCrossedOffers.contains(toRemove)
+                ? EraseMode::Normal
+                : EraseMode::Persistent;
+            if (OfferEntryW otr(toRemove, psb, j_); otr)
+                otr.removeFromLedger(eraseMode);
+            if (OfferEntryW otr(toRemove, psbCancel, j_); otr)
+                otr.removeFromLedger(eraseMode);
         }
 
         // Determine the size of the final offer after crossing.
@@ -689,7 +695,12 @@ OfferCreate::applyHybrid(
     std::function<void(SLE::Ref, std::optional<UInt256>)> const& setDir)
 {
     if (!sleOffer->isFieldPresent(sfDomainID))
-        return tecINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::OfferCreate::applyHybrid : hybrid offer has a domain ID");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
     // set hybrid flag
     sleOffer->setFlag(lsfHybrid);
@@ -950,7 +961,7 @@ OfferCreate::applyGuts(Sandbox& sb, Sandbox& sbCancel)
         {
             // Any ImmediateOrCancel offer that transfers absolutely no funds
             // returns tecKILLED rather than tesSUCCESS.  Motivation for the
-            // change is here: https://github.com/XRPLF/rippled/issues/4115
+            // change is here: https://github.com/XRPLF/xrpld/issues/4115
             return {tecKILLED, false};
         }
         return {tesSUCCESS, true};
@@ -1025,7 +1036,6 @@ OfferCreate::applyGuts(Sandbox& sb, Sandbox& sbCancel)
         // LCOV_EXCL_STOP
     }
 
-    // Update owner count.
     increaseOwnerCount(sb, sleCreator, {}, 1, viewJ);
 
     JLOG(j_.trace()) << "adding to book: " << to_string(saTakerPays.asset()) << " : "

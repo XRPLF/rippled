@@ -6,6 +6,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/PaymentSandbox.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/entries/OfferEntry.h>
@@ -500,6 +501,25 @@ isRemovalCausedByPriorPasses(
 }
 /** @endcond */
 
+/**
+ * Add the offers that any step of the strands removed because the taker
+ * crossed its own offer.
+ *
+ * @param strands strands of one flow call
+ * @param offers collection the offers are added to
+ */
+inline void
+addSelfCrossedOffers(
+    std::vector<Strand> const& strands,
+    boost::container::flat_set<UInt256>& offers)
+{
+    for (auto const& strand : strands)
+    {
+        for (auto const& step : strand)
+            step->addSelfCrossedOffers(offers);
+    }
+}
+
 /** @cond INTERNAL */
 /* Track the non-dry strands
 
@@ -866,6 +886,13 @@ flow(
         best.reset();  // view in best must be destroyed before modifying base view
         if (!ofrsToRm.empty())
         {
+            // With fixCleanup3_6_0, a self-crossed offer is removed only
+            // because of this transaction, so its removal is not persistent.
+            bool const fix360Enabled = sb.rules().enabled(fixCleanup3_6_0);
+            boost::container::flat_set<UInt256> selfCrossed;
+            if (fix360Enabled)
+                addSelfCrossedOffers(strands, selfCrossed);
+
             for (auto const& o : ofrsToRm)
             {
                 // If a pass changed the owner's funds, the offer may be
@@ -873,10 +900,25 @@ flow(
                 // rolls back, so it is removed only on success. A
                 // PaymentSandbox defers credits, so funds a pass took are
                 // never seen restored and sb can be read at any later time.
-                if (!checkFunds || !isRemovalCausedByPriorPasses(baseView, sb, o, j))
+                bool const keepOnFail =
+                    !checkFunds || !isRemovalCausedByPriorPasses(baseView, sb, o, j);
+                if (keepOnFail)
                     ofrsToRmOnFail.insert(o);
-                if (auto ok = OfferEntryW(o, sb, j))
-                    ok.removeFromLedger();
+
+                // With fixCleanup3_6_0, the transactor erases the persistent
+                // entries again after a tec reset, so only a removal that does
+                // not depend on this transaction is persistent.
+                bool const persistent = !fix360Enabled || (keepOnFail && !selfCrossed.contains(o));
+                if (OfferEntryW ok(o, sb, j); ok)
+                {
+                    ok.removeFromLedger(persistent ? EraseMode::Persistent : EraseMode::Normal);
+                }
+                else if (persistent)
+                {
+                    // An applied strand sandbox already erased the offer, so
+                    // only record its key.
+                    sb.markPersistent(o);
+                }
             }
         }
 

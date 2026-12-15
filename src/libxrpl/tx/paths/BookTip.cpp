@@ -6,8 +6,6 @@
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/Indexes.h>
-#include <xrpl/protocol/Keylet.h>
-#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 
 namespace xrpl {
@@ -24,7 +22,7 @@ BookTip::step(beast::Journal j)
     {
         if (entry_)
         {
-            OfferEntryW(Keylet(ltOFFER, entry_->key()), view_, j).removeFromLedger();
+            OfferEntryW(entry_->key(), view_, j).removeFromLedger();
             entry_ = nullptr;
         }
     }
@@ -40,7 +38,7 @@ BookTip::step(beast::Journal j)
             return false;
 
         unsigned int di = 0;
-        SLE::pointer dir;
+        SLE::Pointer dir;
 
         if (dirFirst(view_, *firstPage, dir, di, index_))
         {

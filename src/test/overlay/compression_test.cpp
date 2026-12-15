@@ -244,8 +244,8 @@ public:
         ledgerData->mutable_nodes()->Reserve(n);
         UInt256 parentHash(0);
 
-        NetClock::duration const resolution{10};
-        NetClock::time_point ct{resolution};
+        NetClock::Duration const resolution{10};
+        NetClock::TimePoint ct{resolution};
 
         for (int i = 0; i < n; i++)
         {
@@ -323,14 +323,6 @@ public:
     {
         auto const thresh = beast::Severity::Info;
         auto logs = std::make_unique<Logs>(thresh);
-
-        protocol::TMManifests const manifests;
-        protocol::TMEndpoints const endpoints;
-        protocol::TMTransaction const transaction;
-        protocol::TMGetLedger const getLedger;
-        protocol::TMLedgerData const ledgerData;
-        protocol::TMGetObjectByHash const getObject;
-        protocol::TMValidatorListCollection const validatorListCollection;
 
         // 4.5KB
         doTest(buildManifests(20), protocol::mtMANIFESTS, 4, "TMManifests20");

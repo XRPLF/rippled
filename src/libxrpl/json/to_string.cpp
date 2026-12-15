@@ -1,6 +1,5 @@
 #include <xrpl/json/to_string.h>
 
-#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_writer.h>
 
 #include <string>
@@ -8,15 +7,15 @@
 namespace json {
 
 std::string
-to_string(Value const& value, SecretPolicy policy)
+to_string(Value const& value)
 {
-    return FastWriter{policy}.write(value);
+    return FastWriter().write(value);
 }
 
 std::string
-pretty(Value const& value, SecretPolicy policy)
+pretty(Value const& value)
 {
-    return StyledWriter{policy}.write(value);
+    return StyledWriter().write(value);
 }
 
 }  // namespace json

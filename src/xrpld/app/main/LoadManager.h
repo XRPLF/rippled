@@ -89,7 +89,6 @@ public:
     // VFALCO NOTE it seems that the stall detector has an "armed" state
     //             to prevent it from going off during program startup if
     //             there's a lengthy initialization operation taking place?
-    //
     void
     activateStallDetector();
 
@@ -134,7 +133,7 @@ private:
     bool stop_ = false;
 
     // Detect server stalls
-    Stopwatch::time_point lastHeartbeat_;
+    Stopwatch::TimePoint lastHeartbeat_;
     bool armed_;
 
     friend std::unique_ptr<LoadManager>

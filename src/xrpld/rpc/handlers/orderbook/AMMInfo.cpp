@@ -11,6 +11,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AMMCore.h>
@@ -50,7 +51,7 @@ getAsset(json::Value const& v, beast::Journal j)
 }
 
 std::string
-toIso8601(NetClock::time_point tp)
+toIso8601(NetClock::TimePoint tp)
 {
     // 2000-01-01 00:00:00 UTC is 946684800s from 1970-01-01 00:00:00 UTC
     using namespace std::chrono;
@@ -76,7 +77,7 @@ doAMMInfo(rpc::JsonContext& context)
         std::optional<AccountID> accountID;
         Asset asset1;
         Asset asset2;
-        SLE::const_pointer amm;
+        AMMEntryR amm;
     };
 
     auto const getValuesFromContextParams =
@@ -159,13 +160,13 @@ doAMMInfo(rpc::JsonContext& context)
             XRPL_ASSERT(ammID, "xrpl::doAMMInfo::ammKeylet : ammID is set");
             return keylet::amm(*ammID);
         }();
-        auto const amm = ledger->read(ammKeylet);
+        AMMEntryR const amm(ammKeylet, *ledger, context.j);
         if (!amm)
             return std::unexpected(RpcActNotFound);
         if (!asset1 && !asset2)
         {
-            asset1 = (*amm)[sfAsset];
-            asset2 = (*amm)[sfAsset2];
+            asset1 = amm->at(sfAsset);
+            asset2 = amm->at(sfAsset2);
         }
 
         return ValuesFromContextParams{
@@ -185,7 +186,7 @@ doAMMInfo(rpc::JsonContext& context)
 
     auto const& [accountID, asset1, asset2, amm] = *r;
 
-    auto const ammAccountID = amm->getAccountID(sfAccount);
+    auto const ammAccountID = amm->at(sfAccount);
 
     // provide funds if frozen, specify asset_frozen flag
     auto const [asset1Balance, asset2Balance] = ammPoolHolds(
@@ -196,14 +197,13 @@ doAMMInfo(rpc::JsonContext& context)
         FreezeHandling::IgnoreFreeze,
         AuthHandling::IgnoreAuth,
         context.j);
-    auto const lptAMMBalance =
-        accountID ? ammLPHolds(*ledger, *amm, *accountID, context.j) : (*amm)[sfLPTokenBalance];
+    auto const lptAMMBalance = accountID ? amm.lpHolds(*accountID) : amm->at(sfLPTokenBalance);
 
     json::Value ammResult;
     asset1Balance.setJson(ammResult[jss::amount]);
     asset2Balance.setJson(ammResult[jss::amount2]);
     lptAMMBalance.setJson(ammResult[jss::lp_token]);
-    ammResult[jss::trading_fee] = (*amm)[sfTradingFee];
+    ammResult[jss::trading_fee] = amm->at(sfTradingFee);
     ammResult[jss::account] = to_string(ammAccountID);
     json::Value voteSlots(json::ValueType::Array);
     if (amm->isFieldPresent(sfVoteSlots))
@@ -233,7 +233,7 @@ doAMMInfo(rpc::JsonContext& context)
             auction[jss::discounted_fee] = auctionSlot[sfDiscountedFee];
             auction[jss::account] = to_string(auctionSlot.getAccountID(sfAccount));
             auction[jss::expiration] =
-                toIso8601(NetClock::time_point{NetClock::duration{auctionSlot[sfExpiration]}});
+                toIso8601(NetClock::TimePoint{NetClock::Duration{auctionSlot[sfExpiration]}});
             if (auctionSlot.isFieldPresent(sfAuthAccounts))
             {
                 json::Value auth;

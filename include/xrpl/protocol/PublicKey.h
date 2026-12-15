@@ -59,7 +59,7 @@ protected:
     std::uint8_t buf_[kSize]{};  // should be large enough
 
 public:
-    using const_iterator = std::uint8_t const*;
+    using ConstIterator = std::uint8_t const*;
 
 public:
     PublicKey() = delete;
@@ -88,25 +88,25 @@ public:
         return kSize;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     begin() const noexcept
     {
         return buf_;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cbegin() const noexcept
     {
         return buf_;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     end() const noexcept
     {
         return buf_ + kSize;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cend() const noexcept
     {
         return buf_ + kSize;
@@ -155,10 +155,10 @@ struct STExchange<STBlob, PublicKey>
 {
     explicit STExchange() = default;
 
-    using value_type = PublicKey;
+    using ValueType = PublicKey;
 
     static void
-    get(std::optional<value_type>& t, STBlob const& u)
+    get(std::optional<ValueType>& t, STBlob const& u)
     {
         t.emplace(Slice(u.data(), u.size()));
     }
@@ -182,37 +182,6 @@ template <>
 std::optional<PublicKey>
 parseBase58(TokenType type, std::string const& s);
 
-enum class ECDSACanonicality { Canonical, FullyCanonical };
-
-/**
- * Determines the canonicality of a signature.
- *
- * A canonical signature is in its most reduced form.
- * For example the R and S components do not contain
- * additional leading zeroes. However, even in
- * canonical form, (R,S) and (R,G-S) are both
- * valid signatures for message M.
- *
- * Therefore, to prevent malleability attacks we
- * define a fully canonical signature as one where:
- *
- *     R < G - S
- *
- * where G is the curve order.
- *
- * This routine returns std::nullopt if the format
- * of the signature is invalid (for example, the
- * points are encoded incorrectly).
- *
- * @return std::nullopt if the signature fails
- *         validity checks.
- *
- * @note Only the format of the signature is checked,
- *       no verification cryptography is performed.
- */
-std::optional<ECDSACanonicality>
-ecdsaCanonicality(Slice const& sig);
-
 /**
  * Returns the type of public key.
  *
@@ -221,10 +190,10 @@ ecdsaCanonicality(Slice const& sig);
  */
 /** @{ */
 [[nodiscard]] std::optional<KeyType>
-publicKeyType(Slice const& slice);
+publicKeyType(Slice const& slice) noexcept;
 
 [[nodiscard]] inline std::optional<KeyType>
-publicKeyType(PublicKey const& publicKey)
+publicKeyType(PublicKey const& publicKey) noexcept
 {
     return publicKeyType(publicKey.slice());
 }
@@ -239,22 +208,53 @@ publicKeyType(PublicKey const& publicKey)
 isWeakEd25519Key(Slice const keyData);
 
 /**
- * Verify a secp256k1 signature on the digest of a message.
+ * Verify a secp256k1 ECDSA signature on the digest of a message.
+ *
+ * The digest is used as-is; this function does not hash. verify() is the
+ * message-level entry point and computes the digest itself.
+ *
+ * @param publicKey The public key the signature is checked against.
+ * @param digest The 256-bit digest of the message that was signed.
+ * @param sig The DER-encoded ECDSA signature to check.
+ * @param mustBeFullyCanonical If `true`, the signature must be fully
+ *        canonical: strict DER with S in the lower half of the group
+ *        order. If `false`, a canonical signature with a high S value
+ *        is also accepted.
+ *
+ * @return `true` if @p sig is a valid signature on @p digest for
+ *         @p publicKey and meets the canonicality requirement; `false`
+ *         otherwise.
+ *
+ * @pre @p publicKey is a secp256k1 key. Passing any other key type is a
+ *      logic error and terminates the process.
  */
 [[nodiscard]] bool
 verifyDigest(
     PublicKey const& publicKey,
     UInt256 const& digest,
-    Slice const& sig,
+    Slice sig,
     bool mustBeFullyCanonical = true) noexcept;
 
 /**
  * Verify a signature on a message.
- * With secp256k1 signatures, the data is first hashed with
- * SHA512-Half, and the resulting digest is signed.
+ *
+ * The signature scheme is selected by the type of @p publicKey:
+ *
+ * - secp256k1: @p message is hashed with SHA512-Half and the signature is
+ *                 checked against the resulting digest (see verifyDigest()).
+ * - Ed25519: the signature is checked against @p message directly, with
+ *   no pre-hashing.
+ *
+ * @param publicKey The public key the signature is checked against.
+ * @param message The raw message that was signed (not a digest).
+ * @param sig The signature to check.
+ *
+ * @return `true` if @p sig is a valid signature on @p message for
+ *         @p publicKey; `false` otherwise, including when the key type
+ *         is not recognized.
  */
 [[nodiscard]] bool
-verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;
+verify(PublicKey const& publicKey, Slice message, Slice sig) noexcept;
 
 /**
  * Calculate the 160-bit node ID from a node public key.

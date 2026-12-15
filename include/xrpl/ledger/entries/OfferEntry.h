@@ -41,15 +41,24 @@ public:
     }
 
     /**
-     * Delete this offer from the ledger.
+     * Delete this offer from the ledger. Remove it from the owner directory,
+     * the book directory, and any additional book directories. Decrease the
+     * owner's owner count. Then erase the entry. Afterwards this entry is
+     * empty.
      *
      * Requirements:
      *     The caller must have already checked permissions.
      *
-     * @return tesSUCCESS on success, otherwise an error code.
+     * @param eraseMode EraseMode::Persistent records the erase so that it
+     *        survives a tec reset of the transaction. EraseMode::Normal does
+     *        not.
+     *
+     * @return tesSUCCESS if the offer is deleted or this entry is already
+     *         empty. tefBAD_LEDGER if a directory does not contain the offer.
      */
+    // [[nodiscard]] // nodiscard commented out so Flow, BookTip and others compile.
     TER
-    removeFromLedger()
+    removeFromLedger(EraseMode eraseMode = EraseMode::Normal)
         requires Base::kIsWritable;
 };
 

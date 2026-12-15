@@ -15,28 +15,26 @@ namespace xrpl {
 
 template <typename ViewT>
 TER
-OfferEntry<ViewT>::removeFromLedger()
+OfferEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
     requires Base::kIsWritable
 {
     if (!this->exists())
         return tesSUCCESS;
 
     auto const offerIndex = this->key();
-    auto const owner = this->sleRef().getAccountID(sfAccount);
+    auto const owner = this->sleRef().at(sfAccount);
 
     // Detect legacy directories.
-    UInt256 const uDirectory = this->sleRef().getFieldH256(sfBookDirectory);
+    UInt256 const uDirectory = this->sleRef().at(sfBookDirectory);
 
     ApplyView& view = this->applyView();
 
-    if (!view.dirRemove(
-            keylet::ownerDir(owner), this->sleRef().getFieldU64(sfOwnerNode), offerIndex, false))
+    if (!view.dirRemove(keylet::ownerDir(owner), this->sleRef().at(sfOwnerNode), offerIndex, false))
     {
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     }
 
-    if (!view.dirRemove(
-            keylet::page(uDirectory), this->sleRef().getFieldU64(sfBookNode), offerIndex, false))
+    if (!view.dirRemove(keylet::page(uDirectory), this->sleRef().at(sfBookNode), offerIndex, false))
     {
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     }
@@ -51,8 +49,8 @@ OfferEntry<ViewT>::removeFromLedger()
 
         for (auto const& bookDir : additionalBookDirs)
         {
-            auto const& dirIndex = bookDir.getFieldH256(sfBookDirectory);
-            auto const& dirNode = bookDir.getFieldU64(sfBookNode);
+            auto const& dirIndex = bookDir.at(sfBookDirectory);
+            auto const& dirNode = bookDir.at(sfBookNode);
 
             if (!view.dirRemove(keylet::page(dirIndex), dirNode, offerIndex, false))
             {
@@ -63,7 +61,7 @@ OfferEntry<ViewT>::removeFromLedger()
 
     decreaseOwnerCountForObject(view, owner, this->mutableRawSle(), 1, this->journal());
 
-    this->eraseFromView();
+    this->eraseFromView(eraseMode);
 
     return tesSUCCESS;
 }

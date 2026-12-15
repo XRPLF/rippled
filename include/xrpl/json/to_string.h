@@ -1,6 +1,5 @@
 #pragma once
 
-#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_writer.h>
 
 #include <string>
@@ -8,23 +7,15 @@
 namespace json {
 
 /**
- * Writes a json::Value to an std::string, on one line.
- *
- * @param value The value to write.
- * @param policy Selects which secrets are revealed.
- * @return The JSON text.
+ * Writes a json::Value to an std::string.
  */
 std::string
-to_string(Value const& value, SecretPolicy policy = SecretPolicy::Mask);
+to_string(Value const&);
 
 /**
- * Writes a json::Value to an std::string, in the human friendly layout.
- *
- * @param value The value to write.
- * @param policy Selects which secrets are revealed.
- * @return The JSON text.
+ * Writes a json::Value to an std::string.
  */
 std::string
-pretty(Value const& value, SecretPolicy policy = SecretPolicy::Mask);
+pretty(Value const&);
 
 }  // namespace json
