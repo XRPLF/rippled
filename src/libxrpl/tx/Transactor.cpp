@@ -904,7 +904,7 @@ Transactor::ticketDelete(
 
     // Update the account root's TicketCount.  If the ticket count drops to
     // zero remove the (optional) field.
-    auto sleAccount = AccountRootEntryW(account, view);
+    AccountRootEntryW sleAccount(account, view, j);
     if (!sleAccount)
     {
         // LCOV_EXCL_START
