@@ -253,7 +253,7 @@ vaultOpenZoneCapacity(SLE::ConstRef vault, Number const& roundedAmount);
  * depositor when they offer a fixed amount of assets. Note, since shares are
  * MPT, this number is integral and always truncated in this calculation.
  *
- * @param vault The vault SLE.
+ * @param vault The vault entry.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param assets The amount of assets to convert.
  *
@@ -267,7 +267,7 @@ assetsToSharesDeposit(VaultEntryR const& vault, SLE::ConstRef issuance, STAmount
  * depositor when they receive a fixed amount of shares. Note, since shares are
  * MPT, they are always an integral number.
  *
- * @param vault The vault SLE.
+ * @param vault The vault entry.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param shares The amount of shares to convert.
  *
@@ -404,7 +404,7 @@ checkDebitNotDust(
  * shares are MPT this number is integral, and it will be rounded to nearest
  * unless explicitly requested to be truncated instead.
  *
- * @param vault The vault SLE.
+ * @param vault The vault entry.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param assets The amount of assets to convert.
  * @param truncate Whether to truncate instead of rounding.
@@ -426,7 +426,7 @@ assetsToSharesWithdraw(
  * depositor when they redeem a fixed amount of shares. Note, since shares are
  * MPT, they are always an integral number.
  *
- * @param vault The vault SLE.
+ * @param vault The vault entry.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param shares The amount of shares to convert.
  * @param waive Whether to waive (i.e. not subtract) the vault's unrealized
