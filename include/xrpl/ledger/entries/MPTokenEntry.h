@@ -176,7 +176,7 @@ public:
     {
         if (!this->applyView().dirRemove(
                 keylet::ownerDir(ammAccountID),
-                this->sleRef()[sfOwnerNode],
+                this->sleRef().at(sfOwnerNode),
                 this->sleRef().key(),
                 false))
             return tefBAD_LEDGER;  // LCOV_EXCL_LINE
