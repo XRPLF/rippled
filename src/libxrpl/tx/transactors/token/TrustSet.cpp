@@ -295,7 +295,7 @@ TrustSet::doApply()
     // true, if current is high account.
     bool const bHigh = accountID_ > uDstAccountID;
 
-    auto sle = AccountRootEntryW(accountID_, view(), j_);
+    AccountRootEntryW sle(accountID_, view(), j_);
     if (!sle)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -350,7 +350,7 @@ TrustSet::doApply()
 
     auto const viewJ = ctx_.registry.get().getJournal("View");
 
-    auto sleDst = AccountRootEntryW(uDstAccountID, view(), j_);
+    AccountRootEntryW sleDst(uDstAccountID, view(), j_);
 
     if (!sleDst)
     {
