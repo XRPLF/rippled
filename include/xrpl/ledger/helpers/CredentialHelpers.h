@@ -25,9 +25,21 @@ namespace credentials {
 // (and any future pre-authorization modes) as part of authorization (all the
 // transfer funds transactions)
 
-// Actually remove a credentials object from the ledger
+/**
+ * Options for deleteSLE().
+ */
+struct DeleteSLEOptions
+{
+    EraseMode eraseMode = EraseMode::Normal;
+};
+
+// Actually remove a credentials object from the ledger.
 [[nodiscard]] TER
-deleteSLE(ApplyView& view, CredentialEntryW& sleCredential, beast::Journal j);
+deleteSLE(
+    ApplyView& view,
+    CredentialEntryW& sleCredential,
+    beast::Journal j,
+    DeleteSLEOptions options = {});
 
 // Amendment and parameters checks for sfCredentialIDs field
 NotTEC

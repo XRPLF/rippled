@@ -16,6 +16,7 @@
 #include <xrpl/protocol/tokens.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -58,7 +59,7 @@ protected:
     std::uint8_t buf_[kSize]{};  // should be large enough
 
 public:
-    using const_iterator = std::uint8_t const*;
+    using ConstIterator = std::uint8_t const*;
 
 public:
     PublicKey() = delete;
@@ -87,25 +88,25 @@ public:
         return kSize;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     begin() const noexcept
     {
         return buf_;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cbegin() const noexcept
     {
         return buf_;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     end() const noexcept
     {
         return buf_ + kSize;
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cend() const noexcept
     {
         return buf_ + kSize;
@@ -154,10 +155,10 @@ struct STExchange<STBlob, PublicKey>
 {
     explicit STExchange() = default;
 
-    using value_type = PublicKey;
+    using ValueType = PublicKey;
 
     static void
-    get(std::optional<value_type>& t, STBlob const& u)
+    get(std::optional<ValueType>& t, STBlob const& u)
     {
         t.emplace(Slice(u.data(), u.size()));
     }
@@ -181,37 +182,6 @@ template <>
 std::optional<PublicKey>
 parseBase58(TokenType type, std::string const& s);
 
-enum class ECDSACanonicality { Canonical, FullyCanonical };
-
-/**
- * Determines the canonicality of a signature.
- *
- * A canonical signature is in its most reduced form.
- * For example the R and S components do not contain
- * additional leading zeroes. However, even in
- * canonical form, (R,S) and (R,G-S) are both
- * valid signatures for message M.
- *
- * Therefore, to prevent malleability attacks we
- * define a fully canonical signature as one where:
- *
- *     R < G - S
- *
- * where G is the curve order.
- *
- * This routine returns std::nullopt if the format
- * of the signature is invalid (for example, the
- * points are encoded incorrectly).
- *
- * @return std::nullopt if the signature fails
- *         validity checks.
- *
- * @note Only the format of the signature is checked,
- *       no verification cryptography is performed.
- */
-std::optional<ECDSACanonicality>
-ecdsaCanonicality(Slice const& sig);
-
 /**
  * Returns the type of public key.
  *
@@ -220,32 +190,71 @@ ecdsaCanonicality(Slice const& sig);
  */
 /** @{ */
 [[nodiscard]] std::optional<KeyType>
-publicKeyType(Slice const& slice);
+publicKeyType(Slice const& slice) noexcept;
 
 [[nodiscard]] inline std::optional<KeyType>
-publicKeyType(PublicKey const& publicKey)
+publicKeyType(PublicKey const& publicKey) noexcept
 {
     return publicKeyType(publicKey.slice());
 }
 /** @} */
 
 /**
- * Verify a secp256k1 signature on the digest of a message.
+ * Returns true if the Ed25519 key encoding is one of the known invalid
+ * encodings rejected under the fixCleanup3_5_0 amendment.
+ * Returns false for non-Ed25519 keys (wrong prefix or size).
+ */
+[[nodiscard]] bool
+isWeakEd25519Key(Slice const keyData);
+
+/**
+ * Verify a secp256k1 ECDSA signature on the digest of a message.
+ *
+ * The digest is used as-is; this function does not hash. verify() is the
+ * message-level entry point and computes the digest itself.
+ *
+ * @param publicKey The public key the signature is checked against.
+ * @param digest The 256-bit digest of the message that was signed.
+ * @param sig The DER-encoded ECDSA signature to check.
+ * @param mustBeFullyCanonical If `true`, the signature must be fully
+ *        canonical: strict DER with S in the lower half of the group
+ *        order. If `false`, a canonical signature with a high S value
+ *        is also accepted.
+ *
+ * @return `true` if @p sig is a valid signature on @p digest for
+ *         @p publicKey and meets the canonicality requirement; `false`
+ *         otherwise.
+ *
+ * @pre @p publicKey is a secp256k1 key. Passing any other key type is a
+ *      logic error and terminates the process.
  */
 [[nodiscard]] bool
 verifyDigest(
     PublicKey const& publicKey,
     UInt256 const& digest,
-    Slice const& sig,
+    Slice sig,
     bool mustBeFullyCanonical = true) noexcept;
 
 /**
  * Verify a signature on a message.
- * With secp256k1 signatures, the data is first hashed with
- * SHA512-Half, and the resulting digest is signed.
+ *
+ * The signature scheme is selected by the type of @p publicKey:
+ *
+ * - secp256k1: @p message is hashed with SHA512-Half and the signature is
+ *                 checked against the resulting digest (see verifyDigest()).
+ * - Ed25519: the signature is checked against @p message directly, with
+ *   no pre-hashing.
+ *
+ * @param publicKey The public key the signature is checked against.
+ * @param message The raw message that was signed (not a digest).
+ * @param sig The signature to check.
+ *
+ * @return `true` if @p sig is a valid signature on @p message for
+ *         @p publicKey; `false` otherwise, including when the key type
+ *         is not recognized.
  */
 [[nodiscard]] bool
-verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;
+verify(PublicKey const& publicKey, Slice message, Slice sig) noexcept;
 
 /**
  * Calculate the 160-bit node ID from a node public key.
@@ -276,6 +285,62 @@ getFingerprint(
     }
     return ss.str();
 }
+// Known invalid Ed25519 key encodings rejected by isWeakEd25519Key().
+// Each entry is a 33-byte key (0xED prefix + 32-byte y-coordinate).
+using Ed25519EncodedPoint = std::array<std::uint8_t, 33>;
+inline constexpr auto kEd25519SmallOrderPoints = std::to_array<Ed25519EncodedPoint>({
+    {
+        0xED, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    },
+    {
+        0xED, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+    },
+    {
+        0xED, 0xEC, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F,
+    },
+    {
+        0xED, 0xEC, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    },
+    {
+        0xED, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    },
+    {
+        0xED, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+    },
+    {
+        0xED, 0x26, 0xE8, 0x95, 0x8F, 0xC2, 0xB2, 0x27, 0xB0, 0x45, 0xC3,
+        0xF4, 0x89, 0xF2, 0xEF, 0x98, 0xF0, 0xD5, 0xDF, 0xAC, 0x05, 0xD3,
+        0xC6, 0x33, 0x39, 0xB1, 0x38, 0x02, 0x88, 0x6D, 0x53, 0xFC, 0x05,
+    },
+    {
+        0xED, 0xC7, 0x17, 0x6A, 0x70, 0x3D, 0x4D, 0xD8, 0x4F, 0xBA, 0x3C,
+        0x0B, 0x76, 0x0D, 0x10, 0x67, 0x0F, 0x2A, 0x20, 0x53, 0xFA, 0x2C,
+        0x39, 0xCC, 0xC6, 0x4E, 0xC7, 0xFD, 0x77, 0x92, 0xAC, 0x03, 0x7A,
+    },
+    {
+        0xED, 0x26, 0xE8, 0x95, 0x8F, 0xC2, 0xB2, 0x27, 0xB0, 0x45, 0xC3,
+        0xF4, 0x89, 0xF2, 0xEF, 0x98, 0xF0, 0xD5, 0xDF, 0xAC, 0x05, 0xD3,
+        0xC6, 0x33, 0x39, 0xB1, 0x38, 0x02, 0x88, 0x6D, 0x53, 0xFC, 0x85,
+    },
+    {
+        0xED, 0xC7, 0x17, 0x6A, 0x70, 0x3D, 0x4D, 0xD8, 0x4F, 0xBA, 0x3C,
+        0x0B, 0x76, 0x0D, 0x10, 0x67, 0x0F, 0x2A, 0x20, 0x53, 0xFA, 0x2C,
+        0x39, 0xCC, 0xC6, 0x4E, 0xC7, 0xFD, 0x77, 0x92, 0xAC, 0x03, 0xFA,
+    },
+});
+
 }  // namespace xrpl
 
 //------------------------------------------------------------------------------
