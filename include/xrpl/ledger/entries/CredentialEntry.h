@@ -47,21 +47,38 @@ public:
     {
     }
 
-    // Check if the credential's sfExpiration field has passed the given
-    // ledger close time.
+    /**
+     * @brief Check whether the credential's sfExpiration has passed.
+     *
+     * @param closed Ledger close time to compare against, normally the parent
+     *        close time.
+     * @return true if the credential has an expiration at or before `closed`;
+     *         false if it has no expiration or has not expired yet.
+     */
     [[nodiscard]] bool
     isExpired(NetClock::time_point const& closed) const
     {
         std::uint32_t const exp =
-            this->sleRef()[~sfExpiration].value_or(std::numeric_limits<std::uint32_t>::max());
+            this->sleRef().at(~sfExpiration).value_or(std::numeric_limits<std::uint32_t>::max());
         std::uint32_t const now = closed.time_since_epoch().count();
         return now > exp;
     }
 
-    // Remove this credential's SLE from the ledger: delete it from the
-    // issuer's (and, unless it is the same account, the subject's) owner
-    // directory, adjust owner counts, and erase the SLE. With
-    // EraseMode::Persistent the erase survives a tec reset of the view.
+    /**
+     * @brief Remove this credential from the ledger.
+     *
+     * Deletes the credential from the issuer's owner directory and, unless the
+     * subject is the issuer, the subject's owner directory. Then adjusts owner
+     * counts and erases the entry.
+     *
+     * @param eraseMode With EraseMode::Persistent the erase survives a tec
+     *        reset of the view.
+     * @return tesSUCCESS on success; tecNO_ENTRY if the entry does not exist;
+     *         tecINTERNAL if an owner account is missing; tefBAD_LEDGER if the
+     *         entry is not in an owner directory.
+     * @throws STObject::FieldErr if sfIssuer, sfSubject, or the directory page
+     *         field for a directory the entry must be in is missing.
+     */
     [[nodiscard]] TER
     removeFromLedger(EraseMode eraseMode = EraseMode::Normal)
         requires Base::kIsWritable;

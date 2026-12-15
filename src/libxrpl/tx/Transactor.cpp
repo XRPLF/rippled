@@ -1369,7 +1369,7 @@ removeExpiredCredentials(ApplyView& view, std::vector<UInt256> const& creds, bea
 {
     for (auto const& index : creds)
     {
-        if (auto sle = CredentialEntryW(index, view, viewJ))
+        if (CredentialEntryW sle(index, view, viewJ); sle)
         {
             if (auto const ter = sle.removeFromLedger(); !isTesSuccess(ter))
             {

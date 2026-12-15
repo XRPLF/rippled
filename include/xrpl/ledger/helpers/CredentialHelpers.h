@@ -28,10 +28,22 @@ namespace credentials {
 NotTEC
 checkFields(STTx const& tx, Rules const& rules, beast::Journal j);
 
-// Accessing the ledger to check if provided credentials are valid. Do not use
-// in doApply (only in preclaim) since it does not remove expired credentials.
-// If you call it in preclaim, you also must call verifyDepositPreauth in
-// doApply
+/**
+ * @brief Check that the credentials in a transaction exist, belong to `src`,
+ * and are accepted.
+ *
+ * Do not use in doApply (only in preclaim), since it does not remove expired
+ * credentials. If you call it in preclaim, you must also call
+ * verifyDepositPreauth in doApply.
+ *
+ * @param tx Transaction containing optional sfCredentialIDs.
+ * @param view Read-only ledger view.
+ * @param src Account that must be the subject of every credential.
+ * @param j Journal for diagnostics.
+ * @return tesSUCCESS if all credentials are valid; tecBAD_CREDENTIALS if one
+ *         does not exist, does not belong to `src`, or is not accepted;
+ *         tecINTERNAL if an ID is zero.
+ */
 TER
 valid(STTx const& tx, ReadView const& view, AccountID const& src, beast::Journal j);
 
