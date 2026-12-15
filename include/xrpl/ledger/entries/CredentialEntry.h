@@ -46,13 +46,19 @@ public:
     {
     }
 
-    // Check if the credential's sfExpiration field has passed the given
-    // ledger close time.
+    /**
+     * @brief Check whether the credential's sfExpiration has passed.
+     *
+     * @param closed Ledger close time to compare against, normally the parent
+     *        close time.
+     * @return true if the credential has an expiration at or before `closed`;
+     *         false if it has no expiration or has not expired yet.
+     */
     [[nodiscard]] bool
     isExpired(NetClock::time_point const& closed) const
     {
         std::uint32_t const exp =
-            this->sleRef()[~sfExpiration].value_or(std::numeric_limits<std::uint32_t>::max());
+            this->sleRef().at(~sfExpiration).value_or(std::numeric_limits<std::uint32_t>::max());
         std::uint32_t const now = closed.time_since_epoch().count();
         return now > exp;
     }

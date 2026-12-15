@@ -106,7 +106,7 @@ CredentialAccept::doApply()
         return ret;
 
     auto const credType(ctx_.tx[sfCredentialType]);
-    CredentialEntryW sleCred(accountID_, issuer, credType, view(), j_);  // Checked in preclaim()
+    CredentialEntryW sleCred(accountID_, issuer, credType, view(), j_);  // Checked in preclaim.
     if (!sleCred)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

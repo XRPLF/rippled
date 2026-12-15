@@ -205,6 +205,18 @@ if [ "${os}" = "linux" ]; then
     check mold
 fi
 
+# The CI images set no XRPL_DEVSHELL.
+if [ "${os}" = "linux" ]; then
+    case "${XRPL_DEVSHELL:-}" in
+        "" | clang-msan)
+            echo
+            echo "MemorySanitizer toolchain:"
+            check msan-clang
+            check msan-clang++
+            ;;
+    esac
+fi
+
 if [ "${os}" = "windows" ]; then
     echo
     echo "Note: on Windows the C++ compiler is MSVC, which is provided"
