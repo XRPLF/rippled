@@ -70,7 +70,7 @@ template <typename ViewT>
 bool
 MPTokenIssuanceEntry<ViewT>::isFrozen(AccountID const& account, std::uint8_t depth) const
 {
-    MPTIssue const mptIssue{this->sleRef()[sfSequence], this->sleRef()[sfIssuer]};
+    MPTIssue const mptIssue{this->sleRef().at(sfSequence), this->sleRef().at(sfIssuer)};
     return isGlobalFrozen() || isIndividualFrozen(this->readView(), account, mptIssue) ||
         isVaultPseudoAccountFrozen(account, depth);
 }

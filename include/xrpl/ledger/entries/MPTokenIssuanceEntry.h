@@ -174,6 +174,7 @@ public:
      * @param depth Current recursion depth; callers outside the freeze
      *              checks should pass 0.
      * @return true if @p account is frozen for this MPT, false otherwise.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] bool
     isFrozen(AccountID const& account, std::uint8_t depth = 0) const;
