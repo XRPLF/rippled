@@ -23,7 +23,7 @@ VaultVersion
 VaultEntry<ViewT>::version() const
 {
     XRPL_ASSERT(this->exists(), "xrpl::VaultEntry::version : valid Vault sle");
-    return decodeVaultVersion(this->sleRef()[~sfLEVersion]);
+    return decodeVaultVersion(this->sleRef().at(~sfLEVersion));
 }
 
 template <typename ViewT>
@@ -31,7 +31,7 @@ VaultKind
 VaultEntry<ViewT>::kind() const
 {
     XRPL_ASSERT(this->exists(), "xrpl::VaultEntry::kind : valid Vault sle");
-    auto const vaultKind = this->sleRef()[~sfVaultKind];
+    auto const vaultKind = this->sleRef().at(~sfVaultKind);
     if (vaultKind && *vaultKind == std::to_underlying(VaultKind::ClosedEnded))
         return VaultKind::ClosedEnded;
     return VaultKind::OpenEnded;
@@ -44,9 +44,9 @@ VaultEntry<ViewT>::phase() const
     XRPL_ASSERT(this->exists(), "xrpl::VaultEntry::phase : valid Vault sle");
     return getVaultPhase(
         this->readView(),
-        this->sleRef()[~sfVaultKind],
-        this->sleRef()[~sfSubscriptionDate],
-        this->sleRef()[~sfRedemptionDate]);
+        this->sleRef().at(~sfVaultKind),
+        this->sleRef().at(~sfSubscriptionDate),
+        this->sleRef().at(~sfRedemptionDate));
 }
 
 template <typename ViewT>
@@ -62,7 +62,7 @@ VaultEntry<ViewT>::assetsTotalForWithdrawal(WaiveUnrealizedLoss waive) const
 {
     Number assetTotal = getAssetsTotal(this->rawSle());
     if (waive == WaiveUnrealizedLoss::No)
-        assetTotal -= this->sleRef()[sfLossUnrealized];
+        assetTotal -= this->sleRef().at(sfLossUnrealized);
     return assetTotal;
 }
 
