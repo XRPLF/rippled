@@ -15,6 +15,7 @@
 #include <test/jtx/sig.h>
 #include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
+#include <test/jtx/ticket.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/vault.h>
 
@@ -3334,18 +3335,24 @@ private:
     // A first deposit into an XRP Vault creates the depositor's share MPToken, one more owned
     // object. Before fixLendingProtocolV1_2 its reserve was not checked, so a deposit of everything
     // above the current reserve and the fee succeeded and left the depositor one reserve increment
-    // below its new reserve. After it that deposit returns tecINSUFFICIENT_RESERVE, and one reserve
-    // increment less succeeds. A private Vault creates the MPToken for a depositor in its domain,
-    // so it is checked too.
+    // below its new reserve. After it a deposit returns tecINSUFFICIENT_RESERVE unless it leaves
+    // the reserve that counts the MPToken; the fee is not counted. A private Vault creates the
+    // MPToken for a depositor in its domain, so it is checked too. A Ticket the deposit uses is
+    // deleted before the MPToken is created, so the owner count ends where it started.
     void
     testXrpDepositShareReserve()
     {
         using namespace test::jtx;
 
-        auto const runScenario = [this](VaultVersion version, bool isPrivate, bool fixEnabled) {
+        auto const runScenario = [this](
+                                     VaultVersion version,
+                                     bool isPrivate,
+                                     bool useTicket,
+                                     bool fixEnabled) {
             testcase(
                 "XRP VaultDeposit counts the reserve for the share MPToken [" +
-                versionName(version) + (isPrivate ? ", private" : "") + "]" +
+                versionName(version) + (isPrivate ? ", private" : "") +
+                (useTicket ? ", Ticket" : "") + "]" +
                 (fixEnabled ? " (post-fixLendingProtocolV1_2)" : " (pre-fixLendingProtocolV1_2)"));
 
             // A FixedPrecision Vault is created with the fix, or as in 3.5.0 without it. The other
@@ -3404,53 +3411,101 @@ private:
                 auto const sle = env.le(keylet);
                 return MPTIssue(sle->at(sfShareMPTID));
             }();
-            BEAST_EXPECT(!env.le(keylet::mptoken(share.getMptID(), alice.id())));
+            auto const mptoken = [&] {
+                return env.le(keylet::mptoken(share.getMptID(), alice.id()));
+            };
+            BEAST_EXPECT(!mptoken());
 
             Fees const fees = env.current()->fees();
             XRPAmount const fee = fees.base;
-            std::uint32_t const ownersBefore = ownerCount(env, alice);
-            XRPAmount const reserveBefore = fees.accountReserve(ownersBefore, 1);
-            XRPAmount const reserveAfter = fees.accountReserve(ownersBefore + 1, 1);
             auto const xrpBalance = [&] { return env.balance(alice).value().xrp(); };
-            XRPAmount const balance = xrpBalance();
+            auto const reserveFor = [&](std::uint32_t owners) {
+                return fees.accountReserve(owners, 1);
+            };
+            auto const depositTx = [&](XRPAmount amount) {
+                return vault.deposit(
+                    {.depositor = alice, .id = keylet.key, .amount = STAmount{amount}});
+            };
 
-            // Everything above the current reserve and the fee.
-            XRPAmount const deposit = balance - reserveBefore - fee;
-            env(vault.deposit({.depositor = alice, .id = keylet.key, .amount = STAmount{deposit}}),
-                Ter(fixEnabled ? TER{tecINSUFFICIENT_RESERVE} : TER{tesSUCCESS}));
-            env.close();
+            // The deposit failed: it took only the fee and created no MPToken.
+            auto const expectNoDeposit = [&](XRPAmount balanceBefore, std::uint32_t owners) {
+                BEAST_EXPECT(ownerCount(env, alice) == owners);
+                BEAST_EXPECT(xrpBalance() == balanceBefore - fee);
+                BEAST_EXPECT(!mptoken());
+            };
+            // The deposit succeeded: it created the MPToken and left alice at balanceAfter.
+            auto const expectDeposit = [&](XRPAmount balanceAfter, std::uint32_t owners) {
+                BEAST_EXPECT(ownerCount(env, alice) == owners);
+                BEAST_EXPECT(xrpBalance() == balanceAfter);
+                auto const sleMPToken = mptoken();
+                BEAST_EXPECT(sleMPToken && sleMPToken->at(sfMPTAmount) > 0);
+            };
 
-            if (!fixEnabled)
+            if (useTicket)
             {
-                // The deposit succeeds and leaves alice one reserve increment below her reserve.
-                BEAST_EXPECT(ownerCount(env, alice) == ownersBefore + 1);
-                BEAST_EXPECT(xrpBalance() == reserveAfter - fees.increment);
+                // Each deposit uses one Ticket, which the MPToken replaces, so the limit is
+                // everything above the reserve at the current owner count. The funds check
+                // already stops a deposit there, so one drop more fails with
+                // tecINSUFFICIENT_FUNDS, with or without the fix.
+                std::uint32_t const ticketSeq = env.seq(alice) + 1;
+                env(ticket::create(alice, 2));
+                env.close();
+                std::uint32_t const owners = ownerCount(env, alice);
+
+                XRPAmount const balance = xrpBalance();
+                env(depositTx(balance - reserveFor(owners) + XRPAmount{1}),
+                    ticket::Use(ticketSeq),
+                    Ter(tecINSUFFICIENT_FUNDS));
+                env.close();
+                // The failed deposit still uses its Ticket.
+                expectNoDeposit(balance, owners - 1);
+
+                // Exactly the limit succeeds: the reserve check must not count the MPToken on
+                // top of the Ticket it replaces.
+                env(depositTx(xrpBalance() - reserveFor(owners - 1)), ticket::Use(ticketSeq + 1));
+                env.close();
+                expectDeposit(reserveFor(owners - 1) - fee, owners - 1);
                 return;
             }
 
-            // Only the fee is charged, and no MPToken is created.
-            BEAST_EXPECT(ownerCount(env, alice) == ownersBefore);
-            BEAST_EXPECT(xrpBalance() == balance - fee);
-            BEAST_EXPECT(!env.le(keylet::mptoken(share.getMptID(), alice.id())));
+            std::uint32_t const ownersBefore = ownerCount(env, alice);
+            XRPAmount const reserveBefore = reserveFor(ownersBefore);
+            XRPAmount const reserveAfter = reserveFor(ownersBefore + 1);
 
-            // One reserve increment less leaves the reserve for the MPToken.
-            XRPAmount const smaller = xrpBalance() - reserveBefore - fee - fees.increment;
-            env(vault.deposit({.depositor = alice, .id = keylet.key, .amount = STAmount{smaller}}));
+            // Everything above the current reserve and the fee.
+            XRPAmount balance = xrpBalance();
+            env(depositTx(balance - reserveBefore - fee),
+                Ter(fixEnabled ? TER{tecINSUFFICIENT_RESERVE} : TER{tesSUCCESS}));
             env.close();
-            BEAST_EXPECT(ownerCount(env, alice) == ownersBefore + 1);
-            BEAST_EXPECT(xrpBalance() >= reserveAfter);
-            auto const mptoken = env.le(keylet::mptoken(share.getMptID(), alice.id()));
-            BEAST_EXPECT(mptoken && mptoken->at(sfMPTAmount) > 0);
+            if (!fixEnabled)
+            {
+                // The deposit leaves alice one reserve increment below her reserve.
+                expectDeposit(reserveAfter - fees.increment, ownersBefore + 1);
+                return;
+            }
+            expectNoDeposit(balance, ownersBefore);
+
+            // One drop above the limit would leave alice one drop below the reserve that counts
+            // the MPToken.
+            balance = xrpBalance();
+            env(depositTx(balance - reserveAfter + XRPAmount{1}), Ter(tecINSUFFICIENT_RESERVE));
+            env.close();
+            expectNoDeposit(balance, ownersBefore);
+
+            // Exactly the limit leaves that reserve, less the fee.
+            env(depositTx(xrpBalance() - reserveAfter));
+            env.close();
+            expectDeposit(reserveAfter - fee, ownersBefore + 1);
         };
 
-        for (auto const version :
-             {VaultVersion::FixedPrecision, VaultVersion::CashBasis, VaultVersion::Legacy})
-        {
-            for (bool const fixEnabled : {false, true})
-                runScenario(version, false, fixEnabled);
-        }
         for (bool const fixEnabled : {false, true})
-            runScenario(VaultVersion::FixedPrecision, true, fixEnabled);
+        {
+            for (auto const version :
+                 {VaultVersion::FixedPrecision, VaultVersion::CashBasis, VaultVersion::Legacy})
+                runScenario(version, false, false, fixEnabled);
+            runScenario(VaultVersion::FixedPrecision, true, false, fixEnabled);
+            runScenario(VaultVersion::FixedPrecision, false, true, fixEnabled);
+        }
     }
 
 public:

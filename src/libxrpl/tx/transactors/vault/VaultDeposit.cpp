@@ -213,14 +213,6 @@ VaultDeposit::preclaim(PreclaimContext const& ctx)
     if (accountBalance < roundedAmount)
         return tecINSUFFICIENT_FUNDS;
 
-    // A first deposit creates the depositor's share MPToken, in doApply or, for a private Vault,
-    // in enforceMPTokenAuthorization. For an XRP Vault the deposit must leave the reserve for that
-    // new object, which accountHolds does not count. Like the check above, this ignores the fee.
-    if (ctx.view.rules().enabled(fixLendingProtocolV1_2) && vaultAsset.native() &&
-        !ctx.view.exists(keylet::mptoken(mptIssuanceID, account)) &&
-        xrpLiquid(ctx.view, account, 1, ctx.j) < roundedAmount)
-        return tecINSUFFICIENT_RESERVE;
-
     // IOU precision checks
     if (fix320Enabled && !roundedAmount.integral())
     {
@@ -274,6 +266,24 @@ VaultDeposit::doApply()
         JLOG(j_.error()) << "VaultDeposit: missing issuance of vault shares.";
         return tefINTERNAL;
         // LCOV_EXCL_STOP
+    }
+
+    // A first deposit creates the depositor's share MPToken below, in enforceMPTokenAuthorization
+    // for a private Vault or in authorizeMPToken. For an XRP Vault the deposit must leave the
+    // reserve for that new object: authorizeMPToken checks it against the balance before the
+    // deposit, and preclaim's funds check does not count it. The owner count is read here, after
+    // a Ticket used by the transaction has been deleted, so the Ticket's reserve is not counted
+    // with the MPToken's. VaultDeposit cannot be reserve sponsored, so the depositor owes this
+    // reserve. Like preclaim's funds check, this ignores the fee.
+    if (view().rules().enabled(fixLendingProtocolV1_2) && amount.native() &&
+        !view().exists(keylet::mptoken(mptIssuanceID, accountID_)))
+    {
+        auto const sleAccount = view().read(keylet::account(accountID_));
+        if (!sleAccount)
+            return tefINTERNAL;  // LCOV_EXCL_LINE
+        if (preFeeBalance_ - amount.xrp() <
+            accountReserve(view(), sleAccount, j_, {.ownerCountDelta = 1}))
+            return tecINSUFFICIENT_RESERVE;
     }
 
     auto const& vaultAccount = vault->at(sfAccount);
