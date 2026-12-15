@@ -73,7 +73,19 @@ hasExpired(
     std::optional<std::uint32_t> const& exp,
     ExpiryComparison comparison = ExpiryComparison::Inclusive);
 
-// Note, depth parameter is used to limit the recursion depth
+/**
+ * Returns true if @p account is frozen through the vault behind an MPT
+ * issuance: if the MPT is a vault share, checks whether the issuer (the vault
+ * pseudo-account) or @p account is frozen for the vault's underlying asset.
+ *
+ * @param view The ledger to read.
+ * @param account The account whose holdings are checked.
+ * @param mptShare The MPT, which may be a vault share.
+ * @param depth The current recursion depth. It limits the recursion.
+ * @return `true` if the underlying asset is frozen for @p account or the
+ *         issuer. `false` if featureSingleAssetVault is disabled or the
+ *         issuance does not exist.
+ */
 [[nodiscard]] bool
 isVaultPseudoAccountFrozen(
     ReadView const& view,
