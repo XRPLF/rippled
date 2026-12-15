@@ -4,12 +4,9 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/SLEBase.h>
-#include <xrpl/ledger/helpers/OracleHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
-#include <xrpl/protocol/SField.h>
-#include <xrpl/protocol/STArray.h>  // IWYU pragma: keep
 #include <xrpl/protocol/TER.h>
 
 #include <cstdint>
@@ -26,6 +23,14 @@ public:
     // Keylet against the view.
     using Base::Base;
 
+    /**
+     * Resolves an Oracle entry from the view.
+     *
+     * @param account The account that owns the Oracle.
+     * @param documentID The Oracle's document ID.
+     * @param view The view to resolve the entry against.
+     * @param j The journal to log to.
+     */
     explicit OracleEntry(
         AccountID const& account,
         std::uint32_t documentID,
@@ -46,16 +51,17 @@ public:
      *         kOracleReserveCountThreshold.
      */
     [[nodiscard]] std::uint32_t
-    reserveCount() const
-    {
-        return calculateOracleReserve(this->sleRef().getFieldArray(sfPriceDataSeries));
-    }
+    reserveCount() const;
 
     /**
      * Removes this Oracle from its owner's directory, releases its owner
      * reserves, and erases it from the view. The owner is read from sfOwner.
      *
-     * @return tesSUCCESS, or tecINTERNAL / tefBAD_LEDGER on ledger corruption.
+     * @note Requires a writable view.
+     *
+     * @return tesSUCCESS on success; tecINTERNAL if the entry or its owner's
+     *         AccountRoot does not exist; tefBAD_LEDGER if the entry is not in
+     *         its owner's directory.
      */
     [[nodiscard]] TER
     removeFromLedger()

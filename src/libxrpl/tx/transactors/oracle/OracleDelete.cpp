@@ -1,6 +1,7 @@
 #include <xrpl/tx/transactors/oracle/OracleDelete.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/entries/OracleEntry.h>
 #include <xrpl/protocol/Indexes.h>
@@ -25,8 +26,7 @@ OracleDelete::preclaim(PreclaimContext const& ctx)
     if (!ctx.view.exists(keylet::account(ctx.tx.getAccountID(sfAccount))))
         return terNO_ACCOUNT;  // LCOV_EXCL_LINE
 
-    auto const sle =
-        OracleEntryR(ctx.tx.getAccountID(sfAccount), ctx.tx[sfOracleDocumentID], ctx.view);
+    OracleEntryR const sle(ctx.tx.getAccountID(sfAccount), ctx.tx[sfOracleDocumentID], ctx.view);
     if (!sle)
     {
         JLOG(ctx.j.debug()) << "Oracle Delete: Oracle does not exist.";
@@ -47,10 +47,14 @@ OracleDelete::preclaim(PreclaimContext const& ctx)
 TER
 OracleDelete::doApply()
 {
-    if (auto oracle = OracleEntryW(accountID_, ctx_.tx[sfOracleDocumentID], ctx_.view(), j_))
+    OracleEntryW oracle(accountID_, ctx_.tx[sfOracleDocumentID], ctx_.view(), j_);
+    if (oracle)
         return oracle.removeFromLedger();
 
-    return tecINTERNAL;  // LCOV_EXCL_LINE
+    // LCOV_EXCL_START
+    UNREACHABLE("xrpl::OracleDelete::doApply : Oracle does not exist");
+    return tecINTERNAL;
+    // LCOV_EXCL_STOP
 }
 
 void

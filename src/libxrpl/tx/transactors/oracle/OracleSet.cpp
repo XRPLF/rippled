@@ -83,8 +83,7 @@ OracleSet::preclaim(PreclaimContext const& ctx)
         lastUpdateTimeEpoch > (closeTime + kMaxLastUpdateTimeDelta))
         return tecINVALID_UPDATE_TIME;
 
-    auto const sle =
-        OracleEntryR(ctx.tx.getAccountID(sfAccount), ctx.tx[sfOracleDocumentID], ctx.view);
+    OracleEntryR const sle(ctx.tx.getAccountID(sfAccount), ctx.tx[sfOracleDocumentID], ctx.view);
 
     // token pairs to add/update
     std::set<std::pair<Currency, Currency>> pairs;
@@ -227,7 +226,8 @@ OracleSet::doApply()
             priceData.setFieldU8(sfScale, entry.getFieldU8(sfScale));
     };
 
-    if (auto sle = OracleEntryW(oracleID, ctx_.view()))
+    OracleEntryW sle(oracleID, ctx_.view());
+    if (sle)
     {
         // update
         // the token pair that doesn't have their price updated will not
