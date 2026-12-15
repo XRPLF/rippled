@@ -20,10 +20,10 @@ namespace xrpl::detail {
 class RawStateTable::SlesIterImpl : public ReadView::SlesType::IterBase
 {
 private:
-    SLE::const_pointer sle0_;
+    SLE::ConstPointer sle0_;
     ReadView::SlesType::Iterator iter0_;
     ReadView::SlesType::Iterator end0_;
-    SLE::const_pointer sle1_;
+    SLE::ConstPointer sle1_;
     ItemsT::const_iterator iter1_;
     ItemsT::const_iterator end1_;
 
@@ -59,7 +59,7 @@ public:
         {
             XRPL_ASSERT(
                 end1_ == p->end1_ && end0_ == p->end0_,
-                "xrpl::detail::RawStateTable::equal : matching end "
+                "xrpl::detail::RawStateTable::SlesIterImpl::equal : matching end "
                 "iterators");
             return iter1_ == p->iter1_ && iter0_ == p->iter0_;
         }
@@ -72,7 +72,7 @@ public:
     {
         XRPL_ASSERT(
             sle1_ || sle0_,
-            "xrpl::detail::RawStateTable::increment : either SLE is "
+            "xrpl::detail::RawStateTable::SlesIterImpl::increment : either SLE is "
             "non-null");
 
         if (sle1_ && !sle0_)
@@ -103,7 +103,7 @@ public:
         skip();
     }
 
-    value_type
+    ValueType
     dereference() const override
     {
         if (!sle1_)
@@ -208,20 +208,70 @@ RawStateTable::exists(ReadView const& base, Keylet const& k) const
     the lower of the two.
 */
 auto
-RawStateTable::succ(ReadView const& base, key_type const& key, std::optional<key_type> const& last)
-    const -> std::optional<key_type>
+RawStateTable::succ(ReadView const& base, Key const& key, std::optional<Key> const& last) const
+    -> std::optional<Key>
 {
-    std::optional<key_type> next = key;
+    std::optional<Key> next = key;
     ItemsT::const_iterator iter;
-    // Find base successor that is
-    // not also deleted in our list
+
+    // If a run of erased base keys starting at `k` has already been proven and
+    // memoized, return its end so the walk can jump past it in one step. The
+    // memo is locked only here, when the walk lands on an erased key.
+    auto const skipKnownErasedRun = [this](Key const& k) -> std::optional<Key> {
+        auto const runs = erasedRuns_->lock();
+        if (auto const run = runs->find(k); run != runs->end())
+            return run->second;
+        return std::nullopt;
+    };
+
+    // Find the base successor that is not also deleted in our list. Erased base
+    // keys are skipped; a contiguous run of them is memoized in erasedRuns_ so
+    // repeated walks over a directory being deleted stay linear, not quadratic.
+    std::optional<Key> firstErased;
+    std::optional<Key> lastErased;
+    [[maybe_unused]] bool memoJumped = false;
     do
     {
         next = base.succ(*next, last);
         if (!next)
             break;
         iter = items_.find(*next);
-    } while (iter != items_.end() && iter->second.action == Action::Erase);
+        if (iter == items_.end() || iter->second.action != Action::Erase)
+            break;
+        if (!firstErased)
+            firstErased = *next;
+        lastErased = *next;
+        if (auto const runEnd = skipKnownErasedRun(*next))
+        {
+            next = runEnd;
+            lastErased = runEnd;
+            memoJumped = true;
+        }
+    } while (true);
+#ifndef NDEBUG
+    // Debug self-check: when the memo was used to jump a run, the memoized
+    // result must match a plain one-at-a-time walk over erased keys, so a stale
+    // memo entry fails here instead of silently returning the wrong key. Only
+    // run it when a jump happened; without a jump the memoized walk is the plain
+    // walk, and the check would just double the base lookups at every stacked
+    // view.
+    if (memoJumped)
+    {
+        std::optional<Key> verify = key;
+        do
+        {
+            verify = base.succ(*verify, last);
+            if (!verify)
+                break;
+            auto const vit = items_.find(*verify);
+            if (vit == items_.end() || vit->second.action != Action::Erase)
+                break;
+        } while (true);
+        XRPL_ASSERT(verify == next, "xrpl::detail::RawStateTable::succ : memo matches plain walk");
+    }
+#endif
+    if (firstErased && lastErased && *lastErased != *firstErased)
+        (*erasedRuns_->lock())[*firstErased] = *lastErased;
     // Find non-deleted successor in our list
     for (iter = items_.upper_bound(key); iter != items_.end(); ++iter)
     {
@@ -279,6 +329,9 @@ RawStateTable::insert(SLE::Ref sle)
     switch (item.action)
     {
         case Action::Erase:
+            // Bringing a previously erased key back to life invalidates any
+            // cached erased-run that might span it.
+            erasedRuns_->lock()->clear();
             item.action = Action::Replace;
             item.sle = sle;
             break;
@@ -313,7 +366,7 @@ RawStateTable::replace(SLE::Ref sle)
     }
 }
 
-SLE::const_pointer
+SLE::ConstPointer
 RawStateTable::read(ReadView const& base, Keylet const& k) const
 {
     auto const iter = items_.find(k.key);
@@ -323,7 +376,7 @@ RawStateTable::read(ReadView const& base, Keylet const& k) const
     if (item.action == Action::Erase)
         return nullptr;
     // Convert to SLE const
-    SLE::const_pointer sle = item.sle;
+    SLE::ConstPointer sle = item.sle;
     if (!k.check(*sle))
         return nullptr;
     return sle;

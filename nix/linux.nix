@@ -30,15 +30,22 @@ let
   # the existing gcc binary but links against the custom glibc, so the
   # resulting compiler ships runtime libraries that only reference symbols
   # available in that glibc.
-  customGccCc = gccPackage.cc.override {
-    stdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv (
-      pkgs.wrapCCWith {
-        cc = gccPackage.cc;
-        libc = customGlibc;
-        bintools = customBinutils;
-      }
-    );
-  };
+  # The patch backports UBSan's __ubsan_default_suppressions() hook from
+  # https://github.com/llvm/llvm-project/commit/aec3ce0ac5bd.
+  # GCC 17 has it, so drop the patch when we update to GCC 17.
+  customGccCc =
+    (gccPackage.cc.override {
+      stdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv (
+        pkgs.wrapCCWith {
+          cc = gccPackage.cc;
+          libc = customGlibc;
+          bintools = customBinutils;
+        }
+      );
+    }).overrideAttrs
+      (old: {
+        patches = (old.patches or [ ]) ++ [ ./patches/gcc-ubsan-default-suppressions.patch ];
+      });
 
   # cc-wrapper around the rebuilt compiler, pointing at the custom glibc
   # headers and libraries. This is what we actually expose to users.
@@ -78,34 +85,37 @@ let
         '';
       });
 
+  # compiler-rt is wired into a resource-root so sanitizer runtimes
+  # (libclang_rt.*.a) are found at link time; this mirrors what nixpkgs does
+  # internally when building llvmPackages.clang.
+  clangResourceRootCommands = ''
+    rsrc="$out/resource-root"
+    mkdir "$rsrc"
+    ln -s "${llvmPackages.clang-unwrapped.lib}/lib/clang/${toString llvmVersion}/include" "$rsrc/include"
+    ln -s "${customCompilerRt.out}/lib" "$rsrc/lib"
+    ln -s "${customCompilerRt.out}/share" "$rsrc/share" || true
+    echo "-resource-dir=$rsrc" >> $out/nix-support/cc-cflags
+    # compiler-rt ships the sanitizer/profile/xray interface headers (e.g.
+    # <sanitizer/lsan_interface.h>) in its `dev` output. In a normal Nix
+    # build these reach the include path because compiler-rt is propagated
+    # via depsTargetTargetPropagated and stdenv's setup hooks add its
+    # dev/include. The CI image runs clang outside a Nix stdenv (binaries
+    # on PATH, no setup hooks), so that never happens; add the headers
+    # explicitly. gcc ships its own copy, which is why this is clang-only.
+    echo "-isystem ${customCompilerRt.dev}/include" >> $out/nix-support/cc-cflags
+  '';
+
   # cc-wrapper around clang, pointing at the custom glibc headers and
   # libraries. Reuses the rebuilt gcc for libstdc++ / libgcc_s so that
   # C++ binaries produced by clang also only reference symbols available
-  # in the custom glibc. compiler-rt is wired into a resource-root so
-  # sanitizer runtimes (libclang_rt.*.a) are found at link time; this
-  # mirrors what nixpkgs does internally when building llvmPackages.clang.
+  # in the custom glibc.
   customClang = pkgs.wrapCCWith {
     cc = llvmPackages.clang-unwrapped;
     libc = customGlibc;
     bintools = customBinutils;
     gccForLibs = customGccCc;
     extraPackages = [ customCompilerRt ];
-    extraBuildCommands = ''
-      rsrc="$out/resource-root"
-      mkdir "$rsrc"
-      ln -s "${llvmPackages.clang-unwrapped.lib}/lib/clang/${toString llvmVersion}/include" "$rsrc/include"
-      ln -s "${customCompilerRt.out}/lib" "$rsrc/lib"
-      ln -s "${customCompilerRt.out}/share" "$rsrc/share" || true
-      echo "-resource-dir=$rsrc" >> $out/nix-support/cc-cflags
-      # compiler-rt ships the sanitizer/profile/xray interface headers (e.g.
-      # <sanitizer/lsan_interface.h>) in its `dev` output. In a normal Nix
-      # build these reach the include path because compiler-rt is propagated
-      # via depsTargetTargetPropagated and stdenv's setup hooks add its
-      # dev/include. The CI image runs clang outside a Nix stdenv (binaries
-      # on PATH, no setup hooks), so that never happens; add the headers
-      # explicitly. gcc ships its own copy, which is why this is clang-only.
-      echo "-isystem ${customCompilerRt.dev}/include" >> $out/nix-support/cc-cflags
-    '';
+    extraBuildCommands = clangResourceRootCommands;
   };
   # Strip the generic cc/c++/cpp symlinks from the clang wrapper so it can
   # coexist with the gcc wrapper in buildEnv. gcc remains the default
@@ -117,6 +127,41 @@ let
       rm -f $out/bin/cc $out/bin/c++ $out/bin/cpp
     '';
   };
+
+  customClangStdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv customClang;
+
+  libcxxMsan = import ./msan-libcxx.nix {
+    inherit pkgs llvmPackages;
+    clangStdenv = customClangStdenv;
+  };
+
+  # customClang with the MSan-instrumented libc++ as its C++ standard library,
+  # which a MemorySanitizer build needs in place of the uninstrumented libstdc++.
+  msanClang = pkgs.wrapCCWith {
+    cc = llvmPackages.clang-unwrapped;
+    libc = customGlibc;
+    bintools = customBinutils;
+    gccForLibs = customGccCc;
+    libcxx = libcxxMsan;
+    extraPackages = [ customCompilerRt ];
+    # The wrapper adds the headers of its libcxx, but not the library directory.
+    extraBuildCommands = clangResourceRootCommands + ''
+      echo "-L${pkgs.lib.getLib libcxxMsan}/lib" >> "''${out}/nix-support/cc-ldflags"
+    '';
+  };
+
+  # The MSan wrapper under names that do not collide with customClang. The
+  # wrapper takes C or C++ from the program it was built for, not from its name.
+  msanClangLinks = pkgs.linkFarm "msan-clang-links" [
+    {
+      name = "bin/msan-clang";
+      path = "${msanClang}/bin/clang";
+    }
+    {
+      name = "bin/msan-clang++";
+      path = "${msanClang}/bin/clang++";
+    }
+  ];
 in
 {
   # For an environment that only puts binaries on PATH.
@@ -144,10 +189,14 @@ in
         "clang++"
       ];
     })
+    msanClangLinks
   ];
 
   clang = customClang;
   gccStdenv = customStdenv;
-  clangStdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv customClang;
+  clangStdenv = customClangStdenv;
   gcov = customGcov;
+
+  # For the clang-msan dev shell.
+  inherit msanClangLinks;
 }
