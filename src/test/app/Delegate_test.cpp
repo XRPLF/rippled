@@ -3097,7 +3097,7 @@ class Delegate_test : public beast::unit_test::Suite
 
         using namespace jtx;
         Env const env(*this);
-        DelegateEntryR const delegate(SLE::const_pointer(), *env.current());
+        DelegateEntryR const delegate(SLE::ConstPointer(), *env.current());
 
         // checkTxPermission nullptr check
         STTx const tx{ttPAYMENT, [](STObject&) {}};
