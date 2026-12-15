@@ -92,22 +92,27 @@ TER
 AccountRootEntry<ViewT>::checkReserve(
     ApplyViewContext ctx,
     XRPAmount accBalance,
-    std::optional<AccountRootEntry<ReadView>> const& sponsorSle,
-    Adjustment adj,
+    AccountRootEntry<ApplyView> const* sponsor,
+    ReserveAdjustment adj,
     TER insufReserveCode) const
 {
-    // TODO: Swap to an assert after fixCleanup3_2_0 is retired.
     if (!this->exists())
         return tefINTERNAL;  // LCOV_EXCL_LINE
     XRPL_ASSERT(
-        !isTesSuccess(insufReserveCode), "xrpl::checkReserve : insufReserveCode is not tesSUCCESS");
+        &ctx.view == &this->readView(),
+        "xrpl::AccountRootEntry::checkReserve : context view is the view of the entry");
+    XRPL_ASSERT(
+        !isTesSuccess(insufReserveCode),
+        "xrpl::AccountRootEntry::checkReserve : insufReserveCode is not tesSUCCESS");
     if (ctx.view.rules().enabled(featureSponsor))
     {
-        if (sponsorSle)
+        if (sponsor != nullptr)
         {
-            AccountRootEntry<ReadView> const& sponsor = *sponsorSle;
+            XRPL_ASSERT(
+                &ctx.view == &sponsor->readView(),
+                "xrpl::AccountRootEntry::checkReserve : context view is the view of the sponsor");
             auto const sle = ctx.view.read(
-                keylet::sponsorship(sponsor->at(sfAccount), this->sleRef().at(sfAccount)));
+                keylet::sponsorship((*sponsor)->at(sfAccount), this->sleRef().at(sfAccount)));
 
             // A reserve-sponsored tx must carry a sponsor signature
             // (cosigning path) and/or have a pre-existing sponsorship SLE
@@ -130,8 +135,8 @@ AccountRootEntry<ViewT>::checkReserve(
                     return insufReserveCode;
             }
 
-            auto const sponsorBalance = sponsor->at(sfBalance).xrp();
-            XRPAmount const sponsorReserve = sponsor.reserve(adj);
+            auto const sponsorBalance = (*sponsor)->at(sfBalance).xrp();
+            XRPAmount const sponsorReserve = sponsor->reserve(adj);
 
             if (sponsorBalance < sponsorReserve)
                 return insufReserveCode;
@@ -146,12 +151,13 @@ AccountRootEntry<ViewT>::checkReserve(
     else
     {
         XRPL_ASSERT(
-            !sponsorSle,
-            "xrpl::checkReserve : featureSponsor disabled and sponsorSle not provided");
-        XRPL_ASSERT(adj.accountCountDelta == 0, "xrpl::checkReserve : accountCountDelta is 0");
-        auto const reserve = ctx.view.fees().accountReserve(
-            this->sleRef().at(sfOwnerCount) + adj.ownerCountDelta, 1);
-        if (accBalance < reserve)
+            sponsor == nullptr,
+            "xrpl::AccountRootEntry::checkReserve : featureSponsor disabled and sponsor not "
+            "provided");
+        XRPL_ASSERT(
+            adj.accountCountDelta == 0,
+            "xrpl::AccountRootEntry::checkReserve : accountCountDelta is 0");
+        if (accBalance < this->reserve(adj))
             return insufReserveCode;
     }
     return tesSUCCESS;
@@ -159,15 +165,16 @@ AccountRootEntry<ViewT>::checkReserve(
 
 template <typename ViewT>
 TER
-AccountRootEntry<ViewT>::checkReserve(ApplyViewContext ctx, XRPAmount accBalance, Adjustment adj)
-    const
+AccountRootEntry<ViewT>::checkReserve(
+    ApplyViewContext ctx,
+    XRPAmount accBalance,
+    ReserveAdjustment adj) const
 {
-    auto const sponsorExp = getEffectiveTxReserveSponsor(ctx, *this);
+    auto sponsorExp = getEffectiveTxReserveSponsor(ctx, *this);
     if (!sponsorExp)
         return sponsorExp.error();  // LCOV_EXCL_LINE
 
-    std::optional<AccountRootEntry<ReadView>> const sponsorSle(*sponsorExp);
-    return checkReserve(ctx, accBalance, sponsorSle, adj);
+    return checkReserve(ctx, accBalance, sponsorPtr(*sponsorExp), adj);
 }
 
 template class AccountRootEntry<ReadView>;

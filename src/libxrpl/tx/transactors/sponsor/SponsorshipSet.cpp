@@ -278,7 +278,7 @@ SponsorshipSet::createSponsorship(
     if (auto const ret = sponsorAccSle.checkReserve(
             ctx_.getApplyViewContext(),
             sponsorBalanceAfterFee.xrp(),
-            reserveSponsorAccSle,
+            sponsorPtr(reserveSponsorAccSle),
             {.ownerCountDelta = 1},
             tecUNFUNDED);
         !isTesSuccess(ret))
@@ -394,7 +394,7 @@ SponsorshipSet::doApply()
         if (auto const ret = sponsorAccSle.checkReserve(
                 ctx_.getApplyViewContext(),
                 (*sponsorAccSle)[sfBalance]->xrp(),
-                *reserveSponsorAccSle,
+                sponsorPtr(*reserveSponsorAccSle),
                 // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
                 {},
                 tecUNFUNDED);

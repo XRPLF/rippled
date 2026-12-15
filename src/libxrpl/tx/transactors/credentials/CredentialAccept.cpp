@@ -99,7 +99,10 @@ CredentialAccept::doApply()
         return txSponsorSle.error();  // LCOV_EXCL_LINE
 
     if (auto const ret = sleSubject.checkReserve(
-            ctx_.getApplyViewContext(), preFeeBalance_, *txSponsorSle, {.ownerCountDelta = 1});
+            ctx_.getApplyViewContext(),
+            preFeeBalance_,
+            sponsorPtr(*txSponsorSle),
+            {.ownerCountDelta = 1});
         !isTesSuccess(ret))
         return ret;
 

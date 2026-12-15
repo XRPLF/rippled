@@ -536,8 +536,7 @@ TrustSet::doApply()
                 if (auto const ret = sleLowAccount.checkReserve(
                         ctx_.getApplyViewContext(),
                         preFeeBalance_,
-                        lowSponsor != nullptr ? std::optional<AccountRootEntryR>(*lowSponsor)
-                                              : std::nullopt,
+                        lowSponsor,
                         {.ownerCountDelta = 1},
                         tecINSUF_RESERVE_LINE);
                     lowSponsor != nullptr && !isTesSuccess(ret))
@@ -579,8 +578,7 @@ TrustSet::doApply()
                 if (auto const ret = sleHighAccount.checkReserve(
                         ctx_.getApplyViewContext(),
                         preFeeBalance_,
-                        highSponsor != nullptr ? std::optional<AccountRootEntryR>(*highSponsor)
-                                               : std::nullopt,
+                        highSponsor,
                         {.ownerCountDelta = 1},
                         tecINSUF_RESERVE_LINE);
                     highSponsor != nullptr && !isTesSuccess(ret))
@@ -631,7 +629,7 @@ TrustSet::doApply()
                 auto const ret = sle.checkReserve(
                     ctx_.getApplyViewContext(),
                     preFeeBalance_,
-                    sponsorSle,
+                    sponsorPtr(sponsorSle),
                     // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
                     {},
                     tecINSUF_RESERVE_LINE);
@@ -704,7 +702,7 @@ TrustSet::doApply()
         auto const ret = sle.checkReserve(
             ctx_.getApplyViewContext(),
             preFeeBalance_,
-            sponsorSle,
+            sponsorPtr(sponsorSle),
             {.ownerCountDelta = 1},
             tecNO_LINE_INSUF_RESERVE);
         view().rules().enabled(featureSponsor) && !freeTrustLine &&

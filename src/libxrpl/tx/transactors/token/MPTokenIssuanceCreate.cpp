@@ -136,8 +136,8 @@ MPTokenIssuanceCreate::create(
 
     if (args.priorBalance)
     {
-        if (auto const ret =
-                acct.checkReserve(ctx, *args.priorBalance, sponsorSle, {.ownerCountDelta = 1});
+        if (auto const ret = acct.checkReserve(
+                ctx, *args.priorBalance, sponsorPtr(sponsorSle), {.ownerCountDelta = 1});
             !isTesSuccess(ret))
             return std::unexpected(ret);
     }

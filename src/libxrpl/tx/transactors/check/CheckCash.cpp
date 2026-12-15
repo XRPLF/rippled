@@ -423,7 +423,10 @@ CheckCash::doApply()
 
                 // Can the account cover the trust line's or MPT reserve?
                 if (auto const ret = sleDst.checkReserve(
-                        applyViewContext, preFeeBalance_, *sponsorSle, {.ownerCountDelta = 1});
+                        applyViewContext,
+                        preFeeBalance_,
+                        sponsorPtr(*sponsorSle),
+                        {.ownerCountDelta = 1});
                     !isTesSuccess(ret))
                 {
                     JLOG(j_.trace()) << "Trust line does not exist. "

@@ -701,7 +701,11 @@ addEmptyHolding(
 
     // Can the account cover the trust line reserve ?
     if (auto const ret = sleDst.checkReserve(
-            ctx, priorBalance, sponsorSle, {.ownerCountDelta = 1}, tecNO_LINE_INSUF_RESERVE);
+            ctx,
+            priorBalance,
+            sponsorPtr(sponsorSle),
+            {.ownerCountDelta = 1},
+            tecNO_LINE_INSUF_RESERVE);
         !isTesSuccess(ret))
     {
         return ret;

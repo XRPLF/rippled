@@ -80,8 +80,7 @@ public:
      *
      * @param ctx The apply-view context (view + tx)
      * @param accBalance The account's balance
-     * @param sponsorSle The sponsor's ledger entry, or nullopt if the account pays its own
-     * reserve
+     * @param sponsor The sponsor's ledger entry, or nullptr if the account pays its own reserve
      * @param adj Adjustment to the owner/account count. Positive to add, negative to subtract.
      * @param insufReserveCode The transaction result code to return if the reserve is
      * insufficient (default: tecINSUFFICIENT_RESERVE).
@@ -90,13 +89,15 @@ public:
      * few remaining owner counts. tefINTERNAL if this entry does not exist.
      * @note A reserve-sponsored transaction that has neither a sponsor signature nor a sponsorship
      * object triggers UNREACHABLE and returns tecINTERNAL.
+     * @note ctx.view must be the view of this entry, and of the sponsor entry if there is one.
+     * @throws std::logic_error if the sponsor entry does not exist.
      */
     [[nodiscard]] TER
     checkReserve(
         ApplyViewContext ctx,
         XRPAmount accBalance,
-        std::optional<AccountRootEntry<ReadView>> const& sponsorSle,
-        Adjustment adj,
+        AccountRootEntry<ApplyView> const* sponsor,
+        ReserveAdjustment adj,
         TER insufReserveCode = tecINSUFFICIENT_RESERVE) const;
 
     /**
@@ -116,7 +117,7 @@ public:
      * getEffectiveTxReserveSponsor if the sponsor cannot be resolved.
      */
     [[nodiscard]] TER
-    checkReserve(ApplyViewContext ctx, XRPAmount accBalance, Adjustment adj) const;
+    checkReserve(ApplyViewContext ctx, XRPAmount accBalance, ReserveAdjustment adj) const;
 };
 
 using AccountRootEntryR = AccountRootEntry<ReadView>;

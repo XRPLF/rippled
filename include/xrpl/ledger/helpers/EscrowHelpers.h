@@ -402,7 +402,11 @@ escrowUnlockApplyHelper<Issue>(
         auto& sponsor = *sponsorSle;
 
         if (auto const ret = destSle.checkReserve(
-                ctx, xrpBalance, sponsor, {.ownerCountDelta = 1}, tecNO_LINE_INSUF_RESERVE);
+                ctx,
+                xrpBalance,
+                sponsorPtr(sponsor),
+                {.ownerCountDelta = 1},
+                tecNO_LINE_INSUF_RESERVE);
             !isTesSuccess(ret))
         {
             JLOG(journal.trace()) << "Trust line does not exist. "
@@ -534,7 +538,8 @@ escrowUnlockApplyHelper<MPTIssue>(
 
         auto& sponsor = *sponsorSle;
 
-        if (auto const ret = destSle.checkReserve(ctx, xrpBalance, sponsor, {.ownerCountDelta = 1});
+        if (auto const ret =
+                destSle.checkReserve(ctx, xrpBalance, sponsorPtr(sponsor), {.ownerCountDelta = 1});
             !isTesSuccess(ret))
             return ret;
 
