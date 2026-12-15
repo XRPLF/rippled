@@ -19,6 +19,7 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>  // IWYU pragma: keep
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/jss.h>
@@ -57,7 +58,7 @@ toIso8601(NetClock::TimePoint tp)
  */
 template <typename T>
 bool
-isPresent(::rpc::spec::Deferred<T> const& field)
+isDeferred(::rpc::spec::Deferred<T> const& field)
 {
     return field.has_value() or field.error() != ::rpc::spec::DeferredError::Missing;
 }
@@ -86,21 +87,21 @@ AMMInfoHandler::process(Input const& input) const
         return output;
     };
 
-    bool const invalid = (isPresent(input.asset1) != isPresent(input.asset2)) ||
-        (isPresent(input.asset1) == isPresent(input.ammAccount));
+    bool const invalid = (isDeferred(input.asset1) != isDeferred(input.asset2)) ||
+        (isDeferred(input.asset1) == isDeferred(input.ammAccount));
 
     // NOTE, identical check for apiVersion >= 3 below
     if (context.apiVersion < 3 && invalid)
         return fail(RpcInvalidParams);
 
-    if (isPresent(input.asset1) && !input.asset1)
+    if (isDeferred(input.asset1) && !input.asset1)
         return fail(RpcIssueMalformed);
 
-    if (isPresent(input.asset2) && !input.asset2)
+    if (isDeferred(input.asset2) && !input.asset2)
         return fail(RpcIssueMalformed);
 
     std::optional<UInt256> ammID;
-    if (isPresent(input.ammAccount))
+    if (isDeferred(input.ammAccount))
     {
         if (!input.ammAccount)
             return fail(RpcActMalformed);
@@ -113,7 +114,7 @@ AMMInfoHandler::process(Input const& input) const
     }
 
     std::optional<AccountID> accountID;
-    if (isPresent(input.accountID))
+    if (isDeferred(input.accountID))
     {
         if (!input.accountID || !ledger->read(keylet::account(*input.accountID)))
             return fail(RpcActMalformed);
@@ -129,13 +130,21 @@ AMMInfoHandler::process(Input const& input) const
             (input.asset1.has_value() != ammID.has_value()),
         "xrpl::rpc::AMMInfoHandler::process : asset1 and asset2 do match");
 
-    auto const ammKeylet = [&] {
+    auto const ammKeylet = [&] -> std::optional<Keylet> {
         if (input.asset1 && input.asset2)
             return keylet::amm(*input.asset1, *input.asset2);
-        XRPL_ASSERT(ammID, "xrpl::rpc::AMMInfoHandler::process : ammID is set");
-        return keylet::amm(*ammID);
+        if (ammID)
+            return keylet::amm(*ammID);
+        return std::nullopt;
     }();
-    AMMEntryR const amm(ammKeylet, *ledger, context.j);
+    if (!ammKeylet)
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::rpc::AMMInfoHandler::process : neither assets nor AMM ID set");
+        return fail(RpcInternal);
+        // LCOV_EXCL_STOP
+    }
+    AMMEntryR const amm(*ammKeylet, *ledger, context.j);
     if (!amm)
         return fail(RpcActNotFound);
 
