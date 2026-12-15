@@ -931,7 +931,7 @@ OfferCreate::applyGuts(Sandbox& sb, Sandbox& sbCancel)
         return {tesSUCCESS, true};
     }
 
-    auto sleCreator = AccountRootEntryW(accountID_, sb, viewJ);
+    AccountRootEntryW sleCreator(accountID_, sb, viewJ);
     if (!sleCreator)
         return {tefINTERNAL, false};
 

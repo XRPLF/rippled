@@ -297,7 +297,7 @@ TransactionProposalCreate::preclaim(PreclaimContext const& ctx)
 TER
 TransactionProposalCreate::doApply()
 {
-    auto sle = AccountRootEntryW(accountID_, view(), ctx_.journal);
+    AccountRootEntryW sle(accountID_, view(), ctx_.journal);
     if (!sle)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

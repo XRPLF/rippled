@@ -65,7 +65,7 @@ OracleSet::preflight(PreflightContext const& ctx)
 TER
 OracleSet::preclaim(PreclaimContext const& ctx)
 {
-    auto const sleSetter = AccountRootEntryR(ctx.tx.getAccountID(sfAccount), ctx.view, ctx.j);
+    AccountRootEntryR const sleSetter(ctx.tx.getAccountID(sfAccount), ctx.view, ctx.j);
     if (!sleSetter)
         return terNO_ACCOUNT;  // LCOV_EXCL_LINE
 
@@ -187,7 +187,7 @@ adjustOracleOwnerCount(ApplyContext& ctx, int count)
 {
     XRPL_ASSERT(std::abs(count) <= 2, "xrpl::adjustOracleOwnerCount abs(counter) <= 2");
 
-    auto sleAccount = AccountRootEntryW(ctx.tx[sfAccount], ctx.view(), ctx.journal);
+    AccountRootEntryW sleAccount(ctx.tx[sfAccount], ctx.view(), ctx.journal);
     if (!sleAccount)
         return false;  // LCOV_EXCL_LINE
 

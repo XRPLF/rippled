@@ -332,7 +332,7 @@ NFTokenMint::doApply()
     // allows NFTs to be added to the page (and burn fees) without
     // requiring the reserve to be met each time.  The reserve is
     // only managed when a new NFT page or sell offer is added.
-    auto const sleAccount = AccountRootEntryW(accountID_, view(), j_);
+    AccountRootEntryW const sleAccount(accountID_, view(), j_);
     if (!sleAccount)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
