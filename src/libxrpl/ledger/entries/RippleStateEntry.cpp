@@ -200,17 +200,22 @@ RippleStateEntry<ViewT>::removeIfEmpty(AccountID const& account, AccountID const
     auto const j = this->journal();
 
     bool const accountIsIssuer = account == issuer;
-    if (!accountIsIssuer && this->sleRef().getFieldAmount(sfBalance).iou() != beast::kZero)
+    if (!accountIsIssuer && this->sleRef().at(sfBalance).iou() != beast::kZero)
         return tecHAS_OBLIGATIONS;
 
     // Adjust the owner count(s)
     if (this->sleRef().isFlag(lsfLowReserve))
     {
         // Clear reserve for low account.
-        AccountRootEntryW sleLowAccount(
-            this->sleRef().getFieldAmount(sfLowLimit).getIssuer(), view);
+        AccountRootEntryW sleLowAccount(this->sleRef().at(sfLowLimit).getIssuer(), view);
         if (!sleLowAccount)
-            return tecINTERNAL;  // LCOV_EXCL_LINE
+        {
+            // A line with a reserve flag set always has an owner account.
+            // LCOV_EXCL_START
+            UNREACHABLE("xrpl::RippleStateEntry::removeIfEmpty : low account does not exist");
+            return tecINTERNAL;
+            // LCOV_EXCL_STOP
+        }
 
         auto const currentLowSponsor =
             getLedgerEntryReserveSponsor(view, this->rawSle(), sfLowSponsor);
@@ -226,10 +231,15 @@ RippleStateEntry<ViewT>::removeIfEmpty(AccountID const& account, AccountID const
     if (this->sleRef().isFlag(lsfHighReserve))
     {
         // Clear reserve for high account.
-        AccountRootEntryW sleHighAccount(
-            this->sleRef().getFieldAmount(sfHighLimit).getIssuer(), view);
+        AccountRootEntryW sleHighAccount(this->sleRef().at(sfHighLimit).getIssuer(), view);
         if (!sleHighAccount)
-            return tecINTERNAL;  // LCOV_EXCL_LINE
+        {
+            // A line with a reserve flag set always has an owner account.
+            // LCOV_EXCL_START
+            UNREACHABLE("xrpl::RippleStateEntry::removeIfEmpty : high account does not exist");
+            return tecINTERNAL;
+            // LCOV_EXCL_STOP
+        }
 
         auto const currentHighSponsor =
             getLedgerEntryReserveSponsor(view, this->rawSle(), sfHighSponsor);
@@ -243,8 +253,7 @@ RippleStateEntry<ViewT>::removeIfEmpty(AccountID const& account, AccountID const
     }
 
     return this->removeFromLedger(
-        this->sleRef().getFieldAmount(sfLowLimit).getIssuer(),
-        this->sleRef().getFieldAmount(sfHighLimit).getIssuer());
+        this->sleRef().at(sfLowLimit).getIssuer(), this->sleRef().at(sfHighLimit).getIssuer());
 }
 
 template class RippleStateEntry<ReadView>;
