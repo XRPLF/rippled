@@ -55,10 +55,10 @@ if(is_any_clang AND SANITIZERS MATCHES "undefinedbehavior")
     message(STATUS "  xrpld only: ${xrpld_only_flag}")
 
     # xrpld compiles the headers of the dependencies, so an ignore list turns
-    # the check off for them. The toolchain file of Conan puts the include
-    # folders of the packages in CMAKE_INCLUDE_PATH.
+    # the check off for them. conanfile.py puts the include folders of the
+    # packages in DEPENDENCY_INCLUDE_DIRS.
     set(conan_ignorelist "[unsigned-integer-overflow]\n")
-    foreach(include_dir IN LISTS CMAKE_INCLUDE_PATH)
+    foreach(include_dir IN LISTS DEPENDENCY_INCLUDE_DIRS)
         string(APPEND conan_ignorelist "src:${include_dir}/*\n")
     endforeach()
     set(conan_ignorelist_path
