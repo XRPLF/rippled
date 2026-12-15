@@ -144,14 +144,15 @@ DepositPreauth::preclaim(PreclaimContext const& ctx)
         if (DepositPreauthEntryR(account, sorted, ctx.view))
             return tecDUPLICATE;
     }
-    else if (ctx.tx.isFieldPresent(sfUnauthorizeCredentials))
+    else if (
+        ctx.tx.isFieldPresent(sfUnauthorizeCredentials) &&
+        !DepositPreauthEntryR(
+            account,
+            credentials::makeSorted(ctx.tx.getFieldArray(sfUnauthorizeCredentials)),
+            ctx.view))
     {
         // Verify that the Preauth entry is in the ledger.
-        if (!DepositPreauthEntryR(
-                account,
-                credentials::makeSorted(ctx.tx.getFieldArray(sfUnauthorizeCredentials)),
-                ctx.view))
-            return tecNO_ENTRY;
+        return tecNO_ENTRY;
     }
     return tesSUCCESS;
 }
@@ -290,7 +291,7 @@ DepositPreauth::removeFromLedger(ApplyView& view, UInt256 const& preauthIndex, b
     }
 
     // If we succeeded, update the DepositPreauth owner's reserve.
-    auto sleOwner = AccountRootEntryW(account, view);
+    AccountRootEntryW sleOwner(account, view);
     if (!sleOwner)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

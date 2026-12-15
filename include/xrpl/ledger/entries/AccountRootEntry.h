@@ -19,7 +19,7 @@ namespace xrpl {
  * A signed change to the owner count and the account count of an account,
  * applied before a reserve is calculated.
  */
-struct Adjustment
+struct ReserveAdjustment
 {
     std::int32_t ownerCountDelta = 0;
     std::int32_t accountCountDelta = 0;
@@ -46,25 +46,31 @@ public:
     /**
      * Returns the account reserve, in drops.
      *
-     * Actual owner count can be adjusted by delta in ownerCountAdj
-     * Actual reserve count can be adjusted by delta in accountCountAdj
      * The reserve is calculated as:
-     * (ownerCount + "sponsoring object count" - "sponsored object count" + additionalOwnerCount) *
-     * increment + (1 if not sponsored account + sponsoringAccountCount) * "reserve base"
+     * (ownerCount + "sponsoring object count" - "sponsored object count" +
+     * adj.ownerCountDelta) * increment + (1 if not sponsored account + sponsoringAccountCount +
+     * adj.accountCountDelta) * "reserve base"
      *
      * @param adj Adjustment to the owner/account count (default: 0/0). Positive to add, negative
      * to subtract.
      * @return The account reserve amount in drops
+     * @throws std::logic_error if this entry does not exist. The member also fails an assertion
+     * first.
      */
     [[nodiscard]] XRPAmount
-    reserve(Adjustment adj = {}) const;
+    reserve(ReserveAdjustment adj = {}) const;
 
     /**
-     * Return number of the objects which reserve is covered by the account (so called "owner
-     * count"). Actual owner count can be adjusted by delta in ownerCountAdj.
+     * Returns the number of objects for which this account pays the reserve (the owner count),
+     * adjusted by ownerCountAdj. Objects that the account sponsors are added, and objects that
+     * another account sponsors for it are subtracted. The result is clamped to the range of
+     * std::uint32_t.
      *
-     * @param ownerCountAdj Adjustment to the owner count (default: 0)
+     * @param ownerCountAdj Adjustment to the owner count (default: 0). Positive to add, negative
+     * to subtract.
      * @return The adjusted owner count
+     * @throws std::logic_error if this entry does not exist. The member also fails an assertion
+     * first.
      */
     [[nodiscard]] std::uint32_t
     ownerCount(std::int32_t ownerCountAdj = 0) const;

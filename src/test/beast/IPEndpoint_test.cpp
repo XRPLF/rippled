@@ -1,6 +1,3 @@
-// MODULES: ../impl/IPEndpoint.cpp ../impl/IPAddressV4.cpp
-// ../impl/IPAddressV6.cpp
-
 #include <test/beast/IPEndpointCommon.h>
 
 #include <xrpl/basics/random.h>

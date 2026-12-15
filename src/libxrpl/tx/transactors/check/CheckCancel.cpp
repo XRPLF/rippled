@@ -100,7 +100,6 @@ CheckCancel::doApply()
     // If we succeeded, update the check owner's reserve.
     decreaseOwnerCountForObject(view(), srcId, sleCheck.mutableRawSle(), 1, viewJ);
 
-    // Remove check from ledger.
     sleCheck.eraseFromView();
     return tesSUCCESS;
 }
