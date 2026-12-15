@@ -1399,8 +1399,10 @@ directSendNoLimitMultiMPT(
         return tecOBJECT_NOT_FOUND;
 
     // For the issuer-as-sender case, track the running total to validate
-    // against MaximumAmount. The read-only SLE (view.read) is not updated
-    // by directSendNoFeeMPT, so a per-iteration SLE read would be stale.
+    // against MaximumAmount. The entry holds the live SLE, which
+    // directSendNoFeeMPT updates, but outstandingAmount below is a copy made
+    // once before the loop. It does not include earlier sends in this call,
+    // so the running total is kept separately.
     // Use uint64_t, not STAmount, to keep MaximumAmount comparisons in exact
     // integer arithmetic. STAmount implicitly converts to Number, whose
     // small-scale mantissa (~16 digits) can lose precision for values near
@@ -1458,9 +1460,10 @@ directSendNoLimitMultiMPT(
                 else
                 {
                     // Pre-fixCleanup3_1_3: per-iteration MaximumAmount
-                    // check. Reads sfOutstandingAmount from a stale
-                    // view.read() snapshot — incorrect for multi-destination
-                    // sends but retained for ledger replay compatibility.
+                    // check. It uses outstandingAmount, the value copied
+                    // before the loop, so it ignores earlier sends in this
+                    // call. That is incorrect for multi-destination sends
+                    // but retained for ledger replay compatibility.
                     if (sendAmount > maximumAmount ||
                         outstandingAmount > maximumAmount - sendAmount)
                         return tecPATH_DRY;

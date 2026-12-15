@@ -127,11 +127,10 @@ CheckOptions:
   readability-identifier-naming.PublicMemberSuffix: ""
   readability-identifier-naming.GlobalFunctionIgnoredRegexp: "^(to_string|hash_append|tuple_hash)$"
 
-HeaderFilterRegex: '^.*/(tests?|xrpl|xrpld)/.*\.(h|hpp|ipp)$'
+HeaderFilterRegex: '^.*\.(h|hpp|ipp)$'
 # Skip headers reached via add_module's symlinks (<build-dir>/modules/xrpl.lib*/...).
 # verify_headers already checks each one under its real path,
 # so reporting it twice would also apply its fixes twice.
 # .ipp files are kept: they are only ever reached via the symlink.
-# Skip the headers that corrosion generates for the Rust crates.
-ExcludeHeaderFilterRegex: '^.*/protocol_autogen/.*\.(h|hpp)$|^.*\.pb\.h$|^.*/modules/xrpl\.lib[^/]+/.*\.(h|hpp)$|^.*/corrosion_generated/.*\.(h|hpp)$'
+ExcludeHeaderFilterRegex: '^.*/modules/xrpl\.lib[^/]+/.*\.(h|hpp)$'
 WarningsAsErrors: "*"

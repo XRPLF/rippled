@@ -473,7 +473,7 @@ MPTEndpointStep<TDerived>::maxPaymentFlow(ReadView const& sb) const
         return {toAmount<MPTAmount>(maxFlow), DebtDirection::Redeems};
 
     // From an issuer to a holder
-    if (auto const sle = MPTokenIssuanceEntryR(mptIssue_.getMptID(), sb))
+    if (MPTokenIssuanceEntryR const sle(mptIssue_.getMptID(), sb); sle)
     {
         // If issuer is the source account, and it is direct payment then
         // MPTEndpointStep is the only step. Provide available maxFlow.
