@@ -875,7 +875,8 @@ STAmount::set(std::int64_t v)
     if (v < 0)
     {
         isNegative_ = true;
-        value_ = static_cast<std::uint64_t>(-v);
+        // Unsigned, so that the lowest value does not overflow.
+        value_ = std::uint64_t{0} - static_cast<std::uint64_t>(v);
     }
     else
     {
