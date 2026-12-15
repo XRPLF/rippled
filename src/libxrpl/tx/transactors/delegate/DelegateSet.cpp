@@ -167,11 +167,11 @@ DelegateSet::deleteDelegate(ApplyView& view, SLE::Ref sle, beast::Journal j)
     }
 
     // Only the delegating account's owner count was incremented on creation
-    auto sleOwner = AccountRootEntryW(delegator, view);
+    AccountRootEntryW sleOwner(delegator, view, j);
     if (!sleOwner)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
-    decreaseOwnerCountForObject(view, sleOwner, sle, 1, j);
+    decreaseOwnerCountForObject(view, sleOwner, sle, 1);
 
     view.erase(sle);
 

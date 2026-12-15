@@ -286,7 +286,7 @@ private:
                 // (1000000 has 7 integer digits, 999999.x has 6).
                 // At scale -10 the ULP is 1e-10, and floor(7.3) = 7, so
                 // the debit is NOT sub-ULP: it floors to 7e-10, not to
-                // zero. See discrepancy note in the report.
+                // zero.
                 .name = "IOU debit: sub-ULP at the naive scale, but not at the true postScale",
                 .assetsTotal = Number{1'000'000, 0},
                 .delta = Number{-73, -11},
@@ -313,7 +313,7 @@ private:
                 // (ToNearest) gives mantissa 9999999999999993 at exponent
                 // -16 -- postScale = -16. At that grid, 7.3e-16 is 7.3
                 // ULPs (not integral), so it floors to 7e-16, not to
-                // itself. See discrepancy note in the report.
+                // itself.
                 .name = "IOU debit: decade-crossing debit, floored (not exact) at finer grid",
                 .assetsTotal = Number{1, 0},
                 .delta = Number{-73, -17},

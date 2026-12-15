@@ -185,7 +185,7 @@ OracleSet::preclaim(PreclaimContext const& ctx)
 static bool
 adjustOracleOwnerCount(ApplyContext& ctx, int count)
 {
-    XRPL_ASSERT(std::abs(count) <= 2, "xrpl::adjustOracleOwnerCount abs(counter) <= 2");
+    XRPL_ASSERT(std::abs(count) <= 2, "xrpl::adjustOracleOwnerCount : abs(counter) <= 2");
 
     AccountRootEntryW sleAccount(ctx.tx[sfAccount], ctx.view(), ctx.journal);
     if (!sleAccount)
@@ -193,11 +193,11 @@ adjustOracleOwnerCount(ApplyContext& ctx, int count)
 
     if (count > 0)
     {
-        sleAccount.increaseOwnerCount(nullptr, static_cast<std::uint32_t>(count));
+        sleAccount.increaseOwnerCount(static_cast<std::uint32_t>(count));
     }
     else if (count < 0)
     {
-        sleAccount.decreaseOwnerCount(nullptr, static_cast<std::uint32_t>(-count));
+        sleAccount.decreaseOwnerCount(static_cast<std::uint32_t>(-count));
     }
     return true;
 }
