@@ -1,3 +1,4 @@
+// cspell:words expiredblob
 
 #include <test/jtx/Env.h>
 #include <test/jtx/envconfig.h>
@@ -173,6 +174,17 @@ private:
         return res;
     }
 
+    // Whether getQuorumKeys holds the quorum and exactly the NodeIDs of the trusted master keys
+    static bool
+    quorumKeysMatchTrusted(ValidatorList const& validators)
+    {
+        HashSet<NodeID> trusted;
+        for (auto const& key : validators.getTrustedMasterKeys())
+            trusted.insert(calcNodeID(key));
+        auto const [quorum, nodeIDs] = validators.getQuorumKeys();
+        return quorum == validators.quorum() && nodeIDs == trusted;
+    }
+
     void
     checkResult(
         ValidatorList::PublisherListStats const& result,
@@ -227,9 +239,8 @@ private:
         std::vector<std::string> const emptyCfgKeys;
         std::vector<std::string> const emptyCfgPublishers;
 
-        auto const localSigningKeys = randomKeyPair(KeyType::Secp256k1);
-        auto const localSigningPublicOuter = localSigningKeys.first;
-        auto const localSigningSecret = localSigningKeys.second;
+        auto const [localSigningPublicOuter, localSigningSecret] =
+            randomKeyPair(KeyType::Secp256k1);
         auto const localMasterSecret = randomSecretKey();
         auto const localMasterPublic = derivePublicKey(KeyType::Ed25519, localMasterSecret);
 
@@ -643,7 +654,7 @@ private:
             makeList(lists.at(1), sequence1, env.timeKeeper().now().time_since_epoch().count());
         auto const expiredSig = signList(expiredblob, pubSigningKeys1);
 
-        NetClock::time_point const validUntil = env.timeKeeper().now() + 3600s;
+        NetClock::TimePoint const validUntil = env.timeKeeper().now() + 3600s;
         auto const sequence2 = 2;
         auto const blob2 = makeList(lists.at(2), sequence2, validUntil.time_since_epoch().count());
         auto const sig2 = signList(blob2, pubSigningKeys1);
@@ -798,8 +809,8 @@ private:
                 {{.blob = blob2, .signature = sig2, .manifest = {}}},
                 siteUri),
             publisherPublic,
-            ListDisposition::Untrusted,
-            ListDisposition::Untrusted);
+            ListDisposition::Invalid,
+            ListDisposition::Invalid);
 
         // do not use list with unhandled version
         auto const badVersion = 666;
@@ -1051,7 +1062,7 @@ private:
 
         // Process a list
         env.timeKeeper().set(env.timeKeeper().now() + 1s);
-        NetClock::time_point const validUntil = env.timeKeeper().now() + 3600s;
+        NetClock::TimePoint const validUntil = env.timeKeeper().now() + 3600s;
         auto const blob = makeList(list, 1, validUntil.time_since_epoch().count());
         auto const sig = signList(blob, pubSigningKeys1);
 
@@ -1183,6 +1194,7 @@ private:
             }
 
             BEAST_EXPECT(trustedKeysOuter->load({}, cfgKeys, cfgPublishersOuter));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
 
             // updateTrusted should make all configured validators trusted
             // even if they are not active/seen
@@ -1199,6 +1211,7 @@ private:
             BEAST_EXPECT(changes.added == activeValidatorsOuter);
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(trustedKeysOuter->quorum() == std::ceil(cfgKeys.size() * 0.8f));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
             for (auto const& val : cfgKeys)
             {
                 if (auto const valKey = parseBase58<PublicKey>(TokenType::NodePublic, val))
@@ -1221,6 +1234,7 @@ private:
             BEAST_EXPECT(changes.added.empty());
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(trustedKeysOuter->quorum() == std::ceil(cfgKeys.size() * 0.8f));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
         }
         {
             // update with manifests
@@ -1245,6 +1259,9 @@ private:
             BEAST_EXPECT(changes.added == asNodeIDs({masterPublic}));
             BEAST_EXPECT(changes.removed.empty());
             BEAST_EXPECT(trustedKeysOuter->quorum() == std::ceil((maxKeys + 1) * 0.8f));
+            BEAST_EXPECT(
+                trustedKeysOuter->getQuorumKeys().second.contains(calcNodeID(masterPublic)));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
             BEAST_EXPECT(trustedKeysOuter->listed(masterPublic));
             BEAST_EXPECT(trustedKeysOuter->trusted(masterPublic));
             BEAST_EXPECT(!trustedKeysOuter->listed(signingPublic1));
@@ -1255,9 +1272,10 @@ private:
                 masterPublic, masterPrivate, signingPublic1, signingKeys1.second, 1));
 
             BEAST_EXPECT(
-                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-                manifestsOuter.applyManifest(std::move(*m1), ManifestRateLimitCapPolicy::Capped) ==
-                ManifestDisposition::Accepted);
+                manifestsOuter.applyManifest(
+                    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                    std::move(*m1),
+                    ManifestRateLimitCapPolicy::Uncapped) == ManifestDisposition::Accepted);
             BEAST_EXPECT(trustedKeysOuter->listed(masterPublic));
             BEAST_EXPECT(trustedKeysOuter->trusted(masterPublic));
             BEAST_EXPECT(trustedKeysOuter->listed(signingPublic1));
@@ -1270,15 +1288,29 @@ private:
             auto m2 = deserializeManifest(makeManifestString(
                 masterPublic, masterPrivate, signingPublic2, signingKeys2.second, 2));
             BEAST_EXPECT(
-                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-                manifestsOuter.applyManifest(std::move(*m2), ManifestRateLimitCapPolicy::Capped) ==
-                ManifestDisposition::Accepted);
+                manifestsOuter.applyManifest(
+                    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                    std::move(*m2),
+                    ManifestRateLimitCapPolicy::Uncapped) == ManifestDisposition::Accepted);
             BEAST_EXPECT(trustedKeysOuter->listed(masterPublic));
             BEAST_EXPECT(trustedKeysOuter->trusted(masterPublic));
             BEAST_EXPECT(trustedKeysOuter->listed(signingPublic2));
             BEAST_EXPECT(trustedKeysOuter->trusted(signingPublic2));
             BEAST_EXPECT(!trustedKeysOuter->listed(signingPublic1));
             BEAST_EXPECT(!trustedKeysOuter->trusted(signingPublic1));
+
+            // A signing key rotation leaves the trusted set and its NodeIDs unchanged
+            changes = trustedKeysOuter->updateTrusted(
+                activeValidatorsOuter,
+                env.timeKeeper().now(),
+                env.app().getOPs(),
+                env.app().getOverlay(),
+                env.app().getHashRouter());
+            BEAST_EXPECT(changes.added.empty());
+            BEAST_EXPECT(changes.removed.empty());
+            BEAST_EXPECT(
+                trustedKeysOuter->getQuorumKeys().second.contains(calcNodeID(masterPublic)));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
 
             // Should not trust keys from revoked master public key
             auto const signingKeysMax = randomKeyPair(KeyType::Secp256k1);
@@ -1289,7 +1321,8 @@ private:
             // NOLINTBEGIN(bugprone-unchecked-optional-access)
             BEAST_EXPECT(max->revoked());
             BEAST_EXPECT(
-                manifestsOuter.applyManifest(std::move(*max), ManifestRateLimitCapPolicy::Capped) ==
+                manifestsOuter.applyManifest(
+                    std::move(*max), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
             // NOLINTEND(bugprone-unchecked-optional-access)
 
@@ -1309,6 +1342,9 @@ private:
             BEAST_EXPECT(changes.removed == asNodeIDs({masterPublic}));
             BEAST_EXPECT(changes.added.empty());
             BEAST_EXPECT(trustedKeysOuter->quorum() == std::ceil(maxKeys * 0.8f));
+            BEAST_EXPECT(
+                !trustedKeysOuter->getQuorumKeys().second.contains(calcNodeID(masterPublic)));
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeysOuter));
             BEAST_EXPECT(trustedKeysOuter->listed(masterPublic));
             BEAST_EXPECT(!trustedKeysOuter->trusted(masterPublic));
             BEAST_EXPECT(!trustedKeysOuter->listed(signingPublicMax));
@@ -1467,7 +1503,7 @@ private:
             auto const version = 1;
             auto const sequence = 1;
             using namespace std::chrono_literals;
-            NetClock::time_point const validUntil = env.timeKeeper().now() + 60s;
+            NetClock::TimePoint const validUntil = env.timeKeeper().now() + 60s;
             auto const blob = makeList(list, sequence, validUntil.time_since_epoch().count());
             auto const sig = signList(blob, pubSigningKeys);
 
@@ -1508,7 +1544,7 @@ private:
             std::vector<Validator> list2({list[0], randomValidator()});
             activeValidators.insert(calcNodeID(list2[1].masterPublic));
             auto const sequence2 = 2;
-            NetClock::time_point const expiration2 = env.timeKeeper().now() + 60s;
+            NetClock::TimePoint const expiration2 = env.timeKeeper().now() + 60s;
             auto const blob2 = makeList(list2, sequence2, expiration2.time_since_epoch().count());
             auto const sig2 = signList(blob2, pubSigningKeys);
 
@@ -1670,7 +1706,7 @@ private:
                 auto const version = 1;
                 auto const sequence = 1;
                 using namespace std::chrono_literals;
-                NetClock::time_point const validUntil = env.timeKeeper().now() + 3600s;
+                NetClock::TimePoint const validUntil = env.timeKeeper().now() + 3600s;
                 std::vector<Validator> const localKeys{locals[i].first, locals[i].second};
                 auto const blob =
                     makeList(localKeys, sequence, validUntil.time_since_epoch().count());
@@ -1742,7 +1778,7 @@ private:
 
             auto const addPublishedList =
                 [&, this](
-                    int i, NetClock::time_point& validUntil1, NetClock::time_point& validUntil2) {
+                    int i, NetClock::TimePoint& validUntil1, NetClock::TimePoint& validUntil2) {
                     auto const publisherSecret = randomSecretKey();
                     auto const publisherPublic = derivePublicKey(KeyType::Ed25519, publisherSecret);
                     auto const pubSigningKeys = randomKeyPair(KeyType::Secp256k1);
@@ -1775,7 +1811,7 @@ private:
                     {
                         duration = 3600s;
                     }
-                    NetClock::time_point const validUntil = env.timeKeeper().now() + duration;
+                    NetClock::TimePoint const validUntil = env.timeKeeper().now() + duration;
                     if (i == 1)
                     {
                         validUntil1 = validUntil;
@@ -1797,7 +1833,7 @@ private:
 
             // Apply multiple published lists
             // validUntil1 is expiration time for locals[1]
-            NetClock::time_point validUntil1, validUntil2;
+            NetClock::TimePoint validUntil1, validUntil2;
             for (auto i = 0; i < kPublishers; ++i)
                 addPublishedList(i, validUntil1, validUntil2);
             BEAST_EXPECT(trustedKeys->getListThreshold() == 2);
@@ -1930,7 +1966,7 @@ private:
             trustedKeys->load({}, {toStr(localCfgListed)}, {});
             BEAST_EXPECT(
                 trustedKeys->expires() &&
-                trustedKeys->expires().value() == NetClock::time_point::max());
+                trustedKeys->expires().value() == NetClock::TimePoint::max());
             BEAST_EXPECT(trustedKeys->listed(localCfgListed));
         }
 
@@ -1955,7 +1991,7 @@ private:
                 std::string manifest;
                 std::vector<ValidatorBlobInfo> blobs;
                 int version;
-                std::vector<NetClock::time_point> expirations;
+                std::vector<NetClock::TimePoint> expirations;
             };
 
             using namespace std::chrono_literals;
@@ -1977,13 +2013,13 @@ private:
 
                 auto const version = 2;
                 auto const sequence1 = 1;
-                NetClock::time_point const expiration1 = env.timeKeeper().now() + 1800s;
+                NetClock::TimePoint const expiration1 = env.timeKeeper().now() + 1800s;
                 auto const blob1 =
                     makeList(validators, sequence1, expiration1.time_since_epoch().count());
                 auto const sig1 = signList(blob1, pubSigningKeys);
 
-                NetClock::time_point const effective2 = expiration1 - 300s;
-                NetClock::time_point const expiration2 = effective2 + 1800s;
+                NetClock::TimePoint const effective2 = expiration1 - 300s;
+                NetClock::TimePoint const expiration2 = effective2 + 1800s;
                 auto const sequence2 = 2;
                 auto const blob2 = makeList(
                     validators,
@@ -2050,6 +2086,7 @@ private:
                     trustedKeys->expires().value() == prep1.expirations.back());
                 BEAST_EXPECT(!changes.added.empty());
                 BEAST_EXPECT(changes.removed.empty());
+                BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeys));
             }
 
             // Advance past the first list's LAST validUntil, but it remains
@@ -2067,6 +2104,7 @@ private:
                     trustedKeys->expires().value() == prep1.expirations.back());
                 BEAST_EXPECT(changes.added.empty());
                 BEAST_EXPECT(changes.removed.empty());
+                BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeys));
             }
         }
     }
@@ -2117,7 +2155,6 @@ private:
         /*
          * Test NegativeUNL
          * == Combinations ==
-         * -- UNL size: 34, 35, 57
          * -- nUNL size: 0%, 20%, 30%, 50%
          *
          * == with UNL size 60
@@ -2348,10 +2385,11 @@ private:
             if (BEAST_EXPECT(header) &&
                 BEAST_EXPECT(header->messageType == protocol::mtVALIDATOR_LIST_COLLECTION))
             {
-                auto const msg = detail::parseMessageContent<protocol::TMValidatorListCollection>(
-                    *header, buffers.data());
-                BEAST_EXPECT(msg);
-                return msg;
+                auto const parsed =
+                    detail::parseMessageContent<protocol::TMValidatorListCollection>(
+                        *header, buffers.data());
+                BEAST_EXPECT(parsed && *parsed);
+                return parsed.value_or(nullptr);
             }
             return std::shared_ptr<protocol::TMValidatorListCollection>();
         };
@@ -2536,7 +2574,7 @@ private:
             PublicKey pubKey;
             std::pair<PublicKey, SecretKey> signingKeys;
             std::string manifest;
-            NetClock::time_point expiry = {};  // NOLINT(readability-redundant-member-init)
+            NetClock::TimePoint expiry = {};  // NOLINT(readability-redundant-member-init)
         };
 
         // Create ValidatorList with a set of countTotal publishers, of which
@@ -2644,6 +2682,7 @@ private:
                 env.app().getHashRouter());
             BEAST_EXPECT(trustedKeys->quorum() == std::ceil(keysTotal * 0.8f));
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == keysTotal);
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeys));
 
             HashSet<NodeID> added;
             added.insert(calcNodeID(self.masterPublic));
@@ -2665,6 +2704,7 @@ private:
                 env.app().getHashRouter());
             BEAST_EXPECT(trustedKeys->quorum() == kQuorumDisabled);
             BEAST_EXPECT(trustedKeys->getTrustedMasterKeys().size() == 1);
+            BEAST_EXPECT(quorumKeysMatchTrusted(*trustedKeys));
 
             HashSet<NodeID> removed;
             BEAST_EXPECT(trustedKeys->trusted(self.masterPublic));
@@ -3920,7 +3960,7 @@ public:
         testBuildMessages();
         testQuorumDisabled();
     }
-};  // namespace test
+};
 
 BEAST_DEFINE_TESTSUITE(ValidatorList, app, xrpl);
 

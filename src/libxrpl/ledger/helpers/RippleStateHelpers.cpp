@@ -296,7 +296,8 @@ trustDelete(
     RippleStateEntryW& sleRippleState,
     AccountID const& uLowAccountID,
     AccountID const& uHighAccountID,
-    beast::Journal j)
+    beast::Journal j,
+    TrustDeleteOptions options)
 {
     // Detect legacy dirs.
     std::uint64_t const uLowNode = sleRippleState->getFieldU64(sfLowNode);
@@ -320,7 +321,14 @@ trustDelete(
     removeSponsorFromLedgerEntry(sleRippleState.mutableRawSle(), sfLowSponsor);
 
     JLOG(j.trace()) << "trustDelete: Deleting ripple line: state";
-    sleRippleState.eraseFromView();
+    if (options.eraseMode == EraseMode::Persistent)
+    {
+        view.erasePersistent(sleRippleState.mutableRawSle());
+    }
+    else
+    {
+        sleRippleState.eraseFromView();
+    }
 
     return tesSUCCESS;
 }
@@ -797,7 +805,8 @@ deleteAMMTrustLine(
     ApplyView& view,
     RippleStateEntryW& sleState,
     std::optional<AccountID> const& ammAccountID,
-    beast::Journal j)
+    beast::Journal j,
+    DeleteAMMTrustLineOptions options)
 {
     if (!sleState || sleState->getType() != ltRIPPLE_STATE)
         return tecINTERNAL;  // LCOV_EXCL_LINE
@@ -833,7 +842,9 @@ deleteAMMTrustLine(
     auto const uFlags = !ammLow ? lsfLowReserve : lsfHighReserve;
     bool const hasReserve = sleState->isFlag(uFlags);
 
-    if (auto const ter = trustDelete(view, sleState, low, high, j); !isTesSuccess(ter))
+    if (auto const ter =
+            trustDelete(view, sleState, low, high, j, {.eraseMode = options.eraseMode});
+        !isTesSuccess(ter))
     {
         JLOG(j.error()) << "deleteAMMTrustLine: failed to delete the trustline.";
         return ter;
@@ -850,7 +861,7 @@ deleteAMMTrustLine(
 TER
 deleteAMMMPToken(
     ApplyView& view,
-    SLE::pointer sleMpt,
+    SLE::Pointer sleMpt,
     AccountID const& ammAccountID,
     beast::Journal j)
 {
