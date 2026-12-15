@@ -1081,7 +1081,6 @@ private:
             static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) + 1);
         BEAST_EXPECT(maxInt64Plus1 == "9223372036854775808");
 
-        // Naming things is hard
         auto const maxInt64Plus2 = std::to_string(
             static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) + 2);
         BEAST_EXPECT(maxInt64Plus2 == "9223372036854775809");

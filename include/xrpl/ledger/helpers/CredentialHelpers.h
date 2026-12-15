@@ -27,11 +27,19 @@ namespace credentials {
 
 // Check if credential sfExpiration field has passed ledger's parentCloseTime
 bool
-checkExpired(SLE const& sleCredential, NetClock::time_point const& closed);
+checkExpired(SLE const& sleCredential, NetClock::TimePoint const& closed);
 
-// Actually remove a credentials object from the ledger
+/**
+ * Options for deleteSLE().
+ */
+struct DeleteSLEOptions
+{
+    EraseMode eraseMode = EraseMode::Normal;
+};
+
+// Actually remove a credentials object from the ledger.
 [[nodiscard]] TER
-deleteSLE(ApplyView& view, SLE::Ref sleCredential, beast::Journal j);
+deleteSLE(ApplyView& view, SLE::Ref sleCredential, beast::Journal j, DeleteSLEOptions options = {});
 
 // Amendment and parameters checks for sfCredentialIDs field
 NotTEC

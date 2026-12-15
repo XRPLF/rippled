@@ -7,7 +7,6 @@
 #include <test/jtx/credentials.h>
 #include <test/jtx/deposit.h>
 #include <test/jtx/directory.h>
-#include <test/jtx/fee.h>
 #include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/permissioned_domains.h>
@@ -212,8 +211,7 @@ struct Credentials_test : public beast::unit_test::Suite
                 int const delta = env.seq(issuer) + 255;
                 for (int i = 0; i < delta; ++i)
                     env.close();
-                auto const acctDelFee{drops(env.current()->fees().increment)};
-                env(acctdelete(issuer, other), Fee(acctDelFee));
+                env(acctdelete(issuer, other));
                 env.close();
             }
 
@@ -250,8 +248,7 @@ struct Credentials_test : public beast::unit_test::Suite
                 int const delta = env.seq(issuer) + 255;
                 for (int i = 0; i < delta; ++i)
                     env.close();
-                auto const acctDelFee{drops(env.current()->fees().increment)};
-                env(acctdelete(issuer, other), Fee(acctDelFee));
+                env(acctdelete(issuer, other));
                 env.close();
             }
 
@@ -286,8 +283,7 @@ struct Credentials_test : public beast::unit_test::Suite
                 int const delta = env.seq(subject) + 255;
                 for (int i = 0; i < delta; ++i)
                     env.close();
-                auto const acctDelFee{drops(env.current()->fees().increment)};
-                env(acctdelete(subject, other), Fee(acctDelFee));
+                env(acctdelete(subject, other));
                 env.close();
             }
 
@@ -324,8 +320,7 @@ struct Credentials_test : public beast::unit_test::Suite
                 int const delta = env.seq(subject) + 255;
                 for (int i = 0; i < delta; ++i)
                     env.close();
-                auto const acctDelFee{drops(env.current()->fees().increment)};
-                env(acctdelete(subject, other), Fee(acctDelFee));
+                env(acctdelete(subject, other));
                 env.close();
             }
 
@@ -781,8 +776,7 @@ struct Credentials_test : public beast::unit_test::Suite
                 int const delta = env.seq(issuer) + 255;
                 for (int i = 0; i < delta; ++i)
                     env.close();
-                auto const acctDelFee{drops(env.current()->fees().increment)};
-                env(acctdelete(issuer, other), Fee(acctDelFee));
+                env(acctdelete(issuer, other));
 
                 // can't accept - no issuer account
                 jv = credentials::accept(subject, issuer, credType);
@@ -1117,7 +1111,6 @@ struct Credentials_test : public beast::unit_test::Suite
         // Create DepositPreauth
         env(deposit::authCredentials(becky, {{.issuer = subject, .credType = credType}}));
         env.close();
-        // env();
         auto const jtx = env.jt(pay(subject, becky, XRP(100)), credentials::Ids({credIdx}));
         if (!BEAST_EXPECT(jtx.stx))
             return;
@@ -1198,6 +1191,7 @@ struct Credentials_test : public beast::unit_test::Suite
         testCreateFailed(all - fixCleanup3_3_0);
         testCreateFailed(all - fixCleanup3_3_0 - fixCleanup3_5_0);
         testAcceptFailed(all);
+        testAcceptFailed(all - fixCleanup3_6_0);
         testDeleteFailed(all);
         testFeatureFailed(all - featureCredentials);
         testFlags(all - fixInvalidTxFlags);

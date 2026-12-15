@@ -340,6 +340,7 @@ inline TaggedPointer::TaggedPointer(
                     ++srcDstIndex;
                 }
             }
+            // NOLINTNEXTLINE(readability-redundant-nested-if) keep one branch per inSrc/inDst case
             else if (!inSrc && !inDst)
             {
                 // in neither
@@ -445,7 +446,6 @@ inline TaggedPointer::TaggedPointer(
     SHAMapTreeNodePtr* newChildren = nullptr;
     SHAMapTreeNodePtr* oldChildren = nullptr;
     std::uint8_t newNumAllocated = 0;
-    // structured bindings can't be captured in c++ 17; use tie instead
     std::tie(newNumAllocated, newHashes, newChildren) = newHashesAndChildren.getHashesAndChildren();
     std::tie(std::ignore, oldHashes, oldChildren) = getHashesAndChildren();
 

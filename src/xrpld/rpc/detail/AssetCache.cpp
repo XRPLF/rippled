@@ -91,7 +91,7 @@ AssetCache::getRippleLines(AccountID const& accountID, LineDirection direction)
 
     if (inserted)
     {
-        XRPL_ASSERT(it->second == nullptr, "xrpl::Asset::getRippleLines : null lines");
+        XRPL_ASSERT(it->second == nullptr, "xrpl::AssetCache::getRippleLines : null lines");
         auto lines = PathFindTrustLine::getItems(accountID, *ledger_, direction);
         if (!lines.empty())
         {
