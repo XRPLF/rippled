@@ -34,6 +34,7 @@
 #include <xrpl/tx/transactors/payment/DepositPreauth.h>
 
 #include <cstdint>
+#include <map>
 #include <utility>
 
 namespace xrpl {
@@ -173,7 +174,7 @@ removeCredentialFromLedger(
     beast::Journal j)
 {
     CredentialEntryW sleDel(delIndex, view, j);
-    return credentials::deleteSLE(view, sleDel, j);
+    return credentials::deleteSLE(sleDel, j);
 }
 
 TER
@@ -316,6 +317,18 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
     if (!cdirFirst(ctx.view, ownerDirKeylet.key, sleDirNode, uDirEntry, dirEntry))
         return tesSUCCESS;
 
+    static std::map<LedgerEntryType, DeletionBlocker> const kDeletionBlockerMap = {
+#pragma push_macro("LEDGER_ENTRY")
+#undef LEDGER_ENTRY
+
+#define LEDGER_ENTRY(tag, value, name, rpcName, deletionBlocker, ...) {tag, deletionBlocker},
+
+#include <xrpl/protocol/detail/ledger_entries.macro>
+
+#undef LEDGER_ENTRY
+#pragma pop_macro("LEDGER_ENTRY")
+    };
+
     std::uint32_t deletableDirEntryCount{0};
     do
     {
@@ -334,8 +347,19 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
 
         LedgerEntryType const nodeType{safeCast<LedgerEntryType>((*sleItem)[sfLedgerEntryType])};
 
-        if (nonObligationDeleter(nodeType) == nullptr)
+        if (auto const nodeDeletionBlocker = kDeletionBlockerMap.at(nodeType);
+            nodeDeletionBlocker != DeletionBlocker::No)
+        {
+            if (ctx.view.rules().enabled(fixCleanup3_6_0) &&
+                nodeDeletionBlocker == DeletionBlocker::Unowned)
+            {
+                // LCOV_EXCL_START
+                UNREACHABLE("xrpl::AccountDelete::preclaim : unowned object found");
+                return tecINTERNAL;
+                // LCOV_EXCL_STOP
+            }
             return tecHAS_OBLIGATIONS;
+        }
 
         // We found a deletable directory entry.  Count it.  If we find too
         // many deletable directory entries then bail out.

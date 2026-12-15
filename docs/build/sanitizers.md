@@ -170,7 +170,7 @@ More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html)
 
 - **Purpose**: Suppress undefinedbehaviorSanitizer errors
 - **Format**: `<error_type>:<pattern>` (e.g., `unsigned-integer-overflow:protobuf`)
-- **Covers**: Unsigned overflows in every Conan package (one pattern for the Conan home), in OpenSSL and in the standard library, and a few other findings in third-party libraries
+- **Covers**: Unsigned overflows in every Conan package (one pattern for each Conan home, `.conan2` and `.conan2-nix`), in OpenSSL and in the standard library, and a few other findings in third-party libraries
 - More info [UBSan suppressions](https://clang.llvm.org/docs/SanitizerSpecialCaseList.html).
 
 ### [`tsan.supp`](../../sanitizers/suppressions/tsan.supp)

@@ -92,7 +92,7 @@ CredentialDelete::doApply()
         return tecNO_PERMISSION;
     }
 
-    return deleteSLE(view(), sleCred, j_);
+    return deleteSLE(sleCred, j_);
 }
 
 void

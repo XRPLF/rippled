@@ -53,7 +53,7 @@ removeExpired(ApplyView& view, STVector256 const& arr, beast::Journal const j)
         {
             JLOG(j.trace()) << "Credentials are expired. Cred: " << sleCred->getText();
             // delete expired credentials even if the transaction failed
-            auto const err = deleteSLE(view, sleCred, j, {.eraseMode = EraseMode::Persistent});
+            auto const err = deleteSLE(sleCred, j, {.eraseMode = EraseMode::Persistent});
             if (view.rules().enabled(fixCleanup3_1_3) && !isTesSuccess(err))
                 return std::unexpected(err);
             foundExpired = true;
@@ -64,14 +64,12 @@ removeExpired(ApplyView& view, STVector256 const& arr, beast::Journal const j)
 }
 
 TER
-deleteSLE(
-    ApplyView& view,
-    CredentialEntryW& sleCredential,
-    beast::Journal j,
-    DeleteSLEOptions options)
+deleteSLE(CredentialEntryW& sleCredential, beast::Journal j, DeleteSLEOptions options)
 {
     if (!sleCredential)
         return tecNO_ENTRY;
+
+    auto& view = sleCredential.applyView();
 
     auto const delSLE = [&view, &sleCredential, j](
                             AccountID const& account, SField const& node, bool isOwner) -> TER {
