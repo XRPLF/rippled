@@ -13,6 +13,7 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
 
+#include <algorithm>
 #include <unordered_set>
 
 namespace xrpl {
@@ -26,16 +27,13 @@ DelegateEntry<ViewT>::checkTxPermission(STTx const& tx) const
 
     auto const& sle = this->sleRef();
     auto const permissionArray = sle.getFieldArray(sfPermissions);
-    auto const txPermission = tx.getTxnType() + 1;
+    auto const txPermission = Permission::txToPermissionType(tx.getTxnType());
 
-    for (auto const& permission : permissionArray)
-    {
-        auto const permissionValue = permission[sfPermissionValue];
-        if (permissionValue == txPermission)
-            return tesSUCCESS;
-    }
+    bool const allowed = std::ranges::any_of(permissionArray, [&](auto const& permission) {
+        return permission[sfPermissionValue] == txPermission;
+    });
 
-    return terNO_DELEGATE_PERMISSION;
+    return allowed ? NotTEC{tesSUCCESS} : NotTEC{terNO_DELEGATE_PERMISSION};
 }
 
 template <typename ViewT>
