@@ -1799,8 +1799,10 @@ class InvariantsVault_test : public InvariantsBase
                                 .changeVault = moveVault(sfYieldUnrealized, 61),
                                 .expected = "loan default must not raise yield unrealized",
                             },
-                            {.changeVault = moveVault(sfYieldUnrealized, -1),
-                             .expected = yieldRule},
+                            {
+                                .changeVault = moveVault(sfYieldUnrealized, -1),
+                                .expected = yieldRule,
+                            },
                         },
                 },
                 {
@@ -1820,8 +1822,10 @@ class InvariantsVault_test : public InvariantsBase
                             {.changeVault = moveVault(sfLossUnrealized, 1), .expected = lossRule},
                             {.changeVault = moveVault(sfLossUnrealized, -1), .expected = lossRule},
                             {.changeVault = moveVault(sfYieldUnrealized, 1), .expected = yieldRule},
-                            {.changeVault = moveVault(sfYieldUnrealized, -1),
-                             .expected = yieldRule},
+                            {
+                                .changeVault = moveVault(sfYieldUnrealized, -1),
+                                .expected = yieldRule,
+                            },
                         },
                 },
             };

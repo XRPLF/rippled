@@ -657,7 +657,7 @@ ValidVault::finalizeNonVault(ReadView const& view, beast::Journal const& j) cons
         auto const sleAccount = view.read(keylet::account(id));
         if (!sleAccount || !sleAccount->isFieldPresent(sfVaultID))
             return nullptr;
-        auto const sleVault = view.read(keylet::vault(sleAccount->at(sfVaultID)));
+        auto sleVault = view.read(keylet::vault(sleAccount->at(sfVaultID)));
         if (!sleVault || getVaultVersion(sleVault) != VaultVersion::FixedPrecision)
             return nullptr;
         return sleVault;
