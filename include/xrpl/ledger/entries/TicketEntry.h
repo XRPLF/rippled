@@ -45,8 +45,15 @@ public:
      * SLE, without looking the key up in the view. Insert it with
      * insertIntoView().
      *
-     * @pre The ticket for (@p id, @p ticketSeq) is not in @p view. Callers
-     *      use sequences that the transaction has just consumed.
+     * @param id The account that owns the ticket.
+     * @param ticketSeq The ticket sequence. Callers use sequences that the
+     *        transaction has just consumed.
+     * @param view The view to insert the ticket into.
+     * @param j The journal for log output.
+     * @return An entry that is not in the ledger yet. The caller must set its
+     *         ledger fields before calling insertIntoView().
+     *
+     * @pre The ticket for (@p id, @p ticketSeq) is not in @p view.
      */
     [[nodiscard]] static TicketEntry
     makeNew(

@@ -32,10 +32,10 @@ TEST(TicketEntryTests, make_new)
     auto const key = keylet::ticket(e.alice.id(), ticketSeq);
 
     auto ticket = TicketEntryW::makeNew(e.alice.id(), ticketSeq, e.apply());
-    EXPECT_TRUE(ticket.exists());
+    ASSERT_TRUE(ticket.exists());
     EXPECT_EQ(ticket.keylet().key, key.key);
     EXPECT_EQ(ticket.keylet().type, key.type);
-    EXPECT_FALSE(e.apply().exists(key));
+    ASSERT_FALSE(e.apply().exists(key));
 
     ticket.insertIntoView();
     EXPECT_TRUE(e.apply().exists(key));
