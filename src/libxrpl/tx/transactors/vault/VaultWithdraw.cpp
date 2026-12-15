@@ -647,11 +647,14 @@ VaultWithdraw::doApply()
     associateAsset(*vault, vaultAsset);
 
     // A dust exit pays nothing: do not send a zero amount or create a holding for it. It still
-    // checks the credentials it presents, as doWithdraw does.
+    // deletes the expired credentials it presents, as doWithdraw does for a withdrawal to self.
     if (dustExit)
     {
-        return verifyWithdrawDestination(
-            view(), ctx_.tx, accountID_, dstAcct, view().read(keylet::account(dstAcct)), j_);
+        XRPL_ASSERT(
+            dstAcct == accountID_ && fixLending12Enabled,
+            "xrpl::VaultWithdraw::doApply : dust exit is a post-fixLendingProtocolV1_2 "
+            "withdrawal to self");
+        return cleanupExpiredCredentials(ctx_.tx, view(), j_);
     }
 
     return doWithdraw(

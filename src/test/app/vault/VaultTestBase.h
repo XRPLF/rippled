@@ -129,6 +129,7 @@ protected:
 
     // Creates a credential of subject, issued by issuer and accepted by
     // subject, then closes ledgers until it has expired. Returns its keylet.
+    // Here so that both the vault and the loan broker suites can use it.
     static Keylet
     expiredCredential(
         test::jtx::Env& env,

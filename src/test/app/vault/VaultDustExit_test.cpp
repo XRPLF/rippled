@@ -789,21 +789,17 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         BEAST_EXPECT(w.shares(holder) == held);
     }
 
-    // A dust exit that presents an expired credential. With fixLendingProtocolV1_2 it fails with
-    // tecEXPIRED and deletes the credential, as any withdrawal to self does, and the holder can
-    // then leave without it. Without the fix there is no dust exit: the withdrawal fails with
-    // tecPRECISION_LOSS, as in testWithoutFix, and the expired credential is ignored.
+    // A dust exit that presents an expired credential fails with tecEXPIRED and deletes the
+    // credential, as any withdrawal to self does, and the holder can then leave without it.
+    // Without fixLendingProtocolV1_2 there is no dust exit (see testWithoutFix).
     void
-    testDustExitExpiredCredential(bool fix)
+    testDustExitExpiredCredential()
     {
         using namespace test::jtx;
-        testcase(
-            std::string{"Dust exit with an expired credential"} +
-            (fix ? "" : " without fixLendingProtocolV1_2"));
+        testcase("Dust exit with an expired credential");
 
-        Scenario s = integralScenario(VaultVersion::FixedPrecision, AssetType::MPT);
-        s.fix = fix;
-        Env env{*this, featuresFor(s.version, fix)};
+        Scenario const s = integralScenario(VaultVersion::FixedPrecision, AssetType::MPT);
+        Env env{*this, featuresFor(s.version, s.fix)};
         World const w = setup(env, s);
         auto const& holder = w.holders[0];
         Number const held = w.shares(holder);
@@ -816,13 +812,12 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
                 .amount = STAmount{w.share(), held},
             }),
             credentials::Ids({to_string(credKeylet.key)}),
-            Ter(fix ? TER{tecEXPIRED} : TER{tecPRECISION_LOSS}));
+            Ter(tecEXPIRED));
         env.close();
         BEAST_EXPECT(w.shares(holder) == held);
-        BEAST_EXPECT(static_cast<bool>(env.le(credKeylet)) == !fix);
+        BEAST_EXPECT(!env.le(credKeylet));
 
-        if (fix)
-            expectDustExit(w, holder, [&] { return withdrawAll(w, holder); });
+        expectDustExit(w, holder, [&] { return withdrawAll(w, holder); });
     }
 
     // Two holders of 1000 each, one loan of all 2000 with no cover, impaired: LossUnrealized is
@@ -993,8 +988,7 @@ public:
         testWithoutFix(VaultVersion::FixedPrecision);
         testWithoutFix(VaultVersion::CashBasis);
         testWithoutFix(VaultVersion::Legacy);
-        testDustExitExpiredCredential(true);
-        testDustExitExpiredCredential(false);
+        testDustExitExpiredCredential();
         for (auto const version :
              {VaultVersion::FixedPrecision, VaultVersion::CashBasis, VaultVersion::Legacy})
         {

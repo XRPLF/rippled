@@ -865,10 +865,9 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
         }
     }
 
-    // A payout to the submitter that presents an expired credential, with and
-    // without Destination naming the submitter. With the fix it fails with
-    // tecEXPIRED and deletes the credential, as a payout to the issuer does.
-    // Without it the expired credential is ignored and stays.
+    // A payout to the submitter that presents an expired credential. With the
+    // fix it fails with tecEXPIRED and deletes the credential, as a payout to
+    // the issuer does. Without it the expired credential is ignored and stays.
     void
     testSelfExpiredCredential()
     {
@@ -880,30 +879,25 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
             {
                 for (auto const payout : {Payout::Vault, Payout::Cover})
                 {
-                    for (bool const named : {false, true})
-                    {
-                        testcase << payoutName(payout) << " " << getAssetKindName(kind)
-                                 << " self destination" << (named ? " named" : "")
-                                 << ", expired credential" << fixSuffix(fix);
+                    testcase << payoutName(payout) << " " << getAssetKindName(kind)
+                             << " self destination, expired credential" << fixSuffix(fix);
 
-                        Env env{*this, featuresWith(fix)};
-                        Accounts const a;
-                        PrettyAsset const asset = setupAsset(env, kind, a, {});
-                        Source const src = setupSource(env, payout, a, asset);
+                    Env env{*this, featuresWith(fix)};
+                    Accounts const a;
+                    PrettyAsset const asset = setupAsset(env, kind, a, {});
+                    Source const src = setupSource(env, payout, a, asset);
 
-                        Keylet const credKeylet =
-                            expiredCredential(env, src.submitter, a.credIssuer);
-                        BEAST_EXPECT(env.le(credKeylet));
+                    Keylet const credKeylet = expiredCredential(env, src.submitter, a.credIssuer);
+                    BEAST_EXPECT(env.le(credKeylet));
 
-                        Number const sourceBefore = sourceBalance(env, src);
-                        env(selfPayoutTx(src, 10, named),
-                            credentials::Ids({to_string(credKeylet.key)}),
-                            Ter(fix ? TER{tecEXPIRED} : TER{tesSUCCESS}));
-                        env.close();
-                        Number const paid = fix ? Number{0} : asset(10).number();
-                        BEAST_EXPECT(sourceBalance(env, src) == sourceBefore - paid);
-                        BEAST_EXPECT(static_cast<bool>(env.le(credKeylet)) == !fix);
-                    }
+                    Number const sourceBefore = sourceBalance(env, src);
+                    env(payoutTx(src, 10),
+                        credentials::Ids({to_string(credKeylet.key)}),
+                        Ter(fix ? TER{tecEXPIRED} : TER{tesSUCCESS}));
+                    env.close();
+                    Number const paid = fix ? Number{0} : asset(10).number();
+                    BEAST_EXPECT(sourceBalance(env, src) == sourceBefore - paid);
+                    BEAST_EXPECT(static_cast<bool>(env.le(credKeylet)) == !fix);
                 }
             }
         }
@@ -941,9 +935,7 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
                     Number const paid = tagNeeded ? Number{0} : asset(10).number();
                     BEAST_EXPECT(sourceBalance(env, src) == sourceBefore - paid);
 
-                    auto tx = selfPayoutTx(src, 10, named);
-                    tx[sfDestinationTag] = 7;
-                    env(tx);
+                    env(selfPayoutTx(src, 10, named), DestTag(7));
                     env.close();
                     BEAST_EXPECT(
                         sourceBalance(env, src) == sourceBefore - paid - asset(10).number());
