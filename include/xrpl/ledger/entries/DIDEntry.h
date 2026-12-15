@@ -36,8 +36,11 @@ public:
      * Call newSLE() and set the DID fields, including sfAccount, first. The
      * owner is read from sfAccount.
      *
-     * @return tesSUCCESS, or tecINSUFFICIENT_RESERVE / tecDIR_FULL /
-     *         tefINTERNAL on failure
+     * @note Requires a writable entry.
+     *
+     * @return tesSUCCESS on success. tecINSUFFICIENT_RESERVE if the owner
+     *         cannot afford the new object, tecDIR_FULL if the owner directory
+     *         has no room, or tefINTERNAL if the owner account does not exist.
      */
     [[nodiscard]] TER
     addToLedger()
@@ -47,7 +50,11 @@ public:
      * Removes the DID from the owner's directory, decrements the owner count
      * and erases the DID from the ledger. The owner is read from sfAccount.
      *
-     * @return tesSUCCESS, or tefBAD_LEDGER / tecINTERNAL on failure
+     * @note Requires a writable entry.
+     *
+     * @return tesSUCCESS on success. tefBAD_LEDGER if the DID is missing from
+     *         the owner directory, or tecINTERNAL if the owner account does not
+     *         exist.
      */
     [[nodiscard]] TER
     removeFromLedger()

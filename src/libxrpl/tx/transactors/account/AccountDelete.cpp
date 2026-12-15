@@ -139,16 +139,30 @@ removeNFTokenOfferFromLedger(
     return tesSUCCESS;
 }
 
+/**
+ * Deletes a DID as part of AccountDelete.
+ *
+ * @param view The view to modify.
+ * @param delIndex The key of the DID to delete.
+ * @param j The journal for logging.
+ *
+ * @return tesSUCCESS on success, tecNO_ENTRY if the DID does not exist, or an
+ *         error from DIDEntry::removeFromLedger.
+ */
 TER
 removeDIDFromLedger(
     ServiceRegistry&,
     ApplyView& view,
-    AccountID const& account,
+    AccountID const&,
     UInt256 const& delIndex,
     SLE::Ref,
     beast::Journal j)
 {
-    return DIDEntryW(Keylet(ltDID, delIndex), view, j).removeFromLedger(account);
+    DIDEntryW sleDID(Keylet(ltDID, delIndex), view, j);
+    if (!sleDID)
+        return tecNO_ENTRY;  // LCOV_EXCL_LINE
+
+    return sleDID.removeFromLedger();
 }
 
 TER

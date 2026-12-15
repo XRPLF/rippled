@@ -1,6 +1,7 @@
 #include <xrpl/ledger/entries/DIDEntry.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
@@ -21,15 +22,20 @@ DIDEntry<ViewT>::addToLedger()
 {
     auto& view = this->applyView();
     auto const j = this->journal();
-    AccountID const owner = this->sleRef()[sfAccount];
+    AccountID const owner = this->sleRef().at(sfAccount);
 
     AccountRootEntryW sleAccount(owner, view, j);
     if (!sleAccount)
-        return tefINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::DIDEntry::addToLedger : owner account does not exist");
+        return tefINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
     // Check reserve availability for new object creation
     {
-        auto const balance = sleAccount->getFieldAmount(sfBalance).xrp();
+        auto const balance = sleAccount->at(sfBalance)->xrp();
         auto const reserve = accountReserve(view, sleAccount.rawSle(), j, {.ownerCountDelta = 1});
 
         if (balance < reserve)
@@ -43,7 +49,7 @@ DIDEntry<ViewT>::addToLedger()
         auto page = view.dirInsert(keylet::ownerDir(owner), this->key(), describeOwnerDir(owner));
         if (!page)
             return tecDIR_FULL;  // LCOV_EXCL_LINE
-        this->sleRef()[sfOwnerNode] = *page;
+        this->sleRef().at(sfOwnerNode) = *page;
     }
     increaseOwnerCount(view, sleAccount.mutableRawSle(), {}, 1, j);
     sleAccount.updateInView();
@@ -58,20 +64,25 @@ DIDEntry<ViewT>::removeFromLedger()
 {
     auto& view = this->applyView();
     auto const j = this->journal();
-    AccountID const owner = this->sleRef()[sfAccount];
+    AccountID const owner = this->sleRef().at(sfAccount);
 
     // Remove object from owner directory
-    if (!view.dirRemove(keylet::ownerDir(owner), this->sleRef()[sfOwnerNode], this->key(), true))
+    if (!view.dirRemove(keylet::ownerDir(owner), this->sleRef().at(sfOwnerNode), this->key(), true))
     {
         // LCOV_EXCL_START
-        JLOG(j.fatal()) << "Unable to delete DID from owner.";
+        JLOG(j.fatal()) << "DIDEntry::removeFromLedger: unable to delete DID from owner.";
         return tefBAD_LEDGER;
         // LCOV_EXCL_STOP
     }
 
     AccountRootEntryW sleOwner(owner, view, j);
     if (!sleOwner)
-        return tecINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::DIDEntry::removeFromLedger : owner account does not exist");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
     decreaseOwnerCountForObject(view, sleOwner.mutableRawSle(), this->mutableRawSle(), 1, j);
 
