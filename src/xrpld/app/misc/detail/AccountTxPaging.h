@@ -7,8 +7,6 @@
 #include <cstdint>
 #include <string>
 
-//------------------------------------------------------------------------------
-
 namespace xrpl {
 
 void
