@@ -65,9 +65,9 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > so it runs with them without these variables. A variable overrides a compiled-in option.
 
    > [!WARNING]
-   > Stock GCC before 17 does not call `__ubsan_default_suppressions()`, so its UBSan builds lose the compiled-in suppressions
+   > Stock GCC before 17 and Apple Clang 21 do not call `__ubsan_default_suppressions()`, so their UBSan builds lose the compiled-in suppressions
    > while still halting on a report. The Nix `.#gcc` toolchain is patched to call it (see [nix.md](./nix.md#choosing-a-different-compiler));
-   > with any other GCC, set `UBSAN_OPTIONS=suppressions=sanitizers/suppressions/ubsan.supp`.
+   > with any other GCC or with Apple Clang, set `UBSAN_OPTIONS=suppressions=sanitizers/suppressions/ubsan.supp`.
 
 ---
 
