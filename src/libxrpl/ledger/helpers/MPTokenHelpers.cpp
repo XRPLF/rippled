@@ -58,7 +58,7 @@ isGlobalFrozen(SLE const& issuanceSle)
 bool
 isIndividualFrozen(ReadView const& view, AccountID const& account, MPTIssue const& mptIssue)
 {
-    if (auto const sle = MPTokenEntryR(mptIssue.getMptID(), account, view))
+    if (MPTokenEntryR const sle(mptIssue.getMptID(), account, view); sle)
         return sle.isIndividualFrozen();
     return false;
 }
@@ -467,7 +467,7 @@ enforceMPTokenAuthorization(
     if (account == sleIssuance->at(sfIssuer))
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
-    MPTokenEntryR const sleToken(mptIssuanceID, account, ctx.view, j);  //  NOTE: might not exist
+    MPTokenEntryR const sleToken(mptIssuanceID, account, ctx.view, j);  // NOTE: might not exist.
     auto const maybeDomainID = sleIssuance->at(~sfDomainID);
     bool expired = false;
     bool const authorizedByDomain = [&] -> bool {
