@@ -47,6 +47,14 @@ separate_arguments(
     "${SANITIZERS_LINKER_FLAGS}"
 )
 
+# The check reports defined behavior, which the dependencies use by design.
+if(is_any_clang AND SANITIZERS MATCHES "undefinedbehavior")
+    set(xrpld_only_flag "-fsanitize=unsigned-integer-overflow")
+    list(APPEND sanitizers_compiler_flags "${xrpld_only_flag}")
+    list(APPEND sanitizers_linker_flags "${xrpld_only_flag}")
+    message(STATUS "  xrpld only: ${xrpld_only_flag}")
+endif()
+
 target_compile_options(
     common
     INTERFACE

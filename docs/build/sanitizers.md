@@ -50,8 +50,7 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
 
    > [!NOTE]
    > With Clang, UBSan builds also get the `unsigned-integer-overflow` check, which reports defined behavior.
-   > Only xrpld is compiled with it. The Conan packages are compiled without it,
-   > and [`sanitizer-ignorelist.txt`](#sanitizer-ignorelisttxt) turns it off for their headers.
+   > Only xrpld is compiled with it. The Conan packages are compiled without it.
 
    > [!NOTE]
    > With GCC, a single sanitizer links its runtime statically (`-static-libasan` and friends),
