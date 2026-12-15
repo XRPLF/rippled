@@ -587,7 +587,8 @@ enforceMPTokenAuthorization(
 [[nodiscard]] Asset
 assetOfHolding(MPTokenIssuanceEntryR const& sleShareIssuance, SLE const& sleHolding)
 {
-    XRPL_ASSERT_PARTS(sleShareIssuance.exists(), "xrpl::assetOfHolding", "not SLE MPTokenIssuance");
+    XRPL_ASSERT_PARTS(
+        sleShareIssuance.exists(), "xrpl::assetOfHolding", "MPTokenIssuance entry exists");
     return assetOfHolding(*sleShareIssuance, sleHolding);
 }
 

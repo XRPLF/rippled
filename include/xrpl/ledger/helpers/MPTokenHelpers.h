@@ -30,12 +30,22 @@ namespace xrpl {
 [[nodiscard]] bool
 isGlobalFrozen(ReadView const& view, MPTIssue const& mptIssue);
 
+/**
+ * Returns true if the issuer locked the whole MPT issuance (lsfMPTLocked).
+ *
+ * @param issuanceSle The MPTokenIssuance entry.
+ * @return `true` if the issuance is locked.
+ *
+ * @pre @p issuanceSle exists. Unlike the MPTIssue overload, this overload
+ *      throws for an absent issuance instead of returning `false`.
+ */
 [[nodiscard]] bool
 isGlobalFrozen(MPTokenIssuanceEntryR const& issuanceSle);
 
 /**
- * Same as the entry overload, for a caller that holds only the raw
- * MPTokenIssuance SLE.
+ * @copydoc isGlobalFrozen(MPTokenIssuanceEntryR const&)
+ *
+ * @pre @p issuanceSle is an ltMPTOKEN_ISSUANCE SLE.
  */
 [[nodiscard]] bool
 isGlobalFrozen(SLE const& issuanceSle);
@@ -190,8 +200,7 @@ enforceMPTokenAuthorization(
 assetOfHolding(MPTokenIssuanceEntryR const& sleShareIssuance, SLE const& sleHolding);
 
 /**
- * Same as the entry overload, for a caller that holds only the raw
- * MPTokenIssuance SLE.
+ * @copydoc assetOfHolding(MPTokenIssuanceEntryR const&, SLE const&)
  */
 [[nodiscard]] Asset
 assetOfHolding(SLE const& sleShareIssuance, SLE const& sleHolding);
