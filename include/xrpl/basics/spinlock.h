@@ -165,7 +165,7 @@ public:
     operator=(Spinlock const&) = delete;
 
     /**
-     * Grabs the
+     * Construct a spinlock that uses all bits of `lock`.
      *
      * @param lock The atomic integer to spin against.
      *

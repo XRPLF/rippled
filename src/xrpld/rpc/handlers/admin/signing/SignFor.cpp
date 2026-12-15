@@ -24,21 +24,19 @@ doSignFor(rpc::JsonContext& context)
     }
 
     context.loadType = resource::kFeeHeavyBurdenRpc;
-    auto const failHard = context.params[jss::fail_hard].asBool();
-    auto const failType = NetworkOPs::doFailHard(failHard);
+    auto const failType = rpc::getFailHard(context.params);
+    if (!failType)
+        return failType.error();
 
     auto ret = rpc::transactionSignFor(
         context.params,
         context.apiVersion,
-        failType,
+        *failType,
         context.role,
         context.ledgerMaster.getValidatedLedgerAge(),
         context.app);
 
-    ret[jss::deprecated] =
-        "This command has been deprecated and will be "
-        "removed in a future version of the server. Please "
-        "migrate to a standalone signing tool.";
+    ret[jss::deprecated] = rpc::kSigningDeprecatedMessage;
     return ret;
 }
 
