@@ -15,7 +15,7 @@ class Xrpl(ConanFile):
 
     license = "ISC"
     author = "John Freeman <jfreeman@ripple.com>"
-    url = "https://github.com/xrplf/rippled"
+    url = "https://github.com/xrplf/xrpld"
     description = "The XRP Ledger"
     settings = "os", "compiler", "build_type", "arch"
     options = {

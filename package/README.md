@@ -295,7 +295,7 @@ same copy other repositories run. Without `publish: true` the job is a
 `--dry-run`, listing the uploads it would make without needing credentials, so
 any run that builds packages also exercises the upload routing.
 `on-trigger.yml`
-passes `publish: true` for develop pushes in `XRPLF/rippled` and `on-tag.yml`
+passes `publish: true` for develop pushes in `XRPLF/xrpld` and `on-tag.yml`
 for tags in any `XRPLF` repository, both authenticating with the
 `NEXUS_REMOTE_USERNAME` / `NEXUS_REMOTE_PASSWORD` secrets already used for the
 Conan remote; `on-pr.yml` never publishes.
