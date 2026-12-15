@@ -273,6 +273,13 @@ public:
         beast::Journal const& j);
 };
 
+/**
+ * @brief Invariants: MPTs move between holders only as their issuance allows.
+ *
+ * Under fixLendingProtocolV1_2, a vault share that a successful transaction
+ * moves from one holder to one other holder must also be transferable under
+ * the rules of the vault asset it inherits from, as canTransfer decides them.
+ */
 class ValidMPTTransfer
 {
     struct Value

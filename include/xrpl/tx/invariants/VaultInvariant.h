@@ -76,6 +76,9 @@ namespace xrpl {
  *     pseudo-account gives up
  *   - any other LoanManage changes neither AssetsAvailable nor
  *     YieldUnrealized
+ * - FixedPrecision, fixLendingProtocolV1_2: a transaction that touches no Vault
+ *   changes neither a vault pseudo-account's holding of the vault asset nor
+ *   the OutstandingAmount of the vault's shares
  * - FixedPrecision, fixLendingProtocolV1_2: a VaultClawback that does not
  *   change the vault's balance from an empty vault (the owner burning shares)
  *   changes neither AssetsAvailable nor AssetsTotal
@@ -138,6 +141,8 @@ private:
     std::vector<Vault> beforeVault_;
     std::vector<Shares> beforeMPTs_;
     std::unordered_map<UInt256, DeltaInfo> deltas_;
+    // The accounts whose XRP, trust line or MPToken balance the transaction touched.
+    std::vector<AccountID> holders_;
     // Over the Loans the transaction touched, the sum of the change (after less before) in
     // PrincipalOutstanding, and in the impaired principal: PrincipalOutstanding for an impaired
     // Loan, else 0. A created Loan counts 0 before and a deleted one 0 after.
@@ -176,6 +181,14 @@ private:
      */
     [[nodiscard]] std::optional<DeltaInfo>
     deltaAssets(AccountID const& id) const;
+
+    /**
+     * @brief Return the balance-change delta of @p asset held by @p id.
+     *
+     * As @c deltaAssets, for an asset other than the updated vault's.
+     */
+    [[nodiscard]] std::optional<DeltaInfo>
+    deltaAssets(AccountID const& id, Asset const& asset) const;
 
     /**
      * @brief Return the AccountRoot whose XRP balance actually absorbed a
@@ -285,6 +298,16 @@ private:
      */
     [[nodiscard]] bool
     finalizeLoanBalances(STTx const& tx, beast::Journal const& j) const;
+
+    /**
+     * @brief Invariant check for a transaction that touches no Vault.
+     *
+     * Under fixLendingProtocolV1_2, on a FixedPrecision vault, such a transaction must change
+     * neither the vault pseudo-account's holding of the vault asset nor the vault's shares. Vault
+     * pseudo-accounts and share issuances are recognised through the pseudo-account's sfVaultID.
+     */
+    [[nodiscard]] bool
+    finalizeNonVault(ReadView const& view, beast::Journal const& j) const;
 
     /**
      * @brief Check that a vault's AssetsTotal and AssetsAvailable deltas add

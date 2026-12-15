@@ -205,6 +205,7 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
                 sign = 1;
                 break;
             case ltMPTOKEN:
+                holders_.push_back(after->at(sfAccount));
                 balanceDelta.delta -=
                     Number(static_cast<std::int64_t>(after->getFieldU64(sfMPTAmount)));
                 // MPTs are ints, so the scale is always 0.
@@ -212,6 +213,7 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
                 sign = -1;
                 break;
             case ltACCOUNT_ROOT:
+                holders_.push_back(after->at(sfAccount));
                 balanceDelta.delta -= Number(after->getFieldAmount(sfBalance));
                 // Account balance is XRP, which is an int, so the scale is
                 // always 0.
@@ -219,6 +221,8 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
                 sign = -1;
                 break;
             case ltRIPPLE_STATE: {
+                holders_.push_back(after->getFieldAmount(sfLowLimit).getIssuer());
+                holders_.push_back(after->getFieldAmount(sfHighLimit).getIssuer());
                 auto const amount = after->getFieldAmount(sfBalance);
                 balanceDelta.delta -= Number(amount);
                 // Trust Line balances are STAmounts, so we can use the exponent
@@ -249,7 +253,12 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 std::optional<ValidVault::DeltaInfo>
 ValidVault::deltaAssets(AccountID const& id) const
 {
-    auto const& vaultAsset = afterVault_[0].asset;
+    return deltaAssets(id, afterVault_[0].asset);
+}
+
+std::optional<ValidVault::DeltaInfo>
+ValidVault::deltaAssets(AccountID const& id, Asset const& vaultAsset) const
+{
     auto const lookup = [&](UInt256 const& key) -> std::optional<DeltaInfo> {
         auto const it = deltas_.find(key);
         if (it == deltas_.end())
@@ -640,6 +649,55 @@ ValidVault::finalizeLoanBalances(STTx const& tx, beast::Journal const& j) const
     return result;
 }
 
+bool
+ValidVault::finalizeNonVault(ReadView const& view, beast::Journal const& j) const
+{
+    // The FixedPrecision vault whose pseudo-account is id, if any.
+    auto const vaultOf = [&](AccountID const& id) -> SLE::const_pointer {
+        auto const sleAccount = view.read(keylet::account(id));
+        if (!sleAccount || !sleAccount->isFieldPresent(sfVaultID))
+            return nullptr;
+        auto const sleVault = view.read(keylet::vault(sleAccount->at(sfVaultID)));
+        if (!sleVault || getVaultVersion(sleVault) != VaultVersion::FixedPrecision)
+            return nullptr;
+        return sleVault;
+    };
+
+    bool result = true;
+    for (auto const& id : holders_)
+    {
+        auto const sleVault = vaultOf(id);
+        if (!sleVault)
+            continue;
+        if (auto const delta = deltaAssets(id, sleVault->at(sfAsset));
+            delta && delta->delta != kZero)
+        {
+            JLOG(j.fatal()) << "Invariant failed: non-vault transaction must not change a vault's "
+                               "balance";
+            result = false;
+        }
+    }
+
+    // A share transfer between holders leaves OutstandingAmount as it is.
+    for (auto const& after : afterMPTs_)
+    {
+        auto const sleVault = vaultOf(after.share.getIssuer());
+        if (!sleVault || sleVault->at(sfShareMPTID) != after.share.getMptID())
+            continue;
+        auto const before = std::ranges::find_if(
+            beforeMPTs_, [&](Shares const& shares) { return shares.share == after.share; });
+        std::uint64_t const sharesBefore = before != beforeMPTs_.end() ? before->sharesTotal : 0;
+        if (after.sharesTotal != sharesBefore)
+        {
+            JLOG(j.fatal()) << "Invariant failed: non-vault transaction must not change a vault's "
+                               "shares";
+            result = false;
+        }
+    }
+
+    return result;
+}
+
 std::int32_t
 ValidVault::computeVaultMinScale(DeltaInfo const& vaultDelta, Rules const& rules) const
 {
@@ -757,7 +815,9 @@ ValidVault::finalize(
             return !enforce;
         }
 
-        return true;  // Not a vault operation
+        // Pre-fixLendingProtocolV1_2: not a vault operation, not checked.
+        // Post-fixLendingProtocolV1_2: must not move a FixedPrecision vault's value.
+        return !fixLending12Enabled || finalizeNonVault(view, j);
     }
     if (!(hasPrivilege(tx, Privilege::MustModifyVault) ||
           hasPrivilege(tx, Privilege::MayModifyVault)))

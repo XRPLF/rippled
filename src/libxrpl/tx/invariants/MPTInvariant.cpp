@@ -1143,6 +1143,9 @@ ValidMPTTransfer::finalize(
     {
         std::uint16_t senders = 0;
         std::uint16_t receivers = 0;
+        // The sender and receiver of the last transfer seen, for the inherited rule below.
+        AccountID sender;
+        AccountID receiver;
         bool invalidTransfer = false;
         auto const sleIssuance = view.read(keylet::mptokenIssuance(mptID));
         if (!sleIssuance)
@@ -1193,10 +1196,12 @@ ValidMPTTransfer::finalize(
                 if (!value.amtBefore.has_value() || *value.amtAfter > *value.amtBefore)
                 {
                     ++receivers;
+                    receiver = account;
                 }
                 else
                 {
                     ++senders;
+                    sender = account;
                 }
 
                 // Check once: if any involved account is frozen, the whole issuance transfer is
@@ -1224,6 +1229,19 @@ ValidMPTTransfer::finalize(
         {
             JLOG(j.fatal()) << "Invariant failed: invalid MPToken transfer between holders";
             return invariantPasses;
+        }
+
+        // fixLendingProtocolV1_2: a vault share moved from one holder to another inherits the
+        // transferability of the vault asset, as the transactors decide it with canTransfer. With
+        // more than one sender or receiver the pairs are not known, so it is not checked.
+        if (view.rules().enabled(fixLendingProtocolV1_2) && isTesSuccess(result) &&
+            sleIssuance->isFieldPresent(sfReferenceHolding) && !waivesCanTransfer && senders == 1 &&
+            receivers == 1 &&
+            !isTesSuccess(xrpl::canTransfer(view, MPTIssue{mptID}, sender, receiver)))
+        {
+            JLOG(j.fatal()) << "Invariant failed: vault share transfer between holders the vault "
+                               "asset does not allow";
+            return false;
         }
 
         // A failed transaction must not have changed a holder's balance. One

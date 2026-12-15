@@ -3,27 +3,38 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/flags.h>
+#include <test/jtx/pay.h>
+#include <test/jtx/ter.h>
+#include <test/jtx/trust.h>
 #include <test/jtx/vault.h>
 #include <test/unit_test/SuiteJournal.h>
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
+#include <xrpl/protocol/jss.h>
 #include <xrpl/tx/ApplyContext.h>
 #include <xrpl/tx/Transactor.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -179,11 +190,186 @@ class InvariantsVaultLending_test : public InvariantsBase
             BEAST_EXPECTS(outcome->result == tesSUCCESS, outcome->logs);
     }
 
+    // Opens an XRP vault owned by a1 that a1 and a2 deposit into, and records its keylet.
+    static Preclose
+    precloseXrpVault(std::optional<Keylet>& vaultKeylet)
+    {
+        return [&vaultKeylet](jtx::Account const& a1, jtx::Account const& a2, jtx::Env& env) {
+            jtx::Vault const vault{env};
+            auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
+            env(tx);
+            env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = jtx::XRP(10)}));
+            env(vault.deposit({.depositor = a2, .id = keylet.key, .amount = jtx::XRP(10)}));
+            vaultKeylet = keylet;
+            return true;
+        };
+    }
+
+    // A transaction that touches no Vault must not move a vault's value, and a vault share moved
+    // between holders inherits the transferability of the vault asset (FV_M2_30).
+    void
+    testNonVaultTxAndInheritedTransfer()
+    {
+        testcase("non-vault transaction must not move vault value; inherited transferability");
+        using namespace jtx;
+
+        STTx const payment{
+            ttPAYMENT, [](STObject& tx) { tx.setFieldAmount(sfAmount, XRPAmount(1)); }};
+        std::optional<Keylet> vaultKeylet;
+        auto const shareOf = [&](ApplyContext& ac) {
+            return ac.view().read(*vaultKeylet)->at(sfShareMPTID);
+        };
+        // Moves count shares from one holder to another.
+        auto const moveShares = [&](ApplyContext& ac,
+                                    MPTID const& shareID,
+                                    AccountID const& from,
+                                    AccountID const& to,
+                                    std::uint64_t count) {
+            auto const sleFrom = ac.view().peek(keylet::mptoken(shareID, from));
+            auto const sleTo = ac.view().peek(keylet::mptoken(shareID, to));
+            if (!sleFrom || !sleTo)
+                return false;
+            sleFrom->at(sfMPTAmount) -= count;
+            sleTo->at(sfMPTAmount) += count;
+            ac.view().update(sleFrom);
+            ac.view().update(sleTo);
+            return true;
+        };
+
+        // Drains 1 drop from the vault pseudo-account.
+        doInvariantCheck(
+            {"non-vault transaction must not change a vault's balance"},
+            [&](Account const&, Account const& a2, ApplyContext& ac) {
+                auto const pseudo =
+                    ac.view().peek(keylet::account(ac.view().read(*vaultKeylet)->at(sfAccount)));
+                auto const dst = ac.view().peek(keylet::account(a2.id()));
+                if (!pseudo || !dst)
+                    return false;
+                pseudo->at(sfBalance) -= XRPAmount{1};
+                dst->at(sfBalance) += XRPAmount{1};
+                ac.view().update(pseudo);
+                ac.view().update(dst);
+                return true;
+            },
+            XRPAmount{},
+            payment,
+            // ValidVault checks only a successful transaction.
+            {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+            precloseXrpVault(vaultKeylet));
+
+        // Mints 1 vault share out of nothing.
+        doInvariantCheck(
+            {"non-vault transaction must not change a vault's shares"},
+            [&](Account const&, Account const& a2, ApplyContext& ac) {
+                auto const shareID = shareOf(ac);
+                auto const issuance = ac.view().peek(keylet::mptokenIssuance(shareID));
+                auto const holder = ac.view().peek(keylet::mptoken(shareID, a2.id()));
+                if (!issuance || !holder)
+                    return false;
+                issuance->at(sfOutstandingAmount) += 1;
+                holder->at(sfMPTAmount) += 1;
+                ac.view().update(issuance);
+                ac.view().update(holder);
+                return true;
+            },
+            XRPAmount{},
+            payment,
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseXrpVault(vaultKeylet));
+
+        // A share moved between two holders leaves the vault as it is.
+        doInvariantCheck(
+            {},
+            [&](Account const& a1, Account const& a2, ApplyContext& ac) {
+                return moveShares(ac, shareOf(ac), a2.id(), a1.id(), 1);
+            },
+            XRPAmount{},
+            payment,
+            {tesSUCCESS, tesSUCCESS},
+            precloseXrpVault(vaultKeylet));
+
+        // Not checked without fixLendingProtocolV1_2.
+        doInvariantCheck(
+            makeEnv(testableAmendments() - fixLendingProtocolV1_2),
+            {},
+            [&](Account const&, Account const& a2, ApplyContext& ac) {
+                auto const pseudo =
+                    ac.view().peek(keylet::account(ac.view().read(*vaultKeylet)->at(sfAccount)));
+                auto const dst = ac.view().peek(keylet::account(a2.id()));
+                if (!pseudo || !dst)
+                    return false;
+                pseudo->at(sfBalance) -= XRPAmount{1};
+                dst->at(sfBalance) += XRPAmount{1};
+                ac.view().update(pseudo);
+                ac.view().update(dst);
+                return true;
+            },
+            XRPAmount{},
+            payment,
+            {tesSUCCESS, tesSUCCESS},
+            precloseXrpVault(vaultKeylet));
+
+        // A share of an IOU vault moved between two holders whose trust lines the issuer set to
+        // NoRipple, which the share inherits. noRipple false leaves the lines rippling.
+        Account const a3{"A3"};
+        std::optional<MPTID> shareID;
+        auto const precloseIouVault = [&](bool noRipple) -> Preclose {
+            return [&, noRipple](Account const& a1, Account const& a2, Env& env) {
+                env.fund(XRP(1000), a3);
+                env(fset(a1, asfDefaultRipple));
+                PrettyAsset const usd = a1["USD"];
+                env(trust(a2, usd(1000)));
+                env(trust(a3, usd(1000)));
+                env(pay(a1, a2, usd(100)));
+                Vault const vault{env};
+                auto [tx, keylet] = vault.create({.owner = a2, .asset = usd});
+                env(tx);
+                env(vault.deposit({.depositor = a2, .id = keylet.key, .amount = usd(100)}));
+                shareID = env.le(keylet)->at(sfShareMPTID);
+                json::Value jv;
+                jv[jss::TransactionType] = jss::MPTokenAuthorize;
+                jv[jss::Account] = a3.human();
+                jv[sfMPTokenIssuanceID.jsonName] = to_string(*shareID);
+                env(jv);
+                STAmount const oneShare{MPTIssue{*shareID}, 1};
+                env(pay(a2, a3, oneShare));
+                if (noRipple)
+                {
+                    env(trust(a1, a2["USD"](0), tfSetNoRipple));
+                    env(trust(a1, a3["USD"](0), tfSetNoRipple));
+                    // The transactor enforces the inherited rule.
+                    env(pay(a2, a3, oneShare), Ter(tecPATH_DRY));
+                }
+                return true;
+            };
+        };
+        doInvariantCheck(
+            {"vault share transfer between holders the vault asset does not allow"},
+            [&](Account const&, Account const& a2, ApplyContext& ac) {
+                return moveShares(ac, *shareID, a2.id(), a3.id(), 1);
+            },
+            XRPAmount{},
+            payment,
+            // A share balance that changes on failure trips another check.
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseIouVault(true));
+        doInvariantCheck(
+            {},
+            [&](Account const&, Account const& a2, ApplyContext& ac) {
+                return moveShares(ac, *shareID, a2.id(), a3.id(), 1);
+            },
+            XRPAmount{},
+            payment,
+            {tesSUCCESS, tesSUCCESS},
+            precloseIouVault(false));
+    }
+
 public:
     void
     run() override
     {
         testForceBurnAssetFields();
+        testNonVaultTxAndInheritedTransfer();
     }
 };
 
