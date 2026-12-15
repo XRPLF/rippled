@@ -24,6 +24,15 @@
 
 namespace xrpl {
 
+/**
+ * Checks the admin credentials of a request against those of a port.
+ *
+ * @param port The port that the request arrived on. It has admin networks.
+ * @param params The parameters of the request.
+ * @return True if the port configures no `admin_user` and no `admin_password`,
+ *         or if `admin_user` and `admin_password` of @p params are strings that
+ *         equal the two values of the port.
+ */
 bool
 passwordUnrequiredOrSentCorrect(Port const& port, json::Value const& params)
 {
@@ -77,6 +86,18 @@ ipAllowed(
     return false;
 }
 
+/**
+ * Tells if a request has the admin role on a port.
+ *
+ * @param port The port. It gives the admin networks and the admin credentials.
+ * @param params The parameters of the request. They give `admin_user` and
+ *        `admin_password`.
+ * @param remoteIp The remote address of the request.
+ * @return True when `remoteIp` is in an admin network of the port and
+ *         passwordUnrequiredOrSentCorrect is true.
+ *
+ * @note No header declares the function. Only requestRole calls it.
+ */
 bool
 isAdmin(Port const& port, json::Value const& params, beast::ip::Address const& remoteIp)
 {
@@ -117,6 +138,19 @@ isUnlimited(Role const& role)
     return role == Role::ADMIN || role == Role::IDENTIFIED;
 }
 
+/**
+ * Tells if the role that requestRole gives to a request has unlimited
+ * resources.
+ *
+ * @param required The role that the command of the request needs.
+ * @param port The port that the request arrived on.
+ * @param params The parameters of the request.
+ * @param remoteIp The remote endpoint of the request.
+ * @param user The user that a secure gateway named, or an empty string.
+ * @return True when requestRole gives Role::ADMIN or Role::IDENTIFIED.
+ *
+ * @note No code calls this overload, and no header declares it.
+ */
 bool
 isUnlimited(
     Role const& required,
@@ -142,6 +176,18 @@ requestInboundEndpoint(
     return manager.newInboundEndpoint(remoteAddress, role == Role::PROXY, forwardedFor);
 }
 
+/**
+ * Extracts the address text from one element of a `Forwarded` or
+ * `X-Forwarded-For` header. Removes the spaces around the element, double
+ * quotes, the square brackets of an IPv6 address and the port after an IPv4
+ * address.
+ *
+ * @param field The element.
+ * @return The address text as a view into `field`, or an empty view when the
+ *         element is empty, has an opening quote with no closing quote, or has
+ *         an opening bracket with no closing bracket. The function does not
+ *         check that the text is a valid address.
+ */
 static std::string_view
 extractIpAddrFromField(std::string_view field)
 {

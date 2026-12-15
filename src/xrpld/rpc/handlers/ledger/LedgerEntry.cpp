@@ -41,6 +41,16 @@ using FunctionType = std::function<std::expected<UInt256, json::Value>(
     json::StaticString const,
     unsigned const apiVersion)>;
 
+/**
+ * Finds the index of an entry that has a fixed location. @p params is `true`,
+ * or the index as a hex string.
+ *
+ * @param keylet The location of the entry.
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseFixed(
     Keylet const& keylet,
@@ -48,9 +58,14 @@ parseFixed(
     json::StaticString const& fieldName,
     unsigned const apiVersion);
 
-// Helper function to return FunctionType for objects that have a fixed
-// location. That is, they don't take parameters to compute the index.
-// e.g. amendments, fees, negative UNL, etc.
+/**
+ * Makes the parse function of an entry that has a fixed location, for example
+ * the amendments, the fee settings or the negative UNL. Such an entry takes no
+ * parameters to calculate its index.
+ *
+ * @param keylet The location of the entry.
+ * @return A function that calls parseFixed with a copy of @p keylet.
+ */
 static FunctionType
 fixed(Keylet const& keylet)
 {
@@ -62,6 +77,14 @@ fixed(Keylet const& keylet)
     };
 }
 
+/**
+ * Reads @p params as the index of an entry.
+ *
+ * @param params The index as a hex string.
+ * @param fieldName The name of the field, for an error message.
+ * @param expectedType The type that the error message names.
+ * @return The index, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseObjectID(
     json::Value const& params,
@@ -75,6 +98,16 @@ parseObjectID(
     return ledger_entry_helpers::invalidFieldError("malformedRequest", fieldName, expectedType);
 }
 
+/**
+ * Finds the index of an entry. @p params is the index as a hex string. From API
+ * version 3 it can also be `amendments`, `fee`, `nunl` or `hashes`, which name
+ * an entry that has a fixed location.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion The API version of the request.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseIndex(json::Value const& params, json::StaticString const fieldName, unsigned const apiVersion)
 {
@@ -97,6 +130,15 @@ parseIndex(json::Value const& params, json::StaticString const fieldName, unsign
     return parseObjectID(params, fieldName, "hex string");
 }
 
+/**
+ * Finds the index of the AccountRoot of an account. @p params is the address of
+ * the account.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseAccountRoot(
     json::Value const& params,
@@ -113,6 +155,15 @@ parseAccountRoot(
 
 auto const parseAmendments = fixed(keylet::amendments());
 
+/**
+ * Finds the index of an AMM. @p params is the index as a hex string, or an
+ * object with `asset` and `asset2`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseAMM(
     json::Value const& params,
@@ -142,6 +193,15 @@ parseAMM(
     return keylet::amm(*asset, *asset2).key;
 }
 
+/**
+ * Finds the index of a Check. @p params is the index as a hex string, or an
+ * object with `account` and `seq`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseCheck(
     json::Value const& params,
@@ -167,6 +227,15 @@ parseCheck(
     return keylet::check(*account, seqProxy).key;
 }
 
+/**
+ * Finds the index of a Credential. @p cred is the index as a hex string, or an
+ * object with `subject`, `issuer` and `credential_type`.
+ *
+ * @param cred The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseCredential(
     json::Value const& cred,
@@ -196,6 +265,15 @@ parseCredential(
     return keylet::credential(*subject, *issuer, Slice(credType->data(), credType->size())).key;
 }
 
+/**
+ * Finds the index of a Delegate. @p params is the index as a hex string, or an
+ * object with `account` and `authorize`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseDelegate(
     json::Value const& params,
@@ -220,6 +298,13 @@ parseDelegate(
     return keylet::delegate(*account, *authorize).key;
 }
 
+/**
+ * Reads the `authorized_credentials` array of a deposit preauthorization.
+ *
+ * @param jv The array. Each element is an object with `issuer` and
+ *        `credential_type`.
+ * @return The pairs of issuer and credential type, or the error to report.
+ */
 static std::expected<STArray, json::Value>
 parseAuthorizeCredentials(json::Value const& jv)
 {
@@ -282,6 +367,16 @@ parseAuthorizeCredentials(json::Value const& jv)
     return arr;
 }
 
+/**
+ * Finds the index of a DepositPreauth. @p dp is the index as a hex string, or
+ * an object with `owner` and exactly one of `authorized` and
+ * `authorized_credentials`.
+ *
+ * @param dp The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseDepositPreauth(
     json::Value const& dp,
@@ -333,6 +428,15 @@ parseDepositPreauth(
     return keylet::depositPreauth(*owner, sorted).key;
 }
 
+/**
+ * Finds the index of the DID of an account. @p params is the address of the
+ * account.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseDID(
     json::Value const& params,
@@ -348,6 +452,16 @@ parseDID(
     return keylet::did(*account).key;
 }
 
+/**
+ * Finds the index of a directory page. @p params is the index as a hex string,
+ * or an object with exactly one of `owner` and `dir_root`, and an optional
+ * `sub_index`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseDirectoryNode(
     json::Value const& params,
@@ -400,6 +514,15 @@ parseDirectoryNode(
     return ledger_entry_helpers::malformedError("malformedRequest", "");
 }
 
+/**
+ * Finds the index of an Escrow. @p params is the index as a hex string, or an
+ * object with `owner` and `seq`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseEscrow(
     json::Value const& params,
@@ -443,6 +566,16 @@ parseFixed(
     return keylet.key;
 }
 
+/**
+ * Finds the index of a list of ledger hashes. @p params is a ledger index,
+ * which selects the list for the range of that ledger, or `true`, which selects
+ * the list of the recent ledgers, or the index as a hex string.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseLedgerHashes(
     json::Value const& params,
@@ -463,6 +596,15 @@ parseLedgerHashes(
     return parseFixed(keylet::skip(), params, fieldName, apiVersion);
 }
 
+/**
+ * Finds the index of a LoanBroker. @p params is the index as a hex string, or
+ * an object with `owner` and `seq`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseLoanBroker(
     json::Value const& params,
@@ -485,6 +627,15 @@ parseLoanBroker(
     return keylet::loanBroker(*id, seqProxy).key;
 }
 
+/**
+ * Finds the index of a Loan. @p params is the index as a hex string, or an
+ * object with `loan_broker_id` and `loan_seq`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseLoan(
     json::Value const& params,
@@ -508,6 +659,15 @@ parseLoan(
     return keylet::loan(*id, seqProxy).key;
 }
 
+/**
+ * Finds the index of an MPToken. @p params is the index as a hex string, or an
+ * object with `mpt_issuance_id` and `account`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseMPToken(
     json::Value const& params,
@@ -532,6 +692,15 @@ parseMPToken(
     return keylet::mptoken(*mptIssuanceID, *account).key;
 }
 
+/**
+ * Finds the index of an MPTokenIssuance. @p params is the 192-bit issuance ID
+ * as a hex string.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseMPTokenIssuance(
     json::Value const& params,
@@ -548,6 +717,15 @@ parseMPTokenIssuance(
     return keylet::mptokenIssuance(*mptIssuanceID).key;
 }
 
+/**
+ * Finds the index of an NFTokenOffer. @p params is the index as a hex string,
+ * or an object with `owner` and `seq`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseNFTokenOffer(
     json::Value const& params,
@@ -573,6 +751,14 @@ parseNFTokenOffer(
     return keylet::nftokenOffer(*owner, seqProxy).key;
 }
 
+/**
+ * Finds the index of an NFTokenPage. @p params is the index as a hex string.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseNFTokenPage(
     json::Value const& params,
@@ -584,6 +770,15 @@ parseNFTokenPage(
 
 auto const parseNegativeUNL = fixed(keylet::negativeUNL());
 
+/**
+ * Finds the index of an Offer. @p params is the index as a hex string, or an
+ * object with `account` and `seq`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseOffer(
     json::Value const& params,
@@ -608,6 +803,15 @@ parseOffer(
     return keylet::offer(*id, seqProxy).key;
 }
 
+/**
+ * Finds the index of an Oracle. @p params is the index as a hex string, or an
+ * object with `account` and `oracle_document_id`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseOracle(
     json::Value const& params,
@@ -632,6 +836,15 @@ parseOracle(
     return keylet::oracle(*id, *seq).key;
 }
 
+/**
+ * Finds the index of a PayChannel. @p params is the index as a hex string, or
+ * an object with `account`, `destination` and `seq`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parsePayChannel(
     json::Value const& params,
@@ -662,6 +875,15 @@ parsePayChannel(
     return keylet::payChannel(*account, *destination, seqProxy).key;
 }
 
+/**
+ * Finds the index of a PermissionedDomain. @p pd is the index as a hex string,
+ * or an object with `account` and `seq`.
+ *
+ * @param pd The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parsePermissionedDomain(
     json::Value const& pd,
@@ -692,6 +914,15 @@ parsePermissionedDomain(
     return keylet::permissionedDomain(*account, seqProxy).key;
 }
 
+/**
+ * Finds the index of a trust line. @p jvRippleState is the index as a hex
+ * string, or an object with `accounts` (two addresses) and `currency`.
+ *
+ * @param jvRippleState The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseRippleState(
     json::Value const& jvRippleState,
@@ -741,6 +972,15 @@ parseRippleState(
     return keylet::trustLine(*id1, *id2, uCurrency).key;
 }
 
+/**
+ * Finds the index of a SignerList. @p params is the index as a hex string, or
+ * an object with `account`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseSignerList(
     json::Value const& params,
@@ -760,6 +1000,15 @@ parseSignerList(
     return keylet::signerList(*id).key;
 }
 
+/**
+ * Finds the index of a Sponsorship. @p params is the index as a hex string, or
+ * an object with `sponsor` and `sponsee`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseSponsorship(
     json::Value const& params,
@@ -782,6 +1031,15 @@ parseSponsorship(
     return keylet::sponsorship(*sponsorID, *sponseeID).key;
 }
 
+/**
+ * Finds the index of a transaction proposal. @p params is the index as a hex
+ * string, or an object with `account` and `ticket_seq`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseTransactionProposal(
     json::Value const& params,
@@ -811,6 +1069,15 @@ parseTransactionProposal(
     return keylet::txProposal(*targetID, *ticketSequence).key;
 }
 
+/**
+ * Finds the index of a Ticket. @p params is the index as a hex string, or an
+ * object with `account` and `ticket_seq`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseTicket(
     json::Value const& params,
@@ -836,6 +1103,15 @@ parseTicket(
     return keylet::ticket(*id, seqProxy).key;
 }
 
+/**
+ * Finds the index of a Vault. @p params is the index as a hex string, or an
+ * object with `owner` and `seq`.
+ *
+ * @param params The value of the field that selects the entry.
+ * @param fieldName The name of that field, for an error message.
+ * @param apiVersion Not used.
+ * @return The index of the entry, or the error to report.
+ */
 static std::expected<UInt256, json::Value>
 parseVault(
     json::Value const& params,
