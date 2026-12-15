@@ -254,7 +254,7 @@ vaultOpenZoneCapacity(SLE::ConstRef vault, Number const& roundedAmount);
  * MPT, this number is integral and always truncated in this calculation.
  *
  * @param vault The vault SLE.
- * @param issuance The MPTokenIssuance SLE for the vault's shares.
+ * @param issuance The MPTokenIssuance entry for the vault's shares.
  * @param assets The amount of assets to convert.
  *
  * @return The number of shares, or nullopt on error.
@@ -271,7 +271,7 @@ assetsToSharesDeposit(
  * MPT, they are always an integral number.
  *
  * @param vault The vault SLE.
- * @param issuance The MPTokenIssuance SLE for the vault's shares.
+ * @param issuance The MPTokenIssuance entry for the vault's shares.
  * @param shares The amount of shares to convert.
  *
  * @return The number of assets, or nullopt on error.
@@ -423,7 +423,7 @@ checkDebitNotDust(
  * unless explicitly requested to be truncated instead.
  *
  * @param vault The vault SLE.
- * @param issuance The MPTokenIssuance SLE for the vault's shares.
+ * @param issuance The MPTokenIssuance entry for the vault's shares.
  * @param assets The amount of assets to convert.
  * @param truncate Whether to truncate instead of rounding.
  * @param waive Whether to waive the unrealized-loss discount when computing
@@ -445,7 +445,7 @@ assetsToSharesWithdraw(
  * MPT, they are always an integral number.
  *
  * @param vault The vault SLE.
- * @param issuance The MPTokenIssuance SLE for the vault's shares.
+ * @param issuance The MPTokenIssuance entry for the vault's shares.
  * @param shares The amount of shares to convert.
  * @param waive Whether to waive (i.e. not subtract) the vault's unrealized
  *              loss when computing the exchange rate.
@@ -466,7 +466,7 @@ sharesToAssetsWithdraw(
  *
  * @param view The ledger view.
  * @param account The candidate sole shareholder.
- * @param issuance The MPTokenIssuance SLE for the vault's shares; provides
+ * @param issuance The MPTokenIssuance entry for the vault's shares; provides
  *                 both the share MPTID and the outstanding-amount total.
  */
 [[nodiscard]] bool
@@ -620,7 +620,7 @@ enum class SuppressExpired : bool { No = false, Yes = true };
  * This says nothing about vault privacy or about the roles of the accounts.
  *
  * @param view The ledger view.
- * @param issuance The MPTokenIssuance SLE for the vault's shares.
+ * @param issuance The MPTokenIssuance entry for the vault's shares.
  * @param subject The account whose domain membership is checked.
  * @param suppressExpired Whether an expired credential counts as authorized.
  *
