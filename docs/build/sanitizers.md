@@ -192,9 +192,10 @@ More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html)
 - **Note**: An entry above the first section applies to every sanitizer. An
   entry below a section header, such as `[address]`, applies to that sanitizer
   only.
-- **Note**: The `[unsigned-integer-overflow]` section turns that check off for
-  the headers of the Conan packages, which it finds by the `.conan2*/p/` part of
-  their path. With a Conan home of another name, change that entry.
+- **Note**: A UBSan build with Clang gets a second ignorelist,
+  `sanitizer-ignorelist-conan.txt` in the build folder. CMake generates it from
+  the include folders of the Conan packages, and it turns the
+  `unsigned-integer-overflow` check off for their headers.
 - **Note**: Not a suppressions file. Clang looks up only the entities `src`,
   `fun`, `global`, `type` and `mainfile`, so a `race:` or `deadlock:` entry
   parses but does nothing. Those belong in `tsan.supp`.

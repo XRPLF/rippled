@@ -11,7 +11,3 @@
 # See asan.supp comments for full explanation and planned fix.
 [address]
 src:*ErrorCodes.h
-
-# The headers of the Conan packages wrap by design.
-[unsigned-integer-overflow]
-src:*/.conan2*/p/*

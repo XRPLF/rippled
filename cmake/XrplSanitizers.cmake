@@ -53,6 +53,28 @@ if(is_any_clang AND SANITIZERS MATCHES "undefinedbehavior")
     list(APPEND sanitizers_compiler_flags "${xrpld_only_flag}")
     list(APPEND sanitizers_linker_flags "${xrpld_only_flag}")
     message(STATUS "  xrpld only: ${xrpld_only_flag}")
+
+    # xrpld compiles the headers of the dependencies, so an ignore list turns
+    # the check off for them. The toolchain file of Conan puts the include
+    # folders of the packages in CMAKE_INCLUDE_PATH.
+    set(conan_ignorelist "[unsigned-integer-overflow]\n")
+    foreach(include_dir IN LISTS CMAKE_INCLUDE_PATH)
+        string(APPEND conan_ignorelist "src:${include_dir}/*\n")
+    endforeach()
+    set(conan_ignorelist_path
+        "${PROJECT_BINARY_DIR}/sanitizer-ignorelist-conan.txt"
+    )
+    file(
+        CONFIGURE
+        OUTPUT "${conan_ignorelist_path}"
+        CONTENT "${conan_ignorelist}"
+        @ONLY
+    )
+    list(
+        APPEND sanitizers_compiler_flags
+        "-fsanitize-ignorelist=${conan_ignorelist_path}"
+    )
+    message(STATUS "  Conan ignorelist: ${conan_ignorelist_path}")
 endif()
 
 target_compile_options(
