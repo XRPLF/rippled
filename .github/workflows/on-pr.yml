@@ -76,9 +76,7 @@ jobs:
           files: |
             # These paths are unique to `on-pr.yml`.
             .github/scripts/levelization/**
-            .github/scripts/rename/**
             .github/workflows/reusable-check-levelization.yml
-            .github/workflows/reusable-check-rename.yml
             .github/workflows/on-pr.yml
 
             # Keep the paths below in sync with those in `on-trigger.yml`.
@@ -161,13 +159,6 @@ jobs:
     if: ${{ needs.should-run.outputs.go == 'true' }}
     uses: ./.github/workflows/reusable-check-levelization.yml
 
-  # Runs regardless of the changed files, because `docs.sh` also checks
-  # Markdown files. Still skipped when `should-run` is, e.g. for a draft PR.
-  check-rename:
-    needs: should-run
-    if: ${{ needs.should-run.result == 'success' }}
-    uses: ./.github/workflows/reusable-check-rename.yml
-
   clang-tidy:
     needs: should-run
     if: ${{ needs.should-run.outputs.go == 'true' }}
@@ -244,7 +235,6 @@ jobs:
     needs:
       - check-autogen
       - check-levelization
-      - check-rename
       - clang-tidy
       - build-test
       - rust
