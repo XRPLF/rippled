@@ -354,7 +354,7 @@ updateTrustLine(
     if (!state)
         return false;
 
-    auto sle = AccountRootEntryW(sender, view, j);
+    AccountRootEntryW sle(sender, view, j);
     if (!sle)
         return false;
 
@@ -671,7 +671,7 @@ addEmptyHolding(
         return tecFROZEN;  // LCOV_EXCL_LINE
 
     auto const sleSrc = AccountRootEntryW(srcId, ctx.view);
-    auto sleDst = AccountRootEntryW(dstId, ctx.view, journal);
+    AccountRootEntryW sleDst(dstId, ctx.view, journal);
     if (!sleDst || !sleSrc)
         return tefINTERNAL;  // LCOV_EXCL_LINE
     // Create path: DefaultRipple is still required. terNO_RIPPLE is
@@ -806,8 +806,8 @@ deleteAMMTrustLine(
     auto const& [low, high] = std::minmax(
         sleState->getFieldAmount(sfLowLimit).getIssuer(),
         sleState->getFieldAmount(sfHighLimit).getIssuer());
-    auto sleLow = AccountRootEntryW(low, view, j);
-    auto sleHigh = AccountRootEntryW(high, view, j);
+    AccountRootEntryW sleLow(low, view, j);
+    AccountRootEntryW sleHigh(high, view, j);
     if (!sleLow || !sleHigh)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 

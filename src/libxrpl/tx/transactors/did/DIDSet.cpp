@@ -66,7 +66,7 @@ DIDSet::preflight(PreflightContext const& ctx)
 static TER
 addSLE(ApplyContext& ctx, SLE::Ref sle, AccountID const& owner)
 {
-    auto sleAccount = AccountRootEntryW(owner, ctx.view(), ctx.journal);
+    AccountRootEntryW sleAccount(owner, ctx.view(), ctx.journal);
     if (!sleAccount)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
