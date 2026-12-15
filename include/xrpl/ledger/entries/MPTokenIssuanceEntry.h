@@ -57,6 +57,7 @@ public:
      * Returns true if the issuance is locked (lsfMPTLocked).
      *
      * @return true if lsfMPTLocked is set, false otherwise.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] bool
     isGlobalFrozen() const
@@ -69,6 +70,7 @@ public:
      * field is absent. Never exceeds 2**63-1.
      *
      * @return the maximum amount that may be outstanding for this issuance.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] std::int64_t
     maxAmount() const;
@@ -80,20 +82,23 @@ public:
      * is always <= |MaximumAmount - OutstandingAmount|.
      *
      * @return the amount of this issuance still available to be issued.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] std::int64_t
     availableAmount() const
     {
         auto const max = maxAmount();
-        auto const outstanding = this->sleRef()[sfOutstandingAmount];
+        auto const outstanding = this->sleRef().at(sfOutstandingAmount);
         return max - outstanding;
     }
 
     /**
      * Returns the MPT transfer fee as a Rate, in fractions of 1 billion
-     * (a 1% fee is 1,010,000,000). Returns parity if TransferFee is absent.
+     * (a 1% fee is 1,010,000,000). TransferFee is in tenths of a basis point.
      *
-     * @return the transfer fee rate for this issuance.
+     * @return the transfer fee rate for this issuance, or parity if
+     *         TransferFee is absent.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] Rate
     transferRate() const;
@@ -126,6 +131,7 @@ public:
      * self-sold, as tracked by the view's balanceHookSelfIssueMPT().
      *
      * @return the amount the issuer may still self-issue.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] STAmount
     issuerFundsToSelfIssue() const;
