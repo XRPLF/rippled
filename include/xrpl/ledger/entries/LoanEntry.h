@@ -67,14 +67,16 @@ public:
     [[nodiscard]] bool
     isPaymentLate() const;
 
-    // Instant interest recognition (pre-LendingProtocolV1_1): the vault's
-    // exposure to this loan, used by LoanManage impair/unimpair/default.
-    //
-    // XLS-66 section 3.2.3.2, defines the default amount as
-    //
-    // DefaultAmount = (Loan.PrincipalOutstanding + Loan.InterestOutstanding)
-    //
-    // Which is equivalent to (Loan.TotalValueOutstanding - Loan.ManagementFeeOutstanding)
+    /**
+     * @brief The Vault's exposure to this loan under instant interest recognition
+     * (pre-LendingProtocolV1_1). LoanManage uses it to impair, unimpair, and default the loan.
+     *
+     * XLS-66 section 3.2.3.2 defines the default amount as
+     * DefaultAmount = Loan.PrincipalOutstanding + Loan.InterestOutstanding. This equals
+     * Loan.TotalValueOutstanding - Loan.ManagementFeeOutstanding.
+     *
+     * @return The Vault's exposure to this loan.
+     */
     [[nodiscard]] Number
     vaultExposureInstantRecognition() const
     {
@@ -82,10 +84,13 @@ public:
             this->sleRef().at(sfManagementFeeOutstanding);
     }
 
-    // Cash-basis (LendingProtocolV1_1) recognition model: the vault's exposure
-    // to this loan is its principal only.
-    //
-    // DefaultAmount = Loan.PrincipalOutstanding
+    /**
+     * @brief The Vault's exposure to this loan under the cash-basis recognition model
+     * (LendingProtocolV1_1). The exposure is the principal only:
+     * DefaultAmount = Loan.PrincipalOutstanding.
+     *
+     * @return The Vault's exposure to this loan.
+     */
     [[nodiscard]] Number
     vaultExposureCashBasis() const
     {

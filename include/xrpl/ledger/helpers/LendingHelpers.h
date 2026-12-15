@@ -460,6 +460,14 @@ loanOriginationExceedsVaultMaximum(
     Number const& vaultTotal,
     Number const& interestDue);
 
+/**
+ * @brief The Vault's exposure to a Loan, for LoanManage impair, unimpair, and default.
+ *
+ * @param vaultSle The Loan's Vault. Its LEVersion selects the recognition model.
+ * @param loanSle The Loan.
+ * @return LoanEntry::vaultExposureCashBasis() if the Vault is CashBasis or later, otherwise
+ * LoanEntry::vaultExposureInstantRecognition().
+ */
 Number
 loanVaultExposure(SLE::ConstRef vaultSle, LoanEntryR const& loanSle);
 
