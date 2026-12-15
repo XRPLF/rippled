@@ -412,7 +412,7 @@ computeFullPaymentInterest(
 // boundary is amendment-gated: with fixCleanup3_4_0 the due date must be
 // strictly in the past, otherwise the exact due-date instant counts as late.
 [[nodiscard]] bool
-isPaymentLate(ReadView const& view, LoanEntryR const& loanSle);
+isPaymentLate(LoanEntryR const& loanSle);
 
 // Deltas applied to Vault.AssetsTotal and LoanBroker.DebtTotal at a single
 // accounting touch point (origination, payment, impair/unimpair/default).
@@ -750,7 +750,6 @@ enum class LoanPaymentType { Regular = 0, Late, Full, Overpayment };
 std::expected<LoanPaymentParts, TER>
 loanMakePayment(
     Asset const& asset,
-    ApplyView const& view,
     LoanEntryW& loan,
     SLE::ConstRef brokerSle,
     STAmount const& amount,

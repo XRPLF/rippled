@@ -42,12 +42,7 @@ public:
      * Helper function that might be needed by other transactors
      */
     static TER
-    defaultLoan(
-        ApplyView& view,
-        LoanEntryW& loanSle,
-        SLE::Ref brokerSle,
-        SLE::Ref vaultSle,
-        beast::Journal j);
+    defaultLoan(LoanEntryW& loanSle, SLE::Ref brokerSle, SLE::Ref vaultSle, beast::Journal j);
 
     /**
      * @brief Compute the First-Loss Capital cover amount for a defaulted Loan on a FixedPrecision
@@ -74,23 +69,13 @@ public:
      * Helper function that might be needed by other transactors
      */
     static TER
-    impairLoan(
-        ApplyView& view,
-        LoanEntryW& loanSle,
-        SLE::Ref vaultSle,
-        Asset const& vaultAsset,
-        beast::Journal j);
+    impairLoan(LoanEntryW& loanSle, SLE::Ref vaultSle, Asset const& vaultAsset, beast::Journal j);
 
     /**
      * Helper function that might be needed by other transactors
      */
     [[nodiscard]] static TER
-    unimpairLoan(
-        ApplyView& view,
-        LoanEntryW& loanSle,
-        SLE::Ref vaultSle,
-        Asset const& vaultAsset,
-        beast::Journal j);
+    unimpairLoan(LoanEntryW& loanSle, SLE::Ref vaultSle, Asset const& vaultAsset, beast::Journal j);
 
     TER
     doApply() override;

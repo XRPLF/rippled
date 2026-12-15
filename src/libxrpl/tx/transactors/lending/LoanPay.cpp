@@ -177,7 +177,7 @@ LoanPay::calculateBaseFee(ReadView const& view, STTx const& tx)
         return normalCost;
     }
 
-    if (isPaymentLate(view, loanSle))
+    if (isPaymentLate(loanSle))
     {
         // If the payment is late, and the late payment flag is not set, it'll
         // fail. Uses isPaymentLate() so the fee matches apply at the exact
@@ -439,7 +439,7 @@ LoanPay::doApply()
     // change will be discarded.
     if (loanSle->isFlag(lsfLoanImpaired))
     {
-        if (auto const ret = LoanManage::unimpairLoan(view, loanSle, vaultSle, asset, j_))
+        if (auto const ret = LoanManage::unimpairLoan(loanSle, vaultSle, asset, j_))
         {
             JLOG(j_.fatal()) << "Failed to unimpair loan before payment.";
             return ret;  // LCOV_EXCL_LINE
@@ -464,7 +464,7 @@ LoanPay::doApply()
     }();
 
     std::expected<LoanPaymentParts, TER> const paymentParts =
-        loanMakePayment(asset, view, loanSle, brokerSle, amount, paymentType, j_);
+        loanMakePayment(asset, loanSle, brokerSle, amount, paymentType, j_);
     if (!paymentParts)
     {
         XRPL_ASSERT_PARTS(
