@@ -177,13 +177,25 @@ LoanManage::calculateDefaultCover(SLE::Ref loanSle, SLE::Ref brokerSle, SLE::Ref
 
 namespace {
 
-// Defaults a Loan on a FixedPrecision Vault. Cover is the raw XLS-66
-// First-Loss Capital amount, capped at the LoanBroker's CoverAvailable and
-// floored so AssetsAvailable + cover lands exactly on its posterior grid (a
-// no-op for integral assets). AssetsAvailable rises by cover through the cash writer;
-// AssetsDeployed drops by the Loan's full PrincipalOutstanding exactly, and
-// AssetsTotal is re-derived from AssetsAvailable + AssetsDeployed by the
-// writer's sync -- this function never touches sfAssetsTotal directly.
+/**
+ * Defaults a Loan on a FixedPrecision Vault. Cover is the raw XLS-66
+ * First-Loss Capital amount, capped at the LoanBroker's CoverAvailable and
+ * floored so AssetsAvailable + cover lands exactly on its posterior grid (a
+ * no-op for integral assets). AssetsAvailable rises by cover through the cash
+ * writer; AssetsDeployed drops by the Loan's full PrincipalOutstanding
+ * exactly, and AssetsTotal is re-derived from AssetsAvailable +
+ * AssetsDeployed by the writer's sync. This function never touches
+ * sfAssetsTotal directly.
+ *
+ * @param view The apply view.
+ * @param loanSle The Loan to default.
+ * @param brokerSle The LoanBroker that owns the Loan. Its DebtTotal and
+ * CoverAvailable are updated.
+ * @param vaultSle The Vault that funds the LoanBroker.
+ * @param j Journal for logging.
+ *
+ * @return `tesSUCCESS` on success, or the error TER from the cover transfer.
+ */
 [[nodiscard]] TER
 defaultLoanFixedPrecision(
     ApplyView& view,

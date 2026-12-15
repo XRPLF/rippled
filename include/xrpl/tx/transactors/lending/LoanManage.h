@@ -39,7 +39,18 @@ public:
     preclaim(PreclaimContext const& ctx);
 
     /**
-     * Helper function that might be needed by other transactors
+     * Defaults a Loan. Other transactors can call this helper.
+     *
+     * @param view The apply view.
+     * @param loanSle The Loan to default.
+     * @param brokerSle The LoanBroker that owns the Loan. Its DebtTotal and
+     * CoverAvailable are updated.
+     * @param vaultSle The Vault that funds the LoanBroker.
+     * @param j Journal for logging.
+     *
+     * @return `tesSUCCESS` on success. Returns `tefBAD_LEDGER` if the Vault
+     * totals are inconsistent with the Loan, `tecINTERNAL` if the cover
+     * accounting underflows, or the error TER from the cover transfer.
      */
     static TER
     defaultLoan(
@@ -106,7 +117,5 @@ public:
         ReadView const& view,
         beast::Journal const& j) override;
 };
-
-//------------------------------------------------------------------------------
 
 }  // namespace xrpl

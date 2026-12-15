@@ -55,8 +55,6 @@ struct Adjustment
 /**
  * Returns the account reserve, in drops.
  *
- * Actual owner count can be adjusted by delta in ownerCountAdj
- * Actual reserve count can be adjusted by delta in accountCountAdj
  * The reserve is calculated as:
  * (ownerCount + "sponsoring object count" - "sponsored object count" + additionalOwnerCount) *
  * increment + (1 if not sponsored account + sponsoringAccountCount) * "reserve base"
@@ -90,8 +88,7 @@ accountReserve(ReadView const& view, AccountID const& id, beast::Journal j, Adju
 /**
  * Check if an account has sufficient reserve.
  *
- * @param view The ledger view to read from
- * @param tx The transaction being processed
+ * @param ctx The ledger view and the transaction being processed
  * @param accSle The account's ledger entry
  * @param accBalance The account's balance
  * @param sponsorSle The sponsor's ledger entry (if applicable)
@@ -212,7 +209,7 @@ increaseOwnerCount(
     increaseOwnerCount(
         view,
         view.peek(keylet::account(account)),
-        sponsor ? view.peek(keylet::account(*sponsor)) : SLE::pointer(),
+        sponsor ? view.peek(keylet::account(*sponsor)) : SLE::Pointer(),
         count,
         j);
 }
@@ -259,7 +256,7 @@ decreaseOwnerCount(
     decreaseOwnerCount(
         view,
         view.peek(keylet::account(account)),
-        sponsor ? view.peek(keylet::account(*sponsor)) : SLE::pointer(),
+        sponsor ? view.peek(keylet::account(*sponsor)) : SLE::Pointer(),
         count,
         j);
 }
@@ -367,7 +364,7 @@ getPseudoAccountFields();
  * - null pointer
  */
 [[nodiscard]] bool
-isPseudoAccount(SLE::const_pointer sleAcct);
+isPseudoAccount(SLE::ConstPointer sleAcct);
 
 /**
  * Convenience overload that reads the account from the view.
@@ -386,7 +383,7 @@ isPseudoAccount(ReadView const& view, AccountID const& accountId)
  * before using a field. The amendment check is **not** performed in
  * createPseudoAccount.
  */
-[[nodiscard]] std::expected<SLE::pointer, TER>
+[[nodiscard]] std::expected<SLE::Pointer, TER>
 createPseudoAccount(ApplyView& view, UInt256 const& pseudoOwnerKey, SField const& ownerField);
 
 /**

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cspell:words dumpversion
 #
 # check-tools.sh — verify the xrpld development tooling is present and runnable.
 #
@@ -202,6 +203,18 @@ if [ "${os}" = "linux" ]; then
     echo
     echo "Mold:"
     check mold
+fi
+
+# The CI images set no XRPL_DEVSHELL.
+if [ "${os}" = "linux" ]; then
+    case "${XRPL_DEVSHELL:-}" in
+        "" | clang-msan)
+            echo
+            echo "MemorySanitizer toolchain:"
+            check msan-clang
+            check msan-clang++
+            ;;
+    esac
 fi
 
 if [ "${os}" = "windows" ]; then
