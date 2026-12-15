@@ -1,8 +1,8 @@
 #include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
-#include <test/jtx/jtx_json.h>
 #include <test/jtx/seq.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/ticket.h>
@@ -11,7 +11,6 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/HashRouter.h>
 #include <xrpl/protocol/TER.h>
-#include <xrpl/protocol/jss.h>
 
 #include <memory>
 
@@ -39,15 +38,14 @@ public:
             using namespace jtx;
             auto const alice = Account{"alice"};
             Env env{*this, envconfig(), std::make_unique<CaptureLogs>(&logs), beast::Severity::All};
-            env.memoize(env.master);
-            env.memoize(alice);
+            env.fund(XRP(1000), alice);
+            env.close();
 
-            auto const jtx = env.jt(ticket::create(alice, 1), Seq(1), Fee(10));
-
+            // Held, so the next close replays a set containing only this transaction.
+            auto const jtx = env.jt(ticket::create(alice, 1), Seq(env.seq(alice) + 1), Fee(10));
             auto const transactionId = jtx.stx->getTransactionID();
-            env.app().getHashRouter().setFlags(transactionId, HashRouterFlags::HELD);
 
-            env(jtx, Json(jss::Sequence, 1), Ter(terNO_ACCOUNT));
+            env(jtx, Ter(terPRE_SEQ));
 
             env.app().getHashRouter().setFlags(transactionId, HashRouterFlags::BAD);
 

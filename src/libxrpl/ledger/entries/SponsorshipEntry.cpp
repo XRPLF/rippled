@@ -23,8 +23,6 @@ SponsorshipEntry<ViewT>::hasBudget(
     std::optional<STAmount> const& feeAmountDelta,
     std::optional<std::int32_t> const& remainingOwnerCountDelta) const
 {
-    // sfFeeAmountDelta and sfRemainingOwnerCountDelta must be non-negative when creating a new
-    // Sponsorship object.
     if (!this->exists())
     {
         if (feeAmountDelta.has_value() && *feeAmountDelta <= beast::kZero)
