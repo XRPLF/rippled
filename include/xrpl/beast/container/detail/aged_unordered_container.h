@@ -806,9 +806,21 @@ public:
 
     ~AgedUnorderedContainer();
 
+    /**
+     * Replace the elements with copies of the elements of another container.
+     *
+     * @param other The container to copy from.
+     * @return This container.
+     */
     AgedUnorderedContainer&
     operator=(AgedUnorderedContainer const& other);
 
+    /**
+     * Replace the elements with the elements of another container, which becomes empty.
+     *
+     * @param other The container to move from.
+     * @return This container.
+     */
     AgedUnorderedContainer&
     operator=(AgedUnorderedContainer&& other);
 
@@ -1342,6 +1354,18 @@ private:
     wouldExceed(SizeType additional) const
     {
         return size() + additional > bucketCount() * maxLoadFactor();
+    }
+
+    /**
+     * Give the empty container new buckets from its allocator.
+     */
+    void
+    resetBuckets()
+    {
+        // The container refers to the old buckets until the rehash.
+        Buckets const old(std::move(buck_));
+        buck_ = Buckets(config_.alloc());
+        cont_.rehash(buck_);
     }
 
     void
@@ -2015,7 +2039,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         SizeType const n(other.size());
         clear();
         config_ = other.config_;
-        buck_ = Buckets(config_.alloc());
+        resetBuckets();
         maybeRehash(n);
         insertUnchecked(other.begin(), other.end());
     }
@@ -2038,7 +2062,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     SizeType const n(other.size());
     clear();
     config_ = std::move(other.config_);
-    buck_ = Buckets(config_.alloc());
+    resetBuckets();
     maybeRehash(n);
     insertUnchecked(other.begin(), other.end());
     other.clear();
