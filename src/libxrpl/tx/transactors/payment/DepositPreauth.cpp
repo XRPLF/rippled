@@ -162,7 +162,7 @@ DepositPreauth::doApply()
     auto const applyViewContext = ctx_.getApplyViewContext();
     if (ctx_.tx.isFieldPresent(sfAuthorize))
     {
-        auto sleOwner = AccountRootEntryW(accountID_, view(), j_);
+        AccountRootEntryW sleOwner(accountID_, view(), j_);
         if (!sleOwner)
             return {tefINTERNAL};
 
@@ -207,7 +207,7 @@ DepositPreauth::doApply()
     }
     else if (ctx_.tx.isFieldPresent(sfAuthorizeCredentials))
     {
-        auto sleOwner = AccountRootEntryW(accountID_, view(), j_);
+        AccountRootEntryW sleOwner(accountID_, view(), j_);
         if (!sleOwner)
             return tefINTERNAL;  // LCOV_EXCL_LINE
 

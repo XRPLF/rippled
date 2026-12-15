@@ -94,7 +94,7 @@ AccountRootEntry<ViewT>::checkReserve(
     Adjustment adj,
     TER insufReserveCode) const
 {
-    // TODO: swap to assert after fixCleanup3_2_0 is retired
+    // TODO: Swap to an assert after fixCleanup3_2_0 is retired.
     if (!this->exists())
         return tefINTERNAL;  // LCOV_EXCL_LINE
     XRPL_ASSERT(
@@ -105,24 +105,30 @@ AccountRootEntry<ViewT>::checkReserve(
         {
             AccountRootEntry<ReadView> const& sponsor = *sponsorSle;
             auto const sle = ctx.view.read(
-                keylet::sponsorship(
-                    sponsor->getAccountID(sfAccount), this->sleRef().getAccountID(sfAccount)));
+                keylet::sponsorship(sponsor->at(sfAccount), this->sleRef().at(sfAccount)));
 
             // A reserve-sponsored tx must carry a sponsor signature
             // (cosigning path) and/or have a pre-existing sponsorship SLE
             // (prefunded path). Absence of both is an internal invariant break.
             if (isReserveSponsored(ctx.tx) && !sle && !ctx.tx.isFieldPresent(sfSponsorSignature))
-                return tecINTERNAL;  // LCOV_EXCL_LINE
+            {
+                // LCOV_EXCL_START
+                UNREACHABLE(
+                    "xrpl::AccountRootEntry::checkReserve : reserve-sponsored tx has neither a "
+                    "sponsor signature nor a sponsorship object");
+                return tecINTERNAL;
+                // LCOV_EXCL_STOP
+            }
 
             if (sle)
             {
-                auto const ownerCountAllowed = sle->getFieldU32(sfRemainingOwnerCount);
+                auto const ownerCountAllowed = sle->at(sfRemainingOwnerCount);
                 if (adj.ownerCountDelta > 0 &&
                     ownerCountAllowed < static_cast<std::uint32_t>(adj.ownerCountDelta))
                     return insufReserveCode;
             }
 
-            auto const sponsorBalance = sponsor->getFieldAmount(sfBalance).xrp();
+            auto const sponsorBalance = sponsor->at(sfBalance)->xrp();
             XRPAmount const sponsorReserve = sponsor.reserve(adj);
 
             if (sponsorBalance < sponsorReserve)
@@ -142,7 +148,7 @@ AccountRootEntry<ViewT>::checkReserve(
             "xrpl::checkReserve : featureSponsor disabled and sponsorSle not provided");
         XRPL_ASSERT(adj.accountCountDelta == 0, "xrpl::checkReserve : accountCountDelta is 0");
         auto const reserve = ctx.view.fees().accountReserve(
-            this->sleRef().getFieldU32(sfOwnerCount) + adj.ownerCountDelta, 1);
+            this->sleRef().at(sfOwnerCount) + adj.ownerCountDelta, 1);
         if (accBalance < reserve)
             return insufReserveCode;
     }

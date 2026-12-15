@@ -350,7 +350,7 @@ TrustSet::doApply()
 
     auto const viewJ = ctx_.registry.get().getJournal("View");
 
-    auto sleDst = AccountRootEntryW(uDstAccountID, view(), j_);
+    AccountRootEntryW sleDst(uDstAccountID, view(), j_);
 
     if (!sleDst)
     {

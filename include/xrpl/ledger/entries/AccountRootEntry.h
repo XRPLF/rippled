@@ -74,12 +74,16 @@ public:
      *
      * @param ctx The apply-view context (view + tx)
      * @param accBalance The account's balance
-     * @param sponsorSle The sponsor's ledger entry (if applicable)
-     * @param adj Adjustment to the owner/account count (default: 0/0). Positive to add, negative
-     * to subtract.
+     * @param sponsorSle The sponsor's ledger entry, or nullopt if the account pays its own
+     * reserve
+     * @param adj Adjustment to the owner/account count. Positive to add, negative to subtract.
      * @param insufReserveCode The transaction result code to return if the reserve is
      * insufficient (default: tecINSUFFICIENT_RESERVE).
-     * @return Transaction result code
+     * @return tesSUCCESS if the reserve is sufficient. insufReserveCode if the balance of the
+     * account (or of its sponsor) does not cover the reserve, or if the sponsorship object has too
+     * few remaining owner counts. tefINTERNAL if this entry does not exist.
+     * @note A reserve-sponsored transaction that has neither a sponsor signature nor a sponsorship
+     * object triggers UNREACHABLE and returns tecINTERNAL.
      */
     [[nodiscard]] TER
     checkReserve(
@@ -102,7 +106,8 @@ public:
      * @param ctx The apply-view context (view + tx)
      * @param accBalance The account's balance
      * @param adj Reserve adjustments (owner/account count deltas)
-     * @return Transaction result code
+     * @return The result of the explicit overload, or the error from
+     * getEffectiveTxReserveSponsor if the sponsor cannot be resolved.
      */
     [[nodiscard]] TER
     checkReserve(ApplyViewContext ctx, XRPAmount accBalance, Adjustment adj) const;

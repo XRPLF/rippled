@@ -671,7 +671,7 @@ addEmptyHolding(
         return tecFROZEN;  // LCOV_EXCL_LINE
 
     auto const sleSrc = AccountRootEntryW(srcId, ctx.view);
-    auto sleDst = AccountRootEntryW(dstId, ctx.view, journal);
+    AccountRootEntryW sleDst(dstId, ctx.view, journal);
     if (!sleDst || !sleSrc)
         return tefINTERNAL;  // LCOV_EXCL_LINE
     // Create path: DefaultRipple is still required. terNO_RIPPLE is
