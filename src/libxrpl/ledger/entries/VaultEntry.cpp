@@ -60,7 +60,7 @@ VaultEntry<ViewT>::assetsTotalForWithdrawal(WaiveUnrealizedLoss waive) const
 {
     Number assetTotal = getAssetsTotal(this->rawSle());
     if (waive == WaiveUnrealizedLoss::No)
-        assetTotal -= this->sleRef()[sfLossUnrealized];
+        assetTotal -= this->sleRef().at(sfLossUnrealized);
     return assetTotal;
 }
 
