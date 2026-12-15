@@ -868,6 +868,8 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
     // A payout to the submitter that presents an expired credential. With the
     // fix it fails with tecEXPIRED and deletes the credential, as a payout to
     // the issuer does. Without it the expired credential is ignored and stays.
+    // The same payout to the issuer fails with tecEXPIRED and deletes the
+    // credential either way. XRP has no issuer, so only the self case runs.
     void
     testSelfExpiredCredential()
     {
@@ -879,25 +881,34 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
             {
                 for (auto const payout : {Payout::Vault, Payout::Cover})
                 {
-                    testcase << payoutName(payout) << " " << getAssetKindName(kind)
-                             << " self destination, expired credential" << fixSuffix(fix);
+                    for (bool const toIssuer : {false, true})
+                    {
+                        if (toIssuer && kind == AssetKind::Xrp)
+                            continue;
 
-                    Env env{*this, featuresWith(fix)};
-                    Accounts const a;
-                    PrettyAsset const asset = setupAsset(env, kind, a, {});
-                    Source const src = setupSource(env, payout, a, asset);
+                        testcase << payoutName(payout) << " " << getAssetKindName(kind)
+                                 << (toIssuer ? " issuer" : " self")
+                                 << " destination, expired credential" << fixSuffix(fix);
 
-                    Keylet const credKeylet = expiredCredential(env, src.submitter, a.credIssuer);
-                    BEAST_EXPECT(env.le(credKeylet));
+                        Env env{*this, featuresWith(fix)};
+                        Accounts const a;
+                        PrettyAsset const asset = setupAsset(env, kind, a, {});
+                        Source const src = setupSource(env, payout, a, asset);
 
-                    Number const sourceBefore = sourceBalance(env, src);
-                    env(payoutTx(src, 10),
-                        credentials::Ids({to_string(credKeylet.key)}),
-                        Ter(fix ? TER{tecEXPIRED} : TER{tesSUCCESS}));
-                    env.close();
-                    Number const paid = fix ? Number{0} : asset(10).number();
-                    BEAST_EXPECT(sourceBalance(env, src) == sourceBefore - paid);
-                    BEAST_EXPECT(static_cast<bool>(env.le(credKeylet)) == !fix);
+                        Keylet const credKeylet =
+                            expiredCredential(env, src.submitter, a.credIssuer);
+                        BEAST_EXPECT(env.le(credKeylet));
+
+                        bool const expired = fix || toIssuer;
+                        Number const sourceBefore = sourceBalance(env, src);
+                        env(toIssuer ? payoutTx(src, 10, a.issuer) : payoutTx(src, 10),
+                            credentials::Ids({to_string(credKeylet.key)}),
+                            Ter(expired ? TER{tecEXPIRED} : TER{tesSUCCESS}));
+                        env.close();
+                        Number const paid = expired ? Number{0} : asset(10).number();
+                        BEAST_EXPECT(sourceBalance(env, src) == sourceBefore - paid);
+                        BEAST_EXPECT(static_cast<bool>(env.le(credKeylet)) == !expired);
+                    }
                 }
             }
         }
