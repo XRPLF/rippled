@@ -689,7 +689,12 @@ AMMWithdraw::withdraw(
 
             AccountRootEntryW sleAccount(account, view, journal);
             if (!sleAccount)
-                return tecINTERNAL;  // LCOV_EXCL_LINE
+            {
+                // LCOV_EXCL_START
+                UNREACHABLE("xrpl::AMMWithdraw::withdraw : account root does not exist");
+                return tecINTERNAL;
+                // LCOV_EXCL_STOP
+            }
 
             auto const balance = (*sleAccount)[sfBalance]->xrp();
             // See also TrustSet::doApply() and MPTokenAuthorize::authorize()
