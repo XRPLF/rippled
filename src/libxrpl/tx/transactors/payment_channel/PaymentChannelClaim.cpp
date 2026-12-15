@@ -143,10 +143,8 @@ PaymentChannelClaim::doApply()
     AccountID const txAccount = ctx_.tx[sfAccount];
 
     auto const curExpiration = (*slep)[~sfExpiration];
-    if (slep.isExpired(slep->at(~sfCancelAfter)) || slep.isExpired(curExpiration))
-    {
+    if (slep.isExpired())
         return slep.removeFromLedger();
-    }
 
     if (txAccount != src && txAccount != dst)
         return tecNO_PERMISSION;

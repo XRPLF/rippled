@@ -77,7 +77,7 @@ PayChannelEntry<ViewT>::removeFromLedger()
 
 template <typename ViewT>
 bool
-PayChannelEntry<ViewT>::isExpired(std::optional<std::uint32_t> timeField) const
+PayChannelEntry<ViewT>::isPast(std::optional<std::uint32_t> timeField) const
 {
     if (!timeField)
         return false;
@@ -85,6 +85,13 @@ PayChannelEntry<ViewT>::isExpired(std::optional<std::uint32_t> timeField) const
     if (view.rules().enabled(fixCleanup3_2_0))
         return after(view.header().parentCloseTime, *timeField);
     return view.header().parentCloseTime.time_since_epoch().count() >= *timeField;
+}
+
+template <typename ViewT>
+bool
+PayChannelEntry<ViewT>::isExpired() const
+{
+    return isPast(this->sleRef().at(~sfCancelAfter)) || isPast(this->sleRef().at(~sfExpiration));
 }
 
 template class PayChannelEntry<ReadView>;

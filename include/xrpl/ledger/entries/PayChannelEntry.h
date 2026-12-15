@@ -36,21 +36,20 @@ public:
     }
 
     /**
-     * Determine whether a payment channel time field represents an expired
-     * time.
+     * Determine whether this payment channel has expired, that is, whether
+     * its CancelAfter or Expiration time is in the past relative to the
+     * view's parent close time.
      *
-     * @param timeField  The optional expiry timestamp (seconds since the XRP
-     *                   Ledger epoch). If empty, returns false.
-     * @return           @c true if @p timeField is set and the indicated time
-     *                   is in the past relative to the view's parent close
-     *                   time; @c false otherwise.
+     * @return @c true if either time field is set and in the past; @c false
+     *         otherwise.
      *
      * @note With fixCleanup3_2_0, the comparison uses @c after(), which is
      *       strict; before it, a time equal to the parent close time counts
      *       as expired.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] bool
-    isExpired(std::optional<std::uint32_t> timeField) const;
+    isExpired() const;
 
     /**
      * Closes this payment channel: returns its remaining funds to the
@@ -69,6 +68,19 @@ public:
     [[nodiscard]] TER
     removeFromLedger()
         requires Base::kIsWritable;
+
+private:
+    /**
+     * Determine whether a time field is set and in the past relative to the
+     * view's parent close time.
+     *
+     * @param timeField  The optional timestamp (seconds since the XRP Ledger
+     *                   epoch). If empty, returns false.
+     * @return           @c true if @p timeField is set and in the past;
+     *                   @c false otherwise.
+     */
+    [[nodiscard]] bool
+    isPast(std::optional<std::uint32_t> timeField) const;
 };
 
 using PayChannelEntryR = PayChannelEntry<ReadView>;
