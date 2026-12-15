@@ -197,8 +197,10 @@ LoanBrokerCoverDeposit::doApply()
         // LCOV_EXCL_STOP
     }
 
-    // The cover must not be credited for a debit the depositor's balance cannot represent.
-    if (fixLending12OnFixedPrecision(view().rules(), vault) &&
+    // The cover must not be credited for a debit the depositor's balance cannot represent. Checked
+    // on every vault version: amount is what accountSend debits below, whichever way the cover
+    // rounded it.
+    if (view().rules().enabled(fixLendingProtocolV1_2) &&
         roundsToZeroForDepositor(view(), accountID_, amount, j_))
         return tecPRECISION_LOSS;
 
