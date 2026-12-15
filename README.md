@@ -1,4 +1,4 @@
-[![codecov](https://codecov.io/gh/XRPLF/rippled/graph/badge.svg?token=WyFr5ajq3O)](https://codecov.io/gh/XRPLF/rippled)
+[![codecov](https://codecov.io/gh/XRPLF/xrpld/graph/badge.svg?token=WyFr5ajq3O)](https://codecov.io/gh/XRPLF/xrpld)
 
 # The XRP Ledger
 
@@ -10,14 +10,14 @@ The [XRP Ledger](https://xrpl.org/) is a decentralized cryptographic ledger powe
 
 ## xrpld
 
-The server software that powers the XRP Ledger is called `xrpld` and is available in this repository under the permissive [ISC open-source license](LICENSE.md). The `xrpld` server software is written primarily in C++ and runs on a variety of platforms. The `xrpld` server software can run in several modes depending on its [configuration](https://xrpl.org/rippled-server-modes.html).
+The server software that powers the XRP Ledger is called `xrpld` and is available in this repository under the permissive [ISC open-source license](LICENSE.md). The `xrpld` server software is written primarily in C++ and runs on a variety of platforms. The `xrpld` server software can run in several modes depending on its [configuration](https://xrpl.org/docs/concepts/networks-and-servers/xrpld-server-modes).
 
 If you are interested in running an **API Server** (including a **Full History Server**), take a look at [Clio](https://github.com/XRPLF/clio). (xrpld Reporting Mode has been replaced by Clio.)
 
 ### Build from Source
 
 - [Read the build instructions in `BUILD.md`](BUILD.md)
-- If you encounter any issues, please [open an issue](https://github.com/XRPLF/rippled/issues)
+- If you encounter any issues, please [open an issue](https://github.com/XRPLF/xrpld/issues)
 
 ## Key Features of the XRP Ledger
 
@@ -62,8 +62,8 @@ git-subtree. See those directories' README files for more details.
 ## Additional Documentation
 
 - [XRP Ledger Dev Portal](https://xrpl.org/)
-- [Setup and Installation](https://xrpl.org/install-rippled.html)
-- [Source Documentation (Doxygen)](https://xrplf.github.io/rippled/)
+- [Setup and Installation](https://xrpl.org/docs/infrastructure/installation)
+- [Source Documentation (Doxygen)](https://xrplf.github.io/xrpld/)
 
 ## See Also
 

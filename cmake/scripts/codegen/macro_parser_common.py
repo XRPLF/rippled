@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cspell:words alphanums includepath
 """
 Common utilities for parsing XRP Ledger macro files.
 
@@ -126,9 +127,9 @@ def parse_sfields_macro(sfields_path):
                 "getter_method": "at",
                 "setter_method": "",
                 "setter_use_brackets": True,
-                "setter_type": f"std::decay_t<typename SF_{sti_suffix}::type::value_type> const&",
-                "return_type": f"SF_{sti_suffix}::type::value_type",
-                "return_type_optional": f"protocol_autogen::Optional<SF_{sti_suffix}::type::value_type>",
+                "setter_type": f"std::decay_t<typename SF_{sti_suffix}::Type::ValueType> const&",
+                "return_type": f"SF_{sti_suffix}::Type::ValueType",
+                "return_type_optional": f"protocol_autogen::Optional<SF_{sti_suffix}::Type::ValueType>",
             },
         }
 
@@ -145,6 +146,17 @@ def parse_sfields_macro(sfields_path):
             "typed": False,
             "stiSuffix": sti_suffix,
             "typeData": type_data,
+        }
+
+    # Parse ARRAY_SFIELD entries
+    # Format: ARRAY_SFIELD(sfName, fieldValue, sfElement, ...)
+    array_pattern = r"ARRAY_SFIELD\s*\(\s*(\w+)\s*,"
+    for match in re.finditer(array_pattern, content):
+        field_name = match.group(1)
+        field_info[field_name] = {
+            "typed": False,
+            "stiSuffix": "ARRAY",
+            "typeData": UNTYPED_TYPE_MAP["ARRAY"],
         }
 
     return field_info

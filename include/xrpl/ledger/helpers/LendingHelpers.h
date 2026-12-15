@@ -89,10 +89,7 @@ roundToPosteriorBrokerCoverScale(
  * magnitude leaving CoverAvailable. Negates so the posterior is computed for
  * CoverAvailable minus amount, then negates the result back to a
  * non-negative magnitude, per roundToPosteriorBrokerCoverScale's outflow
- * rationale above. Magnitude in, magnitude out -- unlike the vault-side
- * outflow dispatcher (clampVaultOutflow), which takes and returns a negative
- * delta; callers on each side already hold the value in that side's native
- * form.
+ * rationale above.
  */
 [[nodiscard]] STAmount
 debitToPosteriorBrokerCoverScale(
@@ -405,7 +402,7 @@ Number
 computeFullPaymentInterest(
     Number const& theoreticalPrincipalOutstanding,
     Number const& periodicRate,
-    NetClock::time_point parentCloseTime,
+    NetClock::TimePoint parentCloseTime,
     std::uint32_t paymentInterval,
     std::uint32_t prevPaymentDate,
     std::uint32_t startDate,
@@ -470,21 +467,61 @@ loanPaymentDeltas(LoanPaymentParts const& parts);
 // (VaultEntry::version) is CashBasis or later (CashBasis or
 // FixedPrecision), else instant_recognition::. These are the only entry
 // points transactors call.
+
+/**
+ * Computes the deltas that LoanSet origination applies to Vault.AssetsTotal and
+ * LoanBroker.DebtTotal.
+ *
+ * @param vaultSle The Vault. Its LEVersion selects the recognition model.
+ * @param principalRequested The principal of the new Loan.
+ * @param interestDue The total interest due over the life of the new Loan. Ignored on cash-basis
+ * Vaults, which recognize interest only as it is paid.
+ *
+ * @return The deltas to add to AssetsTotal and DebtTotal.
+ */
 AccountingDeltas
 loanOriginationDeltas(
     VaultEntryR const& vaultSle,
     Number const& principalRequested,
     Number const& interestDue);
 
+/**
+ * Checks whether recognizing a new Loan's interest would push Vault.AssetsTotal past
+ * Vault.AssetsMaximum.
+ *
+ * @param vaultSle The Vault. Its LEVersion selects the recognition model.
+ * @param vaultTotal The Vault's AssetsTotal.
+ * @param interestDue The total interest due over the life of the new Loan.
+ *
+ * @return True if the maximum would be exceeded. Always false on cash-basis Vaults, because
+ * origination does not recognize interest there.
+ */
 bool
 loanOriginationExceedsVaultMaximum(
     VaultEntryR const& vaultSle,
     Number const& vaultTotal,
     Number const& interestDue);
 
+/**
+ * Computes the Vault's exposure to a Loan, for LoanManage impair, unimpair and default.
+ *
+ * @param vaultSle The Vault. Its LEVersion selects the recognition model.
+ * @param loanSle The Loan.
+ *
+ * @return The amount the Vault stands to lose if the Loan defaults.
+ */
 Number
 loanVaultExposure(VaultEntryR const& vaultSle, SLE::ConstRef loanSle);
 
+/**
+ * Computes the deltas that a LoanPay payment applies to Vault.AssetsTotal and
+ * LoanBroker.DebtTotal.
+ *
+ * @param vaultSle The Vault. Its LEVersion selects the recognition model.
+ * @param parts The parts of the payment.
+ *
+ * @return The deltas to add to AssetsTotal and subtract from DebtTotal.
+ */
 AccountingDeltas
 loanPaymentDeltas(VaultEntryR const& vaultSle, LoanPaymentParts const& parts);
 
@@ -674,14 +711,14 @@ Number
 loanLatePaymentInterest(
     Number const& principalOutstanding,
     TenthBips32 lateInterestRate,
-    NetClock::time_point parentCloseTime,
+    NetClock::TimePoint parentCloseTime,
     std::uint32_t nextPaymentDueDate);
 
 Number
 loanAccruedInterest(
     Number const& principalOutstanding,
     Number const& periodicRate,
-    NetClock::time_point parentCloseTime,
+    NetClock::TimePoint parentCloseTime,
     std::uint32_t startDate,
     std::uint32_t prevPaymentDate,
     std::uint32_t paymentInterval);

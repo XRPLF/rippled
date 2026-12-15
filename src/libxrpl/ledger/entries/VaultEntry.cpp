@@ -16,7 +16,7 @@ VaultVersion
 VaultEntry<ViewT>::version() const
 {
     XRPL_ASSERT(this->exists(), "xrpl::VaultEntry::version : valid Vault sle");
-    return decodeVaultVersion(this->sleRef()[~sfLEVersion]);
+    return decodeVaultVersion(this->sleRef().at(~sfLEVersion));
 }
 
 template <typename ViewT>
@@ -24,7 +24,7 @@ VaultKind
 VaultEntry<ViewT>::kind() const
 {
     XRPL_ASSERT(this->exists(), "xrpl::VaultEntry::kind : valid Vault sle");
-    auto const vaultKind = this->sleRef()[~sfVaultKind];
+    auto const vaultKind = this->sleRef().at(~sfVaultKind);
     if (vaultKind && *vaultKind == std::to_underlying(VaultKind::ClosedEnded))
         return VaultKind::ClosedEnded;
     return VaultKind::OpenEnded;

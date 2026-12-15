@@ -1,5 +1,5 @@
-#include <iostream>
 #include <mutex>
+#include <print>
 #include <thread>
 #include <vector>
 
@@ -9,7 +9,7 @@ void
 worker(int id)
 {
     std::lock_guard<std::mutex> lock(gMutex);
-    std::cout << "Hello from thread " << id << "\n";
+    std::println("Hello from thread {}", id);
 }
 
 int
@@ -23,6 +23,6 @@ main()
     for (auto& t : threads)
         t.join();
 
-    std::cout << "Hello from main thread\n";
+    std::println("Hello from main thread");
     return 0;
 }
