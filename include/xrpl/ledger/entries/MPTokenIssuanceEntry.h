@@ -53,6 +53,7 @@ public:
      * Returns true if the issuance is locked (lsfMPTLocked).
      *
      * @return true if lsfMPTLocked is set, false otherwise.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] bool
     isGlobalFrozen() const
@@ -65,6 +66,7 @@ public:
      * field is absent. Never exceeds 2**63-1.
      *
      * @return the maximum amount that may be outstanding for this issuance.
+     * @throws std::logic_error if the entry does not exist.
      */
     [[nodiscard]] std::int64_t
     maxAmount() const;
