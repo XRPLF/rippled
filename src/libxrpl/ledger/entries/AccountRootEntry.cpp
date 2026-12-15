@@ -17,7 +17,6 @@
 
 #include <cstdint>
 #include <limits>
-#include <optional>
 
 namespace xrpl {
 
