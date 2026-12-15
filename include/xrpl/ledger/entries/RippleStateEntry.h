@@ -119,6 +119,8 @@ public:
      * @param account the account whose authorization is checked.
      * @param issuer the account on the other side of the line.
      * @return true if @p issuer authorized @p account on this line.
+     *
+     * @throws std::logic_error if this entry does not exist.
      */
     [[nodiscard]] bool
     isAuthorized(AccountID const& account, AccountID const& issuer) const
