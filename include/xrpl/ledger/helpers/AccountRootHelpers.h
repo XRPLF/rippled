@@ -19,8 +19,11 @@ namespace xrpl {
 
 /**
  * Check if the issuer has the global freeze flag set.
+ *
+ * @param view The ledger view to read from
  * @param issuer The account to check
- * @return true if the account has global freeze set
+ * @return true if the account has global freeze set. false if it does not, if the account does
+ * not exist, or if issuer is XRP.
  */
 [[nodiscard]] bool
 isGlobalFrozen(ReadView const& view, AccountID const& issuer);
@@ -91,6 +94,11 @@ adjustOwnerCountImpl(
  * Returns the number of account reserves funded by this account: 1 for itself
  * (0 if sponsored by another account) plus the count of accounts it sponsors.
  * Shared by AccountRootEntry::reserve() and xrpLiquid().
+ *
+ * @param sle The account entry
+ * @param accountCountAdj Positive to add to the count, negative to reduce it
+ * @param j Journal for logging
+ * @return The account count, clamped to the range of std::uint32_t
  */
 std::uint32_t
 accountCountImpl(AccountRootEntryR const& sle, std::int32_t accountCountAdj, beast::Journal j);
@@ -256,6 +264,10 @@ getPseudoAccountFields();
 
 /**
  * Convenience overload that reads the account from the view.
+ *
+ * @param view The ledger view to read from
+ * @param accountId The account ID to check
+ * @return true if and only if the account exists and is a pseudo-account of any kind
  */
 [[nodiscard]] inline bool
 isPseudoAccount(ReadView const& view, AccountID const& accountId)
