@@ -229,7 +229,7 @@ getPageForToken(
     {
         np->setFieldH256(sfPreviousPageMin, *ppm);
 
-        if (NFTokenPageEntryW p3(Keylet(ltNFTOKEN_PAGE, *ppm), view))
+        if (NFTokenPageEntryW p3{Keylet(ltNFTOKEN_PAGE, *ppm), view})
         {
             p3->setFieldH256(sfNextPageMin, np->key());
             p3.updateInView();
