@@ -1252,7 +1252,7 @@ directSendNoFeeMPT(
     }
     else
     {
-        if (auto sle = MPTokenEntryW(mptID.key, uSenderID, view, j))
+        if (MPTokenEntryW sle(mptID.key, uSenderID, view, j); sle)
         {
             auto const senderBalance = sle->getFieldU64(sfMPTAmount);
             if (senderBalance < amt)
@@ -1281,7 +1281,7 @@ directSendNoFeeMPT(
     }
     else
     {
-        if (auto sle = MPTokenEntryW(mptID.key, uReceiverID, view, j))
+        if (MPTokenEntryW sle(mptID.key, uReceiverID, view, j); sle)
         {
             if (view.rules().enabled(featureMPTokensV2))
             {

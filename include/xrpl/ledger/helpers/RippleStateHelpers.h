@@ -294,7 +294,14 @@ deleteAMMTrustLine(
     DeleteAMMTrustLineOptions options = {});
 
 /**
- * Delete AMMs MPToken.
+ * Removes an AMM pseudo-account's MPToken from its owner directory and erases
+ * it. Does not change the owner count, which is irrelevant for an AMM.
+ *
+ * @param view The apply view to erase the MPToken from.
+ * @param sleMPT The AMM's MPToken. Must exist.
+ * @param ammAccountID The AMM pseudo-account that owns the MPToken.
+ * @param j Journal for logging.
+ * @return tesSUCCESS, or tefBAD_LEDGER if the directory removal fails
  */
 [[nodiscard]] TER
 deleteAMMMPToken(
