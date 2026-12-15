@@ -175,6 +175,19 @@ signerCountBasedOwnerCountDelta(std::size_t entryCount, Rules const& rules)
     return 2 + static_cast<int>(entryCount);
 }
 
+/**
+ * Removes an account's SignerList from the ledger, if one exists.
+ *
+ * @param registry The service registry, used to get the view journal.
+ * @param view The view to modify.
+ * @param accountKeylet The keylet of the account that owns the SignerList.
+ * @param ownerDirKeylet The keylet of the account's owner directory.
+ * @param signerListKeylet The keylet of the SignerList to remove.
+ * @param j The journal to log to.
+ *
+ * @return tesSUCCESS if the SignerList was removed or did not exist; tefBAD_LEDGER if the
+ * entry could not be removed from the owner directory.
+ */
 static TER
 removeSignersFromLedger(
     ServiceRegistry& registry,

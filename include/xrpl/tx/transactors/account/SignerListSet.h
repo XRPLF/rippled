@@ -83,6 +83,12 @@ private:
     TER
     destroySignerList();
 
+    /**
+     * Writes the quorum, flags, and signer entries from the transaction into a SignerList entry.
+     *
+     * @param ledgerEntry The SignerList entry to populate.
+     * @param flags The flags to set on the entry.
+     */
     void
     writeSignersToSLE(SignerListEntryW& ledgerEntry, std::uint32_t flags) const;
 };
