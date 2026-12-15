@@ -248,6 +248,20 @@ addEmptyHolding(
     MPTIssue const& mptIssue,
     beast::Journal journal);
 
+/**
+ * Removes @p accountID's MPToken for @p mptIssue if it holds nothing. The
+ * owner count is decreased and the MPToken is erased.
+ *
+ * @param ctx The apply view context.
+ * @param accountID The holder to remove the MPToken of.
+ * @param mptIssue The MPT whose holding to remove.
+ * @param journal Journal for logging.
+ * @return tesSUCCESS if the MPToken was removed, or if @p accountID is the
+ *         issuer and has no MPToken; tecOBJECT_NOT_FOUND if a non-issuer has
+ *         no MPToken; tecHAS_OBLIGATIONS if the MPToken still holds value
+ *         (see MPTokenEntry::hasObligations()); otherwise an error from
+ *         authorizeMPToken()
+ */
 [[nodiscard]] TER
 removeEmptyHolding(
     ApplyViewContext ctx,
@@ -261,6 +275,19 @@ removeEmptyHolding(
 //
 //------------------------------------------------------------------------------
 
+/**
+ * Locks @p saAmount of an MPT for an escrow: moves it from the holder's
+ * MPTAmount to the holder's LockedAmount, and adds it to the issuance's
+ * LockedAmount. The issuance's OutstandingAmount does not change.
+ *
+ * @param view The apply view to modify.
+ * @param uGrantorID The holder that funds the escrow. Must not be the issuer.
+ * @param saAmount The MPT amount to lock.
+ * @param j Journal for logging.
+ * @return tesSUCCESS, tecOBJECT_NOT_FOUND if the issuance or the holder's
+ *         MPToken does not exist, or tecINTERNAL if @p uGrantorID is the
+ *         issuer or a locked amount would overflow
+ */
 TER
 lockEscrowMPT(
     ApplyView& view,
