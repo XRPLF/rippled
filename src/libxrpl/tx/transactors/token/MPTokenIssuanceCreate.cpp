@@ -81,8 +81,6 @@ MPTokenIssuanceCreate::preflight(PreflightContext const& ctx)
         if (fee > kMaxTransferFee)
             return temBAD_TRANSFER_FEE;
 
-        // If a non-zero TransferFee is set then the tfTransferable flag
-        // must also be set.
         if (fee > 0u && !ctx.tx.isFlag(tfMPTCanTransfer))
             return temMALFORMED;
 
@@ -137,8 +135,8 @@ MPTokenIssuanceCreate::create(
 
     if (args.priorBalance)
     {
-        if (auto const ret =
-                acct.checkReserve(ctx, *args.priorBalance, sponsorSle, {.ownerCountDelta = 1});
+        if (auto const ret = acct.checkReserve(
+                ctx, *args.priorBalance, sponsorPtr(sponsorSle), {.ownerCountDelta = 1});
             !isTesSuccess(ret))
             return std::unexpected(ret);
     }

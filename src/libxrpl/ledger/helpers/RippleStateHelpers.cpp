@@ -306,7 +306,8 @@ trustDelete(
     SLE::Ref sleRippleState,
     AccountID const& uLowAccountID,
     AccountID const& uHighAccountID,
-    beast::Journal j)
+    beast::Journal j,
+    TrustDeleteOptions options)
 {
     // Detect legacy dirs.
     std::uint64_t const uLowNode = sleRippleState->getFieldU64(sfLowNode);
@@ -330,7 +331,14 @@ trustDelete(
     removeSponsorFromLedgerEntry(sleRippleState, sfLowSponsor);
 
     JLOG(j.trace()) << "trustDelete: Deleting ripple line: state";
-    view.erase(sleRippleState);
+    if (options.eraseMode == EraseMode::Persistent)
+    {
+        view.erasePersistent(sleRippleState);
+    }
+    else
+    {
+        view.erase(sleRippleState);
+    }
 
     return tesSUCCESS;
 }
@@ -344,7 +352,7 @@ trustDelete(
 static bool
 updateTrustLine(
     ApplyView& view,
-    SLE::pointer state,
+    SLE::Pointer state,
     bool bSenderHigh,
     AccountID const& sender,
     STAmount const& before,
@@ -354,7 +362,7 @@ updateTrustLine(
     if (!state)
         return false;
 
-    auto sle = AccountRootEntryW(sender, view);
+    AccountRootEntryW sle(sender, view, j);
     if (!sle)
         return false;
 
@@ -381,8 +389,8 @@ updateTrustLine(
     {
         // VFALCO Where is the line being deleted?
         // Clear the reserve of the sender, possibly delete the line!
-        auto currentSponsor =
-            getLedgerEntryReserveSponsor(view, state, bSenderHigh ? sfHighSponsor : sfLowSponsor);
+        auto currentSponsor = getLedgerEntryReserveSponsor(
+            view, state, j, bSenderHigh ? sfHighSponsor : sfLowSponsor);
         decreaseOwnerCount(view, sle, currentSponsor ? &*currentSponsor : nullptr, 1, j);
 
         // Clear reserve flag.
@@ -693,7 +701,11 @@ addEmptyHolding(
 
     // Can the account cover the trust line reserve ?
     if (auto const ret = sleDst.checkReserve(
-            ctx, priorBalance, sponsorSle, {.ownerCountDelta = 1}, tecNO_LINE_INSUF_RESERVE);
+            ctx,
+            priorBalance,
+            sponsorPtr(sponsorSle),
+            {.ownerCountDelta = 1},
+            tecNO_LINE_INSUF_RESERVE);
         !isTesSuccess(ret))
     {
         return ret;
@@ -727,7 +739,7 @@ removeEmptyHolding(
 {
     if (issue.native())
     {
-        auto const sle = AccountRootEntryW(accountID, ctx.view);
+        AccountRootEntryW const sle(accountID, ctx.view);
         if (!sle)
             return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -757,7 +769,8 @@ removeEmptyHolding(
         if (!sleLowAccount)
             return tecINTERNAL;  // LCOV_EXCL_LINE
 
-        auto currentLowSponsor = getLedgerEntryReserveSponsor(ctx.view, line, sfLowSponsor);
+        auto currentLowSponsor =
+            getLedgerEntryReserveSponsor(ctx.view, line, journal, sfLowSponsor);
 
         decreaseOwnerCount(
             ctx.view, sleLowAccount, currentLowSponsor ? &*currentLowSponsor : nullptr, 1, journal);
@@ -776,7 +789,8 @@ removeEmptyHolding(
         if (!sleHighAccount)
             return tecINTERNAL;  // LCOV_EXCL_LINE
 
-        auto currentHighSponsor = getLedgerEntryReserveSponsor(ctx.view, line, sfHighSponsor);
+        auto currentHighSponsor =
+            getLedgerEntryReserveSponsor(ctx.view, line, journal, sfHighSponsor);
 
         decreaseOwnerCount(
             ctx.view,
@@ -802,9 +816,10 @@ removeEmptyHolding(
 TER
 deleteAMMTrustLine(
     ApplyView& view,
-    SLE::pointer sleState,
+    SLE::Pointer sleState,
     std::optional<AccountID> const& ammAccountID,
-    beast::Journal j)
+    beast::Journal j,
+    DeleteAMMTrustLineOptions options)
 {
     if (!sleState || sleState->getType() != ltRIPPLE_STATE)
         return tecINTERNAL;  // LCOV_EXCL_LINE
@@ -812,8 +827,8 @@ deleteAMMTrustLine(
     auto const& [low, high] = std::minmax(
         sleState->getFieldAmount(sfLowLimit).getIssuer(),
         sleState->getFieldAmount(sfHighLimit).getIssuer());
-    auto sleLow = AccountRootEntryW(low, view);
-    auto sleHigh = AccountRootEntryW(high, view);
+    AccountRootEntryW sleLow(low, view, j);
+    AccountRootEntryW sleHigh(high, view, j);
     if (!sleLow || !sleHigh)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -833,9 +848,11 @@ deleteAMMTrustLine(
         return terNO_AMM;
 
     auto sponsorSle =
-        getLedgerEntryReserveSponsor(view, sleState, !ammLow ? sfLowSponsor : sfHighSponsor);
+        getLedgerEntryReserveSponsor(view, sleState, j, !ammLow ? sfLowSponsor : sfHighSponsor);
 
-    if (auto const ter = trustDelete(view, sleState, low, high, j); !isTesSuccess(ter))
+    if (auto const ter =
+            trustDelete(view, sleState, low, high, j, {.eraseMode = options.eraseMode});
+        !isTesSuccess(ter))
     {
         JLOG(j.error()) << "deleteAMMTrustLine: failed to delete the trustline.";
         return ter;
@@ -853,7 +870,7 @@ deleteAMMTrustLine(
 TER
 deleteAMMMPToken(
     ApplyView& view,
-    SLE::pointer sleMpt,
+    SLE::Pointer sleMpt,
     AccountID const& ammAccountID,
     beast::Journal j)
 {

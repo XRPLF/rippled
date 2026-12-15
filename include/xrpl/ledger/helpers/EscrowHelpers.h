@@ -1,3 +1,4 @@
+// cspell:words finishable
 #pragma once
 
 #include <xrpl/basics/Log.h>
@@ -50,7 +51,10 @@ escrowDestNotAccountResult(ApplyViewContext ctx, SLE::ConstRef sleDest)
 {
     if (sleDest->getAccountID(sfAccount) == ctx.tx[sfAccount])
     {
-        if (auto const sponsor = getTxReserveSponsor(ctx); !sponsor)
+        // Only the error is read, so the sponsor entry needs no journal.
+        if (auto const sponsor =
+                getTxReserveSponsor(ctx, beast::Journal{beast::Journal::getNullSink()});
+            !sponsor)
             return sponsor.error();  // LCOV_EXCL_LINE
     }
     return tefINTERNAL;
@@ -397,7 +401,11 @@ escrowUnlockApplyHelper<Issue>(
         auto& sponsor = *sponsorSle;
 
         if (auto const ret = destSle.checkReserve(
-                ctx, xrpBalance, sponsor, {.ownerCountDelta = 1}, tecNO_LINE_INSUF_RESERVE);
+                ctx,
+                xrpBalance,
+                sponsorPtr(sponsor),
+                {.ownerCountDelta = 1},
+                tecNO_LINE_INSUF_RESERVE);
             !isTesSuccess(ret))
         {
             JLOG(journal.trace()) << "Trust line does not exist. "
@@ -529,7 +537,8 @@ escrowUnlockApplyHelper<MPTIssue>(
 
         auto& sponsor = *sponsorSle;
 
-        if (auto const ret = destSle.checkReserve(ctx, xrpBalance, sponsor, {.ownerCountDelta = 1});
+        if (auto const ret =
+                destSle.checkReserve(ctx, xrpBalance, sponsorPtr(sponsor), {.ownerCountDelta = 1});
             !isTesSuccess(ret))
             return ret;
 

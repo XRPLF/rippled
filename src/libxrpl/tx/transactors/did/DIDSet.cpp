@@ -79,7 +79,6 @@ addSLE(ApplyContext& ctx, SLE::Ref sle, AccountID const& owner)
             return tecINSUFFICIENT_RESERVE;
     }
 
-    // Add ledger object to ledger
     ctx.view().insert(sle);
 
     // Add ledger object to owner's page

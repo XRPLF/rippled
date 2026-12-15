@@ -208,7 +208,7 @@ decreaseOwnerCountForObject(
     if (!validObjectType)
         return;  // LCOV_EXCL_LINE
 
-    auto sponsorSle = getLedgerEntryReserveSponsor(view, objectSle);
+    auto sponsorSle = getLedgerEntryReserveSponsor(view, objectSle, j);
     decreaseOwnerCount(view, accountSle, sponsorSle ? &*sponsorSle : nullptr, count, j);
 }
 
@@ -245,7 +245,7 @@ pseudoAccountAddress(ReadView const& view, UInt256 const& pseudoOwnerKey)
         RipeshaHasher rsh;
         auto const hash = sha512Half(i, view.header().parentHash, pseudoOwnerKey);
         rsh(hash.data(), hash.size());
-        AccountID const ret = AccountID::fromRaw(static_cast<RipeshaHasher::result_type>(rsh));
+        AccountID const ret = AccountID::fromRaw(static_cast<RipeshaHasher::ResultType>(rsh));
         if (!AccountRootEntryR(ret, view).exists())
             return ret;
     }
@@ -295,7 +295,7 @@ isPseudoAccount(AccountRootEntryR const& sleAcct)
            });
 }
 
-std::expected<SLE::pointer, TER>
+std::expected<SLE::Pointer, TER>
 createPseudoAccount(ApplyView& view, UInt256 const& pseudoOwnerKey, SField const& ownerField)
 {
     [[maybe_unused]]

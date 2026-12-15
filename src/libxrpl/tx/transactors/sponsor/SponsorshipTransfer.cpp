@@ -217,14 +217,14 @@ TER
 SponsorshipTransfer::preclaim(PreclaimContext const& ctx)
 {
     auto const objectID = ctx.tx[~sfObjectID];
-    auto const newSponsorSleExpected = getTxReserveSponsor(ctx.view, ctx.tx);
+    auto const newSponsorSleExpected = getTxReserveSponsor(ctx.view, ctx.tx, ctx.j);
     if (!newSponsorSleExpected)
         return newSponsorSleExpected.error();  // LCOV_EXCL_LINE
     auto const newSponsorSle = *newSponsorSleExpected;
 
     auto const account = ctx.tx[sfAccount];
     auto const sponseeID = ctx.tx[~sfSponsee].value_or(account);
-    auto const sponseeSle = AccountRootEntryR(sponseeID, ctx.view);
+    AccountRootEntryR const sponseeSle(sponseeID, ctx.view);
     if (!sponseeSle)
     {
         // If it is ending sponsorship, sfSponsee is user input, return terNO_ACCOUNT if it does not
@@ -240,7 +240,7 @@ SponsorshipTransfer::preclaim(PreclaimContext const& ctx)
     // Default setup with an account sponsorship transfer. If it is an object transfer, they will be
     // overridden to the object SLE and its type-specific sponsor field:
     // sfHighSponsor/sfLowSponsor for a RippleState, sfSponsor for other object types.
-    SLE::const_pointer targetSle = sponseeSle.rawSle();
+    SLE::ConstPointer targetSle = sponseeSle.rawSle();
     auto const* sponsorField = &sfSponsor;
 
     if (objectID.has_value())
@@ -356,7 +356,7 @@ SponsorshipTransfer::doApply()
             if (auto const ter = sponseeSle.checkReserve(
                     ctx_.getApplyViewContext(),
                     sponseeSle->getFieldAmount(sfBalance).xrp(),
-                    std::optional<AccountRootEntryR>{newSponsorSle},
+                    &newSponsorSle,
                     {.ownerCountDelta = ownerCountDelta});
                 !isTesSuccess(ter))
                 return ter;
@@ -426,7 +426,7 @@ SponsorshipTransfer::doApply()
                 if (auto const ter = sponseeSle.checkReserve(
                         ctx_.getApplyViewContext(),
                         balanceBeforeFee(sponseeSle.rawSle()),
-                        std::nullopt,
+                        nullptr,
                         {.ownerCountDelta = ownerCountDelta});
                     !isTesSuccess(ter))
                     return ter;
@@ -470,7 +470,7 @@ SponsorshipTransfer::doApply()
             if (auto const ter = sponseeSle.checkReserve(
                     ctx_.getApplyViewContext(),
                     sponseeSle->getFieldAmount(sfBalance).xrp(),
-                    std::optional<AccountRootEntryR>{newSponsorSle},
+                    &newSponsorSle,
                     {.accountCountDelta = 1});
                 !isTesSuccess(ter))
                 return ter;
@@ -515,7 +515,7 @@ SponsorshipTransfer::doApply()
             if (auto const ter = sponseeSle.checkReserve(
                     ctx_.getApplyViewContext(),
                     balanceBeforeFee(sponseeSle.rawSle()),
-                    std::nullopt,
+                    nullptr,
                     {.accountCountDelta = 1});
                 !isTesSuccess(ter))
                 return ter;
