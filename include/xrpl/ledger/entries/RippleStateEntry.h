@@ -87,6 +87,8 @@ public:
      * @param account the account whose side of the line is checked.
      * @param issuer the account on the other side of the line.
      * @return true if @p issuer froze this line for @p account.
+     *
+     * @throws std::logic_error if this entry does not exist.
      */
     [[nodiscard]] bool
     isIndividualFrozen(AccountID const& account, AccountID const& issuer) const
