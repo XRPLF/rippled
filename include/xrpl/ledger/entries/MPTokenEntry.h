@@ -136,6 +136,9 @@ public:
      * for an escrow. Does not change the issuance.
      *
      * @param amount The amount to move from MPTAmount to LockedAmount.
+     * @note The caller checks that the holder has enough funds, so an
+     *       underflow or overflow means the ledger is corrupt.
+     *
      * @return tesSUCCESS, or tecINTERNAL on underflow or overflow
      */
     [[nodiscard]] TER

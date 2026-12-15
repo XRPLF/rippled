@@ -101,34 +101,36 @@ MPTokenEntry<ViewT>::lockEscrow(STAmount const& amount)
 {
     auto const j = this->journal();
     auto const mptIssue = amount.get<MPTIssue>();
-    auto const holder = this->sleRef().getAccountID(sfAccount);
+    AccountID const holder = this->sleRef().at(sfAccount);
 
-    auto const amt = this->sleRef().getFieldU64(sfMPTAmount);
+    std::uint64_t const amt = this->sleRef().at(sfMPTAmount);
     auto const pay = amount.mpt().value();
 
-    // Underflow check for subtraction
+    // Underflow check for subtraction.
     if (!canSubtract(STAmount(mptIssue, amt), STAmount(mptIssue, pay)))
     {  // LCOV_EXCL_START
-        JLOG(j.error()) << "lockEscrowMPT: insufficient MPTAmount for " << to_string(holder) << ": "
-                        << amt << " < " << pay;
+        JLOG(j.error()) << "MPTokenEntry::lockEscrow: insufficient MPTAmount for "
+                        << to_string(holder) << ": " << amt << " < " << pay;
+        UNREACHABLE("xrpl::MPTokenEntry::lockEscrow : insufficient MPTAmount");
         return tecINTERNAL;
     }  // LCOV_EXCL_STOP
 
     this->sleRef()[sfMPTAmount] = amt - pay;
 
-    // Overflow check for addition
+    // Overflow check for addition.
     uint64_t const locked = this->sleRef()[~sfLockedAmount].valueOr(0);
 
     if (!canAdd(STAmount(mptIssue, locked), STAmount(mptIssue, pay)))
     {  // LCOV_EXCL_START
-        JLOG(j.error()) << "lockEscrowMPT: overflow on locked amount for " << to_string(holder)
-                        << ": " << locked << " + " << pay;
+        JLOG(j.error()) << "MPTokenEntry::lockEscrow: overflow on locked amount for "
+                        << to_string(holder) << ": " << locked << " + " << pay;
+        UNREACHABLE("xrpl::MPTokenEntry::lockEscrow : locked amount overflow");
         return tecINTERNAL;
     }  // LCOV_EXCL_STOP
 
     if (this->sleRef().isFieldPresent(sfLockedAmount))
     {
-        this->sleRef()[sfLockedAmount] += pay;
+        this->sleRef().at(sfLockedAmount) += pay;
     }
     else
     {
