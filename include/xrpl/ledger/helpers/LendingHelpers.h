@@ -747,6 +747,23 @@ isRounded(Asset const& asset, Number const& value, std::int32_t scale);
 // potential extra work at the end.
 enum class LoanPaymentType { Regular = 0, Late, Full, Overpayment };
 
+/**
+ * @brief Apply a payment to a Loan. Handles regular, late, full, and overpayments, as in
+ * make_payment from the XLS-66 spec, section 3.2.4.4.
+ *
+ * Modifies the Loan and updates it in the loan's view.
+ *
+ * @param asset The Vault's Asset.
+ * @param loan The Loan being paid. Its view supplies the rules and the parent close time.
+ * @param brokerSle The Loan's LoanBroker.
+ * @param amount The amount the borrower sends.
+ * @param paymentType The kind of payment. A late payment must use LoanPaymentType::Late.
+ * @param j Journal for logging.
+ * @return The parts of the payment on success. On failure, the error: tecKILLED if the Loan is
+ * already paid off, tecINTERNAL if the next payment due date is unset or the payment type is
+ * invalid, tecEXPIRED if the payment is late and the type is not Late, or the error that the
+ * payment computation returns (for example tecTOO_SOON or tecINSUFFICIENT_PAYMENT).
+ */
 std::expected<LoanPaymentParts, TER>
 loanMakePayment(
     Asset const& asset,
