@@ -1,7 +1,6 @@
 #include <xrpl/ledger/entries/CredentialEntry.h>
 
 #include <xrpl/basics/Log.h>
-#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
@@ -32,7 +31,6 @@ CredentialEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
             // LCOV_EXCL_START
             JLOG(this->journal().fatal())
                 << "CredentialEntry::removeFromLedger: can't retrieve owner account.";
-            UNREACHABLE("xrpl::CredentialEntry::removeFromLedger : owner account exists");
             return tecINTERNAL;
             // LCOV_EXCL_STOP
         }
