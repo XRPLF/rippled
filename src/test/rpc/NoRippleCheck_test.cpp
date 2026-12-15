@@ -25,8 +25,8 @@
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/resource/ResourceManager.h>
+#include <xrpl/resource/Tuning.h>
 #include <xrpl/resource/detail/Entry.h>
-#include <xrpl/resource/detail/Tuning.h>
 
 #include <chrono>
 #include <string>
@@ -313,7 +313,7 @@ class NoRippleCheckLimits_test : public beast::unit_test::Suite
             if (c.balance() > kWarningThreshold)
             {
                 using Ct = beast::AbstractClock<steady_clock>;
-                c.entry().localBalance =
+                c.entry().localSample =
                     DecayingSample<kDecayWindowSeconds, Ct>{steady_clock::now()};
             }
         };
