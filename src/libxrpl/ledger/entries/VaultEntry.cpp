@@ -40,9 +40,9 @@ VaultEntry<ViewT>::phase() const
     XRPL_ASSERT(this->exists(), "xrpl::VaultEntry::phase : valid Vault sle");
     return getVaultPhase(
         this->readView(),
-        this->sleRef()[~sfVaultKind],
-        this->sleRef()[~sfSubscriptionDate],
-        this->sleRef()[~sfRedemptionDate]);
+        this->sleRef().at(~sfVaultKind),
+        this->sleRef().at(~sfSubscriptionDate),
+        this->sleRef().at(~sfRedemptionDate));
 }
 
 template <typename ViewT>
