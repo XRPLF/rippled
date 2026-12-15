@@ -29,16 +29,17 @@ namespace xrpl {
 
 template <typename ViewT>
 XRPAmount
-AccountRootEntry<ViewT>::reserve(Adjustment adj) const
+AccountRootEntry<ViewT>::reserve(ReserveAdjustment adj) const
 {
     auto const& view = this->readView();
     auto const j = this->journal();
 
-    XRPL_ASSERT(this->exists(), "xrpl::accountReserve : valid sle");
+    XRPL_ASSERT(this->exists(), "xrpl::AccountRootEntry::reserve : entry exists");
 
     if (!view.rules().enabled(featureSponsor))
     {
-        XRPL_ASSERT(adj.accountCountDelta == 0, "xrpl::accountReserve : no account count delta");
+        XRPL_ASSERT(
+            adj.accountCountDelta == 0, "xrpl::AccountRootEntry::reserve : no account count delta");
         return view.fees().accountReserve(this->sleRef().at(sfOwnerCount) + adj.ownerCountDelta, 1);
     }
     std::uint32_t const currentOwnerCount = ownerCount(adj.ownerCountDelta);
@@ -54,7 +55,7 @@ AccountRootEntry<ViewT>::ownerCount(std::int32_t ownerCountAdj) const
 {
     auto const j = this->journal();
 
-    XRPL_ASSERT(this->exists(), "xrpl::ownerCount : sle is account root");
+    XRPL_ASSERT(this->exists(), "xrpl::AccountRootEntry::ownerCount : entry exists");
 
     AccountID const id = this->sleRef().at(sfAccount);
     std::uint32_t const currentOwnerCount = this->sleRef().at(sfOwnerCount);
@@ -63,7 +64,8 @@ AccountRootEntry<ViewT>::ownerCount(std::int32_t ownerCountAdj) const
 
     XRPL_ASSERT(
         currentOwnerCount >= sponsoredOwnerCount,
-        "xrpl::ownerCount : OwnerCount must be greater than or equal to SponsoredOwnerCount");
+        "xrpl::AccountRootEntry::ownerCount : OwnerCount must be greater than or equal to "
+        "SponsoredOwnerCount");
 
     std::int64_t deltaCount =
         static_cast<std::int64_t>(ownerCountAdj) - sponsoredOwnerCount + sponsoringOwnerCount;
@@ -97,22 +99,27 @@ TER
 AccountRootEntry<ViewT>::checkReserve(
     ApplyViewContext ctx,
     XRPAmount accBalance,
-    std::optional<AccountRootEntry<ReadView>> const& sponsorSle,
-    Adjustment adj,
+    AccountRootEntry<ApplyView> const* sponsor,
+    ReserveAdjustment adj,
     TER insufReserveCode) const
 {
-    // TODO: Swap to an assert after fixCleanup3_2_0 is retired.
     if (!this->exists())
         return tefINTERNAL;  // LCOV_EXCL_LINE
     XRPL_ASSERT(
-        !isTesSuccess(insufReserveCode), "xrpl::checkReserve : insufReserveCode is not tesSUCCESS");
+        &ctx.view == &this->readView(),
+        "xrpl::AccountRootEntry::checkReserve : context view is the view of the entry");
+    XRPL_ASSERT(
+        !isTesSuccess(insufReserveCode),
+        "xrpl::AccountRootEntry::checkReserve : insufReserveCode is not tesSUCCESS");
     if (ctx.view.rules().enabled(featureSponsor))
     {
-        if (sponsorSle)
+        if (sponsor != nullptr)
         {
-            AccountRootEntry<ReadView> const& sponsor = *sponsorSle;
+            XRPL_ASSERT(
+                &ctx.view == &sponsor->readView(),
+                "xrpl::AccountRootEntry::checkReserve : context view is the view of the sponsor");
             auto const sle = ctx.view.read(
-                keylet::sponsorship(sponsor->at(sfAccount), this->sleRef().at(sfAccount)));
+                keylet::sponsorship((*sponsor)->at(sfAccount), this->sleRef().at(sfAccount)));
 
             // A reserve-sponsored tx must carry a sponsor signature
             // (cosigning path) and/or have a pre-existing sponsorship SLE
@@ -135,8 +142,8 @@ AccountRootEntry<ViewT>::checkReserve(
                     return insufReserveCode;
             }
 
-            auto const sponsorBalance = sponsor->at(sfBalance).xrp();
-            XRPAmount const sponsorReserve = sponsor.reserve(adj);
+            auto const sponsorBalance = (*sponsor)->at(sfBalance).xrp();
+            XRPAmount const sponsorReserve = sponsor->reserve(adj);
 
             if (sponsorBalance < sponsorReserve)
                 return insufReserveCode;
@@ -151,12 +158,13 @@ AccountRootEntry<ViewT>::checkReserve(
     else
     {
         XRPL_ASSERT(
-            !sponsorSle,
-            "xrpl::checkReserve : featureSponsor disabled and sponsorSle not provided");
-        XRPL_ASSERT(adj.accountCountDelta == 0, "xrpl::checkReserve : accountCountDelta is 0");
-        auto const reserve = ctx.view.fees().accountReserve(
-            this->sleRef().at(sfOwnerCount) + adj.ownerCountDelta, 1);
-        if (accBalance < reserve)
+            sponsor == nullptr,
+            "xrpl::AccountRootEntry::checkReserve : featureSponsor disabled and sponsor not "
+            "provided");
+        XRPL_ASSERT(
+            adj.accountCountDelta == 0,
+            "xrpl::AccountRootEntry::checkReserve : accountCountDelta is 0");
+        if (accBalance < this->reserve(adj))
             return insufReserveCode;
     }
     return tesSUCCESS;
@@ -164,15 +172,16 @@ AccountRootEntry<ViewT>::checkReserve(
 
 template <typename ViewT>
 TER
-AccountRootEntry<ViewT>::checkReserve(ApplyViewContext ctx, XRPAmount accBalance, Adjustment adj)
-    const
+AccountRootEntry<ViewT>::checkReserve(
+    ApplyViewContext ctx,
+    XRPAmount accBalance,
+    ReserveAdjustment adj) const
 {
-    auto const sponsorExp = getEffectiveTxReserveSponsor(ctx, *this);
+    auto sponsorExp = getEffectiveTxReserveSponsor(ctx, *this);
     if (!sponsorExp)
         return sponsorExp.error();  // LCOV_EXCL_LINE
 
-    std::optional<AccountRootEntry<ReadView>> const sponsorSle(*sponsorExp);
-    return checkReserve(ctx, accBalance, sponsorSle, adj);
+    return checkReserve(ctx, accBalance, sponsorPtr(*sponsorExp), adj);
 }
 
 template <typename ViewT>
@@ -226,7 +235,7 @@ AccountRootEntry<ViewT>::isPseudoAccount() const
 template <typename ViewT>
 void
 AccountRootEntry<ViewT>::adjustOwnerCountSigned(
-    AccountRootEntry<ApplyView>* sponsorSle,
+    AccountRootEntry<ApplyView>* sponsor,
     std::int32_t adjustment)
     requires Base::kIsWritable
 {
@@ -235,31 +244,38 @@ AccountRootEntry<ViewT>::adjustOwnerCountSigned(
 
     if (view.rules().enabled(featureSponsor))
     {
-        XRPL_ASSERT(this->exists(), "xrpl::adjustOwnerCountSigned : valid account sle");
+        XRPL_ASSERT(
+            this->exists(), "xrpl::AccountRootEntry::adjustOwnerCountSigned : valid account sle");
         if (!this->exists())
             return;  // LCOV_EXCL_LINE
 
         AccountID const accountID = this->sleRef().at(sfAccount);
 
-        XRPL_ASSERT(adjustment, "xrpl::adjustOwnerCountSigned : nonzero adjustment input");
+        XRPL_ASSERT(
+            adjustment,
+            "xrpl::AccountRootEntry::adjustOwnerCountSigned : nonzero adjustment input");
 
         OwnerCounts const currentOwnerCount(this->rawSle());
         OwnerCounts totalOwnerCount(currentOwnerCount);
 
-        if (sponsorSle != nullptr)
+        if (sponsor != nullptr)
         {
-            AccountRootEntry<ApplyView>& sponsor = *sponsorSle;
-            AccountID const sponsorID = sponsor->at(sfAccount);
+            XRPL_ASSERT(
+                &sponsor->applyView() == &view,
+                "xrpl::AccountRootEntry::adjustOwnerCountSigned : sponsor is over the view of the "
+                "entry");
+            AccountRootEntry<ApplyView>& sponsorRef = *sponsor;
+            AccountID const sponsorID = sponsorRef->at(sfAccount);
 
             totalOwnerCount.sponsored = detail::adjustOwnerCountImpl(
                 view, this->mutableRawSle(), sfSponsoredOwnerCount, accountID, adjustment, j);
 
             {
-                OwnerCounts const sponsorCurrent(sponsor.rawSle());
+                OwnerCounts const sponsorCurrent(sponsorRef.rawSle());
                 OwnerCounts sponsorAdjustment(sponsorCurrent);
                 sponsorAdjustment.sponsoring = detail::adjustOwnerCountImpl(
                     view,
-                    sponsor.mutableRawSle(),
+                    sponsorRef.mutableRawSle(),
                     sfSponsoringOwnerCount,
                     sponsorID,
                     adjustment,
@@ -285,12 +301,19 @@ AccountRootEntry<ViewT>::adjustOwnerCountSigned(
     }
     else
     {
-        XRPL_ASSERT(this->exists(), "xrpl::adjustOwnerCountSigned : valid account sle");
+        XRPL_ASSERT(
+            this->exists(),
+            "xrpl::AccountRootEntry::adjustOwnerCountSigned : valid account sle without Sponsor");
         if (!this->exists())
             return;
         // The remaining checks are only asserts, to preserve the existing behavior.
-        XRPL_ASSERT(sponsorSle == nullptr, "xrpl::adjustOwnerCountSigned : sponsor not enabled");
-        XRPL_ASSERT(adjustment, "xrpl::adjustOwnerCount : nonzero adjustment input");
+        XRPL_ASSERT(
+            sponsor == nullptr,
+            "xrpl::AccountRootEntry::adjustOwnerCountSigned : sponsor not enabled");
+        XRPL_ASSERT(
+            adjustment,
+            "xrpl::AccountRootEntry::adjustOwnerCountSigned : nonzero adjustment input without "
+            "Sponsor");
         std::uint32_t const current{this->sleRef().at(sfOwnerCount)};
         AccountID const id = this->sleRef().at(sfAccount);
         std::uint32_t const adjusted = detail::confineOwnerCount(current, adjustment, id, j);
@@ -308,17 +331,17 @@ AccountRootEntry<ViewT>::adjustOwnerCountSigned(
 template <typename ViewT>
 void
 AccountRootEntry<ViewT>::increaseOwnerCount(
-    AccountRootEntry<ApplyView>* sponsorSle,
-    std::uint32_t count)
+    std::uint32_t count,
+    AccountRootEntry<ApplyView>* sponsor)
     requires Base::kIsWritable
 {
     XRPL_ASSERT(
         count != 0 && count <= std::numeric_limits<std::int32_t>::max(),
-        "xrpl::increaseOwnerCount : count in signed delta range");
+        "xrpl::AccountRootEntry::increaseOwnerCount : count in signed delta range");
     if (count == 0 || count > std::numeric_limits<std::int32_t>::max())
         return;  // LCOV_EXCL_LINE
 
-    adjustOwnerCountSigned(sponsorSle, static_cast<std::int32_t>(count));
+    adjustOwnerCountSigned(sponsor, static_cast<std::int32_t>(count));
 }
 
 template <typename ViewT>
@@ -326,21 +349,25 @@ void
 AccountRootEntry<ViewT>::increaseOwnerCount(ApplyViewContext ctx, std::uint32_t count)
     requires Base::kIsWritable
 {
+    XRPL_ASSERT(
+        &ctx.view == &this->applyView(),
+        "xrpl::AccountRootEntry::increaseOwnerCount : context view is the view of the entry");
     auto sponsorExp = getEffectiveTxReserveSponsor(ctx, *this);
 
     // The sponsor's existence is validated by checkReserve/checkSponsor before
     // any owner-count mutation, so loading it here cannot fail.
     XRPL_ASSERT(
-        sponsorExp.has_value(), "xrpl::increaseOwnerCount : sponsor validated before mutation");
+        sponsorExp.has_value(),
+        "xrpl::AccountRootEntry::increaseOwnerCount : sponsor validated before mutation");
 
-    increaseOwnerCount(sponsorExp && *sponsorExp ? &**sponsorExp : nullptr, count);
+    increaseOwnerCount(count, sponsorExp ? sponsorPtr(*sponsorExp) : nullptr);
 }
 
 template <typename ViewT>
 void
 AccountRootEntry<ViewT>::decreaseOwnerCount(
-    AccountRootEntry<ApplyView>* sponsorSle,
-    std::uint32_t count)
+    std::uint32_t count,
+    AccountRootEntry<ApplyView>* sponsor)
     requires Base::kIsWritable
 {
     XRPL_ASSERT(
@@ -349,7 +376,7 @@ AccountRootEntry<ViewT>::decreaseOwnerCount(
     if (count == 0 || count > std::numeric_limits<std::int32_t>::max())
         return;  // LCOV_EXCL_LINE
 
-    adjustOwnerCountSigned(sponsorSle, -static_cast<std::int32_t>(count));
+    adjustOwnerCountSigned(sponsor, -static_cast<std::int32_t>(count));
 }
 
 template <typename ViewT>
@@ -357,7 +384,8 @@ std::expected<AccountRootEntry<ApplyView>, TER>
 AccountRootEntry<ViewT>::createPseudoAccount(
     ApplyView& view,
     UInt256 const& pseudoOwnerKey,
-    SField const& ownerField)
+    SField const& ownerField,
+    beast::Journal j)
     requires Base::kIsWritable
 {
     [[maybe_unused]]
@@ -367,14 +395,14 @@ AccountRootEntry<ViewT>::createPseudoAccount(
             fields.begin(),
             fields.end(),
             [&ownerField](SField const* sf) -> bool { return *sf == ownerField; }) == 1,
-        "xrpl::createPseudoAccount : valid owner field");
+        "xrpl::AccountRootEntry::createPseudoAccount : valid owner field");
 
     auto const accountId = pseudoAccountAddress(view, pseudoOwnerKey);
     if (accountId == beast::kZero)
         return std::unexpected(tecDUPLICATE);
 
     // Create pseudo-account.
-    AccountRootEntry<ApplyView> account(accountId, view);
+    AccountRootEntry<ApplyView> account(accountId, view, j);
     account.newSle();
     account->setAccountID(sfAccount, accountId);
     account->setFieldAmount(sfBalance, STAmount{});
