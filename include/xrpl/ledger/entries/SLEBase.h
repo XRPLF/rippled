@@ -453,9 +453,13 @@ public:
         if (!exists())
             Throw<std::logic_error>("xrpl::SLEBase::eraseFromView : entry does not exist");
         if (eraseMode == EraseMode::Persistent)
+        {
             view_->erasePersistent(sle_);
+        }
         else
+        {
             view_->erase(sle_);
+        }
         sle_ = nullptr;
     }
 
