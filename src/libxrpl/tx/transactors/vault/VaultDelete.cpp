@@ -111,7 +111,7 @@ VaultDelete::doApply()
         return ter;
 
     auto const& pseudoID = vault->at(sfAccount);
-    auto pseudoAcct = AccountRootEntryW(pseudoID, view());
+    AccountRootEntryW pseudoAcct(pseudoID, view(), j_);
     if (!pseudoAcct)
     {
         // LCOV_EXCL_START
@@ -157,7 +157,7 @@ VaultDelete::doApply()
         return tefBAD_LEDGER;
         // LCOV_EXCL_STOP
     }
-    decreaseOwnerCountForObject(view(), pseudoAcct, mpt, 1, j_);
+    decreaseOwnerCountForObject(view(), pseudoAcct, mpt, 1);
 
     view().erase(mpt);
 
@@ -206,7 +206,7 @@ VaultDelete::doApply()
         // LCOV_EXCL_STOP
     }
 
-    auto owner = AccountRootEntryW(ownerID, view());
+    AccountRootEntryW owner(ownerID, view(), j_);
     if (!owner)
     {
         // LCOV_EXCL_START
@@ -216,7 +216,7 @@ VaultDelete::doApply()
     }
 
     // We are destroying Vault and PseudoAccount, hence decrease by 2
-    decreaseOwnerCountForObject(view(), owner, vault, 2, j_);
+    decreaseOwnerCountForObject(view(), owner, vault, 2);
 
     // Destroy the vault.
     view().erase(vault);

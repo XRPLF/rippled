@@ -8,6 +8,7 @@
 #include <xrpl/protocol/SeqProxy.h>
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 
@@ -81,11 +82,11 @@ private:
     operator<(Key const& lhs, Key const& rhs);
 
     // Calculate the salted key for the given account
-    UInt256
-    accountKey(AccountID const& account);
+    [[nodiscard]] UInt256
+    accountKey(AccountID const& account) const;
 
 public:
-    using const_iterator = std::map<Key, std::shared_ptr<STTx const>>::const_iterator;
+    using ConstIterator = std::map<Key, std::shared_ptr<STTx const>>::const_iterator;
 
 public:
     explicit CanonicalTXSet(LedgerHash const& saltHash) : salt_(saltHash)
@@ -105,6 +106,20 @@ public:
     std::shared_ptr<STTx const>
     popAcctTransaction(std::shared_ptr<STTx const> const& tx);
 
+    /**
+     * @return How many transactions the set holds from @p account.
+     */
+    [[nodiscard]] std::size_t
+    accountTxCount(AccountID const& account) const;
+
+    /**
+     * Erases the transactions from @p account for which @p pred returns true.
+     *
+     * @return How many transactions were erased.
+     */
+    std::size_t
+    eraseAccountTxsIf(AccountID const& account, std::function<bool(STTx const&)> const& pred);
+
     void
     reset(LedgerHash const& salt)
     {
@@ -112,19 +127,19 @@ public:
         map_.clear();
     }
 
-    const_iterator
-    erase(const_iterator const& it)
+    ConstIterator
+    erase(ConstIterator const& it)
     {
         return map_.erase(it);
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     begin() const
     {
         return map_.begin();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     end() const
     {
         return map_.end();
@@ -148,6 +163,14 @@ public:
     }
 
 private:
+    // The first transaction from the account whose salted key is @p effectiveAccount, if any.
+    [[nodiscard]] ConstIterator
+    accountBegin(UInt256 const& effectiveAccount) const;
+
+    // Past the last transaction from the account whose salted key is @p effectiveAccount.
+    [[nodiscard]] ConstIterator
+    accountEnd(UInt256 const& effectiveAccount) const;
+
     std::map<Key, std::shared_ptr<STTx const>> map_;
 
     // Used to salt the accounts so people can't mine for low account numbers
