@@ -28,10 +28,10 @@ MPTokenEntry<ViewT>::isFrozen(AccountID const& account, std::uint8_t depth) cons
     auto const& view = this->readView();
 
     XRPL_ASSERT(
-        this->sleRef()[sfAccount] == account,
+        this->sleRef().at(sfAccount) == account,
         "xrpl::MPTokenEntry::isFrozen : valid MPToken holder");
 
-    MPTID const mptID = this->sleRef()[sfMPTokenIssuanceID];
+    MPTID const mptID = this->sleRef().at(sfMPTokenIssuanceID);
     auto const issuanceSle = view.read(keylet::mptokenIssuance(mptID));
 
     if ((issuanceSle && isGlobalFrozen(*issuanceSle)) || this->sleRef().isFlag(lsfMPTLocked))

@@ -172,6 +172,14 @@ Mold:
      mold 3.0.0 (compatible with GNU ld)
      /nix/store/0n2rp9zd2w1nykxrrm5znp863avnwpgb-mold-unwrapped-wrapper-3.0.0/bin/mold
 
+MemorySanitizer toolchain:
+  ✅ msan-clang
+     clang version 23.1.5
+     /nix/store/5lh9fwc1p9k3lybibzp3l5cyzx4wcwis-clang-wrapper-23.1.5/bin/clang
+  ✅ msan-clang++
+     clang version 23.1.5
+     /nix/store/5lh9fwc1p9k3lybibzp3l5cyzx4wcwis-clang-wrapper-23.1.5/bin/clang++
+
 Skipping git-over-HTTPS check (CHECK_TOOLS_SKIP_CLONE is set).
 
-✅ All 54 checked tools are present and runnable.
+✅ All 56 checked tools are present and runnable.
