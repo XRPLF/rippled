@@ -3,6 +3,7 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/JTx.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/credentials.h>
@@ -33,7 +34,9 @@
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STIssue.h>
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -3283,6 +3286,49 @@ private:
         runScenario(all_, tecPATH_DRY);
     }
 
+    // A VaultCreate whose Asset is an IOU with the currency code "XRP" (badCurrency()). The JSON
+    // parser refuses such an Issue, so the transaction is built with a valid IOU, then patched and
+    // re-signed in binary form, as a client submitting a tx_blob would. Before
+    // fixLendingProtocolV1_2 the Vault is created; after it VaultCreate fails with
+    // temBAD_CURRENCY, as TrustSet and EscrowCreate do.
+    void
+    testVaultCreateBadCurrency()
+    {
+        using namespace test::jtx;
+
+        auto const runScenario = [this](FeatureBitset const& features, TER expected) {
+            Env env{*this, features};
+            Account const owner{"owner"};
+            Account const issuer{"issuer"};
+            env.fund(XRP(1'000'000), owner, issuer);
+            env(fset(issuer, asfDefaultRipple));
+            env.close();
+
+            Issue const bad{badCurrency(), issuer.id()};
+            Vault const vault{env};
+            auto const [tx, keylet] =
+                vault.create({.owner = owner, .asset = issuer["USD"].asset()});
+
+            JTx jt = env.jt(tx, Ter(expected));
+            STTx patched = *jt.stx;
+            patched.setFieldIssue(sfAsset, STIssue{sfAsset, bad});
+            patched.sign(owner.pk(), owner.sk());
+            jt.stx = std::make_shared<STTx const>(std::move(patched));
+            env.submit(jt);
+            env.close();
+
+            auto const sleVault = env.le(keylet);
+            BEAST_EXPECT((sleVault != nullptr) == isTesSuccess(expected));
+            if (sleVault)
+                BEAST_EXPECT(sleVault->at(sfAsset) == Asset{bad});
+        };
+
+        testcase("VaultCreate with a badCurrency IOU asset (pre-fixLendingProtocolV1_2)");
+        runScenario(all_ - fixLendingProtocolV1_2, tesSUCCESS);
+        testcase("VaultCreate with a badCurrency IOU asset (post-fixLendingProtocolV1_2)");
+        runScenario(all_, temBAD_CURRENCY);
+    }
+
 public:
     void
     run() override
@@ -3315,6 +3361,7 @@ public:
         testZeroPayoutBelowOneUnitSharePrice();
         testBugDepositDustFromPowerOfTenBalance();
         testBugShareWithdrawAboveXrpRange();
+        testVaultCreateBadCurrency();
     }
 };
 
