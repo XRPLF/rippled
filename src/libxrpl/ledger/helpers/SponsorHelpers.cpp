@@ -1,5 +1,6 @@
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
