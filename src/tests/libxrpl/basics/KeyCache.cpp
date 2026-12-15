@@ -1,6 +1,6 @@
 #include <xrpl/basics/TaggedCache.h>
-#include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/detail/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/protocol/Protocol.h>
 
@@ -12,28 +12,24 @@
 
 namespace xrpl {
 
-class KeyCacheTest : public ::testing::Test
+struct KeyCacheTest : public ::testing::Test
 {
 public:
     using Cache = TaggedCache<std::string, int, true>;
 
     static constexpr std::chrono::seconds kExpiration{2};
 
-protected:
-    beast::Journal const j_{TestSink::instance()};
-    TestStopwatch clock_;  ///< ManualClock starts at zero
+public:
+    beast::Journal const j{TestSink::instance()};
+    TestStopwatch clock;  ///< ManualClock starts at zero
 };
 
 TEST_F(KeyCacheTest, key_cache)
 {
     using namespace std::chrono_literals;
-    TestStopwatch clock;
-    clock.set(0);
 
     using Key = std::string;
     using Cache = TaggedCache<Key, int, true>;
-
-    beast::Journal const j{TestSink::instance()};
 
     // Insert an item, retrieve it, and age it so it gets purged.
     {
@@ -88,7 +84,7 @@ TEST_F(KeyCacheTest, key_cache)
 
 TEST_F(KeyCacheTest, touch_if_exists_counts_hits_and_misses)
 {
-    Cache c("test", LedgerIndex(1), kExpiration, clock_, j_);
+    Cache c("test", LedgerIndex(1), kExpiration, clock, j);
     EXPECT_FLOAT_EQ(c.getHitRate(), 0.0f);
 
     EXPECT_TRUE(c.insert("one"));
@@ -101,7 +97,7 @@ TEST_F(KeyCacheTest, touch_if_exists_counts_hits_and_misses)
 
 TEST_F(KeyCacheTest, sweep_counts_removals)
 {
-    Cache c("test", LedgerIndex(2), kExpiration, clock_, j_);
+    Cache c("test", LedgerIndex(2), kExpiration, clock, j);
 
     EXPECT_TRUE(c.insert("one"));
     EXPECT_TRUE(c.insert("two"));
@@ -109,19 +105,19 @@ TEST_F(KeyCacheTest, sweep_counts_removals)
     EXPECT_EQ(c.getTrackSize(), 2);
 
     // A repeat insert half way to expiry refreshes the entry and is not counted again.
-    clock_.advance(kExpiration / 2);
+    clock.advance(kExpiration / 2);
     EXPECT_FALSE(c.insert("two"));
     EXPECT_EQ(c.getCacheSize(), 2);
 
     // At the expiry of "one", only "one" ages out: the refreshed "two" has half its age left, so
     // the cache count follows the map down by one.
-    clock_.advance(kExpiration / 2);
+    clock.advance(kExpiration / 2);
     c.sweep();
     EXPECT_EQ(c.getCacheSize(), 1);
     EXPECT_EQ(c.getTrackSize(), 1);
 
     // Another half expiry later "two" ages out as well.
-    clock_.advance(kExpiration / 2);
+    clock.advance(kExpiration / 2);
     c.sweep();
     EXPECT_EQ(c.getCacheSize(), 0);
     EXPECT_EQ(c.getTrackSize(), 0);

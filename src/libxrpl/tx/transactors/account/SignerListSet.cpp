@@ -364,7 +364,7 @@ SignerListSet::destroySignerList()
     auto const accountKeylet = keylet::account(accountID_);
     // Destroying the signer list is only allowed if either the master key
     // is enabled or there is a regular key.
-    SLE::pointer const ledgerEntry = view().peek(accountKeylet);
+    SLE::Pointer const ledgerEntry = view().peek(accountKeylet);
     if (!ledgerEntry)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -406,7 +406,6 @@ SignerListSet::writeSignersToSLE(SignerListEntryW& ledgerEntry, std::uint32_t fl
             obj.setFieldH256(sfWalletLocator, *entry.tag);
     }
 
-    // Assign the SignerEntries.
     ledgerEntry->setFieldArray(sfSignerEntries, toLedger);
 }
 
