@@ -258,6 +258,8 @@ LoanManage::defaultLoan(
     if (getVaultVersion(vaultSle) == VaultVersion::FixedPrecision)
         return defaultLoanFixedPrecision(loanSle, brokerSle, vaultSle, j);
 
+    auto& view = loanSle.applyView();
+
     auto const vaultAsset = *vaultSle->at(sfAsset);
     // Calculate the amount of the Default that First-Loss Capital covers:
 

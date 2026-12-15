@@ -1090,7 +1090,7 @@ doOverpayment(
     // Attempt to re-amortize the loan with the overpayment applied.
     // This modifies the temporary copies, leaving the proxies unchanged.
     auto const ret = tryOverpayment(
-        rules,
+        loan.readView().rules(),
         asset,
         loanScale,
         overpaymentComponents,
