@@ -27,7 +27,7 @@ DelegateEntry<ViewT>::checkTxPermission(STTx const& tx) const
         return terNO_DELEGATE_PERMISSION;
 
     auto const& sle = this->sleRef();
-    auto const permissionArray = sle.getFieldArray(sfPermissions);
+    auto const& permissionArray = sle.getFieldArray(sfPermissions);
     auto const txPermission = Permission::txToPermissionType(tx.getTxnType());
 
     bool const allowed = std::ranges::any_of(permissionArray, [&](auto const& permission) {
@@ -46,13 +46,13 @@ DelegateEntry<ViewT>::getGranularPermission(TxType const& type) const
         return granularPermissions;
 
     auto const& sle = this->sleRef();
-    auto const permissionArray = sle.getFieldArray(sfPermissions);
+    auto const& permissionArray = sle.getFieldArray(sfPermissions);
     for (auto const& permission : permissionArray)
     {
         auto const permissionValue = permission.at(sfPermissionValue);
         auto const granularValue = static_cast<GranularPermissionType>(permissionValue);
         auto const& permType = Permission::getInstance().getGranularTxType(granularValue);
-        if (permType && *permType == type)
+        if (permType == type)
             granularPermissions.insert(granularValue);
     }
 
