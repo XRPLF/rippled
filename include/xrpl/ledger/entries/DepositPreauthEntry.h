@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/OwnedEntryOps.h>
 #include <xrpl/ledger/entries/SLEBase.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Indexes.h>
@@ -12,8 +13,23 @@
 
 #include <set>
 #include <utility>
+#include <vector>
 
 namespace xrpl {
+
+/**
+ * A DepositPreauth is only in its owner's directory. Unlike most owned
+ * entries, the root page is not kept when the directory empties.
+ */
+template <>
+struct OwnedEntryTraits<ltDEPOSIT_PREAUTH> : OwnedEntryDefaults
+{
+    static std::vector<OwnerDir>
+    dirs(STLedgerEntry const& sle)
+    {
+        return {{sle[sfAccount], sfOwnerNode, false}};
+    }
+};
 
 template <typename ViewT>
 class DepositPreauthEntry : public SLEBase<ViewT, ltDEPOSIT_PREAUTH>

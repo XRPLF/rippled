@@ -167,14 +167,6 @@ DepositPreauth::doApply()
         if (!sleOwner)
             return {tefINTERNAL};
 
-        // A preauth counts against the reserve of the issuing account, but we
-        // check the starting balance because we want to allow dipping into the
-        // reserve to pay fees.
-        if (auto const ret = checkReserve(
-                applyViewContext, sleOwner, preFeeBalance_, {.ownerCountDelta = 1}, j_);
-            !isTesSuccess(ret))
-            return ret;
-
         // Preclaim already verified that the Preauth entry does not yet exist.
         // Create and populate the Preauth entry.
         AccountID const auth{ctx_.tx[sfAuthorize]};
@@ -183,22 +175,11 @@ DepositPreauth::doApply()
 
         entryPreauth->setAccountID(sfAccount, accountID_);
         entryPreauth->setAccountID(sfAuthorize, auth);
-        entryPreauth.insertIntoView();
-
-        auto const page = view().dirInsert(
-            keylet::ownerDir(accountID_), entryPreauth.keylet(), describeOwnerDir(accountID_));
-
-        JLOG(j_.trace()) << "Adding DepositPreauth to owner directory "
-                         << to_string(entryPreauth.key()) << ": " << (page ? "success" : "failure");
-
-        if (!page)
-            return tecDIR_FULL;  // LCOV_EXCL_LINE
-
-        entryPreauth->setFieldU64(sfOwnerNode, *page);
-
-        // If we succeeded, the new entry counts against the creator's reserve.
-        increaseOwnerCount(applyViewContext, sleOwner, 1, j_);
-        addSponsorToLedgerEntry(applyViewContext, entryPreauth.mutableRawSle());
+        // A preauth counts against the reserve of the issuing account, but we check the starting
+        // balance because we want to allow dipping into the reserve to pay fees.
+        if (auto const ter = entryPreauth.create(applyViewContext, sleOwner, preFeeBalance_);
+            !isTesSuccess(ter))
+            return ter;
     }
     else if (ctx_.tx.isFieldPresent(sfUnauthorize))
     {
@@ -211,14 +192,6 @@ DepositPreauth::doApply()
         auto const sleOwner = view().peek(keylet::account(accountID_));
         if (!sleOwner)
             return tefINTERNAL;  // LCOV_EXCL_LINE
-
-        // A preauth counts against the reserve of the issuing account, but we
-        // check the starting balance because we want to allow dipping into the
-        // reserve to pay fees.
-        if (auto const ret = checkReserve(
-                applyViewContext, sleOwner, preFeeBalance_, {.ownerCountDelta = 1}, j_);
-            !isTesSuccess(ret))
-            return ret;
 
         // Preclaim already verified that the Preauth entry does not yet exist.
         // Create and populate the Preauth entry.
@@ -242,22 +215,11 @@ DepositPreauth::doApply()
         entryPreauth->setAccountID(sfAccount, accountID_);
         entryPreauth->peekFieldArray(sfAuthorizeCredentials) = std::move(sortedLE);
 
-        entryPreauth.insertIntoView();
-
-        auto const page = view().dirInsert(
-            keylet::ownerDir(accountID_), entryPreauth.keylet(), describeOwnerDir(accountID_));
-
-        JLOG(j_.trace()) << "Adding DepositPreauth to owner directory "
-                         << to_string(entryPreauth.key()) << ": " << (page ? "success" : "failure");
-
-        if (!page)
-            return tecDIR_FULL;  // LCOV_EXCL_LINE
-
-        entryPreauth->setFieldU64(sfOwnerNode, *page);
-
-        // If we succeeded, the new entry counts against the creator's reserve.
-        increaseOwnerCount(applyViewContext, sleOwner, 1, j_);
-        addSponsorToLedgerEntry(applyViewContext, entryPreauth.mutableRawSle());
+        // A preauth counts against the reserve of the issuing account, but we check the starting
+        // balance because we want to allow dipping into the reserve to pay fees.
+        if (auto const ter = entryPreauth.create(applyViewContext, sleOwner, preFeeBalance_);
+            !isTesSuccess(ter))
+            return ter;
     }
     else if (ctx_.tx.isFieldPresent(sfUnauthorizeCredentials))
     {
@@ -280,26 +242,12 @@ DepositPreauth::removeFromLedger(ApplyView& view, UInt256 const& preauthIndex, b
         return tecNO_ENTRY;
     }
 
-    AccountID const account{(*slePreauth)[sfAccount]};
-    std::uint64_t const page{(*slePreauth)[sfOwnerNode]};
-    if (!view.dirRemove(keylet::ownerDir(account), page, preauthIndex, false))
-    {
-        // LCOV_EXCL_START
-        JLOG(j.fatal()) << "Unable to delete DepositPreauth from owner.";
-        return tefBAD_LEDGER;
-        // LCOV_EXCL_STOP
-    }
-
-    // If we succeeded, update the DepositPreauth owner's reserve.
-    auto const sleOwner = view.peek(keylet::account(account));
+    auto const sleOwner = view.peek(keylet::account((*slePreauth)[sfAccount]));
     if (!sleOwner)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
-    decreaseOwnerCountForObject(view, sleOwner, slePreauth.mutableRawSle(), 1, j);
-    // Remove DepositPreauth from ledger.
-    slePreauth.eraseFromView();
-
-    return tesSUCCESS;
+    // Unlink the entry from the owner directory, give back the owner's reserve and erase it.
+    return slePreauth.destroy(sleOwner);
 }
 
 void

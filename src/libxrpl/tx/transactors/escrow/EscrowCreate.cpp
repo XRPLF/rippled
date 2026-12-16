@@ -36,6 +36,7 @@
 #include <xrpl/tx/applySteps.h>
 
 #include <memory>
+#include <optional>
 #include <system_error>
 #include <variant>
 
@@ -314,10 +315,18 @@ EscrowCreate::doApply()
     // validates the sponsor's reserve + remaining credit. When
     // unsponsored this hits the source branch and validates the
     // source's pre-lock balance against base + (currentOC+1)*increment.
-    if (auto const ret = checkReserve(
-            ctx_.getApplyViewContext(), sle, balance, {.ownerCountDelta = reserveToAdd}, j_);
-        !isTesSuccess(ret))
-        return ret;
+    //
+    // With fixOwnedEntryLifecycle, this check moves into create(), after the checks below, so
+    // the result codes of a transaction that fails several checks follow the order of the
+    // checks. Before it, the reserve is checked first.
+    bool const reserveInCreate = ctx_.view().rules().enabled(fixOwnedEntryLifecycle);
+    if (!reserveInCreate)
+    {
+        if (auto const ret = checkReserve(
+                ctx_.getApplyViewContext(), sle, balance, {.ownerCountDelta = reserveToAdd}, j_);
+            !isTesSuccess(ret))
+            return ret;
+    }
 
     if (isXRP(amount))
     {
@@ -354,7 +363,6 @@ EscrowCreate::doApply()
     // Create escrow in ledger.  Note that we use the value from the
     // sequence or ticket.  For more explanation see comments in SeqProxy.h.
     EscrowEntryW escrow(accountID_, ctx_.tx.getSeqProxy(), ctx_.view(), j_);
-    Keylet const escrowKeylet = escrow.keylet();
     escrow.newSle();
     (*escrow)[sfAmount] = amount;
     (*escrow)[sfAccount] = accountID_;
@@ -379,40 +387,16 @@ EscrowCreate::doApply()
             (*escrow)[sfTransferRate] = xferRate.value;
     }
 
-    escrow.insertIntoView();
+    // Insert the escrow, link it into its owner directories and count it against the owner's
+    // reserve.
+    if (auto const ter = escrow.create(
+            ctx_.getApplyViewContext(),
+            sle,
+            reserveInCreate ? std::optional<XRPAmount>(balance) : std::nullopt);
+        !isTesSuccess(ter))
+        return ter;
 
-    // Add escrow to sender's owner directory
-    {
-        auto page = ctx_.view().dirInsert(
-            keylet::ownerDir(accountID_), escrowKeylet, describeOwnerDir(accountID_));
-        if (!page)
-            return tecDIR_FULL;  // LCOV_EXCL_LINE
-        (*escrow)[sfOwnerNode] = *page;
-    }
-
-    // If it's not a self-send, add escrow to recipient's owner directory.
-    AccountID const dest = ctx_.tx[sfDestination];
-    if (dest != accountID_)
-    {
-        auto page =
-            ctx_.view().dirInsert(keylet::ownerDir(dest), escrowKeylet, describeOwnerDir(dest));
-        if (!page)
-            return tecDIR_FULL;  // LCOV_EXCL_LINE
-        (*escrow)[sfDestinationNode] = *page;
-    }
-
-    // IOU escrow objects are added to the issuer's owner directory to help
-    // track the total locked balance. For MPT, this isn't necessary because the
-    // locked balance is already stored directly in the MPTokenIssuance object.
     AccountID const issuer = amount.getIssuer();
-    if (!isXRP(amount) && issuer != accountID_ && issuer != dest && !amount.holds<MPTIssue>())
-    {
-        auto page =
-            ctx_.view().dirInsert(keylet::ownerDir(issuer), escrowKeylet, describeOwnerDir(issuer));
-        if (!page)
-            return tecDIR_FULL;  // LCOV_EXCL_LINE
-        (*escrow)[sfIssuerNode] = *page;
-    }
 
     // Deduct owner's balance
     if (isXRP(amount))
@@ -432,9 +416,6 @@ EscrowCreate::doApply()
         }
     }
 
-    // increment owner count
-    increaseOwnerCount(ctx_.getApplyViewContext(), sle, reserveToAdd, ctx_.journal);
-    addSponsorToLedgerEntry(ctx_.getApplyViewContext(), escrow.mutableRawSle());
     ctx_.view().update(sle);
     return tesSUCCESS;
 }

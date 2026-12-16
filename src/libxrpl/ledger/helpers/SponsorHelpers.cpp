@@ -3,6 +3,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/EscrowEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/EscrowHelpers.h>
 #include <xrpl/ledger/helpers/OracleHelpers.h>
@@ -323,7 +324,7 @@ getLedgerEntryOwnerCount(SLE const& sle)
             return 0;
             // LCOV_EXCL_STOP
         case ltESCROW:
-            return calculateAdditionalReserve(sle[~sfBytecode]);
+            return OwnedEntryTraits<ltESCROW>::ownerCount(sle);
         default:
             return 1;
     }

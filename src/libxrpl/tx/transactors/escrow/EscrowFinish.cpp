@@ -388,31 +388,14 @@ EscrowFinish::doApply()
 
     AccountID const account = (*escrow)[sfAccount];
 
-    // Remove escrow from owner directory
-    {
-        auto const page = (*escrow)[sfOwnerNode];
-        if (!ctx_.view().dirRemove(keylet::ownerDir(account), page, escrow.key(), true))
-        {
-            // LCOV_EXCL_START
-            JLOG(j_.fatal()) << "Unable to delete Escrow from owner.";
-            return tefBAD_LEDGER;
-            // LCOV_EXCL_STOP
-        }
-    }
+    auto const sleOwner = ctx_.view().peek(keylet::account(account));
+    if (!sleOwner)
+        return tefINTERNAL;  // LCOV_EXCL_LINE
 
-    // Remove escrow from recipient's owner directory, if present.
-    if (auto const optPage = (*escrow)[~sfDestinationNode])
-    {
-        if (!ctx_.view().dirRemove(keylet::ownerDir(destID), *optPage, escrow.key(), true))
-        {
-            // LCOV_EXCL_START
-            JLOG(j_.fatal()) << "Unable to delete Escrow from recipient.";
-            return tefBAD_LEDGER;
-            // LCOV_EXCL_STOP
-        }
-    }
-
-    auto const reserveToSubtract = calculateAdditionalReserve((*escrow)[~sfBytecode]);
+    // Remove escrow from the owner's and the recipient's directories. The issuer's directory
+    // (token escrows) is unlinked after the funds are delivered.
+    if (auto const ter = escrow.unlinkFromDirs(DirOrder::Early); !isTesSuccess(ter))
+        return ter;  // LCOV_EXCL_LINE
 
     // Delivery can auto-create the destination's holding; the removed escrow
     // must not be counted against its reserve. The two share a reserve payer
@@ -421,8 +404,7 @@ EscrowFinish::doApply()
         ctx_.view().rules().enabled(featureSponsor) || ctx_.view().rules().enabled(fixCleanup3_4_0);
     if (recycleReserve)
     {
-        decreaseOwnerCountForObject(
-            ctx_.view(), account, escrow.mutableRawSle(), reserveToSubtract, ctx_.journal);
+        escrow.releaseReserve(sleOwner);
     }
 
     STAmount const amount = escrow->getFieldAmount(sfAmount);
@@ -459,26 +441,15 @@ EscrowFinish::doApply()
             !isTesSuccess(ret))
             return ret;
 
-        // Remove escrow from issuers owner directory, if present.
-        if (auto const optPage = (*escrow)[~sfIssuerNode]; optPage)
-        {
-            if (!ctx_.view().dirRemove(keylet::ownerDir(issuer), *optPage, escrow.key(), true))
-            {
-                // LCOV_EXCL_START
-                JLOG(j_.fatal()) << "Unable to delete Escrow from recipient.";
-                return tefBAD_LEDGER;
-                // LCOV_EXCL_STOP
-            }
-        }
+        // Remove escrow from the issuer's owner directory, if present.
+        if (auto const ter = escrow.unlinkFromDirs(DirOrder::Late); !isTesSuccess(ter))
+            return ter;  // LCOV_EXCL_LINE
     }
 
     ctx_.view().update(sled);
 
     if (!recycleReserve)
-    {
-        decreaseOwnerCountForObject(
-            ctx_.view(), account, escrow.mutableRawSle(), reserveToSubtract, ctx_.journal);
-    }
+        escrow.releaseReserve(sleOwner);
 
     // Remove escrow from ledger
     escrow.eraseFromView();

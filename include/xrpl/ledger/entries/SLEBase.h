@@ -6,12 +6,14 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/OwnedEntryOps.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 
 #include <concepts>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -451,6 +453,92 @@ public:
             Throw<std::logic_error>("xrpl::SLEBase::eraseFromView : entry does not exist");
         view_->erase(sle_);
         sle_ = nullptr;
+    }
+
+    /**
+     * Owner-count units this entry costs its owner. 1 unless the entry type
+     * says otherwise (see OwnedEntryDefaults).
+     */
+    [[nodiscard]] std::uint32_t
+    ownerCount() const
+        requires IsOwnedEntry<EntryType>
+    {
+        if (!exists())
+            Throw<std::logic_error>("xrpl::SLEBase::ownerCount : entry does not exist");
+        return OwnedEntryTraits<EntryType>::ownerCount(*sle_);
+    }
+
+    /**
+     * Creates an owned entry: optionally checks the owner's reserve, inserts
+     * the entry into the view, links it into every owner directory its type
+     * lists, counts it against the owner's reserve, and stamps the
+     * transaction's reserve sponsor. Call it once, after the entry's fields
+     * are set. The reserve cost is ownerCount().
+     *
+     * Only exists for owned types (see OwnedEntryTraits).
+     *
+     * @param ownerSle The account that owns the entry.
+     * @param priorBalance The owner's balance for the reserve check. Leave it
+     *        empty when the caller has already checked the reserve.
+     * @throws std::logic_error if exists() is false.
+     */
+    [[nodiscard]] TER
+    create(
+        ApplyViewContext ctx,
+        SLE::Ref ownerSle,
+        std::optional<XRPAmount> const& priorBalance = std::nullopt)
+        requires kIsWritable && IsOwnedEntry<EntryType>
+    {
+        if (!exists())
+            Throw<std::logic_error>("xrpl::SLEBase::create : entry does not exist");
+        return detail::linkOwned(
+            ctx,
+            sle_,
+            ownerSle,
+            OwnedEntryTraits<EntryType>::dirs(*sle_),
+            ownerCount(),
+            priorBalance,
+            j_);
+    }
+
+    /**
+     * Removes an owned entry from its owner directories whose order matches
+     * `order`. For transactors that must unlink an issuer directory only
+     * after a token transfer; most callers want destroy().
+     */
+    [[nodiscard]] TER
+    unlinkFromDirs(DirOrder order)
+        requires kIsWritable && IsOwnedEntry<EntryType>
+    {
+        return detail::unlinkOwned(
+            *view_, sle_, OwnedEntryTraits<EntryType>::dirs(*sle_), true, order, j_);
+    }
+
+    /**
+     * Gives back the reserve that create() counted.
+     */
+    void
+    releaseReserve(SLE::Ref ownerSle)
+        requires kIsWritable && IsOwnedEntry<EntryType>
+    {
+        detail::releaseOwned(*view_, ownerSle, sle_, ownerCount(), j_);
+    }
+
+    /**
+     * Destroys an owned entry: unlinks it from every owner directory, gives
+     * back its reserve and erases it.
+     */
+    [[nodiscard]] TER
+    destroy(SLE::Ref ownerSle)
+        requires kIsWritable && IsOwnedEntry<EntryType>
+    {
+        if (auto const ter = detail::unlinkOwned(
+                *view_, sle_, OwnedEntryTraits<EntryType>::dirs(*sle_), false, DirOrder::Early, j_);
+            !isTesSuccess(ter))
+            return ter;
+        releaseReserve(ownerSle);
+        eraseFromView();
+        return tesSUCCESS;
     }
 
     /**
