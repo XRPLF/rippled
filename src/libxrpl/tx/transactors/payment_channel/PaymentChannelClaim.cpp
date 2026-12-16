@@ -193,8 +193,8 @@ PaymentChannelClaim::doApply()
         if (!sled)
             return tecNO_DST;
 
-        if (auto err = verifyDepositPreauth(
-                ctx_.tx, ctx_.view(), txAccount, dst, sled.rawSle(), ctx_.journal);
+        if (auto err =
+                verifyDepositPreauth(ctx_.tx, ctx_.view(), txAccount, dst, sled, ctx_.journal);
             !isTesSuccess(err))
             return err;
 

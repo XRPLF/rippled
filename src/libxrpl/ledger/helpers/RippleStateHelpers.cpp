@@ -185,19 +185,19 @@ trustCreate(
     bool const bSrcHigh,
     AccountID const& uSrcAccountID,
     AccountID const& uDstAccountID,
-    UInt256 const& uIndex,      // ripple state entry
-    SLE::Ref sleAccount,        // the account being set.
-    bool const bAuth,           // authorize account.
-    bool const bNoRipple,       // others cannot ripple through
-    bool const bFreeze,         // funds cannot leave
-    bool bDeepFreeze,           // can neither receive nor send funds
-    STAmount const& saBalance,  // balance of account being set.
-                                // Issuer should be noAccount()
-    STAmount const& saLimit,    // limit for account being set.
-                                // Issuer should be the account being set.
+    UInt256 const& uIndex,       // ripple state entry
+    AccountRootEntryW& account,  // the account being set.
+    bool const bAuth,            // authorize account.
+    bool const bNoRipple,        // others cannot ripple through
+    bool const bFreeze,          // funds cannot leave
+    bool bDeepFreeze,            // can neither receive nor send funds
+    STAmount const& saBalance,   // balance of account being set.
+                                 // Issuer should be noAccount()
+    STAmount const& saLimit,     // limit for account being set.
+                                 // Issuer should be the account being set.
     std::uint32_t uQualityIn,
     std::uint32_t uQualityOut,
-    SLE::Ref sponsorSle,
+    AccountRootEntryW* sponsor,
     beast::Journal j)
 {
     JLOG(j.trace()) << "trustCreate: " << to_string(uSrcAccountID) << ", "
@@ -232,13 +232,14 @@ trustCreate(
     bool const bSetDst = saLimit.getIssuer() == uDstAccountID;
     bool const bSetHigh = bSrcHigh ^ bSetDst;
 
-    XRPL_ASSERT(sleAccount, "xrpl::trustCreate : non-null SLE");
-    if (!sleAccount)
+    XRPL_ASSERT(account, "xrpl::trustCreate : account exists");
+    if (!account)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
     XRPL_ASSERT(
-        sleAccount->getAccountID(sfAccount) == (bSetHigh ? uHighAccountID : uLowAccountID),
+        account->at(sfAccount) == (bSetHigh ? uHighAccountID : uLowAccountID),
         "xrpl::trustCreate : matching account ID");
+    XRPL_ASSERT(&account.applyView() == &view, "xrpl::trustCreate : account is over view");
     auto const slePeer = AccountRootEntryW(bSetHigh ? uLowAccountID : uHighAccountID, view);
     if (!slePeer)
         return tecNO_TARGET;
@@ -284,13 +285,12 @@ trustCreate(
     }
 
     sleRippleState->setFieldU32(sfFlags, uFlags);
-    AccountRootEntryW accountSle(bSetHigh ? uHighAccountID : uLowAccountID, view, j);
-    std::optional<AccountRootEntryW> sponsorAccSle;
-    if (sponsorSle)
-        sponsorAccSle.emplace(sponsorSle->getAccountID(sfAccount), view);
-    accountSle.increaseOwnerCount(1, sponsorPtr(sponsorAccSle));
+    account.increaseOwnerCount(1, sponsor);
 
-    addSponsorToLedgerEntry(sleRippleState, sponsorSle, bSetHigh ? sfHighSponsor : sfLowSponsor);
+    addSponsorToLedgerEntry(
+        sleRippleState,
+        sponsor ? sponsor->rawSle() : SLE::ConstPointer{},
+        bSetHigh ? sfHighSponsor : sfLowSponsor);
 
     // ONLY: Create ripple balance.
     sleRippleState->setFieldAmount(sfBalance, bSetHigh ? -saBalance : saBalance);
@@ -391,7 +391,7 @@ updateTrustLine(
         // Clear the reserve of the sender, possibly delete the line!
         auto currentSponsor = getLedgerEntryReserveSponsor(
             view, state, j, bSenderHigh ? sfHighSponsor : sfLowSponsor);
-        decreaseOwnerCount(view, sle, currentSponsor ? &*currentSponsor : nullptr, 1, j);
+        decreaseOwnerCount(view, sle, sponsorPtr(currentSponsor), 1, j);
 
         // Clear reserve flag.
         state->clearFlag(senderReserveFlag);
@@ -483,13 +483,18 @@ issueIOU(
 
     bool const noRipple = !receiverAccount->isFlag(lsfDefaultRipple);
 
+    // TODO: Pass the sponsor entry down from the callers.
+    std::optional<AccountRootEntryW> sponsor;
+    if (sponsorSle)
+        sponsor.emplace(sponsorSle->getAccountID(sfAccount), view);
+
     return trustCreate(
         view,
         bSenderHigh,
         issue.account,
         account,
         index.key,
-        receiverAccount.mutableRawSle(),
+        receiverAccount,
         false,
         noRipple,
         false,
@@ -498,7 +503,7 @@ issueIOU(
         limit,
         0,
         0,
-        sponsorSle,
+        sponsorPtr(sponsor),
         j);
 }
 
@@ -717,7 +722,7 @@ addEmptyHolding(
         srcId,
         dstId,
         index.key,
-        sleDst.mutableRawSle(),
+        sleDst,
         /*bAuth=*/false,
         /*bNoRipple=*/true,
         /*bFreeze=*/false,
@@ -726,7 +731,7 @@ addEmptyHolding(
         /*saLimit=*/STAmount{Issue{currency, dstId}},
         /*uQualityIn=*/0,
         /*uQualityOut=*/0,
-        rawSleOrNull(sponsorSle),
+        sponsorPtr(sponsorSle),
         journal);
 }
 
@@ -739,7 +744,7 @@ removeEmptyHolding(
 {
     if (issue.native())
     {
-        AccountRootEntryW const sle(accountID, ctx.view);
+        AccountRootEntryR const sle(accountID, ctx.view);
         if (!sle)
             return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -772,8 +777,7 @@ removeEmptyHolding(
         auto currentLowSponsor =
             getLedgerEntryReserveSponsor(ctx.view, line, journal, sfLowSponsor);
 
-        decreaseOwnerCount(
-            ctx.view, sleLowAccount, currentLowSponsor ? &*currentLowSponsor : nullptr, 1, journal);
+        decreaseOwnerCount(ctx.view, sleLowAccount, sponsorPtr(currentLowSponsor), 1, journal);
         // It's not really necessary to clear the reserve flag, since the line
         // is about to be deleted, but this will make the metadata reflect an
         // accurate state at the time of deletion.
@@ -792,12 +796,7 @@ removeEmptyHolding(
         auto currentHighSponsor =
             getLedgerEntryReserveSponsor(ctx.view, line, journal, sfHighSponsor);
 
-        decreaseOwnerCount(
-            ctx.view,
-            sleHighAccount,
-            currentHighSponsor ? &*currentHighSponsor : nullptr,
-            1,
-            journal);
+        decreaseOwnerCount(ctx.view, sleHighAccount, sponsorPtr(currentHighSponsor), 1, journal);
         // It's not really necessary to clear the reserve flag, since the line
         // is about to be deleted, but this will make the metadata reflect an
         // accurate state at the time of deletion.
@@ -862,7 +861,7 @@ deleteAMMTrustLine(
     if (!sleState->isFlag(uFlags))
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
-    decreaseOwnerCount(view, !ammLow ? sleLow : sleHigh, sponsorSle ? &*sponsorSle : nullptr, 1, j);
+    decreaseOwnerCount(view, !ammLow ? sleLow : sleHigh, sponsorPtr(sponsorSle), 1, j);
 
     return tesSUCCESS;
 }

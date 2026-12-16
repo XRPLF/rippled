@@ -559,8 +559,7 @@ TrustSet::doApply()
         if (bLowReserveClear && bLowReserved)
         {
             // Clear reserve for low account.
-            decreaseOwnerCount(
-                view(), sleLowAccount, currentLowSponsor ? &*currentLowSponsor : nullptr, 1, viewJ);
+            decreaseOwnerCount(view(), sleLowAccount, sponsorPtr(currentLowSponsor), 1, viewJ);
             uFlagsOut &= ~lsfLowReserve;
 
             removeSponsorFromLedgerEntry(sleRippleState, sfLowSponsor);
@@ -601,12 +600,7 @@ TrustSet::doApply()
         if (bHighReserveClear && bHighReserved)
         {
             // Clear reserve for high account.
-            decreaseOwnerCount(
-                view(),
-                sleHighAccount,
-                currentHighSponsor ? &*currentHighSponsor : nullptr,
-                1,
-                viewJ);
+            decreaseOwnerCount(view(), sleHighAccount, sponsorPtr(currentHighSponsor), 1, viewJ);
             uFlagsOut &= ~lsfHighReserve;
 
             removeSponsorFromLedgerEntry(sleRippleState, sfHighSponsor);
@@ -731,7 +725,7 @@ TrustSet::doApply()
             accountID_,
             uDstAccountID,
             k.key,
-            sle.mutableRawSle(),
+            sle,
             bSetAuth,
             bSetNoRipple && !bClearNoRipple,
             bSetFreeze && !bClearFreeze,
@@ -740,7 +734,7 @@ TrustSet::doApply()
             saLimitAllow,  // Limit for who is being charged.
             uQualityIn,
             uQualityOut,
-            rawSleOrNull(sponsorSle),
+            sponsorPtr(sponsorSle),
             viewJ);
     }
 
