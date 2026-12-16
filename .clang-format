@@ -53,6 +53,10 @@ IncludeCategories:
     Priority: 1
   - Regex: "^<(xrpld)/"
     Priority: 2
+  - Regex: "^<(tools)/"
+    Priority: 2
+  - Regex: "^<Fixtures\\.h>"
+    Priority: 5
   - Regex: "^<(xrpl)/"
     Priority: 3
   - Regex: "^<(boost)/"
