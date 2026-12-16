@@ -1,13 +1,16 @@
 #include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
 
 #include <ed25519.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 
 namespace xrpl::detail {
 
@@ -64,6 +67,13 @@ ed25519DerivePublic(SecretKey const& sk)
     return PublicKey(Slice{buf, sizeof(buf)});
 }
 
+std::pair<PublicKey, SecretKey>
+ed25519KeyPairFromSeed(Seed const& seed)
+{
+    auto const sk = generateSecretKey(KeyType::Ed25519, seed);
+    return {ed25519DerivePublic(sk), sk};
+}
+
 }  // namespace
 
 constinit KeyOperations const kEd25519Operations{
@@ -72,6 +82,7 @@ constinit KeyOperations const kEd25519Operations{
     .signMessage = &ed25519SignMessage,
     .verifyMessage = &ed25519VerifyMessage,
     .derivePublic = &ed25519DerivePublic,
+    .keyPairFromSeed = &ed25519KeyPairFromSeed,
 };
 
 }  // namespace xrpl::detail
