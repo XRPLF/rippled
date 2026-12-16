@@ -344,6 +344,33 @@ struct EscrowToken_test : public beast::unit_test::Suite
             env.close();
         }
 
+        // tecNO_PERMISSION: the issuer has NoRipple set on both holders' lines. With
+        // fixCleanup3_6_0 the escrow is rejected like a payment between the holders would be.
+        {
+            Env env{*this, features};
+            auto const baseFee = env.current()->fees().base;
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            auto const gw = Account{"gateway"};
+            auto const usd = gw["USD"];
+            env.fund(XRP(5000), alice, bob, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(10'000), alice, bob);
+            env(trust(gw, alice["USD"](0), tfSetNoRipple));
+            env(trust(gw, bob["USD"](0), tfSetNoRipple));
+            env.close();
+            env(pay(gw, alice, usd(100)));
+            env.close();
+
+            env(escrow::create(alice, bob, usd(1)),
+                escrow::kCondition(escrow::kCb1),
+                escrow::kFinishTime(env.now() + 1s),
+                Fee(baseFee * 150),
+                Ter(features[fixCleanup3_6_0] ? TER(tecNO_PERMISSION) : TER(tesSUCCESS)));
+            env.close();
+        }
+
         // tecNO_PERMISSION: Not testable
         // tecNO_PERMISSION: Not testable
         // tecNO_AUTH: requireAuth
@@ -4332,6 +4359,7 @@ public:
         {
             testIOUWithFeats(feats);
             testIOUWithFeats(feats - fixCleanup3_2_0);
+            testIOUWithFeats(feats - fixCleanup3_6_0);
             testMPTWithFeats(feats);
             testMPTWithFeats(feats - fixTokenEscrowV1);
         }
