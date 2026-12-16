@@ -14,13 +14,18 @@
 #include <test/jtx/ticket.h>
 #include <test/jtx/txflags.h>
 
+#include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/conditions/Fulfillment.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -32,6 +37,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <string>
 #include <vector>
 
 namespace xrpl::test {
@@ -1706,6 +1712,210 @@ struct Escrow_test : public beast::unit_test::Suite
     }
 
     void
+    testKeyCondition(FeatureBitset features)
+    {
+        using namespace jtx;
+        using namespace std::chrono;
+
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+
+        // A ledger that does not have the algorithm of the key gives a key
+        // condition the result of a fulfillment that does not parse.
+        TER const disabledTer =
+            features[fixCleanup3_5_0] ? TER{temMALFORMED} : TER{tecCRYPTOCONDITION_ERROR};
+
+        for (auto const& algorithm : kKeyAlgorithms)
+        {
+            testcase(std::string{"Key condition "} + to_string(algorithm.type));
+
+            auto const [pk, sk] = generateKeyPair(algorithm.type, generateSeed("signer"));
+            auto const [otherPk, otherSk] =
+                generateKeyPair(algorithm.type, generateSeed("other signer"));
+            auto const condition = escrow::keyCondition(pk);
+
+            {
+                Env env{*this, features};
+                auto const baseFee = env.current()->fees().base;
+                env.fund(XRP(5'000), alice, bob, carol);
+                env.close();
+
+                // Two escrows have the condition of the same key.
+                auto const seq = env.seq(alice);
+                env(escrow::create(alice, carol, XRP(1'000)),
+                    escrow::kCondition(condition),
+                    escrow::kCancelTime(env.now() + 100s));
+                auto const otherSeq = env.seq(alice);
+                env(escrow::create(alice, carol, XRP(1'000)),
+                    escrow::kCondition(condition),
+                    escrow::kCancelTime(env.now() + 100s));
+                env.close();
+
+                // A fulfillment costs 32 base fees, and one more for each 16
+                // bytes of it, on top of the base fee of the transaction.
+                auto const feeFor = [&baseFee](Buffer const& fulfillment) {
+                    return baseFee * (1 + 32 + fulfillment.size() / 16);
+                };
+
+                auto const fulfillment = escrow::keyFulfillment(pk, sk, alice.id(), seq, 0);
+                auto const fee = feeFor(fulfillment);
+                if (algorithm.type == KeyType::Secp256k1)
+                    BEAST_EXPECTS(fee == baseFee * 39, to_string(fee));
+                env(escrow::finish(bob, alice, seq),
+                    escrow::kCondition(condition),
+                    escrow::kFulfillment(fulfillment),
+                    Fee(fee - 1),
+                    Ter(telINSUF_FEE_P));
+
+                // The signature is the last field: change its last byte.
+                auto badSignature = fulfillment;
+                badSignature.data()[badSignature.size() - 1] ^= 0x01;
+                env(escrow::finish(bob, alice, seq),
+                    escrow::kCondition(condition),
+                    escrow::kFulfillment(badSignature),
+                    Fee(fee),
+                    Ter(tecCRYPTOCONDITION_ERROR));
+
+                // Another key signs for the escrow.
+                auto const otherKey = escrow::keyFulfillment(otherPk, otherSk, alice.id(), seq, 0);
+                env(escrow::finish(bob, alice, seq),
+                    escrow::kCondition(condition),
+                    escrow::kFulfillment(otherKey),
+                    Fee(feeFor(otherKey)),
+                    Ter(tecCRYPTOCONDITION_ERROR));
+
+                // The key signs for the other escrow.
+                auto const otherEscrow = escrow::keyFulfillment(pk, sk, alice.id(), otherSeq, 0);
+                env(escrow::finish(bob, alice, seq),
+                    escrow::kCondition(condition),
+                    escrow::kFulfillment(otherEscrow),
+                    Fee(feeFor(otherEscrow)),
+                    Ter(tecCRYPTOCONDITION_ERROR));
+
+                // The key signs for the escrow on network 1. This network
+                // has the id 0.
+                auto const otherNetwork = escrow::keyFulfillment(pk, sk, alice.id(), seq, 1);
+                env(escrow::finish(bob, alice, seq),
+                    escrow::kCondition(condition),
+                    escrow::kFulfillment(otherNetwork),
+                    Fee(feeFor(otherNetwork)),
+                    Ter(tecCRYPTOCONDITION_ERROR));
+                env.close();
+                env.require(Balance(carol, XRP(5'000)));
+
+                env(escrow::finish(bob, alice, seq),
+                    escrow::kCondition(condition),
+                    escrow::kFulfillment(fulfillment),
+                    Fee(fee));
+                env.close();
+                env.require(Balance(carol, XRP(6'000)));
+                BEAST_EXPECT(
+                    env.le(keylet::escrow(alice.id(), SeqProxy::rawSequence(seq))) == nullptr);
+                BEAST_EXPECT(
+                    env.le(keylet::escrow(alice.id(), SeqProxy::rawSequence(otherSeq))) != nullptr);
+            }
+
+            // An algorithm that needs no amendment is in every ledger.
+            if (algorithm.amendment == nullptr)
+                continue;
+
+            {
+                Env env{*this, features - *algorithm.amendment};
+                auto const baseFee = env.current()->fees().base;
+                env.fund(XRP(5'000), alice, bob, carol);
+                env.close();
+
+                // The condition holds a hash of the key and does not name
+                // the algorithm, so the escrow is made.
+                auto const seq = env.seq(alice);
+                env(escrow::create(alice, carol, XRP(1'000)),
+                    escrow::kCondition(condition),
+                    escrow::kCancelTime(env.now() + 100s));
+                env.close();
+
+                auto const fulfillment = escrow::keyFulfillment(pk, sk, alice.id(), seq, 0);
+                env(escrow::finish(bob, alice, seq),
+                    escrow::kCondition(condition),
+                    escrow::kFulfillment(fulfillment),
+                    Fee(baseFee * (1 + 32 + fulfillment.size() / 16)),
+                    Ter(disabledTer));
+                env.close();
+                env.require(Balance(carol, XRP(5'000)));
+            }
+        }
+    }
+
+    void
+    testKeyConditionDisabled(FeatureBitset features)
+    {
+        testcase("Key condition without EscrowKeyCondition");
+
+        using namespace jtx;
+        using namespace std::chrono;
+
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+
+        // A ledger without the amendment gives a key condition the result of
+        // a condition or a fulfillment that does not parse.
+        TER const disabledTer =
+            features[fixCleanup3_5_0] ? TER{temMALFORMED} : TER{tecCRYPTOCONDITION_ERROR};
+
+        Env env{*this, features};
+        auto const baseFee = env.current()->fees().base;
+        env.fund(XRP(5'000), alice, bob, carol);
+        env.close();
+
+        auto const [pk, sk] = generateKeyPair(KeyType::Secp256k1, generateSeed("signer"));
+        auto const condition = escrow::keyCondition(pk);
+
+        env(escrow::create(alice, carol, XRP(1'000)),
+            escrow::kCondition(condition),
+            escrow::kCancelTime(env.now() + 100s),
+            Ter(temMALFORMED));
+
+        auto const seq = env.seq(alice);
+        env(escrow::create(alice, carol, XRP(1'000)),
+            escrow::kCondition(escrow::kCb1),
+            escrow::kCancelTime(env.now() + 100s));
+        env.close();
+
+        auto const fulfillment = escrow::keyFulfillment(pk, sk, alice.id(), seq, 0);
+
+        // A key condition with its fulfillment.
+        env(escrow::finish(bob, alice, seq),
+            escrow::kCondition(condition),
+            escrow::kFulfillment(fulfillment),
+            Fee(150 * baseFee),
+            Ter(disabledTer));
+
+        // The condition of the escrow with a key fulfillment.
+        env(escrow::finish(bob, alice, seq),
+            escrow::kCondition(escrow::kCb1),
+            escrow::kFulfillment(fulfillment),
+            Fee(150 * baseFee),
+            Ter(disabledTer));
+
+        // A key condition with the fulfillment of the escrow.
+        env(escrow::finish(bob, alice, seq),
+            escrow::kCondition(condition),
+            escrow::kFulfillment(escrow::kFb1),
+            Fee(150 * baseFee),
+            Ter(disabledTer));
+        env.close();
+        env.require(Balance(carol, XRP(5'000)));
+
+        env(escrow::finish(bob, alice, seq),
+            escrow::kCondition(escrow::kCb1),
+            escrow::kFulfillment(escrow::kFb1),
+            Fee(150 * baseFee));
+        env.close();
+        env.require(Balance(carol, XRP(6'000)));
+    }
+
+    void
     testWithFeats(FeatureBitset features)
     {
         testEnablement(features);
@@ -1720,6 +1930,14 @@ struct Escrow_test : public beast::unit_test::Suite
         testConsequences(features);
         testEscrowWithTickets(features);
         testCredentials(features);
+        if (features[featureEscrowKeyCondition])
+        {
+            testKeyCondition(features);
+        }
+        else
+        {
+            testKeyConditionDisabled(features);
+        }
     }
 
 public:
@@ -1733,6 +1951,8 @@ public:
         testWithFeats(all - fixCleanup3_5_0);
         testWithFeats(all - featureSmartEscrow);
         testWithFeats(all - featureTokenEscrow - featureSmartEscrow);
+        testWithFeats(all - featureEscrowKeyCondition);
+        testWithFeats(all - featureEscrowKeyCondition - fixCleanup3_5_0);
         testTags(all - fixIncludeKeyletFields);
     }
 };

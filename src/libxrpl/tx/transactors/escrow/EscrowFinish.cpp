@@ -5,7 +5,9 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/conditions/Condition.h>
 #include <xrpl/conditions/Fulfillment.h>
+#include <xrpl/conditions/detail/KeySignature.h>
 #include <xrpl/core/HashRouter.h>
+#include <xrpl/core/NetworkIDService.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
@@ -17,13 +19,17 @@
 #include <xrpl/protocol/Concepts.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Fees.h>
+#include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/Rate.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SeqProxy.h>
+#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
@@ -43,8 +49,24 @@ constexpr HashRouterFlags kSfCfValid = HashRouterFlags::PRIVATE6;
 
 //------------------------------------------------------------------------------
 
+// The message that the key of a key condition signs to finish the escrow of
+// a transaction. It names one escrow of one network, so a signature finishes
+// no other escrow of the same key, and no escrow of another network.
+static Serializer
+keyConditionMessage(STTx const& tx, std::uint32_t networkID)
+{
+    Serializer msg;
+    msg.add32(HashPrefix::EscrowCondition);
+    msg.add32(networkID);
+    msg.addBitString(keylet::escrow(tx[sfOwner], SeqProxy::rawSequence(tx[sfOfferSequence])).key);
+    return msg;
+}
+
+// Reads no rules: the result is kept for the transaction id, and must be the
+// same on a node that saw the transaction before an amendment and on one that
+// saw it after.
 static bool
-checkCondition(Slice f, Slice c)
+checkCondition(Slice f, Slice c, Slice m)
 {
     using namespace xrpl::cryptoconditions;
 
@@ -58,7 +80,38 @@ checkCondition(Slice f, Slice c)
     if (!fulfillment)
         return false;
 
-    return validate(*fulfillment, *condition);
+    return validate(*fulfillment, *condition, m);
+}
+
+// Check whether the rules of a ledger refuse a condition or a fulfillment
+// because it is a key condition: the amendment is off, or the ledger does not
+// have the algorithm of the key.
+static bool
+isKeyConditionDisabled(Slice f, Slice c, Rules const& rules)
+{
+    using namespace xrpl::cryptoconditions;
+
+    bool const keyConditionEnabled = rules.enabled(featureEscrowKeyCondition);
+
+    std::error_code ec;
+
+    if (auto const condition = Condition::deserialize(c, ec);
+        condition && condition->type == Type::KeySignature && !keyConditionEnabled)
+        return true;
+
+    auto const fulfillment = Fulfillment::deserialize(f, ec);
+    auto const* const key = dynamic_cast<KeySignature const*>(fulfillment.get());
+    if (key == nullptr)
+        return false;
+
+    if (!keyConditionEnabled)
+        return true;
+
+    // Bytes that are a key of no algorithm are refused too. A later build
+    // can then add an algorithm behind an amendment, and give the same result
+    // as this build while that amendment is off.
+    auto const* const algorithm = keyAlgorithmOf(key->publicKey());
+    return algorithm == nullptr || !EnabledAlgorithms{rules}.contains(*algorithm);
 }
 
 bool
@@ -122,7 +175,8 @@ EscrowFinish::preflightSigValidated(PreflightContext const& ctx)
         // it passes or not isn't important in preflight.
         if (!any(flags & (kSfCfInvalid | kSfCfValid)))
         {
-            if (checkCondition(*fb, *cb))
+            auto const networkID = ctx.registry.get().getNetworkIDService().getNetworkID();
+            if (checkCondition(*fb, *cb, keyConditionMessage(ctx.tx, networkID).slice()))
             {
                 router.setFlags(id, kSfCfValid);
                 flags = kSfCfValid;
@@ -160,6 +214,15 @@ EscrowFinish::preflightSigValidated(PreflightContext const& ctx)
                     << "Malformed fulfillment during escrow finish: " << ec.message();
                 return temMALFORMED;
             }
+        }
+
+        // The flag does not cover the rules, so this runs for a valid flag
+        // too. A key condition that the rules refuse gets the result of a
+        // fulfillment that does not parse.
+        if (ctx.rules.enabled(fixCleanup3_5_0) && isKeyConditionDisabled(*fb, *cb, ctx.rules))
+        {
+            JLOG(ctx.j.debug()) << "Key condition during escrow finish is not enabled";
+            return temMALFORMED;
         }
     }
 
@@ -323,7 +386,8 @@ EscrowFinish::doApply()
             if (!fb)
                 return tecINTERNAL;
 
-            if (checkCondition(*fb, *cb))
+            auto const networkID = ctx_.registry.get().getNetworkIDService().getNetworkID();
+            if (checkCondition(*fb, *cb, keyConditionMessage(ctx_.tx, networkID).slice()))
             {
                 flags = kSfCfValid;
             }
@@ -335,6 +399,12 @@ EscrowFinish::doApply()
             ctx_.registry.get().getHashRouter().setFlags(id, flags);
             // LCOV_EXCL_STOP
         }
+
+        // The flag does not cover the rules of this ledger. A key condition
+        // that the rules refuse gets the result of a failed check.
+        if (auto const fb = ctx_.tx[~sfFulfillment];
+            cb && fb && isKeyConditionDisabled(*fb, *cb, view().rules()))
+            return tecCRYPTOCONDITION_ERROR;
 
         // If the check failed, then simply return an error
         // and don't look at anything else.

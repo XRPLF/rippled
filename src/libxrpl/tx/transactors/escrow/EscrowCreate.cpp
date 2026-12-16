@@ -201,6 +201,14 @@ EscrowCreate::preflight(PreflightContext const& ctx)
             JLOG(ctx.j.debug()) << "Malformed condition during escrow creation: " << ec.message();
             return temMALFORMED;
         }
+
+        // A ledger without the amendment does not know the type, and gives
+        // it the result of a condition that does not parse.
+        if (condition->type == Type::KeySignature && !ctx.rules.enabled(featureEscrowKeyCondition))
+        {
+            JLOG(ctx.j.debug()) << "Key condition during escrow creation without the amendment";
+            return temMALFORMED;
+        }
     }
 
     if (ctx.tx.isFieldPresent(sfData))
