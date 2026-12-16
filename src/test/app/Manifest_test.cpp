@@ -634,14 +634,14 @@ public:
 
         BEAST_EXPECT(
             cache.applyManifest(
-                makeManifest(sk, KeyType::Dilithium, kp0.second, KeyType::Dilithium, 0),
+                buildManifest(sk, KeyType::Dilithium, kp0.second, KeyType::Dilithium, 0),
                 ManifestRateLimitCapPolicy::Uncapped) == ManifestDisposition::Accepted);
         BEAST_EXPECT(cache.getSigningKeyForm(*ref0) == kp0.first);
 
         // A manifest that replaces the signing key replaces its reference.
         BEAST_EXPECT(
             cache.applyManifest(
-                makeManifest(sk, KeyType::Dilithium, kp1.second, KeyType::Dilithium, 1),
+                buildManifest(sk, KeyType::Dilithium, kp1.second, KeyType::Dilithium, 1),
                 ManifestRateLimitCapPolicy::Uncapped) == ManifestDisposition::Accepted);
         BEAST_EXPECT(!cache.getSigningKeyForm(*ref0));
         BEAST_EXPECT(cache.getSigningKeyForm(*ref1) == kp1.first);
@@ -649,7 +649,7 @@ public:
         // A revocation leaves no reference.
         BEAST_EXPECT(
             cache.applyManifest(
-                makeRevocation(sk, KeyType::Dilithium), ManifestRateLimitCapPolicy::Uncapped) ==
+                buildRevocation(sk, KeyType::Dilithium), ManifestRateLimitCapPolicy::Uncapped) ==
             ManifestDisposition::Accepted);
         BEAST_EXPECT(!cache.getSigningKeyForm(*ref0));
         BEAST_EXPECT(!cache.getSigningKeyForm(*ref1));
@@ -1154,7 +1154,7 @@ public:
         {
             auto const sk = generateSecretKey(vector.master, generateSeed("master"));
             auto const ssk = generateSecretKey(vector.signing, generateSeed("signing"));
-            auto const m = makeManifest(sk, vector.master, ssk, vector.signing, 7);
+            auto const m = buildManifest(sk, vector.master, ssk, vector.signing, 7);
 
             auto const hex = strHex(m.serialized);
             BEAST_EXPECTS(hex == vector.manifest, hex);

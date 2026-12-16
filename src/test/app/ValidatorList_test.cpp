@@ -785,7 +785,7 @@ private:
 
         // do not use list whose manifest master signature does not verify: a secret of the master
         // key's type that is not the master key's signs it
-        auto const badSignatureManifest = base64Encode(makeManifestString(
+        auto const badSignatureManifest = base64Encode(makeManifest(
             randomMasterKey(),
             randomSecretKey(untrustedType),
             pubSigningKeys1.first,

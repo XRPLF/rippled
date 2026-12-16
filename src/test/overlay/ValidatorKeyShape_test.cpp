@@ -1,10 +1,8 @@
 #include <test/jtx/Env.h>
-#include <test/jtx/TrustedPublisherServer.h>
 #include <test/overlay/CapturePeer.h>
 
 #include <xrpld/overlay/detail/OverlayImpl.h>
 
-#include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/core/JobQueue.h>
@@ -109,9 +107,8 @@ class ValidatorKeyShape_test : public beast::unit_test::Suite
         // is applied.
         auto const m = std::make_shared<protocol::TMManifests>();
         m->add_list()->set_stobject("not a manifest");
-        m->add_list()->set_stobject(base64Decode(
-            TrustedPublisherServer::makeManifestString(
-                master.first, master.second, signing.first, signing.second, 1)));
+        m->add_list()->set_stobject(
+            makeManifest(master.first, master.second, signing.first, signing.second, 1));
         // The overlay queues the message and a job applies it.
         dynamic_cast<OverlayImpl&>(env.app().getOverlay())
             .enqueueManifests(m, peer, m->SpaceUsedLong());

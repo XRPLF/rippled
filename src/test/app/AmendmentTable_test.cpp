@@ -1,5 +1,4 @@
 #include <test/jtx/Env.h>
-#include <test/jtx/TrustedPublisherServer.h>
 #include <test/jtx/envconfig.h>
 #include <test/unit_test/SuiteJournal.h>
 
@@ -9,7 +8,6 @@
 
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
-#include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
@@ -1196,13 +1194,8 @@ public:
         auto& table = env.app().getAmendmentTable();
 
         auto const rotate = [&](std::pair<PublicKey, SecretKey> const& signingKeys, int seq) {
-            auto manifest = deserializeManifest(base64Decode(
-                test::TrustedPublisherServer::makeManifestString(
-                    masterKeys.first,
-                    masterKeys.second,
-                    signingKeys.first,
-                    signingKeys.second,
-                    seq)));
+            auto manifest = deserializeManifest(makeManifest(
+                masterKeys.first, masterKeys.second, signingKeys.first, signingKeys.second, seq));
             if (!BEAST_EXPECT(manifest))
                 return;
             BEAST_EXPECT(
