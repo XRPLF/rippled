@@ -1,0 +1,8 @@
+---
+# Neutralizes clang-tidy for generated C++.
+# Copied into the build directory next to the generated sources, so clang-tidy
+# picks it up instead of the top-level configuration.
+Checks: "-*"
+WarningsAsErrors: ""
+HeaderFilterRegex: ""
+InheritParentConfig: false
