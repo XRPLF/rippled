@@ -27,6 +27,7 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/core/HashRouter.h>
+#include <xrpl/core/JobQueue.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
@@ -216,7 +217,9 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             auto const send = [&](std::string const& manifest) {
                 auto const m = std::make_shared<protocol::TMManifests>();
                 m->add_list()->set_stobject(manifest);
-                overlay.onManifests(m, peer);
+                // The overlay queues the message and a job applies it.
+                overlay.enqueueManifests(m, peer, m->SpaceUsedLong());
+                env.app().getJobQueue().rendezvous();
             };
 
             // A secp256k1 or Ed25519 master over a uov signing key: accepted with
@@ -248,7 +251,9 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             auto const send = [&](std::string const& manifest) {
                 auto const m = std::make_shared<protocol::TMManifests>();
                 m->add_list()->set_stobject(manifest);
-                overlay.onManifests(m, peer);
+                // The overlay queues the message and a job applies it.
+                overlay.enqueueManifests(m, peer, m->SpaceUsedLong());
+                env.app().getJobQueue().rendezvous();
             };
 
             // A uov master over a uov signing key, about 93.5 KB: accepted with
@@ -511,7 +516,9 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         auto const send = [&](std::string const& manifest) {
             auto const m = std::make_shared<protocol::TMManifests>();
             m->add_list()->set_stobject(manifest);
-            overlay.onManifests(m, peer);
+            // The overlay queues the message and a job applies it.
+            overlay.enqueueManifests(m, peer, m->SpaceUsedLong());
+            env.app().getJobQueue().rendezvous();
         };
 
         // A secp256k1 master over a uov signing key: one key form, one expansion.
@@ -577,7 +584,9 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         auto const send = [&](std::string const& manifest) {
             auto const m = std::make_shared<protocol::TMManifests>();
             m->add_list()->set_stobject(manifest);
-            overlay.onManifests(m, peer);
+            // The overlay queues the message and a job applies it.
+            overlay.enqueueManifests(m, peer, m->SpaceUsedLong());
+            env.app().getJobQueue().rendezvous();
         };
 
         // A listed master's key stays expanded, an unlisted one's is cached: the next
