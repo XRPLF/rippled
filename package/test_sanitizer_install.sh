@@ -49,6 +49,15 @@ while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
     check client "${client_status}" "${client_log}"
     # The server may have stopped already.
     kill "${server}" 2>/dev/null || true
+    # A server that does not stop must fail here, where its output is printed.
+    for ((second = 0; second < 60; second++)); do
+        kill -0 "${server}" 2>/dev/null || break
+        sleep 1
+    done
+    if kill -KILL "${server}" 2>/dev/null; then
+        echo "The server did not stop." >&2
+        exit 1
+    fi
     status=0
     wait "${server}" || status=$?
     check server "${status}" "${log}"
