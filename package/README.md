@@ -1,4 +1,4 @@
-<!-- cspell:words conffiles seccomp -->
+<!-- cspell:words conffiles nostrip seccomp -->
 
 # Linux Packaging
 
@@ -111,11 +111,10 @@ sanitizer report from `xrpld --version`, and then runs
 [`test_sanitizer_install.sh`](test_sanitizer_install.sh), which starts the
 server.
 
-A sanitizer package depends on its own `-dbgsym` package and on `llvm`
-(`@SANITIZER_DEPENDS@` of `debian/control.in`), see
+A sanitizer package keeps the debug symbols in its binaries
+(`DEB_BUILD_OPTIONS=nostrip`), so it has no `-dbgsym` package, and it depends
+on `llvm` (`@SANITIZER_DEPENDS@` of `debian/control.in`), see
 [the sanitizer documentation](../docs/build/sanitizers.md#self-test-of-a-sanitizer-build).
-The install test installs the `-dbgsym` package from the `<config>-pkg-debug`
-artifact.
 
 `docs/build/sanitizers.md` describes what the binaries report and how to read
 it. A TSan binary re-executes itself with ASLR disabled when the kernel's address
@@ -159,7 +158,8 @@ Caller workflows (`on-pr.yml`, `on-tag.yml`, `on-trigger.yml`) call
 
 1. `package` fans out one job per config carrying a `package` map, building and
    signing in its packaging image, and uploading `<config>-pkg` alongside
-   `<config>-pkg-debug` for the much larger debug symbols.
+   `<config>-pkg-debug` for the much larger debug symbols, which a sanitizer
+   package does not have.
 2. `test-install` calls
    [`reusable-package-test-install.yml`](../.github/workflows/reusable-package-test-install.yml)
    with the install matrix, installing each package in the container of every
@@ -489,7 +489,8 @@ service restart.
    because of `sysconf`, locking out distros the binaries run on. A check fails
    the build if either binary outgrows `LIBC_MIN`.
 
-7. Output: `debbuild/*.deb`, the binary package and the `-dbgsym` package.
+7. Output: `debbuild/*.deb`, the binary package and, except for a sanitizer
+   variant, the `-dbgsym` package.
    Debian gives dbgsym packages a `.deb` extension; only Ubuntu uses `.ddeb`.
 
 ## Post-build verification
