@@ -37,6 +37,10 @@ check() {
     if (($2 != 0 && $2 != allowed)); then
         fail "The $1 stopped with status $2." "$3"
     fi
+    # Every build but the TSan one stops at a finding, so a report with status 0 is an error.
+    if [[ "${sanitizer}" != tsan ]] && grep -E 'SUMMARY: [A-Za-z]+Sanitizer|runtime error:' "$3" >/dev/null; then
+        fail "The $1 has a report, and stopped with status $2." "$3"
+    fi
     # The job log is the only place that keeps an accepted finding.
     if (($2 != 0)); then
         cat "$3"
@@ -58,6 +62,14 @@ while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
 done
 # The server may have stopped already.
 kill "${server}" 2>/dev/null || true
+# A server that does not stop must fail here, where its output is printed.
+for ((second = 0; second < 60; second++)); do
+    kill -0 "${server}" 2>/dev/null || break
+    sleep 1
+done
+if kill -KILL "${server}" 2>/dev/null; then
+    fail "The server did not stop." "${work}/server.log"
+fi
 status=0
 wait "${server}" || status=$?
 if [[ "${answered}" == false ]]; then
@@ -80,6 +92,10 @@ case "${sanitizer}" in
         function=sanitizerSelfTestOverflow type=signed-integer-overflow variable=UBSAN_OPTIONS
         # UBSan only prints the stack of a finding with this option.
         show_stack=(UBSAN_OPTIONS=print_stacktrace=1)
+        ;;
+    *)
+        echo "The sanitizer ${sanitizer} has no self-test here." >&2
+        exit 1
         ;;
 esac
 
