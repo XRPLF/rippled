@@ -39,6 +39,7 @@ public:
     /**
      * Check if this delegate account has permission to execute the
      * transaction.
+     *
      * @param tx The transaction that the delegate account intends to
      * execute.
      * @return tesSUCCESS if the transaction is allowed,
@@ -50,6 +51,7 @@ public:
     /**
      * Load the granular permissions granted to this delegate account for the
      * specified transaction type.
+     *
      * @param type Used to determine which granted granular permissions to
      * load, based on the transaction type.
      * @return the granted granular permissions tied to the transaction type.
@@ -62,6 +64,7 @@ public:
      * the delegating and (if present) the authorized account's owner
      * directories, restores the delegating account's owner count, and
      * erases the entry.
+     *
      * @return tesSUCCESS on success; tecINTERNAL if the entry or the
      * delegating account's root does not exist; tefBAD_LEDGER if removal
      * from an owner directory fails.
