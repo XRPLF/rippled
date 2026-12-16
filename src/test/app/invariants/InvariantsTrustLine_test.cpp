@@ -10,6 +10,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -155,6 +156,8 @@ class InvariantsTrustLine_test : public InvariantsBase
     void
     testTransfersNotFrozen()
     {
+        // The balances this case writes depend on the order of the account IDs.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         using namespace test::jtx;
         testcase << "transfers when frozen";
 

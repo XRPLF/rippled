@@ -13,6 +13,7 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
@@ -45,6 +46,8 @@ class LedgerMaster_test : public beast::unit_test::Suite
     void
     testTxnIdFromIndex(FeatureBitset features)
     {
+        // This case expects pinned hashes of secp256k1 accounts.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("tx_id_from_index");
 
         using namespace test::jtx;

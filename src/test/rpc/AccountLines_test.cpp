@@ -23,6 +23,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -568,6 +569,8 @@ public:
     void
     testAccountLineDelete()
     {
+        // The expected order of the results depends on the order of the account IDs.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Entry pointed to by marker is removed");
         using namespace test::jtx;
         Env env(*this);
@@ -1390,6 +1393,8 @@ public:
     void
     testAccountLineDelete2()
     {
+        // The expected order of the results depends on the order of the account IDs.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("V2: account_lines with removed marker");
 
         using namespace test::jtx;

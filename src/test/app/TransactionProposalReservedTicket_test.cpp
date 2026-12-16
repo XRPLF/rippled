@@ -33,6 +33,7 @@
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
@@ -1216,6 +1217,8 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
     void
     testMalformedBatchSignersOnSubmission(FeatureBitset features)
     {
+        // The malformed cases depend on the order of the account IDs.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("malformed BatchSigners rejected at submission");
 
         using namespace jtx;

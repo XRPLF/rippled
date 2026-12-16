@@ -9,6 +9,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/jss.h>
 
 #include <memory>
@@ -151,6 +152,8 @@ public:
     void
     testEvolution()
     {
+        // This case expects pinned hashes of secp256k1 accounts.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         using namespace test::jtx;
 
         auto cfg = envconfig();

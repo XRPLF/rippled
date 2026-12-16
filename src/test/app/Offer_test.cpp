@@ -2082,15 +2082,20 @@ public:
         // Ask for more than available to prove reserve works.
         env(offer(alice, usD1(200), XRP(200)));
 
+        // The sign of a trust line balance depends on the order of the account IDs.
         auto jrr = ledgerEntryState(env, alice, gw1, "USD");
-        BEAST_EXPECT(jrr[jss::node][sfBalance.fieldName][jss::value] == "100");
+        BEAST_EXPECT(
+            jrr[jss::node][sfBalance.fieldName][jss::value] ==
+            (alice.id() < gw1.id() ? "100" : "-100"));
         jrr = ledgerEntryRoot(env, alice);
         BEAST_EXPECT(
             jrr[jss::node][sfBalance.fieldName] ==
             STAmount(env.current()->fees().accountReserve(3, 1)).getText());
 
         jrr = ledgerEntryState(env, bob, gw1, "USD");
-        BEAST_EXPECT(jrr[jss::node][sfBalance.fieldName][jss::value] == "-400");
+        BEAST_EXPECT(
+            jrr[jss::node][sfBalance.fieldName][jss::value] ==
+            (bob.id() < gw1.id() ? "400" : "-400"));
     }
 
     void

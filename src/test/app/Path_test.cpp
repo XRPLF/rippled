@@ -36,6 +36,7 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STParsedJSON.h>
@@ -916,6 +917,8 @@ public:
     void
     qualityPathsQualitySetAndTest()
     {
+        // This case expects pinned addresses of secp256k1 accounts.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("quality set and test");
         using namespace jtx;
         Env env = pathTestEnv();
@@ -961,6 +964,8 @@ public:
     void
     trustAutoClearTrustNormalClear()
     {
+        // This case expects pinned addresses of secp256k1 accounts.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("trust normal clear");
         using namespace jtx;
         Env env = pathTestEnv();
@@ -1008,6 +1013,8 @@ public:
     void
     trustAutoClearTrustAutoClear()
     {
+        // This case expects pinned addresses of secp256k1 accounts.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("trust auto clear");
         using namespace jtx;
         Env env = pathTestEnv();

@@ -74,6 +74,16 @@ struct PayChan_test : public beast::unit_test::Suite
         return {k.key, view.read(k)};
     }
 
+    // A secp256k1 account sends the form without a key type.
+    static json::Value
+    channelAuthorize(jtx::Env& env, jtx::Account const& account, std::string const& channel)
+    {
+        auto const keyType = publicKeyType(account.pk());
+        if (!keyType || *keyType == KeyType::Secp256k1)
+            return env.rpc("channel_authorize", account.name(), channel, "1000");
+        return env.rpc("channel_authorize", account.name(), to_string(*keyType), channel, "1000");
+    }
+
     static std::optional<std::int64_t>
     channelExpiration(ReadView const& view, UInt256 const& chan)
     {
@@ -1403,7 +1413,7 @@ struct PayChan_test : public beast::unit_test::Suite
 
         {
             // Verify chan1 auth
-            auto const rs = env.rpc("channel_authorize", "alice", chan1Str, "1000");
+            auto const rs = channelAuthorize(env, alice, chan1Str);
             auto const sig = rs[jss::result][jss::signature].asString();
             BEAST_EXPECT(!sig.empty());
             {
@@ -1537,7 +1547,7 @@ struct PayChan_test : public beast::unit_test::Suite
         }
         {
             // Try to verify chan2 auth with chan1 key
-            auto const rs = env.rpc("channel_authorize", "alice", chan2Str, "1000");
+            auto const rs = channelAuthorize(env, alice, chan2Str);
             auto const sig = rs[jss::result][jss::signature].asString();
             BEAST_EXPECT(!sig.empty());
             {
@@ -1763,7 +1773,7 @@ struct PayChan_test : public beast::unit_test::Suite
         env.close();
 
         // Step 1: get a valid signature from channel_authorize
-        auto const authResult = env.rpc("channel_authorize", "alice", chanStr, "1000");
+        auto const authResult = channelAuthorize(env, alice, chanStr);
         auto const sig = authResult[jss::result][jss::signature].asString();
         BEAST_EXPECT(!sig.empty());
         auto const pkHex = strHex(pk.slice());

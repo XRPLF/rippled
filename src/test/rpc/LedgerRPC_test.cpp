@@ -22,6 +22,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -397,6 +398,8 @@ class LedgerRPC_test : public beast::unit_test::Suite
     void
     testLookupLedger()
     {
+        // This case expects pinned hashes of secp256k1 accounts.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Lookup ledger");
         using namespace test::jtx;
 
@@ -568,6 +571,8 @@ class LedgerRPC_test : public beast::unit_test::Suite
     void
     testQueue()
     {
+        // The expected order of the queue depends on the transaction IDs.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Ledger with Queued Transactions");
         using namespace test::jtx;
         auto cfg = envconfig([](std::unique_ptr<Config> cfg) {

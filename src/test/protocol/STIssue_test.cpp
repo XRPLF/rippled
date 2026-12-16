@@ -15,6 +15,7 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STIssue.h>
@@ -34,6 +35,8 @@ public:
     void
     testConstructor()
     {
+        // This case expects pinned addresses of secp256k1 accounts.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Constructor");
         using namespace jtx;
         Account const alice{"alice"};
@@ -133,6 +136,8 @@ public:
     void
     testCompare()
     {
+        // This case expects pinned addresses of secp256k1 accounts.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Compare");
         using namespace jtx;
         Account const alice{"alice"};

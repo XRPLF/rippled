@@ -6,6 +6,7 @@
 
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/jss.h>
 
@@ -19,6 +20,8 @@ public:
     void
     testMonitorRoot()
     {
+        // This case expects pinned hashes of secp256k1 accounts.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         using namespace test::jtx;
 
         // This test relies on ledger hash so must lock it to fee 10.

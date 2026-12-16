@@ -21,6 +21,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SeqProxy.h>
@@ -41,6 +42,9 @@ class Freeze_test : public beast::unit_test::Suite
     void
     testRippleState(FeatureBitset features)
     {
+        // The expected low and high sides of the trust lines depend on the order of the account
+        // IDs.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("RippleState Freeze");
 
         using namespace test::jtx;
@@ -196,6 +200,9 @@ class Freeze_test : public beast::unit_test::Suite
     void
     testDeepFreeze(FeatureBitset features)
     {
+        // The expected low and high sides of the trust lines depend on the order of the account
+        // IDs.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Deep Freeze");
 
         using namespace test::jtx;
@@ -287,6 +294,9 @@ class Freeze_test : public beast::unit_test::Suite
     void
     testCreateFrozenTrustline(FeatureBitset features)
     {
+        // The expected low and high sides of the trust lines depend on the order of the account
+        // IDs.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Create Frozen Trustline");
 
         using namespace test::jtx;
@@ -526,6 +536,9 @@ class Freeze_test : public beast::unit_test::Suite
     void
     testNoFreeze(FeatureBitset features)
     {
+        // The expected low and high sides of the trust lines depend on the order of the account
+        // IDs.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("No Freeze");
 
         using namespace test::jtx;
@@ -638,6 +651,9 @@ class Freeze_test : public beast::unit_test::Suite
     void
     testOffersWhenFrozen(FeatureBitset features)
     {
+        // The expected low and high sides of the trust lines depend on the order of the account
+        // IDs.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Offers for Frozen Trust Lines");
 
         using namespace test::jtx;

@@ -39,6 +39,7 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -592,6 +593,8 @@ class LedgerEntry_test : public beast::unit_test::Suite
     void
     testAccountRoot()
     {
+        // This case expects the pinned binary form of a secp256k1 account root.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("AccountRoot");
         using namespace test::jtx;
 
@@ -1357,6 +1360,8 @@ class LedgerEntry_test : public beast::unit_test::Suite
     void
     testDirectory()
     {
+        // This case expects a pinned directory index of a secp256k1 account.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Directory");
         using namespace test::jtx;
         Env env{*this};

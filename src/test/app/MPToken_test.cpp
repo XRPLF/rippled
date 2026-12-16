@@ -42,6 +42,7 @@
 #include <xrpl/protocol/IOUAmount.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTAmount.h>
 #include <xrpl/protocol/MPTIssue.h>
@@ -1609,23 +1610,35 @@ class MPToken_test : public beast::unit_test::Suite
 
             // payment between the holders
             env(pay(bob, carol, mpt(10'000)), Sendmax(mpt(10'000)), Txflags(tfPartialPayment));
-            // Verify the metadata
+            // Verify the metadata. The order of the nodes depends on their
+            // ledger indexes, so find each node by its type and its account.
             auto const meta =
                 env.meta()->getJson(JsonOptions::Values::None)[sfAffectedNodes.fieldName];
+            auto const modified = [&meta](char const* type, Account const& account) {
+                for (auto const& node : meta)
+                {
+                    auto const& entry = node[sfModifiedNode.fieldName];
+                    auto const& fields = entry[sfFinalFields.fieldName];
+                    if (entry[sfLedgerEntryType.fieldName] == type &&
+                        (!fields.isMember(sfAccount.fieldName) ||
+                         fields[sfAccount.fieldName] == account.human()))
+                        return entry;
+                }
+                return json::Value{};
+            };
             // Issuer got 10 in the transfer fees
             BEAST_EXPECT(
-                meta[0u][sfModifiedNode.fieldName][sfFinalFields.fieldName]
-                    [sfOutstandingAmount.fieldName] == "9990");
+                modified(
+                    "MPTokenIssuance",
+                    alice)[sfFinalFields.fieldName][sfOutstandingAmount.fieldName] == "9990");
             // Destination account got 9'990
             BEAST_EXPECT(
-                meta[1u][sfModifiedNode.fieldName][sfFinalFields.fieldName]
-                    [sfMPTAmount.fieldName] == "9990");
+                modified("MPToken", carol)[sfFinalFields.fieldName][sfMPTAmount.fieldName] ==
+                "9990");
             // Source account spent 10'000
-            BEAST_EXPECT(
-                meta[2u][sfModifiedNode.fieldName][sfPreviousFields.fieldName]
-                    [sfMPTAmount.fieldName] == "10000");
-            BEAST_EXPECT(!meta[2u][sfModifiedNode.fieldName][sfFinalFields.fieldName].isMember(
-                sfMPTAmount.fieldName));
+            auto const source = modified("MPToken", bob);
+            BEAST_EXPECT(source[sfPreviousFields.fieldName][sfMPTAmount.fieldName] == "10000");
+            BEAST_EXPECT(!source[sfFinalFields.fieldName].isMember(sfMPTAmount.fieldName));
 
             // payment between the holders fails without
             // partial payment
@@ -2968,6 +2981,8 @@ class MPToken_test : public beast::unit_test::Suite
     void
     testTxJsonMetaFields(FeatureBitset features)
     {
+        // This case expects pinned hashes of secp256k1 accounts.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         // checks synthetically injected mptissuanceid from  `tx` response
         testcase("Test synthetic fields from tx response");
 
@@ -3297,6 +3312,8 @@ class MPToken_test : public beast::unit_test::Suite
     void
     testHelperFunctions()
     {
+        // This case expects pinned addresses of secp256k1 accounts.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         using namespace test::jtx;
         Account const gw{"gw"};
         Asset const asset1{makeMptID(1, gw)};

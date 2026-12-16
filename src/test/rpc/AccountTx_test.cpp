@@ -33,6 +33,7 @@
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/SeqProxy.h>
@@ -131,6 +132,8 @@ class AccountTx_test : public beast::unit_test::Suite
     void
     testParameters(unsigned int apiVersion)
     {
+        // This case expects pinned hashes of secp256k1 accounts.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Parameters APIv" + std::to_string(apiVersion));
         using namespace test::jtx;
 

@@ -20,6 +20,7 @@
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STBase.h>
 #include <xrpl/protocol/STObject.h>
@@ -761,6 +762,8 @@ class Transaction_test : public beast::unit_test::Suite
     void
     testRequest(FeatureBitset features, unsigned apiVersion)
     {
+        // This case expects pinned hashes of secp256k1 accounts.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Test Request API version " + std::to_string(apiVersion));
 
         using namespace test::jtx;
@@ -840,6 +843,8 @@ class Transaction_test : public beast::unit_test::Suite
     void
     testBinaryRequest(unsigned apiVersion)
     {
+        // This case expects pinned hashes of secp256k1 accounts.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Test binary request API version " + std::to_string(apiVersion));
 
         using namespace test::jtx;

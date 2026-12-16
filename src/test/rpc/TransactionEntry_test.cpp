@@ -15,6 +15,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/jss.h>
 
 #include <memory>
@@ -186,6 +187,8 @@ class TransactionEntry_test : public beast::unit_test::Suite
     void
     testRequest(unsigned apiVersion)
     {
+        // This case expects pinned hashes of secp256k1 accounts.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Basic request API version " + std::to_string(apiVersion));
         using namespace test::jtx;
         Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {

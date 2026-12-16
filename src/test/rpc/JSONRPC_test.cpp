@@ -3504,6 +3504,8 @@ public:
     void
     testTransactionRPC()
     {
+        // This case expects pinned addresses of secp256k1 accounts.
+        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("sign/submit RPCs");
         using namespace std::chrono_literals;
         using namespace test::jtx;

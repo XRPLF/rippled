@@ -2866,6 +2866,9 @@ private:
     void
     testRippleState(FeatureBitset features)
     {
+        // The expected low and high sides of the trust lines depend on the order of the account
+        // IDs.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("RippleState Freeze");
 
         using namespace test::jtx;

@@ -40,6 +40,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -1257,6 +1258,8 @@ public:
     void
     testTieBreaking()
     {
+        // The expected order of the queue depends on the transaction IDs.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         using namespace jtx;
         using namespace std::chrono;
         testcase("tie breaking");
@@ -2719,6 +2722,8 @@ public:
     void
     testFullQueueGapFill()
     {
+        // The expected order of the queue depends on the transaction IDs.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         // This test focuses on which gaps in queued transactions are
         // allowed to be filled even when the account's queue is full.
 

@@ -1,3 +1,4 @@
+#include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/WSClient.h>
@@ -193,6 +194,8 @@ public:
     void
     testTransactionsAPIv1()
     {
+        // The expected order of the metadata nodes depends on the account IDs.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         using namespace std::chrono_literals;
         using namespace jtx;
         Env env(*this, singleThreadIo(envconfig()));
@@ -319,6 +322,8 @@ public:
     void
     testTransactionsAPIv2()
     {
+        // The expected order of the metadata nodes depends on the account IDs.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("transactions API version 2");
 
         using namespace std::chrono_literals;
@@ -1400,6 +1405,8 @@ public:
     void
     testSubBookChanges()
     {
+        // This case expects pinned addresses of secp256k1 accounts.
+        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("SubBookChanges");
         using namespace jtx;
         using namespace std::chrono_literals;
