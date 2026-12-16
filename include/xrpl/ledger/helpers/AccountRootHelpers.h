@@ -162,7 +162,8 @@ decreaseOwnerCount(
 {
     AccountRootEntryW accountSle(account, view, j);
     std::optional<AccountRootEntryW> sponsorSle;
-    if (sponsor)
+    // A sponsor account that does not exist counts as no sponsor.
+    if (sponsor && AccountRootEntryW(*sponsor, view).exists())
         sponsorSle.emplace(*sponsor, view);
     decreaseOwnerCount(view, accountSle, sponsorSle ? &*sponsorSle : nullptr, count, j);
 }
