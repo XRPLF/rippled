@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cspell:words nostrip
 """
 Tests for build_pkg.py.
 
@@ -81,7 +82,7 @@ def test_variant_names_the_sanitizer_of_the_binary() -> None:
             assert not accepted(f"3.5.0-b1+{name}", variant), (name, variant)
 
 
-def test_only_a_sanitizer_package_depends_on_its_symbols_and_a_symbolizer() -> None:
+def test_only_a_sanitizer_package_depends_on_a_symbolizer() -> None:
     always = {"ca-certificates", "${shlibs:Depends}", "${misc:Depends}"}
     for variant in b.VARIANTS:
         name = b.package_name(variant)
@@ -89,6 +90,7 @@ def test_only_a_sanitizer_package_depends_on_its_symbols_and_a_symbolizer() -> N
             staged = Path(directory) / "debian"
             b.stage_debian(staged, name)
             control = (staged / "control").read_text()
+            overrides = (staged / f"{name}.lintian-overrides").read_text()
 
         # A second blank line would end the binary stanza early.
         assert control.count("\n\n") == 1, variant
@@ -97,12 +99,17 @@ def test_only_a_sanitizer_package_depends_on_its_symbols_and_a_symbolizer() -> N
         assert depends, variant
         added = {entry.strip() for entry in depends.group(1).split(",")} - always
         # The names are literal, so that a wrong name in build_pkg.py fails.
-        expected = (
-            {f"{name}-dbgsym (= ${{binary:Version}})", "llvm"}
-            if variant in b.SANITIZER_VARIANTS
-            else set()
-        )
+        expected = {"llvm"} if variant in b.SANITIZER_VARIANTS else set()
         assert added == expected, (variant, added)
+        # Its binaries keep their symbols, which lintian reports.
+        unstripped = f"{name}: unstripped-binary-or-object [usr/bin/*]\n"
+        assert (unstripped in overrides) == (variant in b.SANITIZER_VARIANTS), variant
+
+
+def test_only_a_sanitizer_package_keeps_its_symbols() -> None:
+    for variant in b.VARIANTS:
+        expected = "nostrip" if variant in b.SANITIZER_VARIANTS else ""
+        assert b.deb_build_options(variant) == expected, variant
 
 
 def main() -> int:

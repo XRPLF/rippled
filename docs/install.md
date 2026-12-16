@@ -160,8 +160,8 @@ sudo apt -y install xrpld-clang-release-asan # APT removes xrpld itself
 
 A sanitizer build runs slower than `xrpld` and uses more memory.
 
-A sanitizer package also installs its debug symbols, which are the `-dbgsym` package of the same
-name and version, and the `llvm` package.
+The binary of a sanitizer package keeps its debug symbols, and the package also installs the
+`llvm` package.
 The sanitizer needs both to name the functions and the source files in a report.
 To save disk space, install `llvm` first without the packages that it recommends:
 
