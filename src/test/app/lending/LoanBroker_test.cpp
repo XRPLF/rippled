@@ -2091,6 +2091,35 @@ class LoanBroker_test : public beast::unit_test::Suite
         BEAST_EXPECT(aliceBalanceAfter == aliceBalanceBefore);
     }
 
+    // The issuer owns a broker whose cover is its own IOU and sets a global freeze. The cover is
+    // paid to the issuer, which can always receive its own asset, so the delete succeeds with
+    // fixCleanup3_6_0, as a cover withdrawal to the issuer already does.
+    void
+    testLoanBrokerDeleteIssuerOwnerGlobalFreeze(FeatureBitset features)
+    {
+        testcase << "LoanBrokerDelete - issuer owner under global freeze";
+        using namespace jtx;
+        using namespace loan_broker;
+
+        Account const issuer("issuer");
+        Env env(*this, features);
+        env.fund(XRP(100'000), issuer);
+        env.close();
+
+        auto const iou = issuer["IOU"];
+        auto const brokerKeylet = createBroker(env, issuer, iou, 5'000);
+        if (!BEAST_EXPECT(env.le(brokerKeylet)))
+            return;
+
+        env(fset(issuer, asfGlobalFreeze));
+        env.close();
+
+        bool const withFix = features[fixCleanup3_6_0];
+        env(del(issuer, brokerKeylet.key), Ter(withFix ? TER(tesSUCCESS) : TER(tecFROZEN)));
+        env.close();
+        BEAST_EXPECT((env.le(brokerKeylet) == nullptr) == withFix);
+    }
+
     // Alice puts all her IOU into a vault and the cover of her broker, changes something about the
     // line the cover would be paid to, and deletes the broker.
     void
@@ -4207,6 +4236,9 @@ public:
 
         testLoanBrokerDeleteFrozenIOU(all_);
         testLoanBrokerDeleteFrozenIOU(all_ - fixCleanup3_2_0);
+
+        testLoanBrokerDeleteIssuerOwnerGlobalFreeze(all_);
+        testLoanBrokerDeleteIssuerOwnerGlobalFreeze(all_ - fixCleanup3_6_0);
 
         testPrivateLoanBroker();
         testPrivateLoanBrokerModify();
