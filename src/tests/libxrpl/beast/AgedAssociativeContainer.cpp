@@ -907,6 +907,23 @@ fillInReverseKeyOrder(Cont& c, TestClock& clock, Values<Cont> values)
 }
 
 /**
+ * Insert values into a container as fillInReverseKeyOrder() does, then advance the clock, so
+ * that a change of a time to the present shows on each element.
+ *
+ * @tparam Cont The container type.
+ * @param c The container, which must be empty.
+ * @param clock The clock of the container.
+ * @param values The values to insert.
+ */
+template <class Cont>
+void
+fillInThePast(Cont& c, TestClock& clock, Values<Cont> const& values)
+{
+    fillInReverseKeyOrder(c, clock, values);
+    ++clock;
+}
+
+/**
  * Get the iterator to the last element of a range. A forward walk finds it, because the
  * iterators of an unordered container cannot go back.
  *
@@ -966,12 +983,12 @@ expectEraseEach(Cont& c, Iter first, Iter const last)
         ASSERT_TRUE(first == next);
         ASSERT_EQ(c.size(), --size);
         ASSERT_EQ(c.count(key), 0u) << key;
+        ASSERT_NO_FATAL_FAILURE(expectAgesKept(c, ages));
         if (c.empty())
         {
             ASSERT_TRUE(first == last);
         }
     }
-    ASSERT_NO_FATAL_FAILURE(expectAgesKept(c, ages));
 }
 
 /**
@@ -1140,6 +1157,16 @@ forEachInsertForm(Check const& check)
     check("insert(hint, convertible)", [](Cont& c, Value<Cont> const& value) {
         return c.insert(c.cend(), value);
     });
+    // Only a map type has a value type with a key that is not const.
+    if constexpr (Cont::IsMapType::value)
+    {
+        check("insert(convertible&&)", [](Cont& c, Value<Cont> const& value) {
+            return c.insert(Value<Cont>(value));
+        });
+        check("insert(hint, convertible&&)", [](Cont& c, Value<Cont> const& value) {
+            return c.insert(c.cend(), Value<Cont>(value));
+        });
+    }
     check("emplace", [](Cont& c, Value<Cont> const& value) { return c.emplace(value); });
     check("emplaceHint", [](Cont& c, Value<Cont> const& value) {
         return c.emplaceHint(c.cend(), value);
@@ -1444,7 +1471,7 @@ TYPED_TEST(AgedUnorderedAssociativeContainer, swap_exchanges_the_elements_the_ag
     EXPECT_EQ(agesOf(c2), ages1);
     EXPECT_EQ(&c1.clock(), &otherClock);
     EXPECT_EQ(&c2.clock(), &this->clock);
-    EXPECT_TRUE(c2.find(keyOf(v[0])) == held);
+    ASSERT_TRUE(c2.find(keyOf(v[0])) == held);
     EXPECT_EQ(&*c2.find(keyOf(v[0])), address);
 
     beast::swap(c1, c2);
@@ -1547,7 +1574,7 @@ TYPED_TEST(AgedAssociativeContainer, move_construction_keeps_the_elements_and_th
     ASSERT_NO_FATAL_FAILURE(expectContents(moved, v));
     EXPECT_EQ(agesOf(moved), ages);
     EXPECT_EQ(&moved.clock(), &this->clock);
-    EXPECT_TRUE(moved.find(key) == held);
+    ASSERT_TRUE(moved.find(key) == held);
     EXPECT_EQ(&*moved.find(key), address);
 }
 
@@ -2041,7 +2068,9 @@ TYPED_TEST(AgedUniqueMapContainer, subscript_creates_an_element)
             ++this->clock;
             auto& mapped = c[value.first];
             EXPECT_EQ(mapped, Mapped{});
-            EXPECT_EQ(c.find(value.first).when(), this->clock.now());
+            auto const created = c.find(value.first);
+            ASSERT_TRUE(created != c.end()) << value.first;
+            EXPECT_EQ(created.when(), this->clock.now());
             mapped = value.second;
         }
         ASSERT_NO_FATAL_FAILURE(expectContents(c, v));
@@ -2146,60 +2175,60 @@ TYPED_TEST(AgedAssociativeContainer, clear_removes_each_element_and_keeps_the_co
 
 TYPED_TEST(AgedAssociativeContainer, erase_of_one_element_returns_the_next_iterator)
 {
-    TypeParam c(this->clock);
-    fillInReverseKeyOrder(c, this->clock, this->values);
-    ASSERT_GT(c.size(), 4u);
-
+    ASSERT_GT(this->values.size(), 4u);
     {
-        auto copy = c;
-        ASSERT_NO_FATAL_FAILURE(expectEraseEach(copy, copy.cbegin(), copy.cend()));
-        EXPECT_TRUE(copy.empty());
+        TypeParam c(this->clock);
+        fillInThePast(c, this->clock, this->values);
+        ASSERT_NO_FATAL_FAILURE(expectEraseEach(c, c.cbegin(), c.cend()));
+        EXPECT_TRUE(c.empty());
     }
     {
-        auto copy = c;
-        auto& chronological = copy.chronological;
-        ASSERT_NO_FATAL_FAILURE(expectEraseEach(copy, chronological.begin(), chronological.end()));
-        EXPECT_TRUE(copy.empty());
+        TypeParam c(this->clock);
+        fillInThePast(c, this->clock, this->values);
+        auto& chronological = c.chronological;
+        ASSERT_NO_FATAL_FAILURE(expectEraseEach(c, chronological.begin(), chronological.end()));
+        EXPECT_TRUE(c.empty());
     }
     {
-        auto copy = c;
-        ASSERT_GT(copy.size(), 2u);
+        TypeParam c(this->clock);
+        fillInThePast(c, this->clock, this->values);
         ASSERT_NO_FATAL_FAILURE(
-            expectEraseEach(copy, std::next(copy.begin()), lastBefore(copy.begin(), copy.end())));
-        EXPECT_EQ(copy.size(), 2u);
+            expectEraseEach(c, std::next(c.begin()), lastBefore(c.begin(), c.end())));
+        EXPECT_EQ(c.size(), 2u);
     }
     {
-        auto copy = c;
-        ASSERT_GT(copy.size(), 2u);
-        auto& chronological = copy.chronological;
+        TypeParam c(this->clock);
+        fillInThePast(c, this->clock, this->values);
+        auto& chronological = c.chronological;
         ASSERT_NO_FATAL_FAILURE(expectEraseEach(
-            copy,
+            c,
             std::next(chronological.begin()),
             lastBefore(chronological.begin(), chronological.end())));
-        EXPECT_EQ(copy.size(), 2u);
+        EXPECT_EQ(c.size(), 2u);
     }
 }
 
 TYPED_TEST(AgedAssociativeContainer, erase_of_a_range_keeps_the_elements_outside_the_range)
 {
-    TypeParam c(this->clock);
-    fillInReverseKeyOrder(c, this->clock, this->values);
-
     {
-        auto copy = c;
-        ASSERT_NO_FATAL_FAILURE(expectEraseMiddle(copy, copy));
+        TypeParam c(this->clock);
+        fillInThePast(c, this->clock, this->values);
+        ASSERT_NO_FATAL_FAILURE(expectEraseMiddle(c, c));
     }
     {
-        auto copy = c;
-        ASSERT_NO_FATAL_FAILURE(expectEraseMiddle(copy, copy.chronological));
+        TypeParam c(this->clock);
+        fillInThePast(c, this->clock, this->values);
+        ASSERT_NO_FATAL_FAILURE(expectEraseMiddle(c, c.chronological));
     }
     {
-        auto copy = c;
-        EXPECT_TRUE(copy.erase(copy.begin(), copy.begin()) == copy.begin());
-        EXPECT_EQ(copy.size(), c.size());
-        EXPECT_TRUE(copy.erase(copy.begin(), copy.end()) == copy.end());
-        EXPECT_TRUE(copy.empty());
-        EXPECT_TRUE(copy.chronological.begin() == copy.chronological.end());
+        TypeParam c(this->clock);
+        fillInThePast(c, this->clock, this->values);
+        auto const ages = agesOf(c);
+        EXPECT_TRUE(c.erase(c.begin(), c.begin()) == c.begin());
+        EXPECT_EQ(agesOf(c), ages);
+        EXPECT_TRUE(c.erase(c.begin(), c.end()) == c.end());
+        EXPECT_TRUE(c.empty());
+        EXPECT_TRUE(c.chronological.begin() == c.chronological.end());
     }
 }
 
