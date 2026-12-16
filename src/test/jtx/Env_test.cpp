@@ -704,7 +704,7 @@ public:
         };
 
         auto const before = defaultKeyType();
-        BEAST_EXPECT(before == KeyType::UNIT_TEST_KEY_TYPE);
+        BEAST_EXPECTS(before == KeyType::UNIT_TEST_KEY_TYPE, std::string{to_string(before)});
         {
             DefaultKeyTypeGuard const ed25519{KeyType::Ed25519};
             BEAST_EXPECTS(

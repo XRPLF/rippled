@@ -92,11 +92,15 @@ cmdToJSONRPC(std::vector<std::string> const& args, beast::Journal j, unsigned in
  * server, and the server refuses `secret` with `key_type`. When the default
  * account key type is another type, and the secret gives the account of the
  * request with that type, this moves the secret to `passphrase` and adds
- * `key_type`. Every other request stays as it is.
+ * `key_type`. The account of the request is `account` when the request has
+ * it, else the `Delegate` of the transaction, else its `Account`. Every other
+ * request stays as it is. A secret of a regular key or of a signer that is not
+ * the account of the request is not changed.
  *
  * @param params The parameters of the request.
+ * @return true if the request was changed.
  */
-void
+bool
 nameDefaultKeyType(json::Value& params);
 
 }  // namespace xrpl::test::jtx

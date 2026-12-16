@@ -33,6 +33,7 @@
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_reader.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/net/HTTPClient.h>
 #include <xrpl/protocol/AccountID.h>
@@ -709,11 +710,8 @@ Env::doRpc(
     if (named.size() == 3 && named[0] == "json")
     {
         json::Value params;
-        if (json::Reader{}.parse(named[2], params))
-        {
-            nameDefaultKeyType(params);
+        if (json::Reader{}.parse(named[2], params) && nameDefaultKeyType(params))
             named[2] = to_string(params);
-        }
     }
 
     auto response = rpcClient(named, app().config(), app().getLogs(), apiVersion, headers);

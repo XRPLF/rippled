@@ -46,6 +46,9 @@ public:
      */
     [[nodiscard]] explicit DefaultKeyTypeGuard(KeyType type);
 
+    /**
+     * Restore the default account key type that was set before the guard.
+     */
     ~DefaultKeyTypeGuard();
 
     DefaultKeyTypeGuard(DefaultKeyTypeGuard const&) = delete;
