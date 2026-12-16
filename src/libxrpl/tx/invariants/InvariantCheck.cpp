@@ -430,9 +430,45 @@ NoZeroEscrow::finalize(
 //------------------------------------------------------------------------------
 
 void
+ValidPaymentChannel::recordMPT(SLE const& sle, std::int64_t sign)
+{
+    switch (sle.getType())
+    {
+        case ltPAYCHAN: {
+            auto const amount = sle[sfAmount];
+            auto const balance = sle[sfBalance];
+            // A channel whose Balance is not in its Amount's asset is not counted;
+            // visitEntry reports it when it is the channel's after state.
+            if (!amount.holds<MPTIssue>() || balance.asset() != amount.asset())
+                return;
+            auto const id = amount.get<MPTIssue>().getMptID();
+            auto const remainder = amount.mpt().value() - balance.mpt().value();
+            issuanceRemainder_[id] += sign * remainder;
+            sourceRemainder_[{id, sle[sfAccount]}] += sign * remainder;
+            return;
+        }
+        case ltMPTOKEN_ISSUANCE:
+            issuanceLocked_[makeMptID(sle[sfSequence], sle[sfIssuer])] +=
+                sign * static_cast<std::int64_t>(sle[~sfLockedAmount].value_or(0));
+            return;
+        case ltMPTOKEN:
+            sourceLocked_[{sle[sfMPTokenIssuanceID], sle[sfAccount]}] +=
+                sign * static_cast<std::int64_t>(sle[~sfLockedAmount].value_or(0));
+            return;
+        default:
+            return;
+    }
+}
+
+void
 ValidPaymentChannel::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 {
-    // A deleted channel has nothing to check.
+    if (before)
+        recordMPT(*before, -1);
+    if (after && !isDelete)
+        recordMPT(*after, 1);
+
+    // A deleted channel has nothing more to check.
     if (isDelete || !after || after->getType() != ltPAYCHAN)
         return;
 
@@ -508,6 +544,19 @@ ValidPaymentChannel::finalize(
     if (bad_)
     {
         JLOG(j.fatal()) << "Invariant failed: payment channel amount/balance inconsistent";
+        return false;
+    }
+
+    auto const matches = [](auto const& remainders, auto const& locked) {
+        return std::ranges::all_of(remainders, [&locked](auto const& entry) {
+            auto const it = locked.find(entry.first);
+            return entry.second == (it == locked.end() ? 0 : it->second);
+        });
+    };
+    if (!matches(issuanceRemainder_, issuanceLocked_) || !matches(sourceRemainder_, sourceLocked_))
+    {
+        JLOG(j.fatal())
+            << "Invariant failed: payment channel remainder does not match the locked amount";
         return false;
     }
 

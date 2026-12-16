@@ -7,6 +7,7 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/invariants/AMMInvariant.h>
 #include <xrpl/tx/invariants/CosignerInvariant.h>
@@ -325,6 +326,13 @@ public:
  * must be exact, `sfBalance` must never decrease, and neither may go negative.
  * This guards every operation that mutates a channel (create, fund, claim,
  * clawback) against corrupting the amount/balance relationship.
+ *
+ * For MPT channels: for each issuance, the change in the sum of
+ * `sfAmount - sfBalance` over its changed channels must equal the change in the
+ * issuance's `sfLockedAmount`, and the same holds for each source against its
+ * `MPToken`. A created channel counts with a before term of 0 and a deleted
+ * channel with an after term of 0. IOU channels are left out: their locked
+ * tokens sit with the issuer and no field holds them.
  */
 class ValidPaymentChannel
 {
@@ -332,6 +340,16 @@ class ValidPaymentChannel
     bool assetChanged_ = false;
     bool amountDecreased_ = false;
     bool balanceChanged_ = false;
+
+    // Change in the MPT channel remainder and in sfLockedAmount, by issuance
+    // and by (issuance, source).
+    std::map<MPTID, std::int64_t> issuanceRemainder_;
+    std::map<MPTID, std::int64_t> issuanceLocked_;
+    std::map<std::pair<MPTID, AccountID>, std::int64_t> sourceRemainder_;
+    std::map<std::pair<MPTID, AccountID>, std::int64_t> sourceLocked_;
+
+    void
+    recordMPT(SLE const& sle, std::int64_t sign);
 
 public:
     void

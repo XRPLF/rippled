@@ -3,6 +3,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/flags.h>
+#include <test/jtx/mpt.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/paychan.h>
 #include <test/jtx/trust.h>
@@ -11,6 +12,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -25,6 +27,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,6 +37,7 @@ class InvariantsPayChan_test : public InvariantsBase
 {
     jtx::Account const gw_{"gw"};
     std::uint32_t seq_ = 0;
+    MPTID mptID_;
 
     // a1 opens a channel to a2 holding 10 USD issued by gw_ or 10 XRP; the
     // source then claims paidOut of it, leaving the channel open.
@@ -80,6 +84,107 @@ class InvariantsPayChan_test : public InvariantsBase
             ac.view().update(chan);
             return true;
         };
+    }
+
+    // a1 opens a channel to a2 holding 10 of an MPT that gw_ issues, after gw_
+    // pays 100 to each of them.
+    Preclose
+    openMPTChannel()
+    {
+        return [this](jtx::Account const& a1, jtx::Account const& a2, jtx::Env& env) {
+            using namespace test::jtx;
+            using namespace std::chrono_literals;
+            env.fund(XRP(1'000), gw_);
+            MPTTester const mpt(
+                {.env = env,
+                 .issuer = gw_,
+                 .holders = {a1, a2},
+                 .pay = 100,
+                 .flags = tfMPTCanEscrow | tfMPTCanTransfer});
+            mptID_ = mpt.issuanceID();
+            seq_ = env.seq(a1);
+            env(paychan::create(a1, a2, mpt(10), 100s, a1.pk()));
+            return true;
+        };
+    }
+
+    // Sets the MPT channel's Balance to paid, lowers the issuance's
+    // sfLockedAmount by unlocked and a1's by sourceUnlocked, credits unlocked to
+    // a2, and takes the difference from a1's sfMPTAmount.
+    Precheck
+    payOutMPT(
+        std::uint64_t paid,
+        std::uint64_t unlocked,
+        std::optional<std::uint64_t> sourceOnly = {})
+    {
+        return [this, paid, unlocked, sourceUnlocked = sourceOnly.value_or(unlocked)](
+                   jtx::Account const& a1, jtx::Account const& a2, ApplyContext& ac) {
+            auto const chan =
+                ac.view().peek(keylet::payChannel(a1.id(), a2.id(), SeqProxy::rawSequence(seq_)));
+            auto const issuance = ac.view().peek(keylet::mptokenIssuance(mptID_));
+            auto const srcToken = ac.view().peek(keylet::mptoken(mptID_, a1.id()));
+            auto const dstToken = ac.view().peek(keylet::mptoken(mptID_, a2.id()));
+            if (!chan || !issuance || !srcToken || !dstToken)
+                return false;
+            chan->setFieldAmount(sfBalance, STAmount{MPTIssue{mptID_}, paid});
+            ac.view().update(chan);
+            if (unlocked == 0)
+                return true;
+            issuance->setFieldU64(sfLockedAmount, issuance->getFieldU64(sfLockedAmount) - unlocked);
+            srcToken->setFieldU64(
+                sfLockedAmount, srcToken->getFieldU64(sfLockedAmount) - sourceUnlocked);
+            srcToken->setFieldU64(
+                sfMPTAmount, srcToken->getFieldU64(sfMPTAmount) - (unlocked - sourceUnlocked));
+            dstToken->setFieldU64(sfMPTAmount, dstToken->getFieldU64(sfMPTAmount) + unlocked);
+            ac.view().update(issuance);
+            ac.view().update(srcToken);
+            ac.view().update(dstToken);
+            return true;
+        };
+    }
+
+    void
+    testMPTLockedAmountMatchesRemainder()
+    {
+        using namespace test::jtx;
+        testcase << "MPT channel remainder moves with the locked amount";
+
+        std::vector<std::string> const mismatch{
+            "Invariant failed: payment channel remainder does not match the locked amount"};
+        STTx const claimTx{ttPAYCHAN_CLAIM, [](STObject&) {}};
+
+        // The channel pays out 4 and no MPT leaves sfLockedAmount.
+        doInvariantCheck(
+            mismatch,
+            payOutMPT(4, 0),
+            XRPAmount{},
+            claimTx,
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            openMPTChannel());
+
+        // The channel pays out 4 and only 2 leave sfLockedAmount.
+        doInvariantCheck(
+            mismatch,
+            payOutMPT(4, 2),
+            XRPAmount{},
+            claimTx,
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            openMPTChannel());
+
+        // The issuance's sfLockedAmount falls by 4 and the source's by only 2.
+        doInvariantCheck(
+            mismatch,
+            payOutMPT(4, 4, 2),
+            XRPAmount{},
+            claimTx,
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            openMPTChannel());
+
+        // The channel pays out 4 and 4 leave sfLockedAmount. The real create,
+        // fund, claim, close and clawback paths run under this check in
+        // xrpl.app.PayChanToken.
+        doInvariantCheck(
+            {}, payOutMPT(4, 4), XRPAmount{}, claimTx, {tesSUCCESS, tesSUCCESS}, openMPTChannel());
     }
 
     void
@@ -225,6 +330,7 @@ class InvariantsPayChan_test : public InvariantsBase
         testInexactRemainder();
         testAssetChange();
         testAmountDecrease();
+        testMPTLockedAmountMatchesRemainder();
     }
 };
 
