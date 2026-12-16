@@ -112,6 +112,11 @@ enum class HashPrefix : std::uint32_t {
      * inner transaction to multi-sign as the sponsor
      */
     SponsorTxMultiSign = detail::makeHashPrefix('S', 'P', 'M'),
+
+    /**
+     * message that the key of an escrow condition signs to finish one escrow
+     */
+    EscrowCondition = detail::makeHashPrefix('E', 'C', 'D'),
 };
 
 template <class Hasher>

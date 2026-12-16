@@ -15,7 +15,10 @@ struct Fulfillment
 {
 public:
     /**
-     * The largest binary fulfillment we support.
+     * The largest binary fulfillment we support, for every type but
+     * KeySignature. The size of a public key and of a signature depends on
+     * the algorithm, so a KeySignature fulfillment has no limit of its own:
+     * validate() refuses a signature larger than the algorithm makes.
      *
      * @note This value will be increased in the future, but it
      *       must never decrease, as that could cause fulfillments

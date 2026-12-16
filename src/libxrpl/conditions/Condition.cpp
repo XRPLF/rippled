@@ -30,7 +30,8 @@ namespace detail {
 //      prefixSha256     [1] CompoundSha256Condition,
 //      thresholdSha256  [2] CompoundSha256Condition,
 //      rsaSha256        [3] SimpleSha256Condition,
-//      ed25519Sha256    [4] SimpleSha256Condition
+//      ed25519Sha256    [4] SimpleSha256Condition,
+//      keySignature     [5] SimpleSha256Condition
 //    }
 //
 //    SimpleSha256Condition ::= SEQUENCE {
@@ -147,6 +148,9 @@ Condition::deserialize(Slice s, std::error_code& ec)
     //     rsaSha256        [3] SimpleSha256Condition,
     //     ed25519Sha256    [4] SimpleSha256Condition
     // }
+    //
+    // Tag 5, keySignature, is not in the RFC. It has the form of a
+    // SimpleSha256Condition.
     if (s.empty())
     {
         ec = Error::BufferEmpty;
@@ -195,6 +199,12 @@ Condition::deserialize(Slice s, std::error_code& ec)
         case 4:  // Ed25519Sha256
             ec = Error::UnsupportedType;
             return {};
+
+        case 5:  // KeySignature
+            c = detail::loadSimpleSha256(Type::KeySignature, Slice(s.data(), p.length), ec);
+            if (!ec)
+                s += p.length;
+            break;
 
         default:
             ec = Error::UnknownType;

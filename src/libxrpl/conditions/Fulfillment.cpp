@@ -3,6 +3,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/safe_cast.h>
 #include <xrpl/conditions/Condition.h>
+#include <xrpl/conditions/detail/KeySignature.h>
 #include <xrpl/conditions/detail/PreimageSha256.h>
 #include <xrpl/conditions/detail/error.h>
 #include <xrpl/conditions/detail/utils.h>
@@ -50,6 +51,8 @@ Fulfillment::deserialize(Slice s, std::error_code& ec)
     //     rsaSha256        [3] RsaSha256Fulfillment,
     //     ed25519Sha256    [4] Ed25519Sha512Fulfillment
     // }
+    //
+    // Tag 5, keySignature, is not in the RFC.
 
     if (s.empty())
     {
@@ -82,7 +85,9 @@ Fulfillment::deserialize(Slice s, std::error_code& ec)
         return {};
     }
 
-    if (p.length > kMaxSerializedFulfillment)
+    using TagType = decltype(p.tag);
+
+    if (p.tag != safeCast<TagType>(Type::KeySignature) && p.length > kMaxSerializedFulfillment)
     {
         ec = Error::LargeSize;
         return {};
@@ -90,11 +95,17 @@ Fulfillment::deserialize(Slice s, std::error_code& ec)
 
     std::unique_ptr<Fulfillment> f;
 
-    using TagType = decltype(p.tag);
     switch (p.tag)
     {
         case safeCast<TagType>(Type::PreimageSha256):
             f = PreimageSha256::deserialize(Slice(s.data(), p.length), ec);
+            if (ec)
+                return {};
+            s += p.length;
+            break;
+
+        case safeCast<TagType>(Type::KeySignature):
+            f = KeySignature::deserialize(Slice(s.data(), p.length), ec);
             if (ec)
                 return {};
             s += p.length;

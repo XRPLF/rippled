@@ -89,8 +89,10 @@ test.basics > xrpl.core
 test.basics > xrpl.json
 test.basics > xrpl.protocol
 test.beast > xrpl.basics
+test.conditions > test.jtx
 test.conditions > xrpl.basics
 test.conditions > xrpl.conditions
+test.conditions > xrpl.protocol
 test.consensus > test.jtx
 test.consensus > xrpl.basics
 test.consensus > xrpld.app

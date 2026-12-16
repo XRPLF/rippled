@@ -19,6 +19,12 @@ enum class Type : std::uint8_t {
     ThresholdSha256 = 2,
     RsaSha256 = 3,
     Ed25519Sha256 = 4,
+    /**
+     * A public key and its signature on a message. The key can be of any
+     * algorithm of kKeyAlgorithms. The cryptoconditions RFC does not have
+     * this type.
+     */
+    KeySignature = 5,
 };
 
 class Condition

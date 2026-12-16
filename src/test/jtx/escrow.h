@@ -5,13 +5,16 @@
 #include <test/jtx/JTx.h>
 #include <test/jtx/TestHelpers.h>
 
+#include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rate.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/SecretKey.h>
 
 #include <array>
 #include <cstddef>
@@ -86,6 +89,21 @@ std::array<std::uint8_t, 39> const kCb3 = {
         0xA0, 0x9C, 0x1D, 0xFD, 0x57, 0x0D, 0x15, 0x85, 0x8B, 0xD4, 0x81, 0x01, 0x04,
     },
 };
+
+// The key condition that a signature of `pk` fulfills.
+Buffer
+keyCondition(PublicKey const& pk);
+
+// The fulfillment of keyCondition(pk) for one escrow: `pk` and the signature
+// of `sk` on the message that names the escrow of `owner` with sequence `seq`
+// on the network `networkID`.
+Buffer
+keyFulfillment(
+    PublicKey const& pk,
+    SecretKey const& sk,
+    AccountID const& owner,
+    std::uint32_t seq,
+    std::uint32_t networkID);
 
 /**
  * Set the "FinishAfter" time tag on a JTx
