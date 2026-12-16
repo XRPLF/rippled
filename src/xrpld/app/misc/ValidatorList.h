@@ -888,10 +888,12 @@ private:
         bool uov,
         ScopedLock const&);
 
-    // applyLists with the mutex held and the key types the lists are parsed with.
+    // applyLists with the mutex held, the master key of the collection manifest, which the
+    // caller parsed and verified, and the key types the lists are parsed with.
     PublisherListStats
     applyLists(
         std::string const& manifest,
+        PublicKey const& globalMasterKey,
         std::uint32_t version,
         std::vector<ValidatorBlobInfo> const& blobs,
         std::string siteUri,

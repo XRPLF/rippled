@@ -905,29 +905,6 @@ ValidatorList::applyLists(
     if (!std::ranges::contains(kSupportedListVersions, version))
         return PublisherListStats{ListDisposition::UnsupportedVersion};
 
-    std::scoped_lock const lock{mutex_};
-
-    // Once updateTrusted has seen an amendment enabled, lists are parsed with it enabled.
-    return applyLists(
-        manifest,
-        version,
-        blobs,
-        std::move(siteUri),
-        hash,
-        pq::isEnabled(rules) || uovListsRebuilt_,
-        lock);
-}
-
-ValidatorList::PublisherListStats
-ValidatorList::applyLists(
-    std::string const& manifest,
-    std::uint32_t version,
-    std::vector<ValidatorBlobInfo> const& blobs,
-    std::string siteUri,
-    std::optional<UInt256> const& hash,
-    bool uov,
-    ValidatorList::ScopedLock const& lock)
-{
     // The collection manifest is stored, relayed, cached and served even when
     // every blob carries its own manifest, so it must be checked up front.
     //
@@ -939,17 +916,25 @@ ValidatorList::applyLists(
         JLOG(j_.warn()) << "UNL collection manifest exceeds maximum size";
         return PublisherListStats{ListDisposition::Invalid};
     }
-    bool const classicalBound = !uov &&
-        manifest.size() <=
-            base64::encodedSize(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()));
     auto const decoded = base64Decode(manifest);
-    if (!uov && !classicalBound)
+    bool classicalBound = false;
     {
-        auto const reference = manifestMasterReference(makeSlice(decoded));
-        if (!reference || !publisherLists_.contains(*reference))
+        // Only the bound is read under the lock, shared: the manifest is parsed and verified
+        // with no lock held.
+        SharedLock const readLock{mutex_};
+        // Once updateTrusted has seen an amendment enabled, lists are parsed with it enabled.
+        bool const uov = pq::isEnabled(rules) || uovListsRebuilt_;
+        classicalBound = !uov &&
+            manifest.size() <=
+                base64::encodedSize(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()));
+        if (!uov && !classicalBound)
         {
-            JLOG(j_.warn()) << "UNL collection manifest exceeds maximum size";
-            return PublisherListStats{ListDisposition::Invalid};
+            auto const reference = manifestMasterReference(makeSlice(decoded));
+            if (!reference || !publisherLists_.contains(*reference))
+            {
+                JLOG(j_.warn()) << "UNL collection manifest exceeds maximum size";
+                return PublisherListStats{ListDisposition::Invalid};
+            }
         }
     }
 
@@ -967,7 +952,31 @@ ValidatorList::applyLists(
         return PublisherListStats{ListDisposition::Invalid};
     }
 
-    if (!publisherLists_.contains(globalManifest->masterKey))
+    std::scoped_lock const lock{mutex_};
+
+    return applyLists(
+        manifest,
+        globalManifest->masterKey,
+        version,
+        blobs,
+        std::move(siteUri),
+        hash,
+        pq::isEnabled(rules) || uovListsRebuilt_,
+        lock);
+}
+
+ValidatorList::PublisherListStats
+ValidatorList::applyLists(
+    std::string const& manifest,
+    PublicKey const& globalMasterKey,
+    std::uint32_t version,
+    std::vector<ValidatorBlobInfo> const& blobs,
+    std::string siteUri,
+    std::optional<UInt256> const& hash,
+    bool uov,
+    ValidatorList::ScopedLock const& lock)
+{
+    if (!publisherLists_.contains(globalMasterKey))
     {
         JLOG(j_.warn())
             << "UNL collection manifest is signed with an unrecognized master public key";
@@ -979,7 +988,7 @@ ValidatorList::applyLists(
     {
         auto stats = applyList(
             manifest,
-            globalManifest->masterKey,
+            globalMasterKey,
             blobInfo.manifest,
             blobInfo.blob,
             blobInfo.signature,
@@ -1417,8 +1426,15 @@ ValidatorList::rebuildListsForUov(ValidatorList::ScopedLock const& lock)
     {
         for (auto& l : lists)
         {
+            // applyLists verified the collection manifest when the list was kept, so it is
+            // only parsed here, for its master key.
+            auto const globalManifest =
+                deserializeManifest(base64Decode(l.globalManifest), j_, kMaxManifestBytes);
+            if (!globalManifest)
+                continue;
             applyLists(
                 l.globalManifest,
+                globalManifest->masterKey,
                 l.version,
                 {{.blob = l.blob, .signature = l.signature, .manifest = l.localManifest}},
                 std::move(l.siteUri),
