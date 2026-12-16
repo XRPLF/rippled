@@ -171,7 +171,7 @@ struct TestAllocator
     void
     deallocate(T* pointer, std::size_t) noexcept
     {
-        ::operator delete(pointer);
+        ::operator delete(static_cast<void*>(pointer));
     }
 
     template <class U>
