@@ -162,7 +162,11 @@ getLedgerEntryReserveSponsor(ApplyView& view, SLE::ConstRef sle, SF_ACCOUNT cons
         XRPL_ASSERT(
             view.rules().enabled(featureSponsor),
             "xrpl::getLedgerEntryReserveSponsor : sponsor exists + Sponsor enabled");
-        return AccountRootEntryW(*sponsorID, view);
+        AccountRootEntryW sponsor(*sponsorID, view);
+        // A sponsor account that does not exist counts as no sponsor.
+        if (!sponsor.exists())
+            return std::nullopt;
+        return sponsor;
     }
     return std::nullopt;
 }
