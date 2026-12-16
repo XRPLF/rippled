@@ -396,7 +396,8 @@ getClosingLedgerTime(Env& env);
  *
  * @param env The test environment.
  * @return The StartDate the loan gets.
- * @throws std::runtime_error if the closed ledger has no close time.
+ * @throws std::runtime_error if fixLendingProtocolV1_2 is disabled and the closed ledger has no
+ *         close time. Only the getClosingLedgerTime path throws.
  */
 [[nodiscard]] NetClock::time_point
 getLoanStartDate(Env& env);

@@ -245,20 +245,10 @@ LoanSet::getValueFields()
     return kValueFields;
 }
 
-// Returns the StartDate of a loan created in the given view. preclaim and
-// doApply both call this, so preclaim checks the schedule that doApply stores.
-//
-// With fixLendingProtocolV1_2 the StartDate is the close time of the parent
-// ledger, the clock LoanPay and LoanManage use for interest, lateness and
-// default. The loan then accrues interest from the ledger it is created in.
-//
-// Before the fix it is the close time in the header of the ledger being
-// applied to, which no payment can accrue from: the next ledger's parent close
-// time is that same value, so the last ledger interval before a payment was
-// never charged. That header value also differs between views. The open ledger
-// still carries its parent's close time, while a ledger being built adds one
-// close time resolution to it. A schedule within one resolution of a limit can
-// therefore succeed in the open ledger and fail when it closes.
+// Returns the StartDate of a loan created in the given view, for preclaim and
+// doApply. With fixLendingProtocolV1_2 it is the parent ledger's close time,
+// the clock LoanPay and LoanManage use. Before the fix it is the header close
+// time, which differs between the open ledger and the ledger being built.
 static std::uint32_t
 getStartDate(ReadView const& view)
 {
@@ -653,9 +643,9 @@ LoanSet::doApply()
         // A full payment carries the principal, the close interest and the close fee. The close
         // interest counts with or without a close fee. A loan with a single installment can not
         // be paid in full, so neither is ever charged.
-        if (paymentTotal > 1)
+        TenthBips32 const closeInterestRate{tx[~sfCloseInterestRate].value_or(0)};
+        if (paymentTotal > 1 && (closeFee != beast::kZero || closeInterestRate != beast::kZero))
         {
-            TenthBips32 const closeInterestRate{tx[~sfCloseInterestRate].value_or(0)};
             if (!fitsAtLoanScale(
                     vaultAsset,
                     principalRequested + tenthBipsOfValue(principalRequested, closeInterestRate) +

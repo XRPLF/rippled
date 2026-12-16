@@ -205,16 +205,6 @@ protected:
     // for those fields. Tests that specifically exercise the amendment opt
     // it back in explicitly (e.g. `all_ | featureLendingProtocolV1_1`).
     FeatureBitset const all_{jtx::testableAmendments() - featureLendingProtocolV1_1};
-
-    // The StartDate of a loan whose LoanSet went into the ledger that was closed last. With
-    // fixLendingProtocolV1_2 it is the close time of that ledger's parent, the clock LoanPay
-    // accrues to; before, it is that ledger's own close time.
-    static NetClock::time_point
-    expectedStartDate(jtx::Env& env)
-    {
-        auto const& closed = env.closed()->header();
-        return env.enabled(fixLendingProtocolV1_2) ? closed.parentCloseTime : closed.closeTime;
-    }
     std::string const iouCurrency_{"IOU"};
 
     struct BrokerParameters
@@ -1686,9 +1676,8 @@ protected:
         // Successfully create a Loan
         env(createJtx);
 
+        auto const startDate = getLoanStartDate(env).time_since_epoch().count();
         env.close();
-
-        auto const startDate = expectedStartDate(env).time_since_epoch().count();
 
         if (auto const brokerSle = env.le(keylet::loanBroker(broker.brokerID));
             BEAST_EXPECT(brokerSle))

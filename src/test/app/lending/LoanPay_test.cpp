@@ -697,7 +697,7 @@ private:
         // close time, which is later, so a loan can fit in the open ledger and not at close.
         bool const fixEnabled = features[fixLendingProtocolV1_2];
         auto const closeStartDate = [&] {
-            return fixEnabled ? parentCloseTime() : ((parentCloseTime() / 10) + 1) * 10;
+            return getLoanStartDate(env).time_since_epoch().count();
         };
 
         {
