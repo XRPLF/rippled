@@ -129,17 +129,13 @@ accountReserve(
  *
  * The sponsor entry logs to the journal of accountSle.
  *
- * @param view The apply view for making changes
- * @param accountSle The account's ledger entry
+ * @param accountSle The account's ledger entry. The sponsor lookup and the owner-count update use
+ * its view.
  * @param objectSle The object's ledger entry
  * @param count Amount to remove from the owner count
  */
 void
-decreaseOwnerCountForObject(
-    ApplyView& view,
-    AccountRootEntryW& accountSle,
-    SLE::Ref objectSle,
-    std::uint32_t count);
+decreaseOwnerCountForObject(AccountRootEntryW& accountSle, SLE::Ref objectSle, std::uint32_t count);
 
 /**
  * Convenience overload that accepts AccountID instead of account SLE reference.
@@ -159,7 +155,7 @@ decreaseOwnerCountForObject(
     beast::Journal j)
 {
     AccountRootEntryW accountSle(account, view, j);
-    decreaseOwnerCountForObject(view, accountSle, objectSle, count);
+    decreaseOwnerCountForObject(accountSle, objectSle, count);
 }
 
 /**
@@ -211,6 +207,19 @@ pseudoAccountAddress(ReadView const& view, UInt256 const& pseudoOwnerKey);
  */
 [[nodiscard]] std::vector<SField const*> const&
 getPseudoAccountFields();
+
+/**
+ * Returns true if and only if sleAcct is a pseudo-account of any kind
+ * (i.e. carries at least one field flagged with SField::kSmdPseudoAccount).
+ *
+ * Takes an SLE, not an entry, for code that has no view-bound entry, such as the invariant checks
+ * that visit entries. AccountRootEntry::isPseudoAccount() uses it.
+ *
+ * @param sleAcct The SLE to check
+ * @return False if sleAcct is not a pseudo-account, not a ltACCOUNT_ROOT, or a null pointer
+ */
+[[nodiscard]] bool
+isPseudoAccountSle(SLE::ConstRef sleAcct);
 
 /**
  * Convenience overload that reads the account from the view.

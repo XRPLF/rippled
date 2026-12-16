@@ -230,7 +230,7 @@ deleteSponsorship(ApplyView& view, SLE::Ref sle, beast::Journal j)
         // LCOV_EXCL_STOP
     }
 
-    decreaseOwnerCountForObject(view, sponsorAccSle, sle, 1);
+    decreaseOwnerCountForObject(sponsorAccSle, sle, 1);
 
     // Return any prefunded fee amount to the sponsor before erasing the object.
     if (sle->isFieldPresent(sfFeeAmount))
@@ -321,8 +321,7 @@ SponsorshipSet::createSponsorship(
 
     // NOLINTNEXTLINE(readability-suspicious-call-argument)
     sponsorAccSle.increaseOwnerCount(1, sponsorPtr(reserveSponsorAccSle));
-    if (reserveSponsorAccSle.has_value())
-        addSponsorToLedgerEntry(newSle, reserveSponsorAccSle->rawSle());
+    addSponsorToLedgerEntry(newSle, rawSleOrNull(reserveSponsorAccSle));
 
     ctx_.view().insert(newSle);
     return tesSUCCESS;

@@ -135,6 +135,9 @@ sponsorPtr(std::optional<AccountRootEntryW>& sponsor)
 
 /**
  * Return the sponsor's mutable SLE, or a null pointer if there is no sponsor.
+ *
+ * @param sponsorSle The optional sponsor entry
+ * @return The SLE of the sponsor entry, or a null pointer if sponsorSle is empty
  */
 [[nodiscard]] inline SLE::Pointer
 rawSleOrNull(std::optional<AccountRootEntryW>& sponsorSle)
@@ -144,6 +147,9 @@ rawSleOrNull(std::optional<AccountRootEntryW>& sponsorSle)
 
 /**
  * Return the sponsor's read-only SLE, or a null pointer if there is no sponsor.
+ *
+ * @param sponsorSle The optional sponsor entry
+ * @return The SLE of the sponsor entry, or a null pointer if sponsorSle is empty
  */
 [[nodiscard]] inline SLE::ConstPointer
 rawSleOrNull(std::optional<AccountRootEntryW> const& sponsorSle)
