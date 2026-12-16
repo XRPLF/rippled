@@ -484,12 +484,12 @@ private:
                 return;
             if (count > vec_.capacity())
             {
-                // Need two vectors otherwise we
-                // will destroy non-empty buckets.
+                // The container keeps its buckets if the allocation throws.
                 VecType vec(vec_.get_allocator());
+                vec.resize(count);
+                c.rehash(BucketTraits(&vec[0], vec.size()));
+                // A swap keeps the address of the buckets.
                 std::swap(vec_, vec);
-                vec_.resize(count);
-                c.rehash(BucketTraits(&vec_[0], vec_.size()));
                 return;
             }
             // Rehash in place.
