@@ -170,49 +170,49 @@ PaymentChannelCreate::doApply()
     //
     // Note that we use the value from the sequence or ticket as the
     // payChan sequence.  For more explanation see comments in SeqProxy.h.
-    PayChannelEntryW slep(account, dst, ctx_.tx.getSeqProxy(), ctx_.view());
-    slep.newSle();
+    PayChannelEntryW payChan(account, dst, ctx_.tx.getSeqProxy(), ctx_.view());
+    payChan.newSle();
 
     // Funds held in this channel
-    (*slep)[sfAmount] = ctx_.tx[sfAmount];
+    (*payChan)[sfAmount] = ctx_.tx[sfAmount];
     // Amount channel has already paid
-    (*slep)[sfBalance] = ctx_.tx[sfAmount].zeroed();
-    (*slep)[sfAccount] = account;
-    (*slep)[sfDestination] = dst;
-    (*slep)[sfSettleDelay] = ctx_.tx[sfSettleDelay];
-    (*slep)[sfPublicKey] = ctx_.tx[sfPublicKey];
-    (*slep)[~sfCancelAfter] = ctx_.tx[~sfCancelAfter];
-    (*slep)[~sfSourceTag] = ctx_.tx[~sfSourceTag];
-    (*slep)[~sfDestinationTag] = ctx_.tx[~sfDestinationTag];
+    (*payChan)[sfBalance] = ctx_.tx[sfAmount].zeroed();
+    (*payChan)[sfAccount] = account;
+    (*payChan)[sfDestination] = dst;
+    (*payChan)[sfSettleDelay] = ctx_.tx[sfSettleDelay];
+    (*payChan)[sfPublicKey] = ctx_.tx[sfPublicKey];
+    (*payChan)[~sfCancelAfter] = ctx_.tx[~sfCancelAfter];
+    (*payChan)[~sfSourceTag] = ctx_.tx[~sfSourceTag];
+    (*payChan)[~sfDestinationTag] = ctx_.tx[~sfDestinationTag];
     if (ctx_.view().rules().enabled(fixIncludeKeyletFields))
     {
-        (*slep)[sfSequence] = ctx_.tx.getSeqProxy().value();
+        (*payChan)[sfSequence] = ctx_.tx.getSeqProxy().value();
     }
 
-    slep.insertIntoView();
+    payChan.insertIntoView();
 
     // Add PayChan to owner directory
     {
         auto const page = ctx_.view().dirInsert(
-            keylet::ownerDir(account), slep.keylet(), describeOwnerDir(account));
+            keylet::ownerDir(account), payChan.keylet(), describeOwnerDir(account));
         if (!page)
             return tecDIR_FULL;  // LCOV_EXCL_LINE
-        (*slep)[sfOwnerNode] = *page;
+        (*payChan)[sfOwnerNode] = *page;
     }
 
     // Add PayChan to the recipient's owner directory
     {
         auto const page =
-            ctx_.view().dirInsert(keylet::ownerDir(dst), slep.keylet(), describeOwnerDir(dst));
+            ctx_.view().dirInsert(keylet::ownerDir(dst), payChan.keylet(), describeOwnerDir(dst));
         if (!page)
             return tecDIR_FULL;  // LCOV_EXCL_LINE
-        (*slep)[sfDestinationNode] = *page;
+        (*payChan)[sfDestinationNode] = *page;
     }
 
     // Deduct owner's balance, increment owner count
     (*sle)[sfBalance] = (*sle)[sfBalance] - ctx_.tx[sfAmount];
     increaseOwnerCount(ctx_.getApplyViewContext(), sle, 1, ctx_.journal);
-    addSponsorToLedgerEntry(ctx_.getApplyViewContext(), slep.mutableRawSle());
+    addSponsorToLedgerEntry(ctx_.getApplyViewContext(), payChan.mutableRawSle());
     ctx_.view().update(sle);
 
     return tesSUCCESS;

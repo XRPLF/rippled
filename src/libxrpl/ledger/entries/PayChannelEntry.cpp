@@ -53,8 +53,8 @@ PayChannelEntry<ViewT>::removeFromLedger()
     }
 
     // Transfer the amount back to the owner and decrement the owner count.
-    AccountRootEntryW sle(src, view, j);
-    if (!sle)
+    AccountRootEntryW srcAccount(src, view, j);
+    if (!srcAccount)
     {
         // LCOV_EXCL_START
         UNREACHABLE("xrpl::PayChannelEntry::removeFromLedger : source account missing");
@@ -65,10 +65,10 @@ PayChannelEntry<ViewT>::removeFromLedger()
     XRPL_ASSERT(
         this->sleRef().at(sfAmount) >= this->sleRef().at(sfBalance),
         "xrpl::PayChannelEntry::removeFromLedger : minimum channel amount");
-    sle->at(sfBalance) =
-        sle->at(sfBalance) + this->sleRef().at(sfAmount) - this->sleRef().at(sfBalance);
-    decreaseOwnerCountForObject(view, sle.mutableRawSle(), this->mutableRawSle(), 1, j);
-    sle.updateInView();
+    srcAccount->at(sfBalance) =
+        srcAccount->at(sfBalance) + this->sleRef().at(sfAmount) - this->sleRef().at(sfBalance);
+    decreaseOwnerCountForObject(view, srcAccount.mutableRawSle(), this->mutableRawSle(), 1, j);
+    srcAccount.updateInView();
 
     // Remove the PayChan from the ledger.
     this->eraseFromView();

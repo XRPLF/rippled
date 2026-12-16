@@ -44,17 +44,17 @@ PaymentChannelFund::preflight(PreflightContext const& ctx)
 TER
 PaymentChannelFund::doApply()
 {
-    PayChannelEntryW slep(
+    PayChannelEntryW payChan(
         Keylet(ltPAYCHAN, ctx_.tx[sfChannel]), ctx_.view(), ctx_.registry.get().getJournal("View"));
-    if (!slep)
+    if (!payChan)
         return tecNO_ENTRY;
 
-    AccountID const src = (*slep)[sfAccount];
+    AccountID const src = (*payChan)[sfAccount];
     auto const txAccount = ctx_.tx[sfAccount];
-    auto const curExpiration = (*slep)[~sfExpiration];
+    auto const curExpiration = (*payChan)[~sfExpiration];
 
-    if (slep.isExpired())
-        return slep.removeFromLedger();
+    if (payChan.isExpired())
+        return payChan.removeFromLedger();
 
     if (src != txAccount)
     {
@@ -67,7 +67,7 @@ PaymentChannelFund::doApply()
         auto minExpiration = saturatingAdd(
             ctx_.view().rules(),
             ctx_.view().header().parentCloseTime.time_since_epoch().count(),
-            (*slep)[sfSettleDelay]);
+            (*payChan)[sfSettleDelay]);
         if (curExpiration && *curExpiration < minExpiration)
             minExpiration = *curExpiration;
 
@@ -76,8 +76,8 @@ PaymentChannelFund::doApply()
             return ctx_.view().rules().enabled(fixCleanup3_2_0) ? TER{tecNO_PERMISSION}
                                                                 : TER{temBAD_EXPIRATION};
         }
-        (*slep)[~sfExpiration] = *newExpiration;
-        slep.updateInView();
+        (*payChan)[~sfExpiration] = *newExpiration;
+        payChan.updateInView();
     }
 
     auto const sle = ctx_.view().peek(keylet::account(txAccount));
@@ -103,13 +103,13 @@ PaymentChannelFund::doApply()
     }
 
     // do not allow adding funds if dst does not exist
-    if (AccountID const dst = (*slep)[sfDestination]; !ctx_.view().read(keylet::account(dst)))
+    if (AccountID const dst = (*payChan)[sfDestination]; !ctx_.view().read(keylet::account(dst)))
     {
         return tecNO_DST;
     }
 
-    (*slep)[sfAmount] = (*slep)[sfAmount] + ctx_.tx[sfAmount];
-    slep.updateInView();
+    (*payChan)[sfAmount] = (*payChan)[sfAmount] + ctx_.tx[sfAmount];
+    payChan.updateInView();
 
     (*sle)[sfBalance] = (*sle)[sfBalance] - ctx_.tx[sfAmount];
     ctx_.view().update(sle);
