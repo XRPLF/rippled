@@ -22,6 +22,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Permissions.h>
@@ -163,7 +164,10 @@ preflightCheckSigningKeys(
             auto const spk = signer.getFieldVL(sfSigningPubKey);
             if (spk.empty())
                 continue;
-            if (!publicKeyType(makeSlice(spk)))
+            // A UOV reference is not a row of the table: checkSign and
+            // checkMultiSign decide on it.
+            if (!isKeyAllowed(makeSlice(spk), KeyRole::Account, rules) &&
+                publicKeyType(makeSlice(spk)) != KeyType::UOV)
             {
                 JLOG(j.debug()) << "preflightCheckSigningKeys: invalid multi-sig signing key";
                 return temBAD_SIGNATURE;

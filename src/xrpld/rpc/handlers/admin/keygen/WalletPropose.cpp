@@ -8,6 +8,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -75,7 +76,10 @@ walletPropose(json::Value const& params)
 
         keyType = keyTypeFromString(params[jss::key_type].asString());
 
-        if (!keyType)
+        // A uov key signs for an account and is not a row of the table.
+        if (!keyType ||
+            (*keyType != KeyType::UOV &&
+             !intersects(keyAlgorithm(*keyType)->roles, KeyRole::Account)))
             return rpcError(RpcInvalidParams);
     }
 

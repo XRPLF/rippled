@@ -212,6 +212,10 @@ parseBase58(TokenType type, std::string const& s);
  * validator reference; 21 bytes with 0xF1 is a uov account reference. The 46,593-byte uov key form
  * is not a PublicKey; pq::inlineKeyType reads its type.
  *
+ * The lookup reads no rules, so it accepts a key whose algorithm needs an
+ * amendment. A site with a ledger calls isKeyAllowed() with the rules of the
+ * ledger, and reads a uov reference with the functions of PQPublicKey.h.
+ *
  * @return std::nullopt If the public key does not
  *         represent a known type.
  */

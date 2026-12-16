@@ -239,6 +239,7 @@ constinit KeyOperations const kSecp256k1Operations{
     .signMessage = &secp256k1SignMessage,
     .verifyMessage = &secp256k1VerifyMessage,
     .derivePublic = &secp256k1DerivePublic,
+    .keyPairFromSeed = &secp256k1KeyPairFromSeed,
 };
 
 }  // namespace xrpl::detail

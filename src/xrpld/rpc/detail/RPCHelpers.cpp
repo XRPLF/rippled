@@ -9,7 +9,6 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
-#include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
@@ -19,6 +18,7 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -396,7 +396,10 @@ keypairForSignature(json::Value const& params, json::Value& error, unsigned int 
 
         keyType = keyTypeFromString(params[jss::key_type].asString());
 
-        if (!keyType)
+        // A uov key signs for an account and is not a row of the table.
+        if (!keyType ||
+            (*keyType != KeyType::UOV &&
+             !intersects(keyAlgorithm(*keyType)->roles, KeyRole::Account)))
         {
             if (apiVersion > 1u)
             {
@@ -472,9 +475,6 @@ keypairForSignature(json::Value const& params, json::Value& error, unsigned int 
 
         return {};
     }
-
-    if (keyType != KeyType::Secp256k1 && keyType != KeyType::Ed25519 && keyType != KeyType::UOV)
-        logicError("keypairForSignature: invalid key type");
 
     return generateKeyPair(*keyType, *seed);
 }

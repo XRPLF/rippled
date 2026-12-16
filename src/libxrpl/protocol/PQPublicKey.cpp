@@ -26,6 +26,7 @@
 #include <xrpl/crypto/secure_erase.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/Seed.h>
@@ -402,7 +403,7 @@ referenceAccountID(Slice const& ref) noexcept
 std::optional<AccountID>
 signingKeyAccountID(Slice const& key, Rules const& rules)
 {
-    if (xrpl::enabledPublicKeyType(key))
+    if (isKeyAllowed(key, KeyRole::Account, rules))
         return xrpl::calcAccountID(PublicKey(key));
 
     if (isEnabled(rules) && isKeyReference(key))
