@@ -269,35 +269,23 @@ See [Sanitizers docs](./docs/build/sanitizers.md) for more details.
 
 ## Options
 
-| Option           | Default Value | Description                                                                   |
-| ---------------- | ------------- | ----------------------------------------------------------------------------- |
-| `assert`         | OFF           | Force enabling assertions.                                                    |
-| `coverage`       | OFF           | Prepare the coverage report.                                                  |
-| `jemalloc`       | OFF           | Use `jemalloc` instead of the system memory allocator.                        |
-| `rust`           | OFF           | Build the Rust crates and the C++ code that depends on them.                  |
-| `tests`          | OFF           | Build tests.                                                                  |
-| `unity`          | OFF           | Configure a unity build.                                                      |
-| `verify_headers` | ON            | Make the `verify-headers` target available to compile each header on its own. |
-| `xrpld`          | OFF           | Build the xrpld application, and not just the libxrpl library.                |
-| `werr`           | OFF           | Treat compilation warnings as errors                                          |
-| `wextra`         | OFF           | Enable additional compilation warnings                                        |
+With the Conan toolchain, the defaults of several options come from
+[`conanfile.py`](./conanfile.py), where `tests` and `xrpld` are OFF.
+Options passed with `-D` take precedence.
 
-On Linux, the first available of `mold`, `gold` and `lld` is used as the
-linker, as allowed by the `use_*` options. `CMAKE_LINKER_TYPE` overrides the
-choice on any platform.
+### What to build
 
-[Unity builds][unity-build] may be faster for the first build (at the cost of much more
-memory) since they concatenate sources into fewer translation units. Non-unity
-builds may be faster for incremental builds, and can be helpful for detecting
-`#include` omissions.
+| Option              | Default | Description                       |
+| ------------------- | ------- | --------------------------------- |
+| `xrpld`             | ON      | Build xrpld.                      |
+| `tests`             | ON      | Build the tests.                  |
+| `benchmark`         | ON      | Build the benchmarks.             |
+| `rust`              | OFF     | Build the Rust crates.            |
+| `validator_keys`    | OFF     | Build the `validator-keys` tool.  |
+| `only_docs`         | OFF     | Configure only the `docs` target. |
+| `BUILD_SHARED_LIBS` | OFF     | Build shared libraries (Linux).   |
 
-### jemalloc
-
-To use [`jemalloc`](https://jemalloc.net) instead of the system memory
-allocator, enable the `jemalloc` option when running `conan install`, as
-described in the [Allocator doc](./docs/Allocator.md).
-
-### Rust crates
+#### Rust crates
 
 The Rust crates in `crates/` are only part of the build when `rust` is ON. With
 `-Drust=OFF` (the default) the `crates` directory is not added to the build, no
@@ -321,7 +309,29 @@ need only the Rust toolchain, independently of CMake and of the `rust` option
 cargo test --manifest-path crates/Cargo.toml --workspace
 ```
 
-### Verifying headers
+### Compiling and linking
+
+| Option           | Default | Description                            |
+| ---------------- | ------- | -------------------------------------- |
+| `assert`         | OFF     | Enable assertions in Release builds.   |
+| `werr`           | OFF     | Treat warnings as errors.              |
+| `wextra`         | ON      | Enable extra warnings.                 |
+| `unity`          | OFF     | Do a unity build.                      |
+| `static`         | ON      | Link `libstdc++` statically (Linux).   |
+| `verify_headers` | ON      | Add the `verify-headers` target.       |
+| `use_mold`       | ON      | Use `mold` if available (Linux).       |
+| `use_gold`       | ON      | Use `gold` if available (Linux, GCC).  |
+| `use_lld`        | ON      | Use `lld` if available (Linux, Clang). |
+
+On Linux, the first available enabled linker is used.
+`CMAKE_LINKER_TYPE` overrides it.
+
+[Unity builds][unity-build] may be faster for the first build (at the cost of much more
+memory) since they concatenate sources into fewer translation units. Non-unity
+builds may be faster for incremental builds, and can be helpful for detecting
+`#include` omissions.
+
+#### Verifying headers
 
 The regular build only compiles `.cpp` files, so a header is only ever checked
 through whatever translation unit happens to include it. A header that forgets
@@ -339,6 +349,41 @@ never compiles them; they are built only through `verify-headers`. The generated
 translation units do appear in `compile_commands.json`, so clang-tidy (and
 clangd and IDEs) can lint each header on its own. Pass `-Dverify_headers=OFF` to
 omit them entirely.
+
+### Server features
+
+| Option     | Default | Description                      |
+| ---------- | ------- | -------------------------------- |
+| `rocksdb`  | ON      | Enable the RocksDB backend.      |
+| `jemalloc` | OFF     | Use `jemalloc` as the allocator. |
+
+#### jemalloc
+
+To use [`jemalloc`](https://jemalloc.net) instead of the system memory
+allocator, enable the `jemalloc` option when running `conan install`, as
+described in the [Allocator doc](./docs/Allocator.md).
+
+### Instrumentation and analysis
+
+| Option                   | Default        | Description                                         |
+| ------------------------ | -------------- | --------------------------------------------------- |
+| `coverage`               | OFF            | Instrument the build and add the `coverage` target. |
+| `coverage_format`        | `html-details` | Format of the coverage report.                      |
+| `coverage_extra_args`    |                | Extra `gcovr` arguments.                            |
+| `perf`                   | OFF            | Keep frame pointers, for `perf`.                    |
+| `profile`                | OFF            | Instrument for `gprof` (Linux).                     |
+| `thread_safety_analysis` | OFF            | Enable Clang's thread safety analysis.              |
+| `voidstar`               | OFF            | Enable Antithesis instrumentation.                  |
+
+### Debugging and testing
+
+| Option                       | Default     | Description                                |
+| ---------------------------- | ----------- | ------------------------------------------ |
+| `UNIT_TEST_REFERENCE_FEE`    | 10          | Reference fee in the unit tests.           |
+| `single_io_service_thread`   | OFF         | Run the I/O context on one thread.         |
+| `beast_no_unit_test_inline`  | OFF         | Keep unit tests out of the global table.   |
+| `boost_show_deprecated`      | OFF         | Disable the deprecated Boost APIs.         |
+| `TRUNCATED_THREAD_NAME_LOGS` | ON in Debug | Warn about truncated thread names (Linux). |
 
 ## Troubleshooting
 
