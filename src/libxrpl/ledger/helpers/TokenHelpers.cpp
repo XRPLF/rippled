@@ -1059,7 +1059,7 @@ accountSendIOU(
         }
         else
         {
-            auto const sndBal = sender->at(sfBalance);
+            STAmount const sndBal = sender->at(sfBalance);
             view.creditHookIOU(uSenderID, xrpAccount(), saAmount, sndBal);
 
             // Decrement XRP balance.
@@ -1071,7 +1071,7 @@ accountSendIOU(
     if (tesSUCCESS == terResult && receiver)
     {
         // Increment XRP balance.
-        auto const rcvBal = receiver->at(sfBalance);
+        STAmount const rcvBal = receiver->at(sfBalance);
         receiver->setFieldAmount(sfBalance, rcvBal + saAmount);
         view.creditHookIOU(xrpAccount(), uReceiverID, saAmount, -rcvBal);
 
@@ -1175,7 +1175,7 @@ accountSendMultiIOU(
                 return tecINTERNAL;
 
             // Increment XRP balance.
-            auto const rcvBal = receiver->at(sfBalance);
+            STAmount const rcvBal = receiver->at(sfBalance);
             receiver->setFieldAmount(sfBalance, rcvBal + amount);
             view.creditHookIOU(xrpAccount(), receiverID, amount, -rcvBal);
 
@@ -1204,7 +1204,7 @@ accountSendMultiIOU(
         {
             return TER{tecFAILED_PROCESSING};
         }
-        auto const sndBal = sender->at(sfBalance);
+        STAmount const sndBal = sender->at(sfBalance);
         view.creditHookIOU(senderID, xrpAccount(), takeFromSender, sndBal);
 
         // Decrement XRP balance.
