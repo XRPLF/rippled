@@ -56,21 +56,11 @@ jobs:
           name: ${{ matrix.package.xrpld_artifact_name }}-pkg
           path: ${{ env.PACKAGE_DIR }}
 
-      # A sanitizer package depends on its debug symbols, which are in no
-      # repository here.
-      - name: Download the debug symbols of a sanitizer package
-        if: ${{ matrix.package.sanitizer != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ matrix.package.xrpld_artifact_name }}-pkg-debug
-          path: ${{ env.PACKAGE_DIR }}
-
       - name: Find the package
         id: find
         env:
           PACKAGE_NAME: ${{ matrix.package.package_name }}
           PACKAGE_TYPE: ${{ inputs.package_type }}
-          SANITIZER: ${{ matrix.package.sanitizer }}
         run: |
           # The version follows the name, separated by '_' in a DEB and '-' in an
           # RPM. Requiring a digit after it is what keeps 'xrpld' from picking up
@@ -82,16 +72,6 @@ jobs:
               exit 1
           }
           echo "package=${package}" >>"${GITHUB_OUTPUT}"
-
-          if [[ -n "${SANITIZER}" ]]; then
-              pattern="${PACKAGE_NAME}-dbgsym_[0-9]*.*deb"
-              debug_package="$(find "${PACKAGE_DIR}" -type f -name "${pattern}" -print -quit)"
-              test -n "${debug_package}" || {
-                  echo "no ${pattern} found in ${PACKAGE_DIR}" >&2
-                  exit 1
-              }
-              echo "debug_package=${debug_package}" >>"${GITHUB_OUTPUT}"
-          fi
 
       - name: Make apt retry failed downloads
         if: ${{ inputs.package_type == 'deb' }}
@@ -112,31 +92,25 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
           IMAGE: ${{ matrix.image }}
           PACKAGE: ${{ steps.find.outputs.package }}
-          DEBUG_PACKAGE: ${{ steps.find.outputs.debug_package }}
         run: |
-          packages=("./${PACKAGE}")
-          if [[ -n "${DEBUG_PACKAGE}" ]]; then
-              packages+=("./${DEBUG_PACKAGE}")
-          fi
-
           fetch_deps() {
               # Fail on fetch errors here, not later with "unmet dependencies".
               apt-get update -qq --error-on=any
-              apt-get install -y -qq --download-only "$@"
+              apt-get install -y -qq --download-only "./${PACKAGE}"
           }
           export -f fetch_deps
 
           # Canonical's mirrors sometimes hang; fall back to Azure's on Ubuntu.
           # Only downloads are time-limited, so dpkg is never interrupted.
           if [[ "${IMAGE}" != ubuntu:* ]]; then
-              fetch_deps "${packages[@]}"
-          elif ! timeout 60 bash -e -c 'fetch_deps "$@"' bash "${packages[@]}"; then
+              fetch_deps
+          elif ! timeout 60 bash -e -c fetch_deps; then
               echo "::warning::Fetch failed or timed out; retrying from azure.archive.ubuntu.com"
               grep -rlE '(archive|security)\.ubuntu\.com' /etc/apt/sources.list /etc/apt/sources.list.d |
                   xargs sed -i -E 's#http://(archive|security)\.ubuntu\.com/#http://azure.archive.ubuntu.com/#'
-              fetch_deps "${packages[@]}"
+              fetch_deps
           fi
-          apt-get install -y "${packages[@]}"
+          apt-get install -y "./${PACKAGE}"
 
       # Rocky Linux and AlmaLinux pick a mirror from a mirrorlist, and now and
       # then get one that serves the repository metadata at a few hundred kB/s,

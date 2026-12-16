@@ -286,14 +286,13 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
             assert entry.package_variant in build_pkg.VARIANTS, (event, entry)
 
 
-def test_install_test_finds_the_debug_symbols_of_a_sanitizer_package() -> None:
+def test_install_test_finds_the_package_and_its_sanitizer() -> None:
     # The install test downloads the artifact that the package job uploads.
     assert (
-        "name: ${{ matrix.xrpld_artifact_name }}-pkg-debug"
-        in PACKAGE_WORKFLOW.read_text()
+        "name: ${{ matrix.xrpld_artifact_name }}-pkg\n" in PACKAGE_WORKFLOW.read_text()
     )
     assert (
-        "name: ${{ matrix.package.xrpld_artifact_name }}-pkg-debug"
+        "name: ${{ matrix.package.xrpld_artifact_name }}-pkg\n"
         in INSTALL_WORKFLOW.read_text()
     )
     sanitizer_variants = load_build_pkg().SANITIZER_VARIANTS

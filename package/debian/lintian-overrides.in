@@ -4,3 +4,4 @@
 @PKG@: dir-in-usr-local [usr/local/bin/]
 @PKG@: file-in-usr-local [usr/local/bin/rippled]
 @PKG@: file-in-unusual-dir [usr/local/bin/rippled]
+@SANITIZER_LINTIAN_OVERRIDES@
