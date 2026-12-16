@@ -335,7 +335,6 @@ insertToken(ApplyView& view, AccountID owner, STObject&& nft)
 /**
  * Merges the tokens of @p p1 into @p p2, if they fit, and erases @p p1.
  *
- * @param view the ledger view to modify.
  * @param p1 the page that comes first in the directory.
  * @param p2 the page that follows @p p1.
  * @return true if the pages were merged, false if they do not fit together.
@@ -343,8 +342,10 @@ insertToken(ApplyView& view, AccountID owner, STObject&& nft)
  *         adjacent, or a linked page cannot be found.
  */
 static bool
-mergePages(ApplyView& view, NFTokenPageEntryW& p1, NFTokenPageEntryW& p2)
+mergePages(NFTokenPageEntryW& p1, NFTokenPageEntryW& p2)
 {
+    ApplyView& view = p1.applyView();
+
     if (p1->key() >= p2->key())
         Throw<std::runtime_error>("mergePages: pages passed in out of order!");
 
@@ -410,19 +411,17 @@ removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID)
     if (!page)
         return tecNO_ENTRY;
 
-    return removeToken(view, owner, nftokenID, page);
+    return removeToken(owner, nftokenID, page);
 }
 
 /**
  * Remove the token from the owner's token directory.
  */
 TER
-removeToken(
-    ApplyView& view,
-    AccountID const& owner,
-    UInt256 const& nftokenID,
-    NFTokenPageEntryW& curr)
+removeToken(AccountID const& owner, UInt256 const& nftokenID, NFTokenPageEntryW& curr)
 {
+    ApplyView& view = curr.applyView();
+
     // We found a page, but the given NFT may not be in it.
     auto arr = curr->getFieldArray(sfNFTokens);
 
@@ -470,10 +469,10 @@ removeToken(
 
         std::uint32_t cnt = 0;
 
-        if (prev && mergePages(view, *prev, curr))
+        if (prev && mergePages(*prev, curr))
             ++cnt;
 
-        if (next && mergePages(view, curr, *next))
+        if (next && mergePages(curr, *next))
             ++cnt;
 
         if (cnt != 0)
@@ -568,7 +567,7 @@ removeToken(
     // just in case.
     if (prev && next)
     {
-        if (mergePages(view, *prev, *next))
+        if (mergePages(*prev, *next))
             cnt++;
     }
 
