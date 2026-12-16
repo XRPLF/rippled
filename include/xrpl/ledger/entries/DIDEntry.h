@@ -33,7 +33,7 @@ public:
      * Inserts a new DID into the ledger, links it into the owner's directory
      * and increments the owner count.
      *
-     * Call newSLE() and set the DID fields, including sfAccount, first. The
+     * Call newSle() and set the DID fields, including sfAccount, first. The
      * owner is read from sfAccount.
      *
      * @note Requires a writable entry.

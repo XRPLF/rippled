@@ -160,7 +160,12 @@ removeDIDFromLedger(
 {
     DIDEntryW sleDID(Keylet(ltDID, delIndex), view, j);
     if (!sleDID)
-        return tecNO_ENTRY;  // LCOV_EXCL_LINE
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::removeDIDFromLedger : DID does not exist");
+        return tecNO_ENTRY;
+        // LCOV_EXCL_STOP
+    }
 
     return sleDID.removeFromLedger();
 }
