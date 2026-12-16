@@ -49,7 +49,7 @@ A build with `jemalloc` differs from the default build in these ways:
   (`malloc_trim`), which cannot reach the memory that `jemalloc` manages.
   `jemalloc` returns unused memory on its own, and can be tuned at run time
   through the [`MALLOC_CONF`](https://jemalloc.net/jemalloc.3.html#tuning)
-  environment variable.
+  environment variable (`JE_MALLOC_CONF` on macOS).
 - It cannot be combined with [sanitizers](./build/sanitizers.md), which
   intercept the system allocator. CMake rejects the combination.
 
@@ -72,10 +72,11 @@ Then configure and build as described in [BUILD.md](../BUILD.md#build-and-test).
 
 ### Collecting heap profiles
 
-The profiler stays inactive until it is enabled when `xrpld` starts, through
-`jemalloc`'s `MALLOC_CONF` environment variable. For example, to write a heap
-profile for about every 1 GiB (2^30 bytes) of allocation activity, and another
-one when `xrpld` exits:
+To enable heap profiling, set `MALLOC_CONF` when starting `xrpld`. On macOS,
+use `JE_MALLOC_CONF` instead because `jemalloc` is built with the `je_` prefix.
+
+This example writes a heap profile for about every 1 GiB (2^30 bytes) of
+allocation activity and another when `xrpld` exits:
 
 ```bash
 MALLOC_CONF=prof:true,lg_prof_interval:30,prof_final:true,prof_prefix:/tmp/xrpld ./xrpld
