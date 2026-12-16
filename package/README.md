@@ -110,7 +110,8 @@ its tests with compiled in (see `cmake/XrplSanitizers.cmake`), so an installed
 package needs no extra files or environment. Its install test fails on any
 sanitizer report from `xrpld --version`, and then runs
 [`test_sanitizer_install.sh`](test_sanitizer_install.sh), which starts the
-server.
+server. Each sanitizer build stops at a finding, so a finding of the server or
+of the client fails that test.
 
 A sanitizer package keeps the debug symbols in its binaries
 (`DEB_BUILD_OPTIONS=nostrip`), so it has no `-dbgsym` package, and it depends

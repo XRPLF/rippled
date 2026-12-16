@@ -128,6 +128,13 @@ jobs:
       XRPL_TESTS_LOG: xrpl-tests.log
       XRPLD_TESTS_LOG: xrpld-tests.log
       EMBEDDED_TESTS_LOG: embedded-tests.log
+      # The binaries stop at a sanitizer finding. With this option the test steps
+      # continue, and the report step fails the job after them.
+      SANITIZER_CONTINUE: halt_on_error=0
+      # A ThreadSanitizer process that continues exits with status 66 after a
+      # report, and exitcode=0 lets the later test steps run. It exits with the
+      # same status after a crash, so abort_on_error=1 keeps that a failure.
+      TSAN_CONTINUE: halt_on_error=0:exitcode=0:abort_on_error=1
       # The binaries reusable-package.yml consumes. A private repository skips
       # them except on a tag push, which is what produces its release packages.
       PACKAGING_ARTIFACTS_ENABLED: ${{ github.event.repository.visibility == 'public' || startsWith(github.ref, 'refs/tags/') }}
@@ -224,14 +231,6 @@ jobs:
               -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
               ${CMAKE_ARGS} \
               ..
-
-      # The binaries have their sanitizer options and suppressions compiled in.
-      # A TSan finding cannot fail the job yet, so exitcode=0 is CI's alone.
-      # TSan exits with that code after a crash it caught as well, so
-      # abort_on_error=1 turns such a crash into SIGABRT, which fails the tests.
-      - name: Set sanitizer options
-        if: ${{ !inputs.build_only && env.TSAN_ENABLED == 'true' }}
-        run: echo "TSAN_OPTIONS=exitcode=0:abort_on_error=1" >>"${GITHUB_ENV}"
 
       - name: Build the binary
         working-directory: ${{ env.BUILD_DIR }}
@@ -349,6 +348,10 @@ jobs:
       - name: Run the separate tests (xrpl)
         if: ${{ !inputs.build_only }}
         working-directory: ${{ runner.os == 'Windows' && format('{0}/{1}', env.BUILD_DIR, inputs.build_type) || env.BUILD_DIR }}
+        env:
+          ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
+          UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
           set -o pipefail
           ./xrpl_tests 2>&1 | tee "${GITHUB_WORKSPACE}/${XRPL_TESTS_LOG}"
@@ -356,6 +359,10 @@ jobs:
       - name: Run the separate tests (xrpld)
         if: ${{ !inputs.build_only }}
         working-directory: ${{ runner.os == 'Windows' && format('{0}/{1}', env.BUILD_DIR, inputs.build_type) || env.BUILD_DIR }}
+        env:
+          ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
+          UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
           set -o pipefail
           ./xrpld_tests 2>&1 | tee "${GITHUB_WORKSPACE}/${XRPLD_TESTS_LOG}"
@@ -365,6 +372,9 @@ jobs:
         working-directory: ${{ runner.os == 'Windows' && format('{0}/{1}', env.BUILD_DIR, inputs.build_type) || env.BUILD_DIR }}
         env:
           BUILD_NPROC: ${{ steps.nproc.outputs.nproc }}
+          ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
+          UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
           set -o pipefail
           # Coverage builds are slower due to instrumentation; use fewer parallel jobs to avoid flakiness
@@ -393,21 +403,14 @@ jobs:
 
           LD_PRELOAD="$PRELOAD" ./xrpld --unittest --unittest-jobs "${BUILD_NPROC}" 2>&1 | tee "${GITHUB_WORKSPACE}/${EMBEDDED_TESTS_LOG}"
 
-      # With exitcode=0 the reports sit in the log of a green job, so count them
-      # into an annotation and keep the logs, until a new finding can fail the job.
-      - name: Report the ThreadSanitizer findings
-        if: ${{ !cancelled() && !inputs.build_only && env.TSAN_ENABLED == 'true' }}
-        run: |
-          reports="$(cat "${XRPL_TESTS_LOG}" "${XRPLD_TESTS_LOG}" "${EMBEDDED_TESTS_LOG}" 2>/dev/null | grep 'WARNING: ThreadSanitizer: ' || true)"
-          if [ -z "${reports}" ]; then
-              echo 'No ThreadSanitizer findings.'
-              exit 0
-          fi
-          kinds="$(sed -E 's/^.*WARNING: ThreadSanitizer: //; s/ \(pid=[0-9]+\)$//' <<<"${reports}" |
-              sort | uniq -c | sort -rn |
-              awk '{ count = $1; $1 = ""; sub(/^ /, ""); printf "%s%s %s", (NR > 1 ? ", " : ""), count, $0 }')"
-          echo "::warning title=ThreadSanitizer findings::$(wc -l <<<"${reports}" | tr -d ' ') reports: ${kinds}"
+      # A test process that continues after a finding can exit with status 0, so
+      # the reports in the logs decide. A report fails the job.
+      - name: Report the sanitizer findings
+        if: ${{ !cancelled() && !inputs.build_only && env.SANITIZERS_ENABLED == 'true' }}
+        run: .github/scripts/report-sanitizer-findings.sh "${XRPL_TESTS_LOG}" "${XRPLD_TESTS_LOG}" "${EMBEDDED_TESTS_LOG}"
 
+      # A ThreadSanitizer report is long, and a new suppression is checked
+      # against the complete reports.
       - name: Upload the ThreadSanitizer logs
         if: ${{ !cancelled() && !inputs.build_only && env.TSAN_ENABLED == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

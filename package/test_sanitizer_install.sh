@@ -20,30 +20,19 @@ if env | grep -E '^[A-Z]+SAN_OPTIONS='; then
     exit 1
 fi
 
-# A TSan finding cannot fail a job yet. TSan also exits with 66 after a crash,
-# which the DEADLYSIGNAL line shows.
-allowed=0
-if [[ "${sanitizer}" == tsan ]]; then
-    allowed=66
-fi
-
-# Fail if a process of the package crashed or stopped with a status that is not expected.
-# Print the log of a process that stopped with an accepted finding.
+# Fail if a process of the package crashed, stopped with a failure or has a report.
 # Usage: check <name> <status> <log>
 check() {
+    # TSan exits with the status of a finding after a crash, and this line tells them apart.
     if grep -E '[A-Za-z]+Sanitizer:DEADLYSIGNAL' "$3" >/dev/null; then
         fail "The $1 crashed, and stopped with status $2." "$3"
     fi
-    if (($2 != 0 && $2 != allowed)); then
+    if (($2 != 0)); then
         fail "The $1 stopped with status $2." "$3"
     fi
-    # Every build but the TSan one stops at a finding, so a report with status 0 is an error.
-    if [[ "${sanitizer}" != tsan ]] && grep -E 'SUMMARY: [A-Za-z]+Sanitizer|runtime error:' "$3" >/dev/null; then
+    # Every build stops at a finding, so a report with status 0 is an error.
+    if grep -E 'SUMMARY: [A-Za-z]+Sanitizer|runtime error:' "$3" >/dev/null; then
         fail "The $1 has a report, and stopped with status $2." "$3"
-    fi
-    # The job log is the only place that keeps an accepted finding.
-    if (($2 != 0)); then
-        cat "$3"
     fi
 }
 
