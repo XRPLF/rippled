@@ -813,7 +813,8 @@ ValidConfidentialMPToken::finalize(
         // the transactors.
         //
         // No transaction that changes COA mints tokens, so OutstandingAmount must not increase.
-        // The identity alone would accept an increase mirrored on the public or confidential side.
+        // The identity alone does not catch this: if OutstandingAmount and COA both rise by X, it
+        // still balances (0 + X == X), yet X new tokens have been created.
         if (checks.coaDelta != 0)
         {
             if (checks.outstandingDelta > 0)
