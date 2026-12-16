@@ -7,7 +7,6 @@
 #include <boost/intrusive/set.hpp>
 
 #include <chrono>
-#include <cstddef>
 #include <type_traits>
 #include <utility>
 
@@ -53,10 +52,12 @@ private:
         operator()() const = 0;
 
         /**
-         * @return The size of the allocation that holds this event.
+         * Destroy this unlinked event and free its memory.
+         *
+         * @param resource The resource that allocated this event.
          */
-        [[nodiscard]] virtual std::size_t
-        size() const = 0;
+        virtual void
+        destroy(boost::container::pmr::monotonic_buffer_resource& resource) = 0;
 
         Event(TimePoint when) : when(when)
         {
@@ -92,10 +93,11 @@ private:
             h_();
         }
 
-        [[nodiscard]] std::size_t
-        size() const override
+        void
+        destroy(boost::container::pmr::monotonic_buffer_resource& resource) override
         {
-            return sizeof(EventImpl);
+            this->~EventImpl();
+            resource.deallocate(this, sizeof(EventImpl));
         }
     };
 
@@ -107,14 +109,6 @@ private:
         // alloc_ is owned by the scheduler
         boost::container::pmr::monotonic_buffer_resource* alloc_;
         ByWhenSet byWhen_;
-
-        /**
-         * Destroy an unlinked event and free its memory.
-         *
-         * @param e The event.
-         */
-        void
-        dispose(Event& e);
 
     public:
         using Iterator = ByWhenSet::iterator;
@@ -296,16 +290,7 @@ inline Scheduler::QueueType::QueueType(boost::container::pmr::monotonic_buffer_r
 inline Scheduler::QueueType::~QueueType()
 {
     // Unlink each event before its destruction.
-    byWhen_.clear_and_dispose([this](Event* e) { dispose(*e); });
-}
-
-inline void
-Scheduler::QueueType::dispose(Event& e)
-{
-    // The destructor ends the lifetime of the object that knows its size.
-    auto const size = e.size();
-    e.~Event();
-    alloc_->deallocate(&e, size);
+    byWhen_.clear_and_dispose([this](Event* e) { e->destroy(*alloc_); });
 }
 
 inline bool
@@ -341,7 +326,7 @@ Scheduler::QueueType::erase(Iterator iter) -> ByWhenSet::iterator
 {
     auto& e = *iter;
     auto const next = byWhen_.erase(iter);
-    dispose(e);
+    e.destroy(*alloc_);
     return next;
 }
 
