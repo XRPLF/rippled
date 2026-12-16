@@ -368,6 +368,27 @@ getAccountLines(Env& env, AccountID const& acctId, IOU... ious)
 checkArraySize(json::Value const& val, unsigned int size);
 
 /**
+ * Find a node of transaction metadata by its ledger entry type and an account
+ * that it names. The order of the affected nodes follows the ledger entry keys,
+ * so a test that reads a node by its index depends on the account keys.
+ *
+ * @param meta The metadata of a transaction, as JSON.
+ * @param kind sfCreatedNode, sfModifiedNode or sfDeletedNode.
+ * @param type The ledger entry type, as sfLedgerEntryType gives it in JSON
+ *        (jss::RippleState).
+ * @param account The account in sfAccount, or the issuer of sfLowLimit or
+ *        sfHighLimit of a trust line.
+ * @return The sfNewFields of a created node or the sfFinalFields of another
+ *         node, of the first node that matches. Null if no node matches.
+ */
+[[nodiscard]] json::Value
+affectedNodeFields(
+    json::Value const& meta,
+    SField const& kind,
+    json::StaticString type,
+    AccountID const& account);
+
+/**
  * Reports whether @p reply carries the version 2 envelope: `jsonrpc` equal to
  * rpc::kJsonRpcVersion and `ripplerpc` equal to rpc::kRippleRpcVersion2, both
  * present.

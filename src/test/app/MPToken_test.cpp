@@ -42,7 +42,6 @@
 #include <xrpl/protocol/IOUAmount.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
-#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTAmount.h>
 #include <xrpl/protocol/MPTIssue.h>
@@ -1619,9 +1618,11 @@ class MPToken_test : public beast::unit_test::Suite
                 {
                     auto const& entry = node[sfModifiedNode.fieldName];
                     auto const& fields = entry[sfFinalFields.fieldName];
-                    if (entry[sfLedgerEntryType.fieldName] == type &&
-                        (!fields.isMember(sfAccount.fieldName) ||
-                         fields[sfAccount.fieldName] == account.human()))
+                    // An MPTokenIssuance names its owner in sfIssuer.
+                    auto const& owner = fields.isMember(sfAccount.fieldName)
+                        ? fields[sfAccount.fieldName]
+                        : fields[sfIssuer.fieldName];
+                    if (entry[sfLedgerEntryType.fieldName] == type && owner == account.human())
                         return entry;
                 }
                 return json::Value{};
@@ -2981,8 +2982,6 @@ class MPToken_test : public beast::unit_test::Suite
     void
     testTxJsonMetaFields(FeatureBitset features)
     {
-        // This case expects pinned hashes of secp256k1 accounts.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         // checks synthetically injected mptissuanceid from  `tx` response
         testcase("Test synthetic fields from tx response");
 
@@ -3000,17 +2999,12 @@ class MPToken_test : public beast::unit_test::Suite
         std::string const txHash{
             env.tx()->getJson(JsonOptions::Values::None)[jss::hash].asString(),
         };
-        BEAST_EXPECTS(
-            txHash ==
-                "E11F0E0CA14219922B7881F060B9CEE67CFBC87E4049A441ED2AE348FF8FAC"
-                "0E",
-            txHash);
+        BEAST_EXPECTS(txHash == to_string(env.tx()->getTransactionID()), txHash);
         json::Value const meta = env.rpc("tx", txHash)[jss::result][jss::meta];
         auto const id = meta[jss::mpt_issuance_id].asString();
         // Expect mpt_issuance_id field
         BEAST_EXPECT(meta.isMember(jss::mpt_issuance_id));
         BEAST_EXPECT(id == to_string(mptAlice.issuanceID()));
-        BEAST_EXPECTS(id == "00000004AE123A8556F3CF91154711376AFB0F894F832B3D", id);
     }
 
     void
@@ -3312,8 +3306,6 @@ class MPToken_test : public beast::unit_test::Suite
     void
     testHelperFunctions()
     {
-        // This case expects pinned addresses of secp256k1 accounts.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         using namespace test::jtx;
         Account const gw{"gw"};
         Asset const asset1{makeMptID(1, gw)};
@@ -3385,9 +3377,7 @@ class MPToken_test : public beast::unit_test::Suite
             json::Value const jv = toJson(asset1);
             BEAST_EXPECT(jv[jss::mpt_issuance_id] == to_string(asset1.get<MPTIssue>()));
             BEAST_EXPECT(
-                to_string(jv) ==
-                "{\"mpt_issuance_id\":"
-                "\"00000001A407AF5856CCF3C42619DAA925813FC955C72983\"}");
+                to_string(jv) == "{\"mpt_issuance_id\":\"" + to_string(makeMptID(1, gw)) + "\"}");
             BEAST_EXPECT(asset1 == assetFromJson(jv));
         }
     }

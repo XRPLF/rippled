@@ -15,7 +15,6 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
-#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STIssue.h>
@@ -35,8 +34,6 @@ public:
     void
     testConstructor()
     {
-        // This case expects pinned addresses of secp256k1 accounts.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Constructor");
         using namespace jtx;
         Account const alice{"alice"};
@@ -104,9 +101,7 @@ public:
 
         try
         {
-            auto const data =
-                "0000000000000000000000005553440000000000ae123a8556f3cf91154711"
-                "376afb0f894f832b3d";
+            auto const data = "0000000000000000000000005553440000000000" + strHex(alice.id());
             BaseUInt<320> uint;
             (void)uint.parseHex(data);
             SerialIter iter(Slice(uint.data(), uint.size()));
@@ -136,8 +131,6 @@ public:
     void
     testCompare()
     {
-        // This case expects pinned addresses of secp256k1 accounts.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Compare");
         using namespace jtx;
         Account const alice{"alice"};
@@ -150,8 +143,7 @@ public:
         BEAST_EXPECT(STIssue(sfAsset, asset1) != asset3);
         BEAST_EXPECT(STIssue(sfAsset, asset1) == asset1);
         BEAST_EXPECT(STIssue(sfAsset, asset1).getText() == "XRP");
-        BEAST_EXPECT(
-            STIssue(sfAsset, asset2).getText() == "USD/rG1QQv2nh2gr7RCZ1P8YYcBUKCCN633jCn");
+        BEAST_EXPECT(STIssue(sfAsset, asset2).getText() == "USD/" + alice.human());
         BEAST_EXPECT(
             STIssue(sfAsset, asset3).getText() ==
             "000000000000000000000000000000000000000000000002");

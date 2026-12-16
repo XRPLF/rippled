@@ -8,13 +8,19 @@
 #include <test/jtx/owners.h>  // IWYU pragma: keep
 #include <test/jtx/pay.h>
 
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/jss.h>
+
+#include <algorithm>
+#include <vector>
 
 namespace xrpl::test {
 
@@ -76,8 +82,6 @@ public:
     void
     testSequential(bool asAdmin)
     {
-        // The expected order of the offers depends on the account IDs.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase(std::string("Sequential - ") + (asAdmin ? "admin" : "non-admin"));
 
         using namespace jtx;
@@ -95,36 +99,75 @@ public:
         // make offers that give those USDs
         env(pay(gw, bob, usdGw(10)));
 
+        auto const bobSeq = env.seq(bob);
         env(offer(bob, XRP(100), usdBob(1)));
         env(offer(bob, XRP(200), usdGw(2)));
         env(offer(bob, XRP(30), usdGw(6)));
+
+        struct ExpectedOffer
+        {
+            uint256 key;
+            char const* quality;
+            AccountID issuer;
+            char const* value;
+            char const* pays;
+        };
+        // The returned offers are sorted by index, not by order of insertion
+        // or by sequence number: account_offers walks bob's owner directory,
+        // which is sorted by key (ApplyView::dirInsert).
+        std::vector<ExpectedOffer> offers{
+            {.key = keylet::offer(bob, SeqProxy::rawSequence(bobSeq)).key,
+             .quality = "100000000",
+             .issuer = bob,
+             .value = "1",
+             .pays = "100000000"},
+            {.key = keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key,
+             .quality = "100000000",
+             .issuer = gw,
+             .value = "2",
+             .pays = "200000000"},
+            {.key = keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 2)).key,
+             .quality = "5000000",
+             .issuer = gw,
+             .value = "6",
+             .pays = "30000000"}};
+        std::ranges::sort(offers, {}, &ExpectedOffer::key);
 
         // make the RPC call
         auto const jroOuter = env.rpc("account_offers", bob.human())[jss::result][jss::offers];
         if (BEAST_EXPECT(checkArraySize(jroOuter, 3u)))
         {
-            // Note that the returned offers are sorted by index, not by
-            // order of insertion or by sequence number.  There is no
-            // guarantee that their order will not change in the future
-            // if the sequence numbers or the account IDs change.
-            BEAST_EXPECT(jroOuter[0u][jss::quality] == "100000000");
-            BEAST_EXPECT(jroOuter[0u][jss::taker_gets][jss::currency] == "USD");
-            BEAST_EXPECT(jroOuter[0u][jss::taker_gets][jss::issuer] == gw.human());
-            BEAST_EXPECT(jroOuter[0u][jss::taker_gets][jss::value] == "2");
-            BEAST_EXPECT(jroOuter[0u][jss::taker_pays] == "200000000");
-
-            BEAST_EXPECT(jroOuter[1u][jss::quality] == "100000000");
-            BEAST_EXPECT(jroOuter[1u][jss::taker_gets][jss::currency] == "USD");
-            BEAST_EXPECT(jroOuter[1u][jss::taker_gets][jss::issuer] == bob.human());
-            BEAST_EXPECT(jroOuter[1u][jss::taker_gets][jss::value] == "1");
-            BEAST_EXPECT(jroOuter[1u][jss::taker_pays] == "100000000");
-
-            BEAST_EXPECT(jroOuter[2u][jss::quality] == "5000000");
-            BEAST_EXPECT(jroOuter[2u][jss::taker_gets][jss::currency] == "USD");
-            BEAST_EXPECT(jroOuter[2u][jss::taker_gets][jss::issuer] == gw.human());
-            BEAST_EXPECT(jroOuter[2u][jss::taker_gets][jss::value] == "6");
-            BEAST_EXPECT(jroOuter[2u][jss::taker_pays] == "30000000");
+            for (unsigned i = 0; i < offers.size(); ++i)
+            {
+                BEAST_EXPECT(jroOuter[i][jss::quality] == offers[i].quality);
+                BEAST_EXPECT(jroOuter[i][jss::taker_gets][jss::currency] == "USD");
+                BEAST_EXPECT(
+                    jroOuter[i][jss::taker_gets][jss::issuer] == toBase58(offers[i].issuer));
+                BEAST_EXPECT(jroOuter[i][jss::taker_gets][jss::value] == offers[i].value);
+                BEAST_EXPECT(jroOuter[i][jss::taker_pays] == offers[i].pays);
+            }
         }
+
+        // The directory also holds the trust line, which counts toward the
+        // limit of a page and gives no offer.
+        std::vector<uint256> dir{
+            offers[0].key, offers[1].key, offers[2].key, keylet::trustLine(bob, usdGw).key};
+        std::ranges::sort(dir);
+        auto const lineAt = static_cast<unsigned>(
+            std::ranges::find(dir, keylet::trustLine(bob, usdGw).key) - dir.begin());
+        // Check that a page of directory items [first, last) returns their offers.
+        auto const expectPage = [&](json::Value const& page, unsigned first, unsigned last) {
+            std::vector<unsigned> expected;
+            for (unsigned i = first; i < last; ++i)
+            {
+                if (i != lineAt)
+                    expected.push_back(i < lineAt ? i : i - 1);
+            }
+            if (!BEAST_EXPECT(checkArraySize(page, static_cast<unsigned>(expected.size()))))
+                return;
+            for (unsigned i = 0; i < expected.size(); ++i)
+                BEAST_EXPECT(jroOuter[expected[i]] == page[i]);
+        };
 
         {
             // now make a limit (= 1) query for the same data
@@ -139,11 +182,11 @@ public:
             // limit parameter is NOT subject to sane defaults, but with a
             // non-admin there are pre-configured limit ranges applied. That's
             // why we have different BEAST_EXPECT()s here for the two scenarios
-            BEAST_EXPECT(checkArraySize(jroL1, asAdmin ? 1u : 3u));
+            BEAST_EXPECT(checkArraySize(jroL1, asAdmin ? (lineAt == 0 ? 0u : 1u) : 3u));
             BEAST_EXPECT(asAdmin ? checkMarker(jrrL1) : (!jrrL1.isMember(jss::marker)));
             if (asAdmin)
             {
-                BEAST_EXPECT(jroOuter[0u] == jroL1[0u]);
+                expectPage(jroL1, 0, 1);
 
                 // second item...with previous marker passed
                 jvParams[jss::marker] = jrrL1[jss::marker];
@@ -151,8 +194,7 @@ public:
                     env.rpc("json", "account_offers", jvParams.toStyledString())[jss::result];
                 auto const& jroL2 = jrrL2[jss::offers];
                 BEAST_EXPECT(checkMarker(jrrL2));
-                BEAST_EXPECT(checkArraySize(jroL2, 1u));
-                BEAST_EXPECT(jroOuter[1u] == jroL2[0u]);
+                expectPage(jroL2, 1, 2);
 
                 // last item...with previous marker passed
                 jvParams[jss::marker] = jrrL2[jss::marker];
@@ -161,8 +203,7 @@ public:
                     env.rpc("json", "account_offers", jvParams.toStyledString())[jss::result];
                 auto const& jroL3 = jrrL3[jss::offers];
                 BEAST_EXPECT(!jrrL3.isMember(jss::marker));
-                BEAST_EXPECT(checkArraySize(jroL3, 1u));
-                BEAST_EXPECT(jroOuter[2u] == jroL3[0u]);
+                expectPage(jroL3, 2, 4);
             }
             else
             {

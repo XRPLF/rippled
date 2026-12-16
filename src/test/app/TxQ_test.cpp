@@ -30,6 +30,7 @@
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/TxQ.h>
 
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
@@ -40,7 +41,6 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -56,9 +56,11 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace xrpl::test {
 
@@ -104,6 +106,77 @@ class TxQPosNegFlows_test : public beast::unit_test::Suite
         auto const& txs = txq.getAccountTxs(account.id());
 
         return txs.begin()->feeLevel.fee();
+    }
+
+    // The order of the queue: fee level descending, then the transaction ID
+    // XORed with the parent hash of the open ledger ascending
+    // (TxQ::OrderCandidates).
+    static auto
+    queueOrder(uint256 const& parentHash)
+    {
+        return [parentHash](TxQ::TxDetails const& lhs, TxQ::TxDetails const& rhs) {
+            if (lhs.feeLevel != rhs.feeLevel)
+                return lhs.feeLevel > rhs.feeLevel;
+            return (lhs.txn->getTransactionID() ^ parentHash) <
+                (rhs.txn->getTransactionID() ^ parentHash);
+        };
+    }
+
+    // The transactions that TxQ::accept moves from the queue into the open
+    // ledger, when each one applies and the ledger takes at most capacity of
+    // them. The walk follows the queue order, skips a sequence transaction
+    // while an earlier sequence of its account is queued, and after each one
+    // goes back to the next transaction of its account if the walk passed it
+    // (TxQ::eraseAndAdvance).
+    static std::vector<TxQ::TxDetails>
+    appliedByAccept(
+        std::vector<TxQ::TxDetails> queue,
+        uint256 const& parentHash,
+        std::size_t capacity)
+    {
+        auto const before = queueOrder(parentHash);
+        std::ranges::sort(queue, before);
+        std::vector<TxQ::TxDetails> applied;
+        std::size_t i = 0;
+        while (i < queue.size() && applied.size() < capacity)
+        {
+            auto const tx = queue[i];
+            // The lowest queued transaction of the account, and the one after tx.
+            std::size_t first = i;
+            std::optional<std::size_t> next;
+            for (std::size_t j = 0; j < queue.size(); ++j)
+            {
+                if (queue[j].account != tx.account)
+                    continue;
+                if (queue[j].seqProxy < queue[first].seqProxy)
+                    first = j;
+                if (tx.seqProxy < queue[j].seqProxy &&
+                    (!next || queue[j].seqProxy < queue[*next].seqProxy))
+                    next = j;
+            }
+            if (tx.seqProxy.isSeq() && first != i)
+            {
+                ++i;
+                continue;
+            }
+            applied.push_back(tx);
+            bool const goBack =
+                next && (i + 1 == queue.size() || before(queue[*next], queue[i + 1]));
+            queue.erase(queue.begin() + static_cast<std::ptrdiff_t>(i));
+            // A next transaction that comes before queue[i + 1] has a lower index than i, which the
+            // erase does not move.
+            if (goBack)
+                i = *next;
+        }
+        return applied;
+    }
+
+    // The number of transactions of account in txs.
+    static std::uint32_t
+    countOf(std::vector<TxQ::TxDetails> const& txs, jtx::Account const& account)
+    {
+        return static_cast<std::uint32_t>(
+            std::ranges::count(txs, account.id(), &TxQ::TxDetails::account));
     }
 
     // Calculating expected median fee level based on known fee levels of median
@@ -1258,8 +1331,6 @@ public:
     void
     testTieBreaking()
     {
-        // The expected order of the queue depends on the transaction IDs.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         using namespace jtx;
         using namespace std::chrono;
         testcase("tie breaking");
@@ -1339,6 +1410,18 @@ public:
         // there.
         env(noop(charlie), Ter(telCAN_NOT_QUEUE_FEE));
 
+        // The higher fee below kicks out the last transaction in the queue
+        // order that is not charlie's.
+        auto const parentHash = env.closed()->header().hash;
+        auto const kickedID = [&] {
+            auto queue = env.app().getTxQ().getTxs();
+            std::ranges::sort(queue, queueOrder(parentHash));
+            auto const last = std::ranges::find_if(
+                queue | std::views::reverse,
+                [&](auto const& tx) { return tx.account != charlie.id(); });
+            return last->txn->getTransactionID();
+        }();
+
         // Add another transaction, with a higher fee,
         // Not high enough to get into the ledger, but high
         // enough to get into the queue (and kick somebody out)
@@ -1346,6 +1429,11 @@ public:
 
         // Queue is still full.
         checkMetrics(*this, env, 8, 8, 5, 4, minFeeLevel + 1);
+        auto const queueBeforeClose = env.app().getTxQ().getTxs();
+        BEAST_EXPECT(std::ranges::none_of(queueBeforeClose, [&](auto const& tx) {
+            return tx.txn->getTransactionID() == kickedID;
+        }));
+        auto const applied = appliedByAccept(queueBeforeClose, parentHash, 6);
 
         // Six txs are processed out of the queue into the ledger,
         // leaving two txs. The dropped tx is retried from localTxs, and
@@ -1359,43 +1447,42 @@ public:
             aliceSeq + bobSeq + charlieSeq + dariaSeq + elmoSeq + fredSeq + gwenSeq + hankSeq + 6 ==
             env.seq(alice) + env.seq(bob) + env.seq(charlie) + env.seq(daria) + env.seq(elmo) +
                 env.seq(fred) + env.seq(gwen) + env.seq(hank));
-        // These tests may change if TxQ ordering is changed
+        // Each account advances by the number of its transactions that the
+        // queue order applies.
         using namespace std::string_literals;
         BEAST_EXPECTS(
-            aliceSeq == env.seq(alice),
+            aliceSeq + countOf(applied, alice) == env.seq(alice),
             "alice: "s + std::to_string(aliceSeq) + ", " + std::to_string(env.seq(alice)));
         BEAST_EXPECTS(
-            bobSeq + 1 == env.seq(bob),
+            bobSeq + countOf(applied, bob) == env.seq(bob),
             "bob: "s + std::to_string(bobSeq) + ", " + std::to_string(env.seq(bob)));
         BEAST_EXPECTS(
-            charlieSeq + 2 == env.seq(charlie),
+            charlieSeq + countOf(applied, charlie) == env.seq(charlie),
             "charlie: "s + std::to_string(charlieSeq) + ", " + std::to_string(env.seq(charlie)));
         BEAST_EXPECTS(
-            dariaSeq == env.seq(daria),
+            dariaSeq + countOf(applied, daria) == env.seq(daria),
             "daria: "s + std::to_string(dariaSeq) + ", " + std::to_string(env.seq(daria)));
         BEAST_EXPECTS(
-            elmoSeq + 1 == env.seq(elmo),
+            elmoSeq + countOf(applied, elmo) == env.seq(elmo),
             "elmo: "s + std::to_string(elmoSeq) + ", " + std::to_string(env.seq(elmo)));
         BEAST_EXPECTS(
-            fredSeq == env.seq(fred),
+            fredSeq + countOf(applied, fred) == env.seq(fred),
             "fred: "s + std::to_string(fredSeq) + ", " + std::to_string(env.seq(fred)));
         BEAST_EXPECTS(
-            gwenSeq + 1 == env.seq(gwen),
+            gwenSeq + countOf(applied, gwen) == env.seq(gwen),
             "gwen: "s + std::to_string(gwenSeq) + ", " + std::to_string(env.seq(gwen)));
         BEAST_EXPECTS(
-            hankSeq + 1 == env.seq(hank),
+            hankSeq + countOf(applied, hank) == env.seq(hank),
             "hank: "s + std::to_string(hankSeq) + ", " + std::to_string(env.seq(hank)));
 
-        // Which sequences get incremented may change if TxQ ordering is
-        // changed
-        //++aliceSeq;
-        ++bobSeq;
-        ++(++charlieSeq);
-        // ++dariaSeq;
-        ++elmoSeq;
-        // ++fredSeq;
-        ++gwenSeq;
-        ++hankSeq;
+        aliceSeq += countOf(applied, alice);
+        bobSeq += countOf(applied, bob);
+        charlieSeq += countOf(applied, charlie);
+        dariaSeq += countOf(applied, daria);
+        elmoSeq += countOf(applied, elmo);
+        fredSeq += countOf(applied, fred);
+        gwenSeq += countOf(applied, gwen);
+        hankSeq += countOf(applied, hank);
 
         auto const getTxsQueued = [&] {
             auto const txs = env.app().getTxQ().getTxs();
@@ -2722,16 +2809,12 @@ public:
     void
     testFullQueueGapFill()
     {
-        // The expected order of the queue depends on the transaction IDs.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         // This test focuses on which gaps in queued transactions are
         // allowed to be filled even when the account's queue is full.
 
-        // NOTE: This test is fragile and dependent on ordering of
-        // transactions, which is affected by the closed/validated
-        // ledger hash. This test may need to be edited if changes
-        // are made that impact the ledger hash.
-        // TODO: future-proof this test.
+        // Which of alice's transactions a close applies depends on the queue
+        // order, which XORs each transaction ID with the parent hash. The
+        // expected sequences come from that order (appliedByAccept).
         using namespace jtx;
         testcase("full queue gap handling");
 
@@ -2840,21 +2923,33 @@ public:
         // Verify that nothing can be added now that the gap is filled.
         env(noop(alice), Seq(aliceSeq + 20), Ter(telCAN_NOT_QUEUE_FULL));
 
+        // The number of alice's sequence transactions that the next close
+        // applies, when the ledger takes capacity transactions from the queue.
+        auto const sequencesApplied = [&](std::size_t capacity) {
+            auto const applied =
+                appliedByAccept(env.app().getTxQ().getTxs(), env.closed()->header().hash, capacity);
+            return static_cast<std::uint32_t>(std::ranges::count_if(applied, [&](auto const& tx) {
+                return tx.account == alice.id() && tx.seqProxy.isSeq();
+            }));
+        };
+
         // Close ledger 6.  That removes some of alice's transactions,
         // but alice adds some more transaction(s) so expectedCount
         // may not reduce to 8.
+        auto const aliceSeq6 = aliceSeq + 12 + sequencesApplied(6);
         env.close();
         checkMetrics(*this, env, 9, 50, 6, 5);
         BEAST_EXPECTS(
-            env.seq(alice) == aliceSeq + 16,
-            "alice: " + std::to_string(aliceSeq + 16) + ", " + std::to_string(env.seq(alice)));
+            env.seq(alice) == aliceSeq6,
+            "alice: " + std::to_string(aliceSeq6) + ", " + std::to_string(env.seq(alice)));
 
-        // Close ledger 7.  That should remove 3 more of alice's transactions.
+        // Close ledger 7.  That removes 7 more transactions.
+        auto const aliceSeq7 = aliceSeq6 + sequencesApplied(7);
         env.close();
         checkMetrics(*this, env, 2, 60, 7, 6);
         BEAST_EXPECTS(
-            env.seq(alice) == aliceSeq + 19,
-            "alice: " + std::to_string(aliceSeq + 19) + ", " + std::to_string(env.seq(alice)));
+            env.seq(alice) == aliceSeq7,
+            "alice: " + std::to_string(aliceSeq7) + ", " + std::to_string(env.seq(alice)));
 
         // Close one last ledger to see all of alice's transactions moved
         // into the ledger, including the tickets

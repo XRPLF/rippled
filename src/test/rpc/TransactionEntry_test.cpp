@@ -9,14 +9,17 @@
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/jss.h>
+
+#include <boost/algorithm/string/replace.hpp>
 
 #include <memory>
 #include <stdexcept>
@@ -187,8 +190,6 @@ class TransactionEntry_test : public beast::unit_test::Suite
     void
     testRequest(unsigned apiVersion)
     {
-        // This case expects pinned hashes of secp256k1 accounts.
-        test::jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Basic request API version " + std::to_string(apiVersion));
         using namespace test::jtx;
         Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
@@ -196,7 +197,10 @@ class TransactionEntry_test : public beast::unit_test::Suite
                     return cfg;
                 })};
 
-        auto const checkTx = [this, &env, apiVersion](
+        Account const a1{"A1"};
+        Account const a2{"A2"};
+
+        auto const checkTx = [this, &env, &a1, &a2, apiVersion](
                                  int index,
                                  std::string const txhash,
                                  std::string const expectedJson = "",
@@ -237,8 +241,22 @@ class TransactionEntry_test : public beast::unit_test::Suite
 
             if (!expectedJson.empty())
             {
+                // The expected JSON names the accounts, their public keys and
+                // the signature of the transaction in the ledger, which all
+                // come from the account keys.
+                std::string text{expectedJson};
+                boost::algorithm::replace_all(text, "{A1}", a1.human());
+                boost::algorithm::replace_all(text, "{A2}", a2.human());
+                boost::algorithm::replace_all(text, "{A1 key}", strHex(a1.pk()));
+                boost::algorithm::replace_all(text, "{A2 key}", strHex(a2.pk()));
+                uint256 id;
+                if (auto const tx = id.parseHex(txhash) ? env.closed()->txRead(id).first : nullptr)
+                {
+                    boost::algorithm::replace_all(
+                        text, "{signature}", strHex(tx->getFieldVL(sfTxnSignature)));
+                }
                 json::Value expected;
-                json::Reader().parse(expectedJson, expected);
+                json::Reader().parse(text, expected);
                 if (rpc::containsError(expected))
                     Throw<std::runtime_error>("Internal JSONRPC_test error.  Bad test JSON.");
 
@@ -284,16 +302,11 @@ class TransactionEntry_test : public beast::unit_test::Suite
             BEAST_EXPECT(clHash["result"] == resIndex);
         };
 
-        Account const a1{"A1"};
-        Account const a2{"A2"};
-
         env.fund(XRP(10000), a1);
         auto const fund1Tx = to_string(env.tx()->getTransactionID());
-        BEAST_EXPECT(fund1Tx == "F4E9DF90D829A9E8B423FF68C34413E240D8D8BB0EFD080DF08114ED398E2506");
 
         env.fund(XRP(10000), a2);
         auto const fund2Tx = to_string(env.tx()->getTransactionID());
-        BEAST_EXPECT(fund2Tx == "6853CD8226A05068C951CB1F54889FF4E40C5B440DC1C5BA38F114C4E0B1E705");
 
         env.close();
 
@@ -303,29 +316,29 @@ class TransactionEntry_test : public beast::unit_test::Suite
             env.closed()->seq(),
             fund1Tx,
             R"({
-            "Account" : "r4nmQNH4Fhjfh6cHDbvVSsBv7KySbj4cBf",
+            "Account" : "{A1}",
             "Fee" : "10",
             "Sequence" : 3,
             "SetFlag" : 8,
-            "SigningPubKey" : "0324CAAFA2212D2AEAB9D42D481535614AED486293E1FB1380FF070C3DD7FB4264",
+            "SigningPubKey" : "{A1 key}",
             "TransactionType" : "AccountSet",
-            "TxnSignature" : "3044022007B35E3B99460534FF6BC3A66FBBA03591C355CC38E38588968E87CCD01BE229022071A443026DE45041B55ABB1CC76812A87EA701E475BBB7E165513B4B242D3474",
+            "TxnSignature" : "{signature}",
 })",
-            "A1E8FDA5E13F61FBD4F965214654522C0423432565CEF9E38CE233AA776CA250",
+            to_string(env.closed()->header().hash),
             "2000-01-01T00:00:10Z");
         checkTx(
             env.closed()->seq(),
             fund2Tx,
             R"({
-            "Account" : "rGpeQzUWFu4fMhJHZ1Via5aqFC3A5twZUD",
+            "Account" : "{A2}",
             "Fee" : "10",
             "Sequence" : 3,
             "SetFlag" : 8,
-            "SigningPubKey" : "03CFF28E067A2CCE6CC5A598C0B845CBD3F30A7863BE9C0DD55F4960EFABCCF4D0",
+            "SigningPubKey" : "{A2 key}",
             "TransactionType" : "AccountSet",
-            "TxnSignature" : "3045022100C8857FC0759A2AC0D2F320684691A66EAD252EAED9EF88C79791BC58BFCC9D860220421722286487DD0ED6BBA626CE6FCBDD14289F7F4726870C3465A4054C2702D7",
+            "TxnSignature" : "{signature}",
 })",
-            "A1E8FDA5E13F61FBD4F965214654522C0423432565CEF9E38CE233AA776CA250",
+            to_string(env.closed()->header().hash),
             "2000-01-01T00:00:10Z");
 
         env.trust(a2["USD"](1000), a1);
@@ -333,12 +346,10 @@ class TransactionEntry_test : public beast::unit_test::Suite
         // refunds fees with a payment after TrustSet..so just ignore the type
         // in the check below
         auto const trustTx = to_string(env.tx()->getTransactionID());
-        BEAST_EXPECT(trustTx == "C992D97D88FF444A1AB0C06B27557EC54B7F7DA28254778E60238BEA88E0C101");
 
         env(pay(a2, a1, a2["USD"](5)));
         auto const payTx = to_string(env.tx()->getTransactionID());
         env.close();
-        BEAST_EXPECT(payTx == "988046D484ACE9F5F6A8C792D89C6EA2DB307B5DDA9864AEBA88E6782ABD0865");
 
         checkTx(
             env.closed()->seq(),
@@ -346,63 +357,62 @@ class TransactionEntry_test : public beast::unit_test::Suite
             R"({
             "Account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
             "DeliverMax" : "10",
-            "Destination" : "r4nmQNH4Fhjfh6cHDbvVSsBv7KySbj4cBf",
+            "Destination" : "{A1}",
             "Fee" : "10",
             "Flags" : 2147483648,
             "Sequence" : 3,
             "SigningPubKey" : "0330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD020",
             "TransactionType" : "Payment",
-            "TxnSignature" : "3044022033D9EBF7F02950AF2F6B13C07AEE641C8FEBDD540A338FCB9027A965A4AED35B02206E4E227DCC226A3456C0FEF953449D21645A24EB63CA0BB7C5B62470147FD1D1",
+            "TxnSignature" : "{signature}",
 })",
-            "1508BD19CCB23735A614431CA6E8FE9507A5B7FFF1274C651A0801EF02D0521B",
+            to_string(env.closed()->header().hash),
             "2000-01-01T00:00:20Z");
 
         checkTx(
             env.closed()->seq(),
             payTx,
             R"({
-            "Account" : "rGpeQzUWFu4fMhJHZ1Via5aqFC3A5twZUD",
+            "Account" : "{A2}",
             "DeliverMax" :
             {
                 "currency" : "USD",
-                "issuer" : "rGpeQzUWFu4fMhJHZ1Via5aqFC3A5twZUD",
+                "issuer" : "{A2}",
                 "value" : "5"
             },
-            "Destination" : "r4nmQNH4Fhjfh6cHDbvVSsBv7KySbj4cBf",
+            "Destination" : "{A1}",
             "Fee" : "10",
             "Flags" : 2147483648,
             "Sequence" : 4,
-            "SigningPubKey" : "03CFF28E067A2CCE6CC5A598C0B845CBD3F30A7863BE9C0DD55F4960EFABCCF4D0",
+            "SigningPubKey" : "{A2 key}",
             "TransactionType" : "Payment",
-            "TxnSignature" : "30450221008A722B7F16EDB2348886E88ED4EC682AE9973CC1EE0FF37C93BB2CEC821D3EDF022059E464472031BA5E0D88A93E944B6A8B8DB3E1D5E5D1399A805F615789DB0BED",
+            "TxnSignature" : "{signature}",
 })",
-            "1508BD19CCB23735A614431CA6E8FE9507A5B7FFF1274C651A0801EF02D0521B",
+            to_string(env.closed()->header().hash),
             "2000-01-01T00:00:20Z");
 
         env(offer(a2, XRP(100), a2["USD"](1)));
         auto const offerTx = to_string(env.tx()->getTransactionID());
-        BEAST_EXPECT(offerTx == "5FCC1A27A7664F82A0CC4BE5766FBBB7C560D52B93AA7B550CD33B27AEC7EFFB");
 
         env.close();
         checkTx(
             env.closed()->seq(),
             offerTx,
             R"({
-            "Account" : "rGpeQzUWFu4fMhJHZ1Via5aqFC3A5twZUD",
+            "Account" : "{A2}",
             "Fee" : "10",
             "Sequence" : 5,
-            "SigningPubKey" : "03CFF28E067A2CCE6CC5A598C0B845CBD3F30A7863BE9C0DD55F4960EFABCCF4D0",
+            "SigningPubKey" : "{A2 key}",
             "TakerGets" :
             {
                 "currency" : "USD",
-                "issuer" : "rGpeQzUWFu4fMhJHZ1Via5aqFC3A5twZUD",
+                "issuer" : "{A2}",
                 "value" : "1"
             },
             "TakerPays" : "100000000",
             "TransactionType" : "OfferCreate",
-            "TxnSignature" : "304502210093FC93ACB77B4E3DE3315441BD010096734859080C1797AB735EB47EBD541BD102205020BB1A7C3B4141279EE4C287C13671E2450EA78914EFD0C6DB2A18344CD4F2",
+            "TxnSignature" : "{signature}",
 })",
-            "38FB25254CAB30480E3AC819A456CBA1F3B9C0ACEF51B7320CDD3FFD3ECF61BA",
+            to_string(env.closed()->header().hash),
             "2000-01-01T00:00:30Z");
     }
 

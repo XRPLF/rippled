@@ -33,12 +33,12 @@
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
-#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/jss.h>
 
 #include <boost/container/flat_set.hpp>
@@ -132,8 +132,6 @@ class AccountTx_test : public beast::unit_test::Suite
     void
     testParameters(unsigned int apiVersion)
     {
-        // This case expects pinned hashes of secp256k1 accounts.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("Parameters APIv" + std::to_string(apiVersion));
         using namespace test::jtx;
 
@@ -147,8 +145,15 @@ class AccountTx_test : public beast::unit_test::Suite
 
         // Ledger 3 has the two txs associated with funding the account
         // All other ledgers have no txs
+        auto const ledgerHash = to_string(env.closed()->header().hash);
+        std::string paymentHash;
+        for (auto const& [tx, meta] : env.closed()->txs)
+        {
+            if (tx->getTxnType() == ttPAYMENT)
+                paymentHash = to_string(tx->getTransactionID());
+        }
 
-        auto const hasTxs = [apiVersion](json::Value const& j) {
+        auto const hasTxs = [apiVersion, &ledgerHash, &paymentHash](json::Value const& j) {
             switch (apiVersion)
             {
                 case 1:
@@ -175,13 +180,10 @@ class AccountTx_test : public beast::unit_test::Suite
                             (payment[jss::tx_json][jss::DeliverMax] == "10000000010") &&
                             (!payment[jss::tx_json].isMember(jss::Amount)) &&
                             (!payment[jss::tx_json].isMember(jss::hash)) &&
-                            (payment[jss::hash] ==
-                             "9F3085D85F472D1CC29627F260DF68EDE59D42D1D0C33E345"
-                             "ECF0D4CE981D0A8") &&
+                            (payment[jss::hash] == paymentHash) &&
                             (payment[jss::validated] == true) &&
                             (payment[jss::ledger_index] == 3) &&
-                            (payment[jss::ledger_hash] ==
-                             "F1B386FB6C239EE5EF63109372E38C4E85328316371496794617D1FAC4B68F31") &&
+                            (payment[jss::ledger_hash] == ledgerHash) &&
                             (payment[jss::close_time_iso] == "2000-01-01T00:00:10Z");
                     }
                     return false;

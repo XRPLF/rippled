@@ -20,14 +20,13 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
-#include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/SeqProxy.h>
@@ -37,6 +36,7 @@
 #include <xrpl/tx/transactors/nft/NFTokenMint.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>  // IWYU pragma: keep
 #include <cstdint>
 #include <iterator>
@@ -45,85 +45,6 @@
 #include <vector>
 
 namespace xrpl::test {
-
-static char const* gBobAccountObjects[] = {
-    R"json({
-  "Account" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-  "BookDirectory" : "50AD0A9E54D2B381288D535EB724E4275FFBF41580D28A925D038D7EA4C68000",
-  "BookNode" : "0",
-  "Flags" : 65536,
-  "LedgerEntryType" : "Offer",
-  "OwnerNode" : "0",
-  "Sequence" : 6,
-  "TakerGets" : {
-    "currency" : "USD",
-    "issuer" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-    "value" : "1"
-  },
-  "TakerPays" : "100000000",
-  "index" : "29665262716C19830E26AEEC0916E476FC7D8EF195FF3B4F06829E64F82A3B3E"
-})json",
-    R"json({
-    "Balance" : {
-        "currency" : "USD",
-        "issuer" : "rrrrrrrrrrrrrrrrrrrrBZbvji",
-        "value" : "-1000"
-    },
-    "Flags" : 131072,
-    "HighLimit" : {
-        "currency" : "USD",
-        "issuer" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-        "value" : "1000"
-    },
-    "HighNode" : "0",
-    "LedgerEntryType" : "RippleState",
-    "LowLimit" : {
-        "currency" : "USD",
-        "issuer" : "r9cZvwKU3zzuZK9JFovGg1JC5n7QiqNL8L",
-        "value" : "0"
-    },
-    "LowNode" : "0",
-    "index" : "D13183BCFFC9AAC9F96AEBB5F66E4A652AD1F5D10273AEB615478302BEBFD4A4"
-})json",
-    R"json({
-    "Balance" : {
-        "currency" : "USD",
-        "issuer" : "rrrrrrrrrrrrrrrrrrrrBZbvji",
-        "value" : "-1000"
-    },
-    "Flags" : 131072,
-    "HighLimit" : {
-        "currency" : "USD",
-        "issuer" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-        "value" : "1000"
-    },
-    "HighNode" : "0",
-    "LedgerEntryType" : "RippleState",
-    "LowLimit" : {
-        "currency" : "USD",
-        "issuer" : "r32rQHyesiTtdWFU7UJVtff4nCR5SHCbJW",
-        "value" : "0"
-    },
-    "LowNode" : "0",
-    "index" : "D89BC239086183EB9458C396E643795C1134963E6550E682A190A5F021766D43"
-})json",
-    R"json({
-    "Account" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-    "BookDirectory" : "B025997A323F5C3E03DDF1334471F5984ABDE31C59D463525D038D7EA4C68000",
-    "BookNode" : "0",
-    "Flags" : 65536,
-    "LedgerEntryType" : "Offer",
-    "OwnerNode" : "0",
-    "Sequence" : 7,
-    "TakerGets" : {
-        "currency" : "USD",
-        "issuer" : "r32rQHyesiTtdWFU7UJVtff4nCR5SHCbJW",
-        "value" : "1"
-    },
-    "TakerPays" : "100000000",
-    "index" : "F03ABE26CB8C5F4AFB31A86590BD25C64C5756FCE5CE9704C27AFE291A4A29A1"
-})json",
-};
 
 class AccountObjects_test : public beast::unit_test::Suite
 {
@@ -302,8 +223,6 @@ public:
     void
     testUnsteppedThenStepped()
     {
-        // This case expects pinned ledger entries of secp256k1 accounts.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("unsteppedThenStepped");
 
         using namespace jtx;
@@ -323,12 +242,32 @@ public:
         env(pay(gw1, bob, usD1(1000)));
         env(pay(gw2, bob, usD2(1000)));
 
+        auto const bobSeq = env.seq(bob);
         env(offer(bob, XRP(100), bob["USD"](1)), Txflags(tfPassive));
         env(offer(bob, XRP(100), usD1(1)), Txflags(tfPassive));
 
+        // account_objects lists bob's owner directory, which is sorted by key
+        // (ApplyView::dirInsert). The two trust lines are the entries of type
+        // state.
+        std::array<uint256, 4> keys{
+            keylet::offer(bob, SeqProxy::rawSequence(bobSeq)).key,
+            keylet::trustLine(bob, usD1).key,
+            keylet::trustLine(bob, usD2).key,
+            keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key};
+        std::ranges::sort(keys);
         json::Value bobj[4];
+        std::vector<json::Value> bobLines;
         for (int i = 0; i < 4; ++i)
-            json::Reader{}.parse(gBobAccountObjects[i], bobj[i]);
+        {
+            auto const sle = env.le(keylet::unchecked(keys[i]));
+            if (!BEAST_EXPECT(sle))
+                return;
+            bobj[i] = sle->getJson(JsonOptions::Values::None);
+            bobj[i].removeMember("PreviousTxnID");
+            bobj[i].removeMember("PreviousTxnLgrSeq");
+            if (sle->getType() == ltRIPPLE_STATE)
+                bobLines.push_back(bobj[i]);
+        }
 
         // test 'unstepped'
         // i.e. request account objects without explicit limit/marker paging
@@ -361,7 +300,7 @@ public:
                 auto& aobj = resp[jss::result][jss::account_objects][i];
                 aobj.removeMember("PreviousTxnID");
                 aobj.removeMember("PreviousTxnLgrSeq");
-                BEAST_EXPECT(aobj == bobj[i + 1]);
+                BEAST_EXPECT(aobj == bobLines[i]);
             }
         }
         // test stepped one-at-a-time with limit=1, resume from prev marker

@@ -194,8 +194,6 @@ public:
     void
     testTransactionsAPIv1()
     {
-        // The expected order of the metadata nodes depends on the account IDs.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         using namespace std::chrono_literals;
         using namespace jtx;
         Env env(*this, singleThreadIo(envconfig()));
@@ -222,8 +220,9 @@ public:
 
             // Check stream update for payment transaction
             BEAST_EXPECT(wsc->findMsg(5s, [&](auto const& jv) {
-                return jv[jss::meta]["AffectedNodes"][1u]["CreatedNode"]["NewFields"]
-                         [jss::Account] == Account("alice").human() &&
+                return !affectedNodeFields(
+                            jv[jss::meta], sfCreatedNode, jss::AccountRoot, Account("alice"))
+                            .isNull() &&
                     jv[jss::transaction][jss::TransactionType] == jss::Payment &&
                     jv[jss::transaction][jss::DeliverMax] ==
                     std::to_string(10000000000 + baseFee) &&
@@ -242,9 +241,9 @@ public:
 
             // Check stream update for payment transaction
             BEAST_EXPECT(wsc->findMsg(5s, [&](auto const& jv) {
-                return jv[jss::meta]["AffectedNodes"][1u]["CreatedNode"]["NewFields"]
-                         [jss::Account]  //
-                    == Account("bob").human() &&
+                return !affectedNodeFields(
+                            jv[jss::meta], sfCreatedNode, jss::AccountRoot, Account("bob"))
+                            .isNull() &&
                     jv[jss::transaction][jss::TransactionType]  //
                     == jss::Payment &&
                     jv[jss::transaction][jss::DeliverMax]  //
@@ -297,15 +296,25 @@ public:
             env.trust(Account("bob")["USD"](100), "alice");
             BEAST_EXPECT(env.syncClose());
 
-            // Check stream updates
+            // Check stream updates: Env::trust pays alice back the fee of the
+            // TrustSet.
             BEAST_EXPECT(wsc->findMsg(5s, [&](auto const& jv) {
-                return jv[jss::meta]["AffectedNodes"][1u]["ModifiedNode"]["FinalFields"]
-                         [jss::Account] == Account("alice").human();
+                return jv[jss::transaction][jss::TransactionType] == jss::Payment &&
+                    !affectedNodeFields(
+                         jv[jss::meta], sfModifiedNode, jss::AccountRoot, Account("alice"))
+                         .isNull();
             }));
 
+            // The account with the lower ID owns the low side of a trust line.
+            auto const& aliceLimit =
+                Account("alice").id() < Account("bob").id() ? sfLowLimit : sfHighLimit;
             BEAST_EXPECT(wsc->findMsg(5s, [&](auto const& jv) {
-                return jv[jss::meta]["AffectedNodes"][1u]["CreatedNode"]["NewFields"]["LowLimit"]
-                         [jss::issuer] == Account("alice").human();
+                return affectedNodeFields(
+                           jv[jss::meta],
+                           sfCreatedNode,
+                           jss::RippleState,
+                           Account("alice"))[aliceLimit.fieldName][jss::issuer] ==
+                    Account("alice").human();
             }));
         }
 
@@ -322,8 +331,6 @@ public:
     void
     testTransactionsAPIv2()
     {
-        // The expected order of the metadata nodes depends on the account IDs.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("transactions API version 2");
 
         using namespace std::chrono_literals;
@@ -353,20 +360,19 @@ public:
         {
             env.fund(XRP(10000), "alice");
             BEAST_EXPECT(env.syncClose());
+            auto const ledgerHash = to_string(env.closed()->header().hash);
 
             // Check stream update for payment transaction
             BEAST_EXPECT(wsc->findMsg(5s, [&](auto const& jv) {
-                return jv[jss::meta]["AffectedNodes"][1u]["CreatedNode"]["NewFields"]
-                         [jss::Account]  //
-                    == Account("alice").human() &&
+                return !affectedNodeFields(
+                            jv[jss::meta], sfCreatedNode, jss::AccountRoot, Account("alice"))
+                            .isNull() &&
                     jv[jss::close_time_iso]  //
                     == "2000-01-01T00:00:10Z" &&
-                    jv[jss::validated] == true &&  //
-                    jv[jss::ledger_hash] ==
-                    "5CC95BD8BA54A009A4F5BA437867BBFCF18F5A9CFB7F68FE7816258D164C1516" &&  //
-                    !jv[jss::inLedger] &&
-                    jv[jss::ledger_index] == 3 &&           //
-                    jv[jss::tx_json][jss::TransactionType]  //
+                    jv[jss::validated] == true &&                        //
+                    jv[jss::ledger_hash] == ledgerHash &&                //
+                    !jv[jss::inLedger] && jv[jss::ledger_index] == 3 &&  //
+                    jv[jss::tx_json][jss::TransactionType]               //
                     == jss::Payment &&
                     jv[jss::tx_json][jss::DeliverMax]  //
                     == "10000000010" &&
@@ -1405,8 +1411,6 @@ public:
     void
     testSubBookChanges()
     {
-        // This case expects pinned addresses of secp256k1 accounts.
-        jtx::DefaultKeyTypeGuard const pinKeyType{KeyType::Secp256k1};
         testcase("SubBookChanges");
         using namespace jtx;
         using namespace std::chrono_literals;
@@ -1447,7 +1451,7 @@ public:
             return (jv[jss::changes][0u][jss::domain]).asString() == strHex(domainID) &&
                 jrOffer[jss::currency_a].asString() == "XRP_drops" &&
                 jrOffer[jss::volume_a].asString() == "5000000" &&
-                jrOffer[jss::currency_b].asString() == "rHUKYAZyUFn8PCZWbPfwHfbVQXTYrYKkHb/USD" &&
+                jrOffer[jss::currency_b].asString() == gw.human() + "/USD" &&
                 jrOffer[jss::volume_b].asString() == "5";
         }));
     }
