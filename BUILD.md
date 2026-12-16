@@ -20,7 +20,7 @@ branch.
 git checkout develop
 ```
 
-For a release or release candidate, check out its [tag](https://github.com/XRPLF/rippled/releases), e.g.:
+For a release or release candidate, check out its [tag](https://github.com/XRPLF/xrpld/releases), e.g.:
 
 ```bash
 git checkout 3.4.0

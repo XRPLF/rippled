@@ -117,7 +117,6 @@ words:
   - daria
   - dbgsym
   - dcmake
-  - dearmor
   - debbuild
   - debhelper
   - decryptor
@@ -337,9 +336,7 @@ words:
   - reffee
   - remint
   - replayer
-  - repodata
   - repofile
-  - repomd
   - representability
   - rerandomize
   - rerandomization
