@@ -13,6 +13,7 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
@@ -1211,7 +1212,11 @@ TEST_F(SigningKeysTest, non_canonical_signature_refused)
     auto const data = keys.startToken(KeyType::Secp256k1);
     auto const sig = required(strUnHex(signer.signHex(data)));
     auto const high = withHighS(sig);
-    EXPECT_EQ(ecdsaCanonicality(makeSlice(high)), ECDSACanonicality::Canonical);
+    // The high-S form is a signature of the same bytes that is canonical and
+    // not fully canonical
+    auto const digest = sha512Half(makeSlice(required(strUnHex(data))));
+    EXPECT_TRUE(verifyDigest(signer.publicKey(), digest, makeSlice(high), false));
+    EXPECT_FALSE(verifyDigest(signer.publicKey(), digest, makeSlice(high), true));
 
     EXPECT_EQ(errorOf([&] { keys.finishToken(high); }), kBadManifest);
     EXPECT_EQ(keys.sequence(), 0u);
