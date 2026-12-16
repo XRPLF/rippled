@@ -360,11 +360,23 @@ class UOVBatchSig
 private:
     jtx::Account account_;
     UOVTestKey key_;
+    bool keyForm_ = false;
 
 public:
     UOVBatchSig(jtx::Account account, UOVTestKey key)
         : account_(std::move(account)), key_(std::move(key))
     {
+    }
+
+    /**
+     * Put the key form in SigningPubKey in place of the reference.
+     */
+    [[nodiscard]] UOVBatchSig
+    withKeyForm() const
+    {
+        UOVBatchSig sig = *this;
+        sig.keyForm_ = true;
+        return sig;
     }
 
     void
@@ -384,7 +396,7 @@ public:
         auto& signers = jt.jv[sfBatchSigners.jsonName];
         auto& jo = signers[signers.size()][sfBatchSigner.jsonName];
         jo[jss::Account] = account_.human();
-        jo[jss::SigningPubKey] = strHex(pq::makeReference(key_.keyID));
+        jo[jss::SigningPubKey] = strHex(keyForm_ ? key_.keyForm : pq::makeReference(key_.keyID));
         jo[sfTxnSignature.jsonName] = strHex(jtx::uovSign(makeSlice(key_.seed), msg.slice()));
     }
 };
@@ -1438,6 +1450,24 @@ class UOVKey_test : public beast::unit_test::Suite
                     noop(alice),
                     MixedMsig({{.account = uov, .key = key, .keyForm = true}}),
                     Fee(drops(baseFee(env) * 2)))) == temINVALID);
+
+        // A batch signer: the signature check refuses the key form.
+        Account const bob{"bob"};
+        auto const seq = env.seq(alice);
+        auto const keyFormBatch = [&](int amount) {
+            return env.jt(
+                batch::outer(alice, seq, batch::calcBatchFee(env, 1, 2), tfAllOrNothing),
+                batch::Inner(pay(alice, bob, XRP(1)), seq + 1),
+                batch::Inner(pay(account, bob, XRP(amount)), env.seq(account)),
+                UOVBatchSig(account, key).withKeyForm());
+        };
+        BEAST_EXPECT(preflightResult(env, keyFormBatch(2)) == temINVALID);
+
+        // With a good verdict the key check of the batch signers does not
+        // refuse the key form: the signer checks of preclaim decide on it.
+        auto const forced = keyFormBatch(3);
+        forceValidity(env.app().getHashRouter(), forced.stx->getTransactionID(), Validity::Valid);
+        BEAST_EXPECT(preflightResult(env, forced) == tesSUCCESS);
     }
 
     void

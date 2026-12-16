@@ -568,8 +568,11 @@ Batch::preflightSigValidated(PreflightContext const& ctx)
                 return temBAD_SIGNER;
             }
 
+            // A UOV form as the signer's key is left to the signer checks of
+            // preclaim: the signature check before this one refuses it unless
+            // it holds a good verdict.
             if (auto const ret =
-                    xrpl::detail::preflightCheckSigningKeys(signer, ctx.rules, ctx.j, true))
+                    xrpl::detail::preflightCheckCoSignerKeys(signer, ctx.rules, ctx.j, true))
                 return ret;
 
             if (numReqSignersMatched >= requiredSigners.size() ||

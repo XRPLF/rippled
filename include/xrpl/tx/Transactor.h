@@ -708,6 +708,27 @@ preflightCheckSigningKeys(
     bool innerSigObject = false);
 
 /**
+ * Checks the signing keys of the signature object of a co-signer: a sponsor
+ * or a batch signer.
+ *
+ * As preflightCheckSigningKeys, but a UOV reference or key form as the single
+ * signing key is not refused here: the signature check and the signer checks
+ * decide on it.
+ *
+ * @param sigObject The object that holds sfSigningPubKey and sfSigners.
+ * @param rules The rules in force.
+ * @param j The journal.
+ * @param innerSigObject Whether the object is inside the transaction.
+ * @return temBAD_SIGNATURE for a key that is refused, else tesSUCCESS.
+ */
+NotTEC
+preflightCheckCoSignerKeys(
+    STObject const& sigObject,
+    Rules const& rules,
+    beast::Journal j,
+    bool innerSigObject);
+
+/**
  * Checks the special signing key state needed for simulation
  *
  * Normally called from preflight2 with ctx.tx.

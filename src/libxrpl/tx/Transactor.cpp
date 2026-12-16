@@ -216,6 +216,16 @@ preflightCheckSigningKeys(
     return checkSigningKeys(sigObject, rules, j, innerSigObject, false);
 }
 
+NotTEC
+preflightCheckCoSignerKeys(
+    STObject const& sigObject,
+    Rules const& rules,
+    beast::Journal j,
+    bool innerSigObject)
+{
+    return checkSigningKeys(sigObject, rules, j, innerSigObject, true);
+}
+
 std::optional<NotTEC>
 preflightCheckSimulateKeys(ApplyFlags flags, STObject const& sigObject, beast::Journal j)
 {
@@ -312,8 +322,8 @@ preflight1Sponsor(PreflightContext const& ctx)
         // A UOV form as the sponsor's key is refused by the signature check
         // of preflight2, with temINVALID.
         auto const sponsorSig = ctx.tx.getFieldObject(sfSponsorSignature);
-        if (auto const ret = checkSigningKeys(
-                sponsorSig, ctx.rules, ctx.j, !ctx.tx.isFlag(tfInnerBatchTxn), true))
+        if (auto const ret = detail::preflightCheckCoSignerKeys(
+                sponsorSig, ctx.rules, ctx.j, !ctx.tx.isFlag(tfInnerBatchTxn)))
             return ret;
     }
 
