@@ -302,26 +302,35 @@ escrowUnlockApplyHelper<Issue>(
     Keylet const trustLineKey = keylet::trustLine(receiver, issue);
     bool const recvLow = issuer > receiver;
 
+    // A refund returns value the owner locked, so it does not depend on the
+    // owner's reserve or on a new authorization.
+    bool const refund = sender == receiver && ctx.view.rules().enabled(featureTokenPaychan) &&
+        ctx.view.rules().enabled(fixCleanup3_2_0);
+
     if (!ctx.view.exists(trustLineKey) && createAsset)
     {
-        // Can the account cover the trust line's reserve?
         auto const sponsorSle = getEffectiveTxReserveSponsor(ctx, sleDest);
         if (!sponsorSle)
             return sponsorSle.error();  // LCOV_EXCL_LINE
 
-        if (auto const ret = checkReserve(
-                ctx,
-                sleDest,
-                xrpBalance,
-                *sponsorSle,
-                {.ownerCountDelta = 1},
-                journal,
-                tecNO_LINE_INSUF_RESERVE);
-            !isTesSuccess(ret))
+        // Can the account, or its reserve sponsor, cover the trust line's
+        // reserve? A refund the owner pays for itself needs no check.
+        if (!refund || *sponsorSle)
         {
-            JLOG(journal.trace()) << "Trust line does not exist. "
-                                     "Insufficient reserve to create line.";
-            return ret;
+            if (auto const ret = checkReserve(
+                    ctx,
+                    sleDest,
+                    xrpBalance,
+                    *sponsorSle,
+                    {.ownerCountDelta = 1},
+                    journal,
+                    tecNO_LINE_INSUF_RESERVE);
+                !isTesSuccess(ret))
+            {
+                JLOG(journal.trace()) << "Trust line does not exist. "
+                                         "Insufficient reserve to create line.";
+                return ret;
+            }
         }
 
         Currency const currency = issue.currency;
@@ -355,6 +364,21 @@ escrowUnlockApplyHelper<Issue>(
 
     if (!ctx.view.exists(trustLineKey) && !receiverIssuer)
         return tecNO_LINE;
+
+    // The issuer authorized the owner when it locked, and cannot require
+    // authorization later while the lock is in its owner directory, so a
+    // refunded line under lsfRequireAuth is authorized.
+    if (refund)
+    {
+        auto const sleIssuer = ctx.view.read(keylet::account(issuer));
+        auto const authFlag = receiver > issuer ? lsfLowAuth : lsfHighAuth;
+        if (auto const sleLine = ctx.view.peek(trustLineKey);
+            sleIssuer && sleLine && sleIssuer->isFlag(lsfRequireAuth) && !sleLine->isFlag(authFlag))
+        {
+            sleLine->setFlag(authFlag);
+            ctx.view.update(sleLine);
+        }
+    }
 
     auto const xferRate = transferRate(ctx.view, amount);
     // update if issuer rate is less than locked rate

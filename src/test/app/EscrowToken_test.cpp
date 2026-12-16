@@ -914,7 +914,10 @@ struct EscrowToken_test : public beast::unit_test::Suite
         // trust line, so cancelling has to re-create it: one object destroyed,
         // one created, and the reserve requirement unchanged.
         Env env{*this, features};
-        bool const fixEnabled = env.current()->rules().enabled(fixCleanup3_4_0);
+        // fixCleanup3_4_0 recycles the escrow's reserve; with
+        // featureTokenPaychan a refund does not check the reserve.
+        bool const fixEnabled = env.current()->rules().enabled(fixCleanup3_4_0) ||
+            (features[featureTokenPaychan] && features[fixCleanup3_2_0]);
 
         auto const baseFee = env.current()->fees().base;
         auto const alice = Account("alice");
@@ -4415,6 +4418,7 @@ public:
         }
         testMPTSplitEscrowTransferFee(all - fixCleanup3_4_0);
         testMPTSplitEscrowTransferFee(all);
+        testIOUCancelReserveRecycle(all - fixCleanup3_4_0 - featureTokenPaychan);
         testIOUCancelReserveRecycle(all - fixCleanup3_4_0);
         testIOUCancelReserveRecycle(all);
     }
