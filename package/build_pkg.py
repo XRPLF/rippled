@@ -207,12 +207,37 @@ def sanitizer_depends(name: str) -> str:
     """The lines that a sanitizer package adds to the Depends field of control.in.
 
     @param name The name of the package.
-    @return The lines for its -dbgsym package and SANITIZER_SYMBOLIZER, or
-            nothing for a package without a sanitizer.
+    @return The line for SANITIZER_SYMBOLIZER, or nothing for a package without
+            a sanitizer.
     """
     if name.removeprefix(f"{BASE_NAME}-") not in SANITIZER_VARIANTS:
         return ""
-    return f" {name}-dbgsym (= ${{binary:Version}}),\n {SANITIZER_SYMBOLIZER},"
+    return f" {SANITIZER_SYMBOLIZER},"
+
+
+def sanitizer_lintian_overrides(name: str) -> str:
+    """The lines that a sanitizer package adds to lintian-overrides.in.
+
+    @param name The name of the package.
+    @return The override for its binaries, which keep their symbols, or nothing
+            for a package without a sanitizer.
+    """
+    if name.removeprefix(f"{BASE_NAME}-") not in SANITIZER_VARIANTS:
+        return ""
+    return f"{name}: unstripped-binary-or-object [usr/bin/*]"
+
+
+def deb_build_options(variant: str) -> str:
+    """The DEB_BUILD_OPTIONS that a variant is built with.
+
+    A sanitizer names the functions and the lines of a report from the symbols
+    of the binary, so its package keeps them in the binary and has no -dbgsym
+    package.
+
+    @param variant The variant of the package.
+    @return "nostrip" for a sanitizer variant, or nothing.
+    """
+    return "nostrip" if variant in SANITIZER_VARIANTS else ""
 
 
 def check_binaries(build_dir: Path) -> None:
@@ -326,6 +351,7 @@ def stage_debian(dest: Path, name: str) -> None:
         "PKG": name,
         "VARIANT_FIELDS": "" if name == BASE_NAME else DEB_VARIANT_FIELDS,
         "SANITIZER_DEPENDS": sanitizer_depends(name),
+        "SANITIZER_LINTIAN_OVERRIDES": sanitizer_lintian_overrides(name),
     }
     render(source / "control.in", dest / "control", values)
     render(source / "lintian-overrides.in", dest / f"{name}.lintian-overrides", values)
@@ -413,8 +439,8 @@ def main() -> None:
     )
 
     assert package_type == "deb" or variant not in SANITIZER_VARIANTS, (
-        f"the {variant} variant can only be packaged as a DEB: xrpld.spec does "
-        "not require the debug symbols and a symbolizer."
+        f"the {variant} variant can only be packaged as a DEB: xrpld.spec "
+        "strips the binary and does not require a symbolizer."
     )
 
     check_binaries(build_dir)
@@ -426,6 +452,8 @@ def main() -> None:
 
     # rpmbuild and dpkg-buildpackage both honour this for file timestamps.
     os.environ["SOURCE_DATE_EPOCH"] = str(epoch)
+    if options := deb_build_options(variant):
+        os.environ["DEB_BUILD_OPTIONS"] = options
 
     # Remove both build trees, because a package left from an earlier build would
     # otherwise be picked up and published alongside this one.

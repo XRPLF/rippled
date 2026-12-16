@@ -167,7 +167,9 @@ jobs:
             ${{ env.BUILD_DIR }}/rpmbuild/RPMS/**/${{ matrix.package_name }}-[0-9]*.rpm
           if-no-files-found: error
 
+      # A sanitizer package keeps its symbols in the binary.
       - name: Upload debug symbol artifact
+        if: ${{ matrix.sanitizer == '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.xrpld_artifact_name }}-pkg-debug
