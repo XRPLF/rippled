@@ -76,6 +76,11 @@ and `msan-clang++`, as in CI: `clang` and `clang++` with a libc++ built with Mem
 (see [`nix/msan-libcxx.nix`](../../nix/msan-libcxx.nix)) as the C++ standard library.
 Entering it the first time builds the libc++.
 
+All the shells compile without the hardening flags that a Nix shell adds by default
+(wrapping signed overflow, `_FORTIFY_SOURCE`, the stack protector and others), because CI compiles
+without them.
+Some of those flags also hide findings from the sanitizers.
+
 Use `nix flake show` to see all the available development shells.
 
 Use `nix develop .#no-compiler` to use the compiler from your system.
