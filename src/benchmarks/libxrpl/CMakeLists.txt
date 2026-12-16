@@ -24,3 +24,11 @@ add_dependencies(xrpl.benchmarks xrpl.bench.nodestore)
 xrpl_add_benchmark(shamap)
 target_link_libraries(xrpl.bench.shamap PRIVATE xrpl.imports.bench)
 add_dependencies(xrpl.benchmarks xrpl.bench.shamap)
+
+xrpl_add_benchmark(beast)
+target_link_libraries(xrpl.bench.beast PRIVATE xrpl.imports.bench)
+add_dependencies(xrpl.benchmarks xrpl.bench.beast)
+
+xrpl_add_benchmark(core)
+target_link_libraries(xrpl.bench.core PRIVATE xrpl.imports.bench)
+add_dependencies(xrpl.benchmarks xrpl.bench.core)
