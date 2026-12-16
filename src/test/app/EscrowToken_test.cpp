@@ -2,12 +2,14 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
+#include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>  // IWYU pragma: keep
 #include <test/jtx/escrow.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
 #include <test/jtx/mpt.h>
+#include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/rate.h>
 #include <test/jtx/ter.h>
@@ -21,6 +23,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/Sandbox.h>
+#include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
@@ -41,6 +44,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <string>
 
 namespace xrpl::test {
 
@@ -797,7 +801,7 @@ struct EscrowToken_test : public beast::unit_test::Suite
         using namespace test::jtx;
         using namespace std::literals;
 
-        // tecNO_AUTH: requireAuth set: account not authorized
+        // requireAuth set: the owner re-created its line unauthorized
         {
             Env env{*this, features};
             auto const baseFee = env.current()->fees().base;
@@ -835,9 +839,20 @@ struct EscrowToken_test : public beast::unit_test::Suite
             env.trust(usd(10'000), alice);
             env.close();
 
-            // alice cannot cancel because she is not authorized
-            env(escrow::cancel(bob, alice, seq1), Fee(baseFee), Ter(tecNO_AUTH));
+            // Without featureTokenPaychan bob cannot cancel because alice is not
+            // authorized. With it the refund authorizes alice's line.
+            bool const refundRule = features[featureTokenPaychan] && features[fixCleanup3_2_0];
+            env(escrow::cancel(bob, alice, seq1),
+                Fee(baseFee),
+                Ter(refundRule ? TER{tesSUCCESS} : TER{tecNO_AUTH}));
             env.close();
+            if (refundRule)
+            {
+                auto const line = env.le(keylet::trustLine(alice.id(), gw.id(), usd.currency));
+                BEAST_EXPECT(line && line->isFlag(alice.id() > gw.id() ? lsfLowAuth : lsfHighAuth));
+                BEAST_EXPECT(env.balance(alice, usd) == usd(1));
+                BEAST_EXPECT(isTesSuccess(requireAuth(*env.current(), usd.issue(), alice.id())));
+            }
         }
     }
 
@@ -1199,6 +1214,141 @@ struct EscrowToken_test : public beast::unit_test::Suite
             env.close();
             BEAST_EXPECT(env.balance(bob, usd) == (fixEnabled ? down : usd(0)));
         }
+    }
+
+    void
+    testIOUCancelThirdPartyZeroLimit(FeatureBitset features)
+    {
+        testcase("IOU Cancel Third Party Zero Limit");
+        using namespace jtx;
+        using namespace std::literals;
+
+        // A third party cancels after the owner set its trust line limit to 0
+        // while it still holds a balance on that line.
+        bool const fixEnabled = features[featureTokenPaychan] && features[fixCleanup3_2_0];
+        Env env{*this, features};
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const carol = Account("carol");
+        auto const gw = Account("gw");
+        auto const usd = gw["USD"];
+        env.fund(XRP(10'000), alice, bob, carol, gw);
+        env.close();
+        env(fset(gw, asfAllowTrustLineLocking));
+        env.trust(usd(10'000), alice);
+        env.close();
+        env(pay(gw, alice, usd(10'000)));
+        env.close();
+
+        auto const cancelAfter = env.now() + 100s;
+        auto const seq = env.seq(alice);
+        env(escrow::create(alice, bob, usd(1'000)),
+            escrow::kFinishTime(env.now() + 1s),
+            escrow::kCancelTime(cancelAfter));
+        env.close();
+
+        env(trust(alice, usd(0)));
+        env.close();
+        BEAST_EXPECT(env.balance(alice, usd) == usd(9'000));
+
+        for (; env.now() < cancelAfter; env.close())
+        {
+        }
+        env.close();
+
+        env(escrow::cancel(carol, alice, seq),
+            Ter(fixEnabled ? TER{tesSUCCESS} : TER{tecLIMIT_EXCEEDED}));
+        env.close();
+
+        auto const escrowKey = keylet::escrow(alice.id(), SeqProxy::rawSequence(seq));
+        if (fixEnabled)
+        {
+            BEAST_EXPECT(!env.le(escrowKey));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(10'000));
+        }
+        else
+        {
+            BEAST_EXPECT(env.le(escrowKey) != nullptr);
+            BEAST_EXPECT(env.balance(alice, usd) == usd(9'000));
+        }
+    }
+
+    void
+    testIOUCancelThirdPartyDeletedLine(FeatureBitset features)
+    {
+        testcase("IOU Cancel Third Party Deleted Line");
+        using namespace jtx;
+        using namespace std::literals;
+
+        // A third party cancels after the owner escrowed its whole balance,
+        // deleted its trust line and fell below the reserve. A refund does not
+        // check the reserve for the line it re-creates.
+        bool const fixEnabled = features[featureTokenPaychan] && features[fixCleanup3_2_0];
+        Env env{*this, features};
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const carol = Account("carol");
+        auto const dave = Account("dave");
+        auto const gw = Account("gw");
+        auto const usd = gw["USD"];
+        env.fund(XRP(10'000), alice, bob, carol, dave, gw);
+        env.close();
+        env(fset(gw, asfAllowTrustLineLocking));
+        env.trust(usd(10'000), alice);
+        env.close();
+        env(pay(gw, alice, usd(10'000)));
+        env.close();
+
+        auto const cancelAfter = env.now() + 100s;
+        auto const seq = env.seq(alice);
+        env(escrow::create(alice, bob, usd(10'000)),
+            escrow::kFinishTime(env.now() + 1s),
+            escrow::kCancelTime(cancelAfter));
+        env.close();
+
+        auto const trustLineKey = keylet::trustLine(alice.id(), gw.id(), usd.currency);
+        env(trust(alice, usd(0)));
+        env.close();
+        BEAST_EXPECT(!env.current()->exists(trustLineKey));
+
+        // A payment leaves alice exactly the reserve for the escrow; the fee
+        // of a noop then takes her below it.
+        auto const baseFee = env.current()->fees().base;
+        auto const target = env.current()->fees().accountReserve(1, 1);
+        env(pay(alice, gw, env.balance(alice) - baseFee - target));
+        env(noop(alice));
+        env.close();
+        BEAST_EXPECT(env.balance(alice) == target - baseFee);
+
+        for (; env.now() < cancelAfter; env.close())
+        {
+        }
+        env.close();
+
+        env(escrow::cancel(carol, alice, seq), Ter(fixEnabled ? TER{tesSUCCESS} : TER{tecNO_LINE}));
+        env.close();
+
+        auto const escrowKey = keylet::escrow(alice.id(), SeqProxy::rawSequence(seq));
+        if (fixEnabled)
+        {
+            BEAST_EXPECT(!env.le(escrowKey));
+            BEAST_EXPECT(env.current()->exists(trustLineKey));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(10'000));
+            BEAST_EXPECTS(env.ownerCount(alice) == 1, std::to_string(env.ownerCount(alice)));
+        }
+        else
+        {
+            BEAST_EXPECT(env.le(escrowKey) != nullptr);
+            BEAST_EXPECT(!env.current()->exists(trustLineKey));
+        }
+
+        // The escrow sits in bob's owner directory until it ends.
+        incLgrSeqForAccDel(env, bob);
+        auto const acctDelFee{drops(env.current()->fees().increment)};
+        env(acctdelete(bob, dave),
+            Fee(acctDelFee),
+            Ter(fixEnabled ? TER{tesSUCCESS} : TER{tecHAS_OBLIGATIONS}));
+        env.close();
     }
 
     void
@@ -4635,8 +4785,13 @@ public:
         for (FeatureBitset const& feats : {all - featureTokenPaychan, all})
         {
             testIOUFinishDisallowIncomingTrustline(feats);
+            testIOUCancelThirdPartyZeroLimit(feats);
+            testIOUCancelThirdPartyDeletedLine(feats);
             testIOUUnlockRoundsDown(feats);
         }
+        // Without fixCleanup3_2_0 a third-party cancel keeps its old result.
+        testIOUCancelThirdPartyZeroLimit(all - fixCleanup3_2_0);
+        testIOUCancelThirdPartyDeletedLine(all - fixCleanup3_2_0);
     }
 };
 

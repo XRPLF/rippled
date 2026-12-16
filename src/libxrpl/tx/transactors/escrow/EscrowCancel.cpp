@@ -10,6 +10,7 @@
 #include <xrpl/protocol/Concepts.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Rate.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -41,7 +42,10 @@ EscrowCancel::preclaim(PreclaimContext const& ctx)
         AccountID const account = (*escrow)[sfAccount];
         STAmount const amount = (*escrow)[sfAmount];
 
-        if (!isXRP(amount))
+        // With featureTokenPaychan an IOU refund needs no authorization check.
+        bool const refundRule = ctx.view.rules().enabled(featureTokenPaychan) &&
+            ctx.view.rules().enabled(fixCleanup3_2_0);
+        if (!isXRP(amount) && (amount.holds<MPTIssue>() || !refundRule))
         {
             if (auto const ret = amount.asset().visit([&]<typename T>(T const&) {
                     return escrowUnlockPreclaimHelper<T>(ctx.view, account, amount, false);
@@ -128,7 +132,12 @@ EscrowCancel::doApply()
             return temDISABLED;  // LCOV_EXCL_LINE
 
         auto const issuer = amount.getIssuer();
-        bool const createAsset = account == accountID_;
+        // With featureTokenPaychan, a cancel by any account refunds the owner
+        // as the owner's own cancel does: it re-creates the owner's line and
+        // ignores the owner's limit.
+        bool const createAsset = (ctx_.view().rules().enabled(featureTokenPaychan) &&
+                                  ctx_.view().rules().enabled(fixCleanup3_2_0)) ||
+            account == accountID_;
         if (auto const ret = amount.asset().visit([&]<typename T>(T const&) {
                 return escrowUnlockApplyHelper<T>(
                     ctx_.getApplyViewContext(),
@@ -143,7 +152,7 @@ EscrowCancel::doApply()
                     j_);
             });
             !isTesSuccess(ret))
-            return ret;  // LCOV_EXCL_LINE
+            return ret;
 
         // Remove escrow from issuers owner directory, if present.
         if (auto const optPage = (*escrow)[~sfIssuerNode]; optPage)
