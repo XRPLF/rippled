@@ -17,6 +17,7 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/digest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <memory>
