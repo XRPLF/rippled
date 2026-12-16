@@ -58,6 +58,14 @@ while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
 done
 # The server may have stopped already.
 kill "${server}" 2>/dev/null || true
+# A server that does not stop must fail here, where its output is printed.
+for ((second = 0; second < 60; second++)); do
+    kill -0 "${server}" 2>/dev/null || break
+    sleep 1
+done
+if kill -KILL "${server}" 2>/dev/null; then
+    fail "The server did not stop." "${work}/server.log"
+fi
 status=0
 wait "${server}" || status=$?
 if [[ "${answered}" == false ]]; then
