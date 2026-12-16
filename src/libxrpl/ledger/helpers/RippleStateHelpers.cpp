@@ -288,7 +288,7 @@ trustCreate(
 
     addSponsorToLedgerEntry(
         sleRippleState,
-        sponsor ? sponsor->rawSle() : SLE::ConstPointer{},
+        sponsor != nullptr ? sponsor->rawSle() : SLE::ConstPointer{},
         bSetHigh ? sfHighSponsor : sfLowSponsor);
 
     // ONLY: Create ripple balance.
