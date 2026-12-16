@@ -9,6 +9,7 @@
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Permissions.h>
@@ -143,7 +144,7 @@ AccountSet::preflight(PreflightContext const& ctx)
 
     if (auto const mk = tx[~sfMessageKey]; mk && !mk->empty())
     {
-        if (!publicKeyType(*mk, ctx.rules))
+        if (!isKeyAllowed(*mk, KeyRole::Account, ctx.rules))
         {
             JLOG(j.trace()) << "Invalid message key specified.";
             return telBAD_PUBLIC_KEY;

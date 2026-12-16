@@ -134,15 +134,6 @@ publicKeyType(Slice const& slice)
     return std::nullopt;
 }
 
-std::optional<KeyType>
-publicKeyType(Slice const& slice, Rules const& rules)
-{
-    if (auto const* const algorithm = keyAlgorithmFor(slice, KeyRole::Account, rules))
-        return algorithm->type;
-
-    return std::nullopt;
-}
-
 bool
 verifyDigest(
     PublicKey const& publicKey,

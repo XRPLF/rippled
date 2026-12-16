@@ -3,6 +3,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -20,7 +21,8 @@ isEnabled(Rules const& rules)
 bool
 isSigningKey(Slice const& key, Rules const& rules)
 {
-    return xrpl::publicKeyType(key, rules) || (isEnabled(rules) && isAccountReference(key));
+    return xrpl::isKeyAllowed(key, KeyRole::Account, rules) ||
+        (isEnabled(rules) && isAccountReference(key));
 }
 
 std::optional<AccountID>
