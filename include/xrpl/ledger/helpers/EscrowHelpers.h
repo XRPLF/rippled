@@ -85,13 +85,27 @@ escrowLockApplyHelper<MPTIssue>(
     STAmount const& amount,
     beast::Journal journal);
 
+/**
+ * Check that an unlock may credit @p account with @p amount.
+ *
+ * @param view The ledger view to read.
+ * @param account The account the unlock credits.
+ * @param amount The amount unlocked.
+ * @param checkFreeze True to refuse an account the issuer has deep frozen.
+ * @param createsHolding True when the unlock creates the account's missing
+ *     holding; with featureTokenPaychan an IOU unlock then returns
+ *     tecNO_LINE when the issuer has lsfDisallowIncomingTrustline and the
+ *     account has no trust line.
+ * @return tesSUCCESS, or the reason the unlock is refused.
+ */
 template <ValidIssueType T>
 TER
 escrowUnlockPreclaimHelper(
     ReadView const& view,
     AccountID const& account,
     STAmount const& amount,
-    bool checkFreeze = true);
+    bool checkFreeze = true,
+    bool createsHolding = false);
 
 template <>
 TER
@@ -99,7 +113,8 @@ escrowUnlockPreclaimHelper<Issue>(
     ReadView const& view,
     AccountID const& account,
     STAmount const& amount,
-    bool checkFreeze);
+    bool checkFreeze,
+    bool createsHolding);
 
 template <>
 TER
@@ -107,7 +122,8 @@ escrowUnlockPreclaimHelper<MPTIssue>(
     ReadView const& view,
     AccountID const& account,
     STAmount const& amount,
-    bool checkFreeze);
+    bool checkFreeze,
+    bool createsHolding);
 
 //------------------------------------------------------------------------------
 

@@ -225,7 +225,8 @@ escrowUnlockPreclaimHelper<Issue>(
     ReadView const& view,
     AccountID const& account,
     STAmount const& amount,
-    bool checkFreeze)
+    bool checkFreeze,
+    bool createsHolding)
 {
     AccountID const& issuer = amount.getIssuer();
     // If the issuer is the same as the account, return tesSUCCESS
@@ -235,6 +236,16 @@ escrowUnlockPreclaimHelper<Issue>(
     // If the issuer has requireAuth set, check if the destination is authorized
     if (auto const ter = requireAuth(view, amount.get<Issue>(), account); !isTesSuccess(ter))
         return ter;
+
+    // An unlock that creates the account's line honors an issuer that
+    // disallows incoming trust lines, as OfferCreate does.
+    if (createsHolding && view.rules().enabled(featureTokenPaychan) &&
+        !view.exists(keylet::trustLine(account, amount.get<Issue>())))
+    {
+        if (auto const sleIssuer = view.read(keylet::account(issuer));
+            sleIssuer && sleIssuer->isFlag(lsfDisallowIncomingTrustline))
+            return tecNO_LINE;
+    }
 
     // If the issuer has deep frozen the destination, return tecFROZEN
     if (checkFreeze &&
@@ -250,7 +261,8 @@ escrowUnlockPreclaimHelper<MPTIssue>(
     ReadView const& view,
     AccountID const& account,
     STAmount const& amount,
-    bool checkFreeze)
+    bool checkFreeze,
+    bool /*createsHolding*/)
 {
     AccountID const& issuer = amount.getIssuer();
     // If the issuer is the same as the account, return tesSUCCESS

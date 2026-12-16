@@ -1467,6 +1467,74 @@ struct PayChanToken_test : public beast::unit_test::Suite
     }
 
     void
+    testIOUClaimDisallowIncomingTrustline(FeatureBitset features)
+    {
+        testcase("IOU Claim Disallow Incoming Trustline");
+        using namespace test::jtx;
+        using namespace std::literals;
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const gw = Account{"gateway"};
+        auto const usd = gw["USD"];
+        auto const trustLineKey = keylet::trustLine(bob.id(), gw.id(), usd.currency);
+
+        // Sets up alice's channel to bob for 100 USD; bob trusts gw only when
+        // bobLine is true, and gw disallows incoming lines when disallow is.
+        auto const setup = [&](Env& env, bool bobLine, bool disallow) {
+            env.fund(XRP(5'000), alice, bob, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(10'000), alice);
+            if (bobLine)
+                env.trust(usd(10'000), bob);
+            env.close();
+            env(pay(gw, alice, usd(1'000)));
+            env.close();
+            if (disallow)
+                env(fset(gw, asfDisallowIncomingTrustline));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, usd(100), 100s, alice.pk()));
+            env.close();
+            return chan;
+        };
+
+        auto const claim = [&](Env& env, uint256 const& chan, TER expected) {
+            auto const sig = paychan::signClaimAuth(alice.pk(), alice.sk(), chan, usd(10));
+            env(paychan::claim(bob, chan, usd(10), usd(10), Slice(sig), alice.pk()), Ter(expected));
+            env.close();
+        };
+
+        // tecNO_LINE: bob claims, has no line, and gw disallows incoming lines
+        {
+            Env env{*this, features};
+            auto const chan = setup(env, false, true);
+            claim(env, chan, tecNO_LINE);
+            BEAST_EXPECT(!env.current()->exists(trustLineKey));
+            BEAST_EXPECT(paychan::channelBalance(*env.current(), chan) == usd(0));
+        }
+
+        // tesSUCCESS: bob already has a line, so the flag does not apply
+        {
+            Env env{*this, features};
+            auto const chan = setup(env, true, true);
+            claim(env, chan, tesSUCCESS);
+            BEAST_EXPECT(env.balance(bob, usd) == usd(10));
+        }
+
+        // tesSUCCESS: without the flag, bob's claim creates his line
+        {
+            Env env{*this, features};
+            auto const chan = setup(env, false, false);
+            claim(env, chan, tesSUCCESS);
+            BEAST_EXPECT(env.current()->exists(trustLineKey));
+            BEAST_EXPECT(env.balance(bob, usd) == usd(10));
+        }
+    }
+
+    void
     testIOUCloseRefundAnySubmitter(FeatureBitset features)
     {
         testcase("IOU Close Refund Any Submitter");
@@ -6033,6 +6101,7 @@ struct PayChanToken_test : public beast::unit_test::Suite
         testIOUClaimDoApply(features);
         testIOUClaimClosePreclaim(features);
         testIOUCloseRefundAnySubmitter(features);
+        testIOUClaimDisallowIncomingTrustline(features);
         testIOUBalances(features);
         testIOUMetaAndOwnership(features);
         testIOURippleState(features);

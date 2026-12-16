@@ -148,7 +148,9 @@ PaymentChannelClaim::preclaim(PreclaimContext const& ctx)
         if (!isXRP(chanFunds) && ctx.tx.isFieldPresent(sfBalance))
         {
             if (auto const ret = chanFunds.asset().visit([&]<typename T>(T const&) {
-                    return escrowUnlockPreclaimHelper<T>(ctx.view, dest, chanFunds);
+                    // A claim the destination submits creates its holding.
+                    return escrowUnlockPreclaimHelper<T>(
+                        ctx.view, dest, chanFunds, true, ctx.tx[sfAccount] == dest);
                 });
                 !isTesSuccess(ret))
                 return ret;
