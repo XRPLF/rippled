@@ -136,6 +136,13 @@ convert(std::vector<std::uint8_t> const& from, soci::blob& to);
 void
 convert(std::string const& from, soci::blob& to);
 
+/**
+ * The number of pages in the WAL at which a checkpointer schedules a checkpoint.
+ *
+ * It is an `int` because SQLite reports the number of pages in the WAL as an `int`.
+ */
+inline constexpr int kCheckpointPageCount = 1000;
+
 class Checkpointer : public std::enable_shared_from_this<Checkpointer>
 {
 public:
