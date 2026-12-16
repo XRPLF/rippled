@@ -29,7 +29,7 @@ using namespace jtx;
 
 /**
  * Coverage for the connect-time manifest snapshot built by
- * OverlayImpl::getManifestsMessage().
+ * OverlayImpl::getManifestsMessages().
  *
  * Probation entries are local-only: the snapshot must omit them, and each
  * transition that makes a key eligible (promotion by validation, listing)
@@ -79,18 +79,18 @@ class ManifestSnapshot_test : public beast::unit_test::Suite
     snapshot(Env& env)
     {
         auto& overlay = dynamic_cast<OverlayImpl&>(env.app().getOverlay());
-        auto const message = overlay.getManifestsMessage();
+        // The snapshot is split over one or more messages.
         std::vector<std::string> out;
-        if (!message)
-            return out;
-
-        // Skip the 6-byte message header (4 for size, 2 for type).
-        auto const& buffer = message->getBuffer(compression::Compressed::Off);
-        protocol::TMManifests tm;
-        if (buffer.size() > 6 && tm.ParseFromArray(buffer.data() + 6, buffer.size() - 6))
+        for (auto const& message : overlay.getManifestsMessages())
         {
-            for (auto const& e : tm.list())
-                out.push_back(e.stobject());
+            // Skip the 6-byte message header (4 for size, 2 for type).
+            auto const& buffer = message->getBuffer(compression::Compressed::Off);
+            protocol::TMManifests tm;
+            if (buffer.size() > 6 && tm.ParseFromArray(buffer.data() + 6, buffer.size() - 6))
+            {
+                for (auto const& e : tm.list())
+                    out.push_back(e.stobject());
+            }
         }
         return out;
     }
