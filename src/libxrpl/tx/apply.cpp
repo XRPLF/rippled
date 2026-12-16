@@ -16,9 +16,13 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/server/Manifest.h>
 #include <xrpl/tx/applySteps.h>
+#include <xrpl/tx/transactors/system/SetManifest.h>
 
+#include <cstdint>
 #include <exception>
+#include <expected>
 #include <string>
 #include <utility>
 
@@ -58,8 +62,32 @@ constexpr HashRouterFlags kSfSiggoodOldPrefix = HashRouterFlags::PRIVATE8;
 
 //------------------------------------------------------------------------------
 
+namespace {
+
+// The signature check of a manifest-authorized SetManifest.
+//
+// Structural nonsense must not buy manifest signature checks, so the envelope
+// shape is checked first. The Fee and the Sequence depend on ledger state,
+// which checkValidity does not have; ingress callers pin both first through
+// checkIngressValidity(), and the transactor pins them against the applying
+// view in checkFee() and checkSeqProxy().
+std::expected<void, std::string>
+checkManifestAuthority(STTx const& tx, std::uint32_t networkID)
+{
+    if (!hasCanonicalSetManifestShape(tx, networkID))
+        return std::unexpected("Manifest-authorized envelope is not canonical");
+
+    auto const manifest = deserializeManifest(tx.peekAtField(sfManifest).downcast<STObject>());
+    if (!manifest || !manifest->verify())
+        return std::unexpected("Manifest signature is bad");
+
+    return {};
+}
+
+}  // namespace
+
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
+checkValidity(HashRouter& router, STTx const& tx, Rules const& rules, std::uint32_t networkID)
 {
     auto const id = tx.getTransactionID();
     auto const flags = router.getFlags(id);
@@ -73,6 +101,13 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
         router.setFlags(id, kSfSigbad);
         return {Validity::SigBad, "Batch inner transactions are never considered validly signed."};
     }
+
+    // A canonical SetManifest envelope cannot verify before OnChainManifests is
+    // enabled: it has no account signature. Its ID can verify once the
+    // amendment is enabled, so the verdict is not cached, in the same way as
+    // the era-scoped slots below. Any other SetManifest takes the ordinary path.
+    if (isSetManifestBeforeActivation(tx, rules, networkID))
+        return {Validity::SigBad, "OnChainManifests is not enabled."};
 
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix
@@ -102,7 +137,13 @@ checkValidity(HashRouter& router, STTx const& tx, Rules const& rules)
 
     if (!any(flags & siggoodFlag))
     {
-        auto const sigVerify = tx.checkSign(rules);
+        // A SetManifest with empty SigningPubKey and TxnSignature claims the
+        // manifest's own signatures as its authority, so the account
+        // signature check does not apply to it.
+        auto const sigVerify =
+            rules.enabled(featureOnChainManifests) && hasManifestAuthorityMarkers(tx)
+            ? checkManifestAuthority(tx, networkID)
+            : tx.checkSign(rules);
         if (!sigVerify)
         {
             router.setFlags(id, sigbadFlag);

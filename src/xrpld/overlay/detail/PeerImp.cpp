@@ -7,6 +7,7 @@
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/LedgerNodeHelpers.h>
 #include <xrpld/app/ledger/TransactionMaster.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/overlay/Cluster.h>
@@ -79,6 +80,7 @@
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapNodeID.h>
 #include <xrpl/tx/apply.h>
+#include <xrpl/tx/transactors/system/SetManifest.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio/bind_executor.hpp>
@@ -4120,17 +4122,42 @@ PeerImp::checkTransaction(
             }
         }
 
-        if (checkSignature)
+        // No verdict is forced for a SetManifest: only checkValidity() verifies
+        // the signatures of its manifest.
+        if (checkSignature || hasManifestAuthorityMarkers(*stx))
         {
-            // Check the signature before handing off to the job queue.
             auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
-            if (auto [valid, validReason] =
-                    checkValidity(app_.getHashRouter(), *stx, validatedRules);
+
+            // Check the signature before handing off to the job queue.
+            if (auto const [valid, validReason, refusal] =
+                    checkIngressValidity(app_, *stx, validatedRules);
                 valid != Validity::Valid)
             {
                 if (!validReason.empty())
                 {
                     JLOG(pJournal_.debug()) << "Exception checking transaction: " << validReason;
+                }
+
+                // Only IngressRefusal::Invalid is final. The same transaction
+                // ID can be valid on another server, or on this server later,
+                // for each other refusal, so none of them marks it bad.
+                // LCOV_EXCL_START the arc not taken is the default of the switch:
+                // refusal is always an IngressRefusal value
+                switch (refusal)
+                // LCOV_EXCL_STOP
+                {
+                    case IngressRefusal::NoTrustedFee:
+                        // The cause is the state of this server.
+                        return;
+                    case IngressRefusal::FeeMismatch:
+                        charge(resource::kFeeUselessData, "manifest fee miss");
+                        return;
+                    case IngressRefusal::BeforeActivation:
+                        charge(resource::kFeeUselessData, "manifest before activation");
+                        return;
+                    case IngressRefusal::None:
+                    case IngressRefusal::Invalid:
+                        break;
                 }
 
                 // For a role-signature transaction, only cache BAD once

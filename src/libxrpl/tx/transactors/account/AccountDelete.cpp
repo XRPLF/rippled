@@ -10,6 +10,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/entries/DepositPreauthEntry.h>
+#include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
@@ -33,6 +34,7 @@
 #include <xrpl/tx/transactors/payment/DepositPreauth.h>
 
 #include <cstdint>
+#include <limits>
 #include <utility>
 
 namespace xrpl {
@@ -186,6 +188,28 @@ removeDelegateFromLedger(
     return DelegateSet::deleteDelegate(view, sleDel, j);
 }
 
+TER
+removeManifestFromLedger(
+    ServiceRegistry&,
+    ApplyView& view,
+    AccountID const& account,
+    UInt256 const&,
+    SLE::Ref sleDel,
+    beast::Journal j)
+{
+    if (!view.dirRemove(keylet::ownerDir(account), sleDel->at(sfOwnerNode), sleDel->key(), false))
+    {
+        JLOG(j.fatal()) << "Unable to delete Manifest from owner.";
+        return tefBAD_LEDGER;
+    }
+
+    // Each Manifest entry holds one owner reserve of the account.
+    decreaseOwnerCount(view, view.peek(keylet::account(account)), {}, 1, j);
+
+    view.erase(sleDel);
+    return tesSUCCESS;
+}
+
 // Return nullptr if the LedgerEntryType represents an obligation that can't
 // be deleted.  Otherwise return the pointer to the function that can delete
 // the non-obligation
@@ -212,6 +236,8 @@ nonObligationDeleter(LedgerEntryType t)
             return removeCredentialFromLedger;
         case ltDELEGATE:
             return removeDelegateFromLedger;
+        case ltMANIFEST:
+            return removeManifestFromLedger;
         default:
             return nullptr;
     }
@@ -278,6 +304,16 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
     if (sleAccount->isFieldPresent(sfSponsoringOwnerCount) ||
         sleAccount->isFieldPresent(sfSponsoringAccountCount))
         return tecHAS_OBLIGATIONS;
+
+    // A revocation stays in the ledger, so an account whose manifest is a
+    // revocation cannot be deleted. Each other manifest is deleted with the
+    // account. This check comes before tecTOO_SOON.
+    if (auto const manifestID = sleAccount->at(~sfManifestID))
+    {
+        auto const sleManifest = ctx.view.read(Keylet{ltMANIFEST, *manifestID});
+        if (sleManifest && sleManifest->at(sfSequence) == std::numeric_limits<std::uint32_t>::max())
+            return tecHAS_OBLIGATIONS;
+    }
 
     // We don't allow an account to be deleted if its sequence number
     // is within 256 of the current ledger.  This prevents replay of old

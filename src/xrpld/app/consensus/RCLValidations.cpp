@@ -4,6 +4,7 @@
 #include <xrpld/app/ledger/InboundLedgers.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/TimeKeeper.h>
 #include <xrpld/overlay/Message.h>
@@ -26,6 +27,7 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
+#include <xrpl/server/Manifest.h>
 
 #include <xrpl.pb.h>
 
@@ -165,6 +167,35 @@ handleNewValidation(
     auto const& signingKey = val->getSignerPublic();
     auto const& hash = val->getLedgerHash();
     auto const seq = val->getFieldU32(sfLedgerSequence);
+
+    // A validator that rotated its ephemeral key while this node was not
+    // listening signs with a key no held manifest mentions, which is
+    // indistinguishable from a validator this node has never heard of. Every
+    // manifest published on-chain is written at its ephemeral keylet as well
+    // as its master one, so that binding is recoverable in a single read.
+    //
+    // Done here rather than left to the next consensus round, because
+    // ManifestCache::applyLedger() runs there against the master keys already
+    // trusted and so cannot resolve a key whose master is what is missing.
+    // Resolving now also means this validation is classified in the round it
+    // arrived in rather than written off along with every other one until the
+    // trusted set is next recomputed.
+    //
+    // The read is of the last validated ledger, which the peers of this node
+    // agree on, and not of the open ledger.
+    if (app.getValidatorManifests().getMasterKey(signingKey) == signingKey)
+    {
+        // The cache applies the ledger's manifest as `Capped`, because the
+        // master key is not known before the read. That puts a master key
+        // that the cache did not hold in an untrusted tier, from which the
+        // cache can evict it. A listed key has no tier.
+        if (auto const master = applyLedgerSigningKey(
+                app.getValidatorManifests(), app.getLedgerMaster(), signingKey);
+            master && app.getValidators().listed(*master))
+        {
+            app.getValidatorManifests().promoteToTrusted(*master);
+        }
+    }
 
     // A validation arrives trusted only when this node signed it; a manifest
     // applied during the round can revoke or replace that signing key.
