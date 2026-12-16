@@ -418,7 +418,7 @@ CheckCash::doApply()
 
             // Check reserve. Return destination account SLE if enough reserve,
             // otherwise return nullptr.
-            auto checkDstReserve = [&] -> SLE::Pointer {
+            auto checkDstReserve = [&] -> std::optional<AccountRootEntryW> {
                 auto sleDst = AccountRootEntryW(accountID_, psb);
 
                 // Can the account cover the trust line's or MPT reserve?
@@ -434,9 +434,9 @@ CheckCash::doApply()
                     JLOG(j_.trace()) << "Trust line does not exist. "
                                         "Insufficient reserve to create line.";
 
-                    return nullptr;
+                    return std::nullopt;
                 }
-                return sleDst.mutableRawSle();
+                return sleDst;
             };
 
             std::optional<Keylet> trustLineKey;
@@ -469,8 +469,8 @@ CheckCash::doApply()
                         //     a. this (destination) account and
                         //     b. issuing account (not sending account).
 
-                        auto const sleDst = checkDstReserve();
-                        if (sleDst == nullptr)
+                        auto sleDst = checkDstReserve();
+                        if (!sleDst)
                             return tecNO_LINE_INSUF_RESERVE;
 
                         Currency const& currency = issue.currency;
@@ -478,28 +478,28 @@ CheckCash::doApply()
                         initialBalance.get<Issue>().account = noAccount();
 
                         if (TER const ter = trustCreate(
-                                psb,                                // payment sandbox
-                                destLow,                            // is dest low?
-                                deliverIssuer,                      // source
-                                accountID_,                         // destination
-                                trustLineKey->key,                  // ledger index
-                                sleDst,                             // Account to add to
-                                false,                              // authorize account
-                                !sleDst->isFlag(lsfDefaultRipple),  //
-                                false,                              // freeze trust line
-                                false,                              // deep freeze trust line
-                                initialBalance,                     // zero initial balance
-                                Issue(currency, accountID_),        // limit of zero
-                                0,                                  // quality in
-                                0,                                  // quality out
-                                rawSleOrNull(*sponsorSle),          // sponsor
-                                viewJ);                             // journal
+                                psb,                                   // payment sandbox
+                                destLow,                               // is dest low?
+                                deliverIssuer,                         // source
+                                accountID_,                            // destination
+                                trustLineKey->key,                     // ledger index
+                                *sleDst,                               // Account to add to
+                                false,                                 // authorize account
+                                !(*sleDst)->isFlag(lsfDefaultRipple),  //
+                                false,                                 // freeze trust line
+                                false,                                 // deep freeze trust line
+                                initialBalance,                        // zero initial balance
+                                Issue(currency, accountID_),           // limit of zero
+                                0,                                     // quality in
+                                0,                                     // quality out
+                                sponsorPtr(*sponsorSle),               // sponsor
+                                viewJ);                                // journal
                             !isTesSuccess(ter))
                         {
                             return ter;
                         }
 
-                        psb.update(sleDst);
+                        sleDst->updateInView();
 
                         // Note that we _don't_ need to be careful about
                         // destroying the trust line if the check cashing
@@ -535,8 +535,7 @@ CheckCash::doApply()
                         auto const mptokenKey = keylet::mptoken(mptID, accountID_);
                         if (!psb.exists(mptokenKey))
                         {
-                            auto const sleDst = checkDstReserve();
-                            if (sleDst == nullptr)
+                            if (!checkDstReserve())
                                 return tecINSUFFICIENT_RESERVE;
 
                             if (auto const err = checkCreateMPT(

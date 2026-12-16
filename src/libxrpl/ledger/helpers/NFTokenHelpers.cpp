@@ -950,7 +950,7 @@ tokenOfferCreateApply(
     beast::Journal j,
     std::uint32_t txFlags)
 {
-    if (auto const acct = AccountRootEntryW(acctID, view);
+    if (auto const acct = AccountRootEntryR(acctID, view);
         priorBalance < accountReserve(view, acct, j, {.ownerCountDelta = 1}))
         return tecINSUFFICIENT_RESERVE;
 

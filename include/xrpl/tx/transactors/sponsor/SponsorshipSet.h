@@ -53,6 +53,17 @@ public:
         beast::Journal const& j) override;
 
 private:
+    /**
+     * Create the Sponsorship object between the sponsor and the sponsee.
+     *
+     * @param sponsorshipKeylet The keylet of the new Sponsorship object
+     * @param sponsorID The account that sponsors
+     * @param sponseeID The account that is sponsored
+     * @param sponsorAccSle The sponsor's account entry. Its owner count increases by one.
+     * @param reserveSponsorAccSle The account that sponsors the reserve of the new object, if any
+     * @return tesSUCCESS on success, tecUNFUNDED if the fee amount or the reserve is not covered,
+     *         tecDIR_FULL if an owner directory is full
+     */
     TER
     createSponsorship(
         Keylet const& sponsorshipKeylet,

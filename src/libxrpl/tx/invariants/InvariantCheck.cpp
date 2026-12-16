@@ -739,15 +739,6 @@ NoDeepFreezeTrustLinesWithoutFreeze::finalize(
 
 //------------------------------------------------------------------------------
 
-bool
-isPseudoAccountSle(SLE::ConstRef sleAcct)
-{
-    auto const& fields = getPseudoAccountFields();
-    return sleAcct && sleAcct->getType() == ltACCOUNT_ROOT &&
-        std::ranges::any_of(
-               fields, [&sleAcct](SField const* sf) { return sleAcct->isFieldPresent(*sf); });
-}
-
 void
 ValidNewAccountRoot::visitEntry(bool, SLE::ConstRef before, SLE::ConstRef after)
 {

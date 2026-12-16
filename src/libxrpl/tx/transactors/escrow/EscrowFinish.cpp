@@ -300,8 +300,8 @@ EscrowFinish::doApply()
         if (!sled)
             return tecNO_DST;
 
-        if (auto err = verifyDepositPreauth(
-                ctx_.tx, ctx_.view(), accountID_, destID, sled.rawSle(), ctx_.journal);
+        if (auto err =
+                verifyDepositPreauth(ctx_.tx, ctx_.view(), accountID_, destID, sled, ctx_.journal);
             !isTesSuccess(err))
             return err;
     }
@@ -365,8 +365,8 @@ EscrowFinish::doApply()
         if (!sled)
             return tecNO_DST;
 
-        if (auto err = verifyDepositPreauth(
-                ctx_.tx, ctx_.view(), accountID_, destID, sled.rawSle(), ctx_.journal);
+        if (auto err =
+                verifyDepositPreauth(ctx_.tx, ctx_.view(), accountID_, destID, sled, ctx_.journal);
             !isTesSuccess(err))
             return err;
     }

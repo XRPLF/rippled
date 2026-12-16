@@ -322,14 +322,8 @@ SponsorshipSet::createSponsorship(
     (*newSle)[sfSponseeNode] = *sponseePage;
 
     // NOLINTNEXTLINE(readability-suspicious-call-argument)
-    increaseOwnerCount(
-        view(),
-        sponsorAccSle,
-        reserveSponsorAccSle ? &*reserveSponsorAccSle : nullptr,
-        1,
-        ctx_.journal);
-    if (reserveSponsorAccSle.has_value())
-        addSponsorToLedgerEntry(newSle, reserveSponsorAccSle->rawSle());
+    increaseOwnerCount(view(), sponsorAccSle, sponsorPtr(reserveSponsorAccSle), 1, ctx_.journal);
+    addSponsorToLedgerEntry(newSle, rawSleOrNull(reserveSponsorAccSle));
 
     ctx_.view().insert(newSle);
     return tesSUCCESS;
