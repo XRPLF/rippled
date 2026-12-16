@@ -28,6 +28,7 @@ namespace xrpl {
 [[nodiscard]] bool
 isGlobalFrozen(ReadView const& view, AccountID const& issuer);
 
+// TODO: Port the callers to AccountRootEntry::xrpLiquid() and remove this shim.
 /**
  * Calculate liquid XRP balance for an account.
  *
