@@ -91,8 +91,8 @@ struct AgedContainerKeyOf
 /**
  * The part of an aged container that does not depend on the kind of its key index.
  *
- * The elements are in a Boost.MultiIndex container with two indices: the key index (a hash table
- * or a tree), and a sequence in the order of the age of the elements.
+ * The elements are in a Boost.MultiIndex container with two indices: a sequence in the order of
+ * the age of the elements, and the key index (a hash table or a tree).
  *
  * @tparam IsMulti true if more than one element can have the same key.
  * @tparam IsMap true if the value is a pair of a key and a mapped value.
@@ -135,10 +135,22 @@ protected:
     using Element = AgedContainerElement<IsMap, Key, T, Clock>;
     using ContType = boost::multi_index_container<
         Element,
-        boost::multi_index::indexed_by<KeyIndex, boost::multi_index::sequenced<>>,
+        // The age sequence is first so that Boost.MultiIndex frees the oldest node first.
+        boost::multi_index::indexed_by<boost::multi_index::sequenced<>, KeyIndex>,
         typename std::allocator_traits<Allocator>::template rebind_alloc<Element>>;
-    using KeyIndexType = ContType::template nth_index<0>::type;
-    using ListType = ContType::template nth_index<1>::type;
+
+    /**
+     * The position of the age sequence in the index list of ContType.
+     */
+    static constexpr std::size_t kAgeIndex = 0;
+
+    /**
+     * The position of the key index in the index list of ContType.
+     */
+    static constexpr std::size_t kKeyIndex = 1;
+
+    using KeyIndexType = ContType::template nth_index<kKeyIndex>::type;
+    using ListType = ContType::template nth_index<kAgeIndex>::type;
 
     /**
      * true for the iterator types that can give the position of an element to erase or to touch.
@@ -358,7 +370,7 @@ public:
         ListType const&
         list() const
         {
-            return cont_.template get<1>();
+            return cont_.template get<kAgeIndex>();
         }
 
         // This memberspace owns the elements, because it has no pointer to the container.
@@ -933,6 +945,19 @@ protected:
     ~AgedContainerBase() = default;
 
     /**
+     * @param keyArgs The constructor arguments of the key index.
+     * @return The constructor arguments of the indices.
+     */
+    static ContType::ctor_args_list
+    ctorArgs(typename KeyIndexType::ctor_args const& keyArgs)
+    {
+        using Args = ContType::ctor_args_list;
+        using KeyArgs = Args::tail_type;
+        return Args(
+            typename ListType::ctor_args(), KeyArgs(keyArgs, typename KeyArgs::tail_type()));
+    }
+
+    /**
      * Exchange the elements, the clock and the functions of the key index with another container.
      *
      * @param other The other container.
@@ -968,7 +993,7 @@ protected:
     KeyIndexType&
     keyIndex()
     {
-        return cont().template get<0>();
+        return cont().template get<kKeyIndex>();
     }
 
     /**
@@ -977,7 +1002,7 @@ protected:
     KeyIndexType const&
     keyIndex() const
     {
-        return cont().template get<0>();
+        return cont().template get<kKeyIndex>();
     }
 
     std::reference_wrapper<ClockType> clock_;
@@ -989,7 +1014,7 @@ private:
     ListType&
     list()
     {
-        return cont().template get<1>();
+        return cont().template get<kAgeIndex>();
     }
 
     /**
@@ -1061,7 +1086,7 @@ private:
     void
     touch(IndexIterator const& pos, TimePoint const& now)
     {
-        auto const iter = cont().template project<1>(pos);
+        auto const iter = cont().template project<kAgeIndex>(pos);
         iter->when = now;
         list().relocate(list().end(), iter);
     }

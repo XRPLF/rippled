@@ -1016,6 +1016,33 @@ TYPED_TEST(AgedAssociativeContainer, copy_gets_the_time_of_the_clock_and_move_ke
     EXPECT_EQ(keyOf(*moved.chronological.cbegin()), oldestKey);
 }
 
+TYPED_TEST(AgedAssociativeContainer, copy_has_the_age_order_of_the_key_index_of_the_source)
+{
+    TypeParam c(this->clock);
+    fillInReverseKeyOrder(c, this->clock, this->values);
+
+    TypeParam const copy(c);
+    EXPECT_TRUE(std::ranges::equal(copy.chronological, c, SameKey()));
+    EXPECT_TRUE(std::ranges::equal(copy, c, SameKey()));
+}
+
+TYPED_TEST(AgedAssociativeContainer, clear_then_refill_gives_the_age_order_of_the_refill)
+{
+    auto const& v = this->values;
+    TypeParam c(v.begin(), v.end(), this->clock);
+
+    c.clear();
+    EXPECT_TRUE(c.empty());
+    EXPECT_TRUE(c.begin() == c.end());
+    EXPECT_TRUE(c.chronological.begin() == c.chronological.end());
+
+    c.insert(v.crbegin(), v.crend());
+    ASSERT_NO_FATAL_FAILURE(expectContents(c, v));
+    EXPECT_TRUE(
+        std::equal(
+            c.chronological.cbegin(), c.chronological.cend(), v.crbegin(), v.crend(), SameKey()));
+}
+
 TYPED_TEST(AgedUniqueMapContainer, subscript_creates_an_element)
 {
     auto const& v = this->values;

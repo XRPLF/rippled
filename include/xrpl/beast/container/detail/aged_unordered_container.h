@@ -649,12 +649,10 @@ private:
     static Base::ContType::ctor_args_list
     ctorArgs(Hash const& hash, KeyEqual const& keyEq)
     {
-        using Args = Base::ContType::ctor_args_list;
         // A bucket count of 0 gives the smallest number of buckets.
-        return Args(
+        return Base::ctorArgs(
             typename KeyIndexType::ctor_args(
-                0, AgedContainerKeyOf<IsMap, Key, T, Clock>(), hash, keyEq),
-            typename Args::tail_type());
+                0, AgedContainerKeyOf<IsMap, Key, T, Clock>(), hash, keyEq));
     }
 };
 

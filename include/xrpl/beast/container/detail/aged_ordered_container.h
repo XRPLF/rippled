@@ -635,10 +635,8 @@ private:
     static Base::ContType::ctor_args_list
     ctorArgs(Compare const& comp)
     {
-        using Args = Base::ContType::ctor_args_list;
-        return Args(
-            typename KeyIndexType::ctor_args(AgedContainerKeyOf<IsMap, Key, T, Clock>(), comp),
-            typename Args::tail_type());
+        return Base::ctorArgs(
+            typename KeyIndexType::ctor_args(AgedContainerKeyOf<IsMap, Key, T, Clock>(), comp));
     }
 };
 
