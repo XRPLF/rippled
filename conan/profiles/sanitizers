@@ -101,6 +101,11 @@ include(default)
     {% set sanitizer_linker_flags = [fsanitize] %}
 {% endif %}
 
+{% if enable_asan %}
+    {# ASan can continue after a finding only with this flag, and then only with halt_on_error=0. #}
+    {% set _ = sanitizer_compiler_flags.append("-fsanitize-recover=address") %}
+{% endif %}
+
 [conf]
 tools.build:defines+={{ defines }}
 tools.build:cflags+={{ sanitizer_compiler_flags }}

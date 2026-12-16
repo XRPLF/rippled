@@ -15,6 +15,7 @@ Corresponding suppression files are located in the `sanitizers/suppressions` dir
     - [Build steps:](#build-steps)
       - [Install dependencies](#install-dependencies)
   - [Running Tests with Sanitizers](#running-tests-with-sanitizers)
+    - [What a finding does](#what-a-finding-does)
     - [AddressSanitizer (ASAN)](#addresssanitizer-asan)
     - [ThreadSanitizer (TSan)](#threadsanitizer-tsan)
     - [LeakSanitizer (LSan)](#leaksanitizer-lsan)
@@ -92,6 +93,31 @@ SANITIZERS=address,undefinedbehavior conan install .. --output-folder . --build 
 Proceed with the rest of the build instructions as mentioned in [BUILD.md](../../BUILD.md).
 
 ## Running Tests with Sanitizers
+
+### What a finding does
+
+The options that are compiled into a binary decide what a finding that is not suppressed does:
+
+| Sanitizer                  | Compiled-in option    | The process                         |
+| -------------------------- | --------------------- | ----------------------------------- |
+| AddressSanitizer           | `halt_on_error=true`  | stops with status 1                 |
+| UndefinedBehaviorSanitizer | `halt_on_error=true`  | stops with status 1                 |
+| ThreadSanitizer            | `halt_on_error=false` | continues, and exits with status 66 |
+
+LeakSanitizer reports a leak when the process exits, and the AddressSanitizer option then makes
+the exit status 1.
+
+To continue after a finding, set `halt_on_error=false` in `ASAN_OPTIONS` or `UBSAN_OPTIONS`.
+AddressSanitizer can continue because the build has `-fsanitize-recover=address`.
+A process that continues exits with status 0 if nothing else fails, so read its output.
+After a first AddressSanitizer finding, memory can be damaged, so a later report or failure of the
+same process can be a consequence of the first one.
+
+CI continues. The test steps of `reusable-build-test-config.yml` set `halt_on_error=0` in both
+variables, so that one run shows every finding. After the tests,
+`.github/scripts/report-sanitizer-findings.sh` counts the reports in the test logs by kind, and
+fails the job if there is one. ThreadSanitizer is the exception for now: its reports give a
+warning and do not fail the job, see [below](#threadsanitizer-tsan).
 
 ### AddressSanitizer (ASAN)
 
