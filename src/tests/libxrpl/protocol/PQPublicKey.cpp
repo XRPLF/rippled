@@ -288,7 +288,7 @@ TEST(PQPublicKeyTest, references_as_public_keys)
     EXPECT_EQ(publicKeyType(makeSlice(key.keyForm)), std::nullopt);
 }
 
-TEST(PQPublicKeyTest, public_key_type_with_and_without_rules)
+TEST(PQPublicKeyTest, account_key_check_with_and_without_rules)
 {
     auto const& key = aliceKey();
     auto const account = makeAccountReference(key.keyID);
