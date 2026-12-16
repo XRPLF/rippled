@@ -1,6 +1,7 @@
 #include <xrpl/beast/clock/manual_clock.h>
 #include <xrpl/beast/container/aged_unordered_map.h>
 #include <xrpl/beast/container/aged_unordered_multimap.h>
+#include <xrpl/beast/container/aged_unordered_multiset.h>
 
 #include <gtest/gtest.h>
 
@@ -8,9 +9,12 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <new>
+#include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -408,6 +412,132 @@ struct SizedHash
         return static_cast<std::size_t>(key) + sizeof(T);
     }
 };
+
+/**
+ * Tells the copies of one hash function whether a further copy throws.
+ */
+struct CopySwitch
+{
+    bool fails = false;
+};
+
+/**
+ * A hash function whose copy constructor throws on request. Its move and its swap do not throw.
+ */
+struct ThrowingCopyHash
+{
+    CopySwitch* copies;
+
+    /**
+     * @param copies The switch of this hash function and of its copies.
+     */
+    explicit ThrowingCopyHash(CopySwitch& copies) : copies(&copies)
+    {
+    }
+
+    /**
+     * @param other The hash function to copy.
+     */
+    ThrowingCopyHash(ThrowingCopyHash const& other) : copies(other.copies)
+    {
+        if (copies->fails)
+            throw std::runtime_error("The copy of the hash function fails.");
+    }
+
+    ThrowingCopyHash(ThrowingCopyHash&&) noexcept = default;
+    ThrowingCopyHash&
+    operator=(ThrowingCopyHash const&) = default;
+    ThrowingCopyHash&
+    operator=(ThrowingCopyHash&&) noexcept = default;
+    ~ThrowingCopyHash() = default;
+
+    /**
+     * Hash a key.
+     *
+     * @param key The key to hash.
+     * @return The hash of the key.
+     */
+    std::size_t
+    operator()(std::size_t key) const noexcept
+    {
+        return key;
+    }
+};
+
+using ThrowingMap = AgedUnorderedMap<
+    std::size_t,
+    std::size_t,
+    std::chrono::steady_clock,
+    ThrowingCopyHash,
+    std::equal_to<std::size_t>,
+    LoggingAllocator<std::pair<std::size_t const, std::size_t>>>;
+
+using ThrowingMultimap = AgedUnorderedMultimap<
+    std::size_t,
+    std::size_t,
+    std::chrono::steady_clock,
+    ThrowingCopyHash,
+    std::equal_to<std::size_t>,
+    LoggingAllocator<std::pair<std::size_t const, std::size_t>>>;
+
+using ThrowingMultiset = AgedUnorderedMultiset<
+    std::size_t,
+    std::chrono::steady_clock,
+    ThrowingCopyHash,
+    std::equal_to<std::size_t>,
+    LoggingAllocator<std::size_t>>;
+
+/**
+ * Check that an insertion with a hash function that cannot be copied either succeeds, or throws,
+ * leaves the container complete and frees its element.
+ *
+ * @tparam Container The type of the container.
+ * @tparam Insert A callable that takes the container and a key.
+ * @param insert Inserts an element with the key into the container.
+ */
+template <class Container, class Insert>
+void
+expectFailedInsertionIsUndone(Insert const& insert)
+{
+    Clock clock;
+    AllocationLog log;
+    CopySwitch copies;
+    {
+        Container container(
+            clock, ThrowingCopyHash(copies), typename Container::AllocatorType(log));
+        for (auto i = 0uz; i < kFew; ++i)
+            insert(container, i);
+        // No insertion below changes the buckets.
+        container.reserve(2 * kFew);
+        auto const live = log.live;
+
+        // An insertion that does not copy the hash function succeeds.
+        auto inserted = 1uz;
+        copies.fails = true;
+        try
+        {
+            insert(container, kFew);
+        }
+        catch (std::runtime_error const&)
+        {
+            inserted = 0;
+        }
+        copies.fails = false;
+
+        EXPECT_EQ(log.live, live + inserted);
+        EXPECT_EQ(container.size(), kFew + inserted);
+        EXPECT_EQ(
+            std::distance(container.chronological.begin(), container.chronological.end()),
+            kFew + inserted);
+        EXPECT_EQ(container.count(kFew), inserted);
+
+        if (inserted == 0)
+            insert(container, kFew);
+        EXPECT_EQ(container.size(), kFew + 1);
+        EXPECT_EQ(container.count(kFew), 1u);
+    }
+    EXPECT_EQ(log.live, 0u);
+}
 
 }  // namespace
 
@@ -983,6 +1113,107 @@ TEST(AgedUnorderedContainer, other_functions_get_the_lookup_key_as_the_key_type)
         EXPECT_EQ(map.touch(1), 1u);
         EXPECT_EQ(map.erase(1), 1u);
     }
+}
+
+TEST(AgedUnorderedContainer, failed_insertion_with_unique_keys_frees_its_element)
+{
+    using Value = ThrowingMap::ValueType;
+
+    expectFailedInsertionIsUndone<ThrowingMap>(
+        [](ThrowingMap& map, std::size_t key) { map.emplace(key, key); });
+    expectFailedInsertionIsUndone<ThrowingMap>(
+        [](ThrowingMap& map, std::size_t key) { map.emplaceHint(map.cend(), key, key); });
+    expectFailedInsertionIsUndone<ThrowingMap>(
+        [](ThrowingMap& map, std::size_t key) { map.insert(Value(key, key)); });
+    expectFailedInsertionIsUndone<ThrowingMap>([](ThrowingMap& map, std::size_t key) {
+        Value const value(key, key);
+        map.insert(value);
+    });
+    expectFailedInsertionIsUndone<ThrowingMap>(
+        [](ThrowingMap& map, std::size_t key) { map[key] = key; });
+}
+
+TEST(AgedUnorderedContainer, failed_insertion_with_equal_keys_frees_its_element)
+{
+    using Value = ThrowingMultimap::ValueType;
+
+    expectFailedInsertionIsUndone<ThrowingMultimap>(
+        [](ThrowingMultimap& map, std::size_t key) { map.emplace(key, key); });
+    expectFailedInsertionIsUndone<ThrowingMultimap>([](ThrowingMultimap& map, std::size_t key) {
+        Value const value(key, key);
+        map.insert(value);
+    });
+    expectFailedInsertionIsUndone<ThrowingMultimap>([](ThrowingMultimap& map, std::size_t key) {
+        std::vector<Value> const values{Value(key, key)};
+        map.insert(values.begin(), values.end());
+    });
+    expectFailedInsertionIsUndone<ThrowingMultiset>([](ThrowingMultiset& set, std::size_t key) {
+        // The move selects the overload for a value that is not kept.
+        // NOLINTNEXTLINE(performance-move-const-arg)
+        set.insert(std::move(key));
+    });
+}
+
+TEST(AgedUnorderedContainer, failed_lookup_keeps_the_container)
+{
+    Clock clock;
+    AllocationLog log;
+    CopySwitch copies;
+    {
+        ThrowingMap map(clock, ThrowingCopyHash(copies), ThrowingMap::AllocatorType(log));
+        fillRange(map, 0, kFew);
+
+        // A function that does not copy the hash function succeeds.
+        auto const attempt = [](auto const& function) {
+            try
+            {
+                function();
+            }
+            catch (std::runtime_error const&)  // NOLINT(bugprone-empty-catch)
+            {
+            }
+        };
+        auto erased = 0uz;
+        copies.fails = true;
+        attempt([&] { std::ignore = map.find(0); });
+        attempt([&] { std::ignore = map.count(0); });
+        attempt([&] { std::ignore = map.equalRange(0); });
+        attempt([&] { std::ignore = map.at(0); });
+        attempt([&] { erased = map.erase(0); });
+        copies.fails = false;
+
+        ASSERT_NO_FATAL_FAILURE(expectRange(map, erased, kFew));
+    }
+    EXPECT_EQ(log.live, 0u);
+}
+
+TEST(AgedUnorderedContainer, removal_does_not_copy_the_hash_function)
+{
+    Clock clock;
+    AllocationLog log;
+    CopySwitch copies;
+    {
+        ThrowingMap map(clock, ThrowingCopyHash(copies), ThrowingMap::AllocatorType(log));
+        fillRange(map, 0, kFew);
+        auto const first = map.find(0);
+        auto const second = map.find(1);
+
+        // The destructor removes each element, so a removal must not throw.
+        copies.fails = true;
+        map.touch(first);
+        map.erase(first);
+        map.erase(second, map.end());
+        map.clear();
+        copies.fails = false;
+
+        EXPECT_TRUE(map.empty());
+        fillRange(map, 0, kFew);
+        ASSERT_NO_FATAL_FAILURE(expectRange(map, 0, kFew));
+
+        // The destructor runs here with a hash function that cannot be copied.
+        copies.fails = true;
+    }
+    EXPECT_EQ(log.live, 0u);
 }
 
 }  // namespace beast
