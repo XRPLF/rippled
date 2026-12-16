@@ -1,14 +1,18 @@
 #include <xrpl/beast/clock/manual_clock.h>
 #include <xrpl/beast/container/aged_unordered_map.h>
+#include <xrpl/beast/container/aged_unordered_multimap.h>
 
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <new>
 #include <utility>
+#include <vector>
 
 namespace beast {
 
@@ -51,30 +55,104 @@ expectFilled(Map const& map, std::size_t count)
     }
 }
 
-// Set to make the next allocation of a FailingAllocator throw.
-bool gFailNextAllocation = false;
+// Fewer elements than a new container has buckets for after its first growth.
+constexpr std::size_t kFew = 100;
+
+// The seeds of the hash functions of two containers that exchange or assign their state.
+constexpr std::size_t kSourceSeed = 0x9e3779b97f4a7c15;
+constexpr std::size_t kTargetSeed = 12345;
 
 /**
- * An allocator that throws std::bad_alloc on request.
+ * A hash function with state: instances with different seeds put a key in different buckets.
+ */
+struct SeededHash
+{
+    std::size_t seed = 0;
+
+    /**
+     * Hash a key.
+     *
+     * @param key The key to hash.
+     * @return The hash of the key for the seed of this instance.
+     */
+    std::size_t
+    operator()(std::size_t key) const noexcept
+    {
+        return key + seed;
+    }
+};
+
+/**
+ * A key equality with state, to identify the instance that a container holds.
+ */
+struct SeededEqual
+{
+    std::size_t seed = 0;
+
+    /**
+     * Compare two keys.
+     *
+     * @param lhs The first key.
+     * @param rhs The second key.
+     * @return Whether the keys are equal.
+     */
+    bool
+    operator()(std::size_t lhs, std::size_t rhs) const noexcept
+    {
+        return lhs == rhs;
+    }
+};
+
+using SeededMap =
+    AgedUnorderedMap<std::size_t, std::size_t, std::chrono::steady_clock, SeededHash, SeededEqual>;
+
+// The budget of an allocation log that lets each allocation pass.
+constexpr std::size_t kNoLimit = std::numeric_limits<std::size_t>::max();
+
+/**
+ * The storage that the allocators of one container have given out.
+ */
+struct AllocationLog
+{
+    // The number of blocks that are allocated and not freed.
+    std::size_t live = 0;
+    // The number of blocks that the allocators can allocate before one allocation throws.
+    std::size_t budget = kNoLimit;
+};
+
+/**
+ * An allocator with state: it records its blocks in a log, and throws once when the log has no
+ * budget.
  *
  * @tparam T The type to allocate.
  */
 template <class T>
-struct FailingAllocator
+struct LoggingAllocator
 {
     // Required by std::allocator_traits.
     // NOLINTNEXTLINE(readability-identifier-naming)
     using value_type = T;
 
-    FailingAllocator() = default;
+    AllocationLog* log;
 
-    template <class U>
-    FailingAllocator(FailingAllocator<U> const&) noexcept
+    /**
+     * @param log The log of this allocator and of its copies.
+     */
+    explicit LoggingAllocator(AllocationLog& log) : log(&log)
     {
     }
 
     /**
-     * Allocate storage, or throw if gFailNextAllocation is set.
+     * @tparam U The type that the other allocator allocates.
+     * @param other The allocator whose log to share.
+     */
+    template <class U>
+    LoggingAllocator(LoggingAllocator<U> const& other) noexcept : log(other.log)
+    {
+    }
+
+    /**
+     * Allocate storage, or throw if the log has no budget. A throw removes the limit.
      *
      * @param count The number of objects.
      * @return The storage.
@@ -82,8 +160,13 @@ struct FailingAllocator
     T*
     allocate(std::size_t count)
     {
-        if (std::exchange(gFailNextAllocation, false))
+        if (log->budget == 0)
+        {
+            log->budget = kNoLimit;
             throw std::bad_alloc();
+        }
+        --log->budget;
+        ++log->live;
         return std::allocator<T>().allocate(count);
     }
 
@@ -96,24 +179,216 @@ struct FailingAllocator
     void
     deallocate(T* pointer, std::size_t count) noexcept
     {
+        --log->live;
         std::allocator<T>().deallocate(pointer, count);
     }
 
+    /**
+     * @tparam U The type that the other allocator allocates.
+     * @param other The allocator to compare with.
+     * @return Whether both allocators use the same log.
+     */
     template <class U>
     bool
-    operator==(FailingAllocator<U> const&) const noexcept
+    operator==(LoggingAllocator<U> const& other) const noexcept
     {
-        return true;
+        return log == other.log;
     }
 };
 
-using FailingMap = AgedUnorderedMap<
+using LoggingMap = AgedUnorderedMap<
     std::size_t,
     std::size_t,
     std::chrono::steady_clock,
     std::hash<std::size_t>,
     std::equal_to<std::size_t>,
-    FailingAllocator<std::pair<std::size_t const, std::size_t>>>;
+    LoggingAllocator<std::pair<std::size_t const, std::size_t>>>;
+
+/**
+ * Insert the keys [first, last) into a map, each with its key as the value.
+ *
+ * @tparam Container The type of the map.
+ * @param map The map to fill.
+ * @param first The first key.
+ * @param last The key after the last key.
+ */
+template <class Container>
+void
+fillRange(Container& map, std::size_t first, std::size_t last)
+{
+    for (auto i = first; i < last; ++i)
+        map.emplace(i, i);
+}
+
+/**
+ * Check that a map has exactly the keys [first, last), each with its key as the value.
+ *
+ * @tparam Container The type of the map.
+ * @param map The map to check.
+ * @param first The first key.
+ * @param last The key after the last key.
+ */
+template <class Container>
+void
+expectRange(Container const& map, std::size_t first, std::size_t last)
+{
+    ASSERT_EQ(map.size(), last - first);
+    for (auto i = first; i < last; ++i)
+    {
+        auto const iter = map.find(i);
+        ASSERT_NE(iter, map.end()) << i;
+        EXPECT_EQ(iter->second, i);
+    }
+}
+
+/**
+ * Check that a map with the keys [0, count) finds each key, also after it grows to kMany keys.
+ *
+ * @tparam Container The type of the map.
+ * @param map The map to check and to fill.
+ * @param count The number of keys in the map.
+ */
+template <class Container>
+void
+expectGrowth(Container& map, std::size_t count)
+{
+    ASSERT_NO_FATAL_FAILURE(expectRange(map, 0, count));
+    fillRange(map, count, kMany);
+    ASSERT_NO_FATAL_FAILURE(expectRange(map, 0, kMany));
+    EXPECT_LE(map.loadFactor(), map.maxLoadFactor());
+}
+
+/**
+ * Check the state of the hash function and of the key equality of a map, and that the map works.
+ *
+ * @param map The map to check and to fill. It has the keys [0, count).
+ * @param seed The expected seed of the hash function and of the key equality.
+ * @param count The number of keys in the map.
+ */
+void
+expectSeeded(SeededMap& map, std::size_t seed, std::size_t count)
+{
+    EXPECT_EQ(map.hashFunction().seed, seed);
+    EXPECT_EQ(map.keyEq().seed, seed);
+    ASSERT_NO_FATAL_FAILURE(expectGrowth(map, count));
+}
+
+/**
+ * Get the keys of a map from the oldest element to the newest one.
+ *
+ * @tparam Container The type of the map.
+ * @param map The map to read.
+ * @return The keys in the order of the age list.
+ */
+template <class Container>
+std::vector<std::size_t>
+chronologicalKeys(Container const& map)
+{
+    std::vector<std::size_t> keys;
+    for (auto iter = map.chronological.begin(); iter != map.chronological.end(); ++iter)
+        keys.push_back(iter->first);
+    return keys;
+}
+
+/**
+ * A lookup key of another type than the key of a map, which counts its conversions to that key.
+ */
+struct ProbeKey
+{
+    std::size_t key;
+    // Owned by the test.
+    std::size_t* conversions;
+
+    /**
+     * @return The key as the key type of a map. Each call adds one to the count.
+     */
+    operator std::size_t() const
+    {
+        ++*conversions;
+        return key;
+    }
+};
+
+/**
+ * A hash function that also accepts a ProbeKey, with no conversion.
+ */
+struct TransparentHash
+{
+    // Read by the container.
+    // NOLINTNEXTLINE(readability-identifier-naming)
+    using is_transparent = void;
+
+    /**
+     * @param key The key to hash.
+     * @return The hash of the key.
+     */
+    std::size_t
+    operator()(std::size_t key) const noexcept
+    {
+        return key;
+    }
+
+    /**
+     * @param probe The lookup key to hash.
+     * @return The hash of its key.
+     */
+    std::size_t
+    operator()(ProbeKey const& probe) const noexcept
+    {
+        return probe.key;
+    }
+};
+
+/**
+ * A key equality that also accepts a ProbeKey, with no conversion.
+ */
+struct TransparentEqual
+{
+    // Read by the container.
+    // NOLINTNEXTLINE(readability-identifier-naming)
+    using is_transparent = void;
+
+    /**
+     * @param lhs The first key.
+     * @param rhs The second key.
+     * @return Whether the keys are equal.
+     */
+    bool
+    operator()(std::size_t lhs, std::size_t rhs) const noexcept
+    {
+        return lhs == rhs;
+    }
+
+    /**
+     * @param probe The lookup key.
+     * @param key The key of an element.
+     * @return Whether the lookup key has the key of the element.
+     */
+    bool
+    operator()(ProbeKey const& probe, std::size_t key) const noexcept
+    {
+        return probe.key == key;
+    }
+};
+
+/**
+ * A hash function that, as the hash functions of the product do, takes each type and gives a
+ * different hash for the same number in another type.
+ */
+struct SizedHash
+{
+    /**
+     * @tparam T The type of the key.
+     * @param key The key to hash.
+     * @return A hash that depends on the size of the type.
+     */
+    template <class T>
+    std::size_t
+    operator()(T const& key) const noexcept
+    {
+        return static_cast<std::size_t>(key) + sizeof(T);
+    }
+};
 
 }  // namespace
 
@@ -149,12 +424,14 @@ TEST(AgedUnorderedContainer, copy_assignment_to_a_container_with_more_buckets)
 TEST(AgedUnorderedContainer, assignment_that_cannot_allocate_keeps_the_container_usable)
 {
     Clock clock;
-    FailingMap target(clock);
+    AllocationLog log;
+    LoggingMap::AllocatorType const allocator(log);
+    LoggingMap target(clock, allocator);
     for (auto i = 0uz; i < kMany; ++i)
         target.emplace(i, i);
-    FailingMap const source(clock);
+    LoggingMap const source(clock, allocator);
 
-    gFailNextAllocation = true;
+    log.budget = 0;
     EXPECT_THROW(target = source, std::bad_alloc);
 
     for (auto i = 0uz; i < kMany / 2; ++i)
@@ -165,11 +442,12 @@ TEST(AgedUnorderedContainer, assignment_that_cannot_allocate_keeps_the_container
 TEST(AgedUnorderedContainer, insertion_that_cannot_allocate_keeps_the_container_usable)
 {
     Clock clock;
-    FailingMap map(clock);
+    AllocationLog log;
+    LoggingMap map(clock, LoggingMap::AllocatorType(log));
     for (auto i = 0uz; i < kMany; ++i)
     {
         // The first allocation of an insertion is that of the new buckets, if it needs them.
-        gFailNextAllocation = true;
+        log.budget = 0;
         EXPECT_THROW(map.emplace(i, i), std::bad_alloc);
         map.emplace(i, i);
     }
@@ -210,6 +488,464 @@ TEST(AgedUnorderedContainer, swap_exchanges_the_elements_and_the_buckets)
     ASSERT_NO_FATAL_FAILURE(expectFilled(kept, kMany));
     fill(kept, 2 * kMany);
     ASSERT_NO_FATAL_FAILURE(expectFilled(kept, 2 * kMany));
+}
+
+TEST(AgedUnorderedContainer, constructors_keep_the_hash_function)
+{
+    Clock clock;
+    SeededHash const hash{kSourceSeed};
+    SeededEqual const equal{kSourceSeed};
+    std::vector<std::pair<std::size_t const, std::size_t>> const values{{0, 0}, {1, 1}};
+
+    SeededMap empty(clock, hash, equal);
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(empty, kSourceSeed, 0));
+
+    SeededMap range(values.begin(), values.end(), clock, hash, equal);
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(range, kSourceSeed, values.size()));
+
+    SeededMap list({{0, 0}, {1, 1}}, clock, hash, equal);
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(list, kSourceSeed, values.size()));
+}
+
+TEST(AgedUnorderedContainer, copy_construction_copies_the_hash_function)
+{
+    Clock clock;
+    SeededMap source(clock, SeededHash{kSourceSeed}, SeededEqual{kSourceSeed});
+    fillRange(source, 0, kFew);
+
+    SeededMap copy(source);
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(copy, kSourceSeed, kFew));
+
+    SeededMap copyWithAllocator(source, source.getAllocator());
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(copyWithAllocator, kSourceSeed, kFew));
+
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(source, kSourceSeed, kFew));
+}
+
+TEST(AgedUnorderedContainer, move_construction_keeps_the_hash_function_in_both_containers)
+{
+    Clock clock;
+    SeededMap source(clock, SeededHash{kSourceSeed}, SeededEqual{kSourceSeed});
+    fillRange(source, 0, kFew);
+
+    SeededMap moved(std::move(source));
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(moved, kSourceSeed, kFew));
+    // NOLINTNEXTLINE(bugprone-use-after-move)
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(source, kSourceSeed, 0));
+
+    // NOLINTNEXTLINE(bugprone-use-after-move)
+    SeededMap movedWithAllocator(std::move(source), source.getAllocator());
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(movedWithAllocator, kSourceSeed, kMany));
+    // NOLINTNEXTLINE(bugprone-use-after-move)
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(source, kSourceSeed, 0));
+}
+
+TEST(AgedUnorderedContainer, copy_assignment_replaces_the_hash_function)
+{
+    Clock clock;
+    SeededMap target(clock, SeededHash{kTargetSeed}, SeededEqual{kTargetSeed});
+    fillRange(target, 0, kMany);
+    SeededMap source(clock, SeededHash{kSourceSeed}, SeededEqual{kSourceSeed});
+    fillRange(source, 0, kFew);
+
+    target = source;
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(target, kSourceSeed, kFew));
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(source, kSourceSeed, kFew));
+}
+
+TEST(AgedUnorderedContainer, move_assignment_replaces_the_hash_function)
+{
+    Clock clock;
+    SeededMap target(clock, SeededHash{kTargetSeed}, SeededEqual{kTargetSeed});
+    fillRange(target, 0, kMany);
+    SeededMap source(clock, SeededHash{kSourceSeed}, SeededEqual{kSourceSeed});
+    fillRange(source, 0, kFew);
+
+    target = std::move(source);
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(target, kSourceSeed, kFew));
+    // NOLINTNEXTLINE(bugprone-use-after-move)
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(source, kSourceSeed, 0));
+}
+
+TEST(AgedUnorderedContainer, initializer_list_assignment_keeps_the_hash_function)
+{
+    Clock clock;
+    SeededMap map(clock, SeededHash{kTargetSeed}, SeededEqual{kTargetSeed});
+    fillRange(map, 0, kMany);
+
+    map = {{0, 0}, {1, 1}};
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(map, kTargetSeed, 2));
+}
+
+TEST(AgedUnorderedContainer, swap_exchanges_the_hash_function)
+{
+    Clock clock;
+    SeededMap first(clock, SeededHash{kTargetSeed}, SeededEqual{kTargetSeed});
+    fillRange(first, 0, kMany);
+    SeededMap second(clock, SeededHash{kSourceSeed}, SeededEqual{kSourceSeed});
+    fillRange(second, 0, kFew);
+
+    first.swap(second);
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(first, kSourceSeed, kFew));
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(second, kTargetSeed, kMany));
+}
+
+TEST(AgedUnorderedContainer, clear_rehash_and_reserve_keep_the_hash_function)
+{
+    Clock clock;
+    SeededMap map(clock, SeededHash{kSourceSeed}, SeededEqual{kSourceSeed});
+    fillRange(map, 0, kFew);
+
+    map.rehash(kMany);
+    ASSERT_NO_FATAL_FAILURE(expectRange(map, 0, kFew));
+    map.reserve(2 * kMany);
+    ASSERT_NO_FATAL_FAILURE(expectRange(map, 0, kFew));
+    map.rehash(0);
+    ASSERT_NO_FATAL_FAILURE(expectRange(map, 0, kFew));
+
+    map.clear();
+    ASSERT_NO_FATAL_FAILURE(expectSeeded(map, kSourceSeed, 0));
+}
+
+TEST(AgedUnorderedContainer, moved_from_container_is_empty_and_usable)
+{
+    Clock clock;
+    Map source(clock);
+    fill(source, kMany);
+    source.maxLoadFactor(4.f);
+
+    Map const target(std::move(source));
+    ASSERT_NO_FATAL_FAILURE(expectFilled(target, kMany));
+    EXPECT_EQ(target.maxLoadFactor(), 4.f);
+
+    // NOLINTBEGIN(bugprone-use-after-move)
+    EXPECT_TRUE(source.empty());
+    EXPECT_GT(source.bucketCount(), 0u);
+    EXPECT_EQ(source.find(1), source.end());
+    EXPECT_EQ(source.count(1), 0u);
+    EXPECT_EQ(source.begin(), source.end());
+    EXPECT_EQ(source.chronological.begin(), source.chronological.end());
+    source.clear();
+    source.rehash(0);
+    ASSERT_NO_FATAL_FAILURE(expectGrowth(source, 0));
+
+    Map assigned(std::move(source));
+    source = assigned;
+    ASSERT_NO_FATAL_FAILURE(expectFilled(source, kMany));
+
+    Map const emptied(std::move(source));
+    source = std::move(assigned);
+    ASSERT_NO_FATAL_FAILURE(expectFilled(source, kMany));
+    ASSERT_NO_FATAL_FAILURE(expectGrowth(assigned, 0));
+    // NOLINTEND(bugprone-use-after-move)
+}
+
+TEST(AgedUnorderedContainer, rehash_and_reserve_of_zero_keep_the_container_usable)
+{
+    Clock clock;
+    {
+        Map map(clock);
+        map.rehash(0);
+        EXPECT_GT(map.bucketCount(), 0u);
+        EXPECT_EQ(map.find(1), map.end());
+        ASSERT_NO_FATAL_FAILURE(expectGrowth(map, 0));
+    }
+    {
+        Map map(clock);
+        map.reserve(0);
+        EXPECT_GT(map.bucketCount(), 0u);
+        EXPECT_EQ(map.find(1), map.end());
+        ASSERT_NO_FATAL_FAILURE(expectGrowth(map, 0));
+    }
+    {
+        Map map(clock);
+        fill(map, kMany);
+        map.rehash(0);
+        map.reserve(0);
+        EXPECT_LE(map.loadFactor(), map.maxLoadFactor());
+        ASSERT_NO_FATAL_FAILURE(expectFilled(map, kMany));
+
+        map.clear();
+        map.rehash(0);
+        map.reserve(0);
+        EXPECT_GT(map.bucketCount(), 0u);
+        ASSERT_NO_FATAL_FAILURE(expectGrowth(map, 0));
+    }
+}
+
+TEST(AgedUnorderedContainer, rehash_keeps_the_load_factor_below_its_maximum)
+{
+    Clock clock;
+    Map map(clock);
+    map.maxLoadFactor(4.f);
+    fill(map, 10);
+
+    map.rehash(0);
+    EXPECT_LE(map.loadFactor(), map.maxLoadFactor());
+    ASSERT_NO_FATAL_FAILURE(expectFilled(map, 10));
+}
+
+TEST(AgedUnorderedContainer, maximum_load_factor_only_rises)
+{
+    Clock clock;
+    Map map(clock);
+    EXPECT_EQ(map.maxLoadFactor(), 1.f);
+
+    map.maxLoadFactor(0.5f);
+    EXPECT_EQ(map.maxLoadFactor(), 1.f);
+    map.maxLoadFactor(std::numeric_limits<float>::quiet_NaN());
+    EXPECT_EQ(map.maxLoadFactor(), 1.f);
+    map.maxLoadFactor(2.f);
+    EXPECT_EQ(map.maxLoadFactor(), 2.f);
+
+    ASSERT_NO_FATAL_FAILURE(expectGrowth(map, 0));
+}
+
+TEST(AgedUnorderedContainer, swap_exchanges_the_load_factor_and_the_age_order)
+{
+    using namespace std::chrono_literals;
+
+    Clock clock;
+    Map first(clock);
+    first.maxLoadFactor(4.f);
+    Map second(clock);
+    // The age order of each map is not the order of its keys.
+    std::vector<std::size_t> const firstKeys{3, 1, 2, 0};
+    std::vector<std::size_t> const secondKeys{6, 4, 5};
+    for (auto const key : firstKeys)
+    {
+        first.emplace(key, key);
+        clock.advance(1s);
+    }
+    for (auto const key : secondKeys)
+    {
+        second.emplace(key, key);
+        clock.advance(1s);
+    }
+
+    first.swap(second);
+
+    EXPECT_EQ(first.maxLoadFactor(), 1.f);
+    EXPECT_EQ(second.maxLoadFactor(), 4.f);
+    EXPECT_EQ(chronologicalKeys(first), secondKeys);
+    EXPECT_EQ(chronologicalKeys(second), firstKeys);
+    EXPECT_EQ(first.size(), secondKeys.size());
+    EXPECT_EQ(second.size(), firstKeys.size());
+
+    // Each map grows from its own state and finds each key.
+    first.clear();
+    second.clear();
+    ASSERT_NO_FATAL_FAILURE(expectGrowth(first, 0));
+    ASSERT_NO_FATAL_FAILURE(expectGrowth(second, 0));
+    EXPECT_EQ(chronologicalKeys(first).size(), kMany);
+    EXPECT_EQ(chronologicalKeys(second).size(), kMany);
+}
+
+TEST(AgedUnorderedContainer, assignment_takes_the_allocator_of_the_source)
+{
+    Clock clock;
+    AllocationLog targetLog;
+    AllocationLog sourceLog;
+    {
+        LoggingMap target(clock, LoggingMap::AllocatorType(targetLog));
+        fillRange(target, 0, kMany);
+        LoggingMap source(clock, LoggingMap::AllocatorType(sourceLog));
+        fillRange(source, 0, kFew);
+
+        target = source;
+        EXPECT_EQ(target.getAllocator(), source.getAllocator());
+        EXPECT_EQ(targetLog.live, 0u);
+        ASSERT_NO_FATAL_FAILURE(expectGrowth(target, kFew));
+        EXPECT_EQ(targetLog.live, 0u);
+    }
+    EXPECT_EQ(sourceLog.live, 0u);
+}
+
+TEST(AgedUnorderedContainer, assignment_that_cannot_allocate_keeps_the_allocator)
+{
+    Clock clock;
+    AllocationLog targetLog;
+    AllocationLog sourceLog;
+    {
+        LoggingMap target(clock, LoggingMap::AllocatorType(targetLog));
+        fillRange(target, 0, kMany);
+        LoggingMap source(clock, LoggingMap::AllocatorType(sourceLog));
+        fillRange(source, 0, kFew);
+        auto const sourceLive = sourceLog.live;
+
+        sourceLog.budget = 0;
+        EXPECT_THROW(target = source, std::bad_alloc);
+
+        // The buckets and the elements of the target come from one allocator.
+        EXPECT_EQ(target.getAllocator(), LoggingMap::AllocatorType(targetLog));
+        ASSERT_NO_FATAL_FAILURE(expectGrowth(target, 0));
+        EXPECT_EQ(sourceLog.live, sourceLive);
+    }
+    EXPECT_EQ(targetLog.live, 0u);
+    EXPECT_EQ(sourceLog.live, 0u);
+}
+
+TEST(AgedUnorderedContainer, move_construction_that_cannot_allocate_keeps_the_source)
+{
+    Clock clock;
+    AllocationLog log;
+    {
+        LoggingMap source(clock, LoggingMap::AllocatorType(log));
+        fillRange(source, 0, kFew);
+
+        log.budget = 0;
+        EXPECT_THROW(LoggingMap const moved(std::move(source)), std::bad_alloc);
+
+        // NOLINTNEXTLINE(bugprone-use-after-move)
+        ASSERT_NO_FATAL_FAILURE(expectGrowth(source, kFew));
+    }
+    EXPECT_EQ(log.live, 0u);
+}
+
+TEST(AgedUnorderedContainer, erase_by_key_removes_each_element_with_the_key)
+{
+    Clock clock;
+    Map map(clock);
+    fill(map, kFew);
+
+    EXPECT_EQ(map.erase(kFew), 0u);
+    EXPECT_EQ(map.erase(0), 1u);
+    EXPECT_EQ(map.erase(0), 0u);
+    EXPECT_EQ(map.find(0), map.end());
+    ASSERT_NO_FATAL_FAILURE(expectRange(map, 1, kFew));
+    EXPECT_EQ(chronologicalKeys(map).size(), kFew - 1);
+
+    // Each key of the multimap has the same number of elements.
+    constexpr std::size_t kKeys = 10;
+    constexpr std::size_t kElementsPerKey = kFew / kKeys;
+    AgedUnorderedMultimap<std::size_t, std::size_t> multi(clock);
+    for (auto i = 0uz; i < kFew; ++i)
+        multi.emplace(i % kKeys, i);
+
+    EXPECT_EQ(multi.erase(kKeys), 0u);
+    EXPECT_EQ(multi.erase(0), kElementsPerKey);
+    EXPECT_EQ(multi.erase(0), 0u);
+    EXPECT_EQ(multi.count(0), 0u);
+    EXPECT_EQ(multi.count(1), kElementsPerKey);
+    EXPECT_EQ(multi.size(), kFew - kElementsPerKey);
+    EXPECT_EQ(chronologicalKeys(multi).size(), kFew - kElementsPerKey);
+}
+
+TEST(AgedUnorderedContainer, constructor_that_cannot_allocate_frees_its_elements)
+{
+    Clock clock;
+    AllocationLog sourceLog;
+    LoggingMap source(clock, LoggingMap::AllocatorType(sourceLog));
+    fillRange(source, 0, kFew);
+    std::vector<std::pair<std::size_t const, std::size_t>> const values(
+        source.begin(), source.end());
+    // The buckets and some of the elements, but not each element.
+    constexpr std::size_t kBudget = kFew / 2;
+
+    {
+        AllocationLog log;
+        log.budget = kBudget;
+        EXPECT_THROW(LoggingMap const copy(source, LoggingMap::AllocatorType(log)), std::bad_alloc);
+        EXPECT_EQ(log.live, 0u);
+    }
+    {
+        AllocationLog log;
+        log.budget = kBudget;
+        EXPECT_THROW(
+            LoggingMap const range(
+                values.begin(), values.end(), clock, LoggingMap::AllocatorType(log)),
+            std::bad_alloc);
+        EXPECT_EQ(log.live, 0u);
+    }
+    {
+        AllocationLog log;
+        log.budget = kBudget;
+        EXPECT_THROW(
+            LoggingMap const moved(std::move(source), LoggingMap::AllocatorType(log)),
+            std::bad_alloc);
+        EXPECT_EQ(log.live, 0u);
+        // NOLINTNEXTLINE(bugprone-use-after-move)
+        ASSERT_NO_FATAL_FAILURE(expectRange(source, 0, kFew));
+    }
+    {
+        sourceLog.budget = kBudget;
+        auto const live = sourceLog.live;
+        EXPECT_THROW(LoggingMap const copy(source), std::bad_alloc);
+        EXPECT_EQ(sourceLog.live, live);
+    }
+}
+
+TEST(AgedUnorderedContainer, rehash_rounds_the_bucket_count_up)
+{
+    // With a maximum load factor just below 43 / 11, 43 elements need more than 11 buckets.
+    constexpr std::size_t kElements = 43;
+    constexpr std::size_t kTooFewBuckets = 11;
+    Clock clock;
+    Map map(clock);
+    map.maxLoadFactor(
+        std::nextafter(static_cast<float>(kElements) / static_cast<float>(kTooFewBuckets), 0.f));
+    fill(map, kElements);
+
+    map.rehash(0);
+    EXPECT_EQ(map.bucketCount(), kTooFewBuckets + 1);
+    EXPECT_LE(map.loadFactor(), map.maxLoadFactor());
+    ASSERT_NO_FATAL_FAILURE(expectFilled(map, kElements));
+}
+
+TEST(AgedUnorderedContainer, transparent_functions_get_the_lookup_key_unchanged)
+{
+    Clock clock;
+    AgedUnorderedMap<
+        std::size_t,
+        std::size_t,
+        std::chrono::steady_clock,
+        TransparentHash,
+        TransparentEqual>
+        map(clock);
+    fillRange(map, 0, kFew);
+    std::size_t conversions = 0;
+    ProbeKey const present{.key = 1, .conversions = &conversions};
+    ProbeKey const absent{.key = kFew, .conversions = &conversions};
+
+    EXPECT_EQ(map.find(present)->second, present.key);
+    EXPECT_EQ(std::as_const(map).find(present)->second, present.key);
+    EXPECT_EQ(map.find(absent), map.end());
+    EXPECT_EQ(map.count(present), 1u);
+    EXPECT_EQ(map.equalRange(present).first, map.find(present));
+    EXPECT_EQ(map.at(present), present.key);
+    EXPECT_EQ(map.erase(present), 1u);
+    EXPECT_EQ(map.count(present), 0u);
+    EXPECT_EQ(conversions, 0u);
+}
+
+TEST(AgedUnorderedContainer, other_functions_get_the_lookup_key_as_the_key_type)
+{
+    Clock clock;
+    std::size_t conversions = 0;
+    ProbeKey const present{.key = 1, .conversions = &conversions};
+    {
+        // Each element is in one bucket, so a lookup compares the key more than once.
+        Map map(clock);
+        map.maxLoadFactor(static_cast<float>(kFew));
+        fill(map, kFew);
+        map.rehash(1);
+        ASSERT_EQ(map.bucketCount(), 1u);
+
+        EXPECT_EQ(map.find(present)->second, present.key);
+        EXPECT_EQ(conversions, 1u);
+        EXPECT_EQ(map.erase(present), 1u);
+        EXPECT_EQ(conversions, 2u);
+    }
+    {
+        AgedUnorderedMap<std::size_t, std::size_t, std::chrono::steady_clock, SizedHash> map(clock);
+        fillRange(map, 0, kFew);
+        ASSERT_NO_FATAL_FAILURE(expectRange(map, 0, kFew));
+
+        EXPECT_EQ(map.find(1)->second, 1u);
+        EXPECT_EQ(map.count(1), 1u);
+        EXPECT_EQ(map.at(1), 1u);
+        EXPECT_EQ(map.erase(1), 1u);
+    }
 }
 
 }  // namespace beast
