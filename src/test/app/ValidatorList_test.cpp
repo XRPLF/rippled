@@ -839,6 +839,25 @@ private:
                 {{.blob = blob2, .signature = sig2, .manifest = {}}},
                 siteUri),
             publisherPublic,
+            ListDisposition::Untrusted,
+            ListDisposition::Untrusted);
+
+        // do not use list with a manifest that its master key did not sign
+        auto const unsignedManifest = base64Encode(makeManifestString(
+            derivePublicKey(untrustedType, randomSecretKey(untrustedType)),
+            untrustedSecret,
+            pubSigningKeys1.first,
+            pubSigningKeys1.second,
+            1));
+
+        checkResult(
+            trustedKeys->applyLists(
+                env.current()->rules(),
+                unsignedManifest,
+                version,
+                {{.blob = blob2, .signature = sig2, .manifest = {}}},
+                siteUri),
+            publisherPublic,
             ListDisposition::Invalid,
             ListDisposition::Invalid);
 
