@@ -11,6 +11,7 @@
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
 #include <xrpld/overlay/Cluster.h>
+#include <xrpld/overlay/detail/MessageLimits.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/PeerImp.h>
 
@@ -159,6 +160,10 @@ class FalconPeerGate_test : public beast::unit_test::Suite
             m->set_nodepubkey(keys.first.data(), keys.first.size());
             m->set_closetime(closeTime.time_since_epoch().count());
             m->set_signature(sig);
+            // The read handler drops a message that is larger than its type can be, before this
+            // check. A proposal with a Falcon key and signature is not larger.
+            BEAST_EXPECT(
+                m->ByteSizeLong() <= MessageLimits<protocol::TMProposeSet>::kMaxPayloadBytes);
             peer->onMessage(m);
 
             auto const key = proposalUniqueId(

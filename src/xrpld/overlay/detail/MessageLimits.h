@@ -534,9 +534,15 @@ struct MessageLimits<protocol::TMReplayDeltaRequest> : SmallMessageLimits
 {
 };
 
+// A proposal holds the public key and the signature of its signer. The largest key and the largest
+// signature of the algorithms of this build do not fit a small message.
 template <>
-struct MessageLimits<protocol::TMProposeSet> : SmallMessageLimits
+struct MessageLimits<protocol::TMProposeSet> : MessageLimitsBase
 {
+    static constexpr std::size_t kMaxPayloadBytes{
+        kSmallMessageBytes + maxPublicKeySize(EnabledAlgorithms::compiled()) +
+        maxSignatureSize(EnabledAlgorithms::compiled())};
+    static constexpr std::array<RepeatedField, 0> kRepeated{};
 };
 
 // One validation; its amendment list is the largest part, a few KB.
