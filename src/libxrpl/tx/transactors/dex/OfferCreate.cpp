@@ -697,7 +697,7 @@ OfferCreate::applyHybrid(
     if (!sleOffer->isFieldPresent(sfDomainID))
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::OfferCreate::applyHybrid : hybrid offer has a domain ID");
+        UNREACHABLE("xrpl::OfferCreate::applyHybrid : hybrid offer is missing DomainID");
         return tecINTERNAL;
         // LCOV_EXCL_STOP
     }
