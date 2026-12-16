@@ -173,6 +173,7 @@ sudo apt -y install xrpld-clang-release-asan
 The binary of a sanitizer package has the options and the suppressions that CI runs the tests with
 built in, so the service and a command from a shell both use them.
 With them, the UndefinedBehaviorSanitizer build stops at the first finding that is not suppressed.
+The MemorySanitizer build has no built-in options, and it always stops at the first finding.
 
 The sanitizer writes its reports to the standard error of the process.
 For the service, that is the journal:
@@ -186,7 +187,7 @@ To see a report of the installed build, run `xrpld --sanitizer`, which causes on
 and then exits.
 
 To change an option, set the environment variable of the sanitizer:
-`ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` or `TSAN_OPTIONS`.
+`ASAN_OPTIONS`, `LSAN_OPTIONS`, `MSAN_OPTIONS`, `UBSAN_OPTIONS` or `TSAN_OPTIONS`.
 An option in the variable replaces the one that is built in, and the other options stay.
 A `suppressions=<file>` option adds suppressions. A built-in suppression cannot be removed.
 This example lets the service of the UndefinedBehaviorSanitizer build continue after a finding:
@@ -202,10 +203,10 @@ sudo systemctl restart xrpld.service
 ```
 
 > [!NOTE]
-> The ThreadSanitizer build starts itself again with address space layout randomization
-> disabled when the kernel's address layout does not suit it.
+> The ThreadSanitizer and MemorySanitizer builds start themselves again with address space layout
+> randomization disabled when the kernel's address layout does not suit them.
 > A sandbox that blocks the `personality()` system call, such as Docker's default seccomp profile,
-> stops it.
+> stops them.
 > Run such a container with `--security-opt seccomp=unconfined`.
 
 ## The xrpld service
