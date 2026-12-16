@@ -382,7 +382,7 @@ checkDepositPreauth(
     ReadView const& view,
     AccountID const& src,
     AccountID const& dst,
-    SLE::ConstRef sleDst,
+    AccountRootEntryR const& dstAccount,
     beast::Journal j)
 {
     // If depositPreauth is enabled, then an account that requires
@@ -391,7 +391,7 @@ checkDepositPreauth(
     //  2. If src is deposit preauthorized by dst (either by account or by
     //  credentials).
 
-    if (sleDst && ((sleDst->getFlags() & lsfDepositAuth) != 0u))
+    if (dstAccount && dstAccount->isFlag(lsfDepositAuth))
     {
         if (src != dst && !DepositPreauthEntryR(dst, src, view))
         {
@@ -427,13 +427,13 @@ verifyDepositPreauth(
     ApplyView& view,
     AccountID const& src,
     AccountID const& dst,
-    SLE::ConstRef sleDst,
+    AccountRootEntryR const& dstAccount,
     beast::Journal j)
 {
     if (auto const err = cleanupExpiredCredentials(tx, view, j); !isTesSuccess(err))
         return err;
 
-    return checkDepositPreauth(tx, view, src, dst, sleDst, j);
+    return checkDepositPreauth(tx, view, src, dst, dstAccount, j);
 }
 
 }  // namespace xrpl

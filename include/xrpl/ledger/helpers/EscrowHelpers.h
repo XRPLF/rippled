@@ -394,7 +394,7 @@ escrowUnlockApplyHelper<Issue>(
         // Can the account cover the trust line's reserve?
         if (sleDest->getType() != ltACCOUNT_ROOT)
             return detail::escrowDestNotAccountResult(ctx, sleDest);
-        AccountRootEntryR const destSle(sleDest, ctx.view, journal);
+        AccountRootEntryW destSle(receiver, ctx.view, journal);
         auto sponsorSle = getEffectiveTxReserveSponsor(ctx, destSle);
         if (!sponsorSle)
             return sponsorSle.error();  // LCOV_EXCL_LINE
@@ -426,23 +426,23 @@ escrowUnlockApplyHelper<Issue>(
                 issuer,                              // source
                 receiver,                            // destination
                 trustLineKey.key,                    // ledger index
-                sleDest,                             // Account to add to
+                destSle,                             // Account to add to
                 false,                               // authorize account
-                !sleDest->isFlag(lsfDefaultRipple),  //
+                !destSle->isFlag(lsfDefaultRipple),  //
                 false,                               // freeze trust line
                 false,                               // deep freeze trust line
                 initialBalance,                      // zero initial balance
                 Issue(currency, receiver),           // limit of zero
                 0,                                   // quality in
                 0,                                   // quality out
-                rawSleOrNull(sponsor),               // sponsor
+                sponsorPtr(sponsor),                 // sponsor
                 journal);                            // journal
             !isTesSuccess(ter))
         {
             return ter;  // LCOV_EXCL_LINE
         }
 
-        ctx.view.update(sleDest);
+        destSle.updateInView();
     }
 
     if (!ctx.view.exists(trustLineKey) && !receiverIssuer)
@@ -553,7 +553,7 @@ escrowUnlockApplyHelper<MPTIssue>(
 
         // update owner count.
         AccountRootEntryW receiverSle(receiver, ctx.view, journal);
-        increaseOwnerCount(ctx.view, receiverSle, sponsor ? &*sponsor : nullptr, 1, journal);
+        increaseOwnerCount(ctx.view, receiverSle, sponsorPtr(sponsor), 1, journal);
     }
 
     if (!ctx.view.exists(mptKeylet) && !receiverIssuer)
