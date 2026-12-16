@@ -1430,6 +1430,8 @@ public:
         // Queue is still full.
         checkMetrics(*this, env, 8, 8, 5, 4, minFeeLevel + 1);
         auto const queueBeforeClose = env.app().getTxQ().getTxs();
+        // getTxs lists the queue in its order (TxQ::OrderCandidates).
+        BEAST_EXPECT(std::ranges::is_sorted(queueBeforeClose, queueOrder(parentHash)));
         BEAST_EXPECT(std::ranges::none_of(queueBeforeClose, [&](auto const& tx) {
             return tx.txn->getTransactionID() == kickedID;
         }));

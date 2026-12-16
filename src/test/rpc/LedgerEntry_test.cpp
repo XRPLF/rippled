@@ -47,7 +47,6 @@
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STVector256.h>
 #include <xrpl/protocol/SeqProxy.h>
-#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
 
@@ -626,13 +625,16 @@ class LedgerEntry_test : public beast::unit_test::Suite
             accountRootIndex = jrr[jss::index].asString();
         }
         {
-            // The serialised account root of alice in the closed ledger.
+            // The serialised account root of alice: its fields in canonical
+            // order, with PreviousTxnID from the ledger and alice's account ID.
             auto const sle = env.closed()->read(keylet::account(alice));
             if (!BEAST_EXPECT(sle))
                 return;
-            Serializer serialized;
-            sle->add(serialized);
-            auto const aliceAcctRootBinary = strHex(serialized.peekData());
+            auto const aliceAcctRootBinary =
+                "1100612200800000240000000425000000032D00000000"
+                "55" +
+                strHex(sle->getFieldH256(sfPreviousTxnID)) + "6240000002540BE400" + "8114" +
+                strHex(alice.id());
 
             // Request alice's account root, but with binary == true;
             json::Value jvParams;

@@ -23,11 +23,14 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -40,6 +43,7 @@
 #include <chrono>  // IWYU pragma: keep
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <vector>
@@ -255,17 +259,61 @@ public:
             keylet::trustLine(bob, usD2).key,
             keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key};
         std::ranges::sort(keys);
+
+        // The expected entries, built from the transactions above: a passive
+        // offer of 1 USD for 100 XRP in the book of its quality, and a trust
+        // line where bob holds 1000 USD of a limit of 1000.
+        auto const usdJson = [](AccountID const& issuer, char const* value) {
+            json::Value v;
+            v[jss::currency] = "USD";
+            v[jss::issuer] = toBase58(issuer);
+            v[jss::value] = value;
+            return v;
+        };
+        auto const offerJson = [&](std::uint32_t seq, IOU const& gets) {
+            json::Value v;
+            v[sfAccount.jsonName] = bob.human();
+            Book const book{xrpIssue(), gets.issue(), std::nullopt};
+            v[sfBookDirectory.jsonName] =
+                to_string(keylet::quality(keylet::book(book), getRate(gets(1), XRP(100))).key);
+            v[sfBookNode.jsonName] = "0";
+            v[sfFlags.jsonName] = static_cast<std::uint32_t>(lsfPassive);
+            v[sfLedgerEntryType.jsonName] = jss::Offer;
+            v[sfOwnerNode.jsonName] = "0";
+            v[sfSequence.jsonName] = seq;
+            v[sfTakerGets.jsonName] = usdJson(gets.account.id(), "1");
+            v[sfTakerPays.jsonName] = "100000000";
+            v[jss::index] = to_string(keylet::offer(bob, SeqProxy::rawSequence(seq)).key);
+            return v;
+        };
+        auto const lineJson = [&](Account const& gw) {
+            // The account with the lower ID is the low side of the line, and
+            // the balance is held from the low side.
+            bool const bobLow = bob.id() < gw.id();
+            json::Value v;
+            v[sfBalance.jsonName] = usdJson(noAccount(), bobLow ? "1000" : "-1000");
+            v[sfFlags.jsonName] =
+                static_cast<std::uint32_t>(bobLow ? lsfLowReserve : lsfHighReserve);
+            v[sfLowLimit.jsonName] = usdJson(bobLow ? bob : gw, bobLow ? "1000" : "0");
+            v[sfHighLimit.jsonName] = usdJson(bobLow ? gw : bob, bobLow ? "0" : "1000");
+            v[sfLowNode.jsonName] = "0";
+            v[sfHighNode.jsonName] = "0";
+            v[sfLedgerEntryType.jsonName] = jss::RippleState;
+            v[jss::index] = to_string(keylet::trustLine(bob, gw["USD"]).key);
+            return v;
+        };
+        std::map<uint256, json::Value> const expected{
+            {keylet::offer(bob, SeqProxy::rawSequence(bobSeq)).key, offerJson(bobSeq, bob["USD"])},
+            {keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key,
+             offerJson(bobSeq + 1, usD1)},
+            {keylet::trustLine(bob, usD1).key, lineJson(gw1)},
+            {keylet::trustLine(bob, usD2).key, lineJson(gw2)}};
         json::Value bobj[4];
         std::vector<json::Value> bobLines;
         for (int i = 0; i < 4; ++i)
         {
-            auto const sle = env.le(keylet::unchecked(keys[i]));
-            if (!BEAST_EXPECT(sle))
-                return;
-            bobj[i] = sle->getJson(JsonOptions::Values::None);
-            bobj[i].removeMember("PreviousTxnID");
-            bobj[i].removeMember("PreviousTxnLgrSeq");
-            if (sle->getType() == ltRIPPLE_STATE)
+            bobj[i] = expected.at(keys[i]);
+            if (bobj[i][sfLedgerEntryType.jsonName] == jss::RippleState)
                 bobLines.push_back(bobj[i]);
         }
 

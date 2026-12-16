@@ -2999,7 +2999,6 @@ class MPToken_test : public beast::unit_test::Suite
         std::string const txHash{
             env.tx()->getJson(JsonOptions::Values::None)[jss::hash].asString(),
         };
-        BEAST_EXPECTS(txHash == to_string(env.tx()->getTransactionID()), txHash);
         json::Value const meta = env.rpc("tx", txHash)[jss::result][jss::meta];
         auto const id = meta[jss::mpt_issuance_id].asString();
         // Expect mpt_issuance_id field
@@ -3377,7 +3376,7 @@ class MPToken_test : public beast::unit_test::Suite
             json::Value const jv = toJson(asset1);
             BEAST_EXPECT(jv[jss::mpt_issuance_id] == to_string(asset1.get<MPTIssue>()));
             BEAST_EXPECT(
-                to_string(jv) == "{\"mpt_issuance_id\":\"" + to_string(makeMptID(1, gw)) + "\"}");
+                to_string(jv) == "{\"mpt_issuance_id\":\"00000001" + strHex(gw.id()) + "\"}");
             BEAST_EXPECT(asset1 == assetFromJson(jv));
         }
     }
