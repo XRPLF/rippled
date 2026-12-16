@@ -322,16 +322,10 @@ Rules
 makeRules(bool withFix)
 {
     // Rules keeps a reference to its presets, so they must outlive it.
-    static std::unordered_set<uint256, beast::Uhash<>> const kWithFix{fixCleanup3_5_0};
-    static std::unordered_set<uint256, beast::Uhash<>> const kWithoutFix;
-    return Rules{withFix ? kWithFix : kWithoutFix};
-}
-
-Rules
-makeMulRatioRules(bool withFix)
-{
-    // Rules keeps a reference to its presets, so they must outlive it.
-    static std::unordered_set<uint256, beast::Uhash<>> const kWithFix{fixLendingProtocolV1_2};
+    static std::unordered_set<uint256, beast::Uhash<>> const kWithFix{
+        fixCleanup3_5_0,
+        fixLendingProtocolV1_2,
+    };
     static std::unordered_set<uint256, beast::Uhash<>> const kWithoutFix;
     return Rules{withFix ? kWithFix : kWithoutFix};
 }
@@ -374,7 +368,7 @@ expectMulRatioBoundariesDoNotThrow()
 
 TEST(XRPAmountTest, mul_ratio_below_minimum_throws_with_fix)
 {
-    CurrentTransactionRulesGuard const rg(makeMulRatioRules(true));
+    CurrentTransactionRulesGuard const rg(makeRules(true));
     expectMulRatioBelowMinimumThrows();
     expectMulRatioBoundariesDoNotThrow();
 }
@@ -391,7 +385,7 @@ TEST(XRPAmountTest, mul_ratio_below_minimum_throws_without_rules)
 // Without the amendment a result below the minimum is returned as the minimum.
 TEST(XRPAmountTest, mul_ratio_below_minimum_saturates_without_fix)
 {
-    CurrentTransactionRulesGuard const rg(makeMulRatioRules(false));
+    CurrentTransactionRulesGuard const rg(makeRules(false));
     XRPAmount const min(kMinDrops);
 
     EXPECT_EQ(mulRatio(XRPAmount{kMinDrops + 10}, 2, 1, true), min);

@@ -23,7 +23,10 @@ Rules
 makeRules(bool withFix)
 {
     // Rules keeps a reference to its presets, so they must outlive it.
-    static std::unordered_set<uint256, beast::Uhash<>> const kWithFix{fixCleanup3_5_0};
+    static std::unordered_set<uint256, beast::Uhash<>> const kWithFix{
+        fixCleanup3_5_0,
+        fixLendingProtocolV1_2,
+    };
     static std::unordered_set<uint256, beast::Uhash<>> const kWithoutFix;
     return Rules{withFix ? kWithFix : kWithoutFix};
 }
@@ -106,15 +109,6 @@ TEST(MPTAmountTest, boundaries_without_fix)
 
 namespace {
 
-Rules
-makeMulRatioRules(bool withFix)
-{
-    // Rules keeps a reference to its presets, so they must outlive it.
-    static std::unordered_set<uint256, beast::Uhash<>> const kWithFix{fixLendingProtocolV1_2};
-    static std::unordered_set<uint256, beast::Uhash<>> const kWithoutFix;
-    return Rules{withFix ? kWithFix : kWithoutFix};
-}
-
 // -67'280'421'310'721 * 274'177 is -(2^64 + 1), so with a denominator of 2 the
 // exact result is half a unit below the minimum.
 constexpr MPTAmount kHalfBelowMinDividend{-67'280'421'310'721LL};
@@ -171,7 +165,7 @@ expectMulRatioBoundariesDoNotThrow()
 
 TEST(MPTAmountTest, mul_ratio_below_minimum_throws_with_fix)
 {
-    CurrentTransactionRulesGuard const rg(makeMulRatioRules(true));
+    CurrentTransactionRulesGuard const rg(makeRules(true));
     expectMulRatioBelowMinimumThrows();
     expectMulRatioBoundariesDoNotThrow();
 }
@@ -188,7 +182,7 @@ TEST(MPTAmountTest, mul_ratio_below_minimum_throws_without_rules)
 // Without the amendment a result below the minimum is returned as the minimum.
 TEST(MPTAmountTest, mul_ratio_below_minimum_saturates_without_fix)
 {
-    CurrentTransactionRulesGuard const rg(makeMulRatioRules(false));
+    CurrentTransactionRulesGuard const rg(makeRules(false));
     MPTAmount const min(kMinMpt);
 
     EXPECT_EQ(mulRatio(MPTAmount{-1'087'822'186'689'188LL}, 477'618, 56, true), min);
