@@ -456,7 +456,7 @@ Transactor::checkPermission(
     if (!Permission::getInstance().hasGranularPermissions(tx.getTxnType()))
         return terNO_DELEGATE_PERMISSION;
 
-    heldGranularPermissions = delegateEntry.granularPermission(tx.getTxnType());
+    heldGranularPermissions = delegateEntry.getGranularPermission(tx.getTxnType());
     if (heldGranularPermissions.empty())
         return terNO_DELEGATE_PERMISSION;
 

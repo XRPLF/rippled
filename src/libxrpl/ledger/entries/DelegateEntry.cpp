@@ -39,7 +39,7 @@ DelegateEntry<ViewT>::checkTxPermission(STTx const& tx) const
 
 template <typename ViewT>
 std::unordered_set<GranularPermissionType>
-DelegateEntry<ViewT>::granularPermission(TxType const& type) const
+DelegateEntry<ViewT>::getGranularPermission(TxType const& type) const
 {
     std::unordered_set<GranularPermissionType> granularPermissions;
     if (!this->exists())

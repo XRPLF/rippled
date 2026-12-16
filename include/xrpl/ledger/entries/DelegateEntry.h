@@ -57,7 +57,7 @@ public:
      * @return the granted granular permissions tied to the transaction type.
      */
     [[nodiscard]] std::unordered_set<GranularPermissionType>
-    granularPermission(TxType const& type) const;
+    getGranularPermission(TxType const& type) const;
 
     /**
      * Removes this Delegate object from the ledger: unlinks it from both

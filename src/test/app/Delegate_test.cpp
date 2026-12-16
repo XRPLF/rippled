@@ -3103,8 +3103,8 @@ class Delegate_test : public beast::unit_test::Suite
         STTx const tx{ttPAYMENT, [](STObject&) {}};
         BEAST_EXPECT(delegate.checkTxPermission(tx) == terNO_DELEGATE_PERMISSION);
 
-        // granularPermission nullptr check
-        auto const granularPermissions = delegate.granularPermission(ttPAYMENT);
+        // getGranularPermission nullptr check
+        auto const granularPermissions = delegate.getGranularPermission(ttPAYMENT);
         BEAST_EXPECT(granularPermissions.empty());
     }
 
