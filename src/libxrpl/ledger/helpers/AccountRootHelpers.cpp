@@ -132,11 +132,7 @@ transferRate(ReadView const& view, AccountID const& issuer)
 }
 
 void
-decreaseOwnerCountForObject(
-    ApplyView& view,
-    AccountRootEntryW& accountSle,
-    SLE::Ref objectSle,
-    std::uint32_t count)
+decreaseOwnerCountForObject(AccountRootEntryW& accountSle, SLE::Ref objectSle, std::uint32_t count)
 {
     XRPL_ASSERT(objectSle, "xrpl::decreaseOwnerCountForObject : valid object sle");
     if (!objectSle)
@@ -147,7 +143,8 @@ decreaseOwnerCountForObject(
     if (!validObjectType)
         return;  // LCOV_EXCL_LINE
 
-    auto sponsorSle = getLedgerEntryReserveSponsor(view, objectSle, accountSle.journal());
+    auto sponsorSle =
+        getLedgerEntryReserveSponsor(accountSle.applyView(), objectSle, accountSle.journal());
     accountSle.decreaseOwnerCount(count, sponsorPtr(sponsorSle));
 }
 
@@ -221,6 +218,17 @@ getPseudoAccountFields()
         return pseudoFields;
     }();
     return kPseudoFields;
+}
+
+bool
+isPseudoAccountSle(SLE::ConstRef sleAcct)
+{
+    // Intentionally use defensive coding here because it's cheap and makes the
+    // semantics of true return value clean.
+    return sleAcct && sleAcct->getType() == ltACCOUNT_ROOT &&
+        std::ranges::any_of(getPseudoAccountFields(), [&sleAcct](SField const* sf) {
+               return sleAcct->isFieldPresent(*sf);
+           });
 }
 
 }  // namespace xrpl

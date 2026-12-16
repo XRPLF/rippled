@@ -293,7 +293,7 @@ ConfidentialMPTSend::preclaim(PreclaimContext const& ctx)
     // Check deposit preauth before the expensive ZK proof verification.
     // Uses read-only view.
     auto const preauthErr =
-        checkDepositPreauth(ctx.tx, ctx.view, account, destination, sleDst.rawSle(), ctx.j);
+        checkDepositPreauth(ctx.tx, ctx.view, account, destination, sleDst, ctx.j);
     if (!isTesSuccess(preauthErr))
         return preauthErr;
 
