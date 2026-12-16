@@ -18,7 +18,6 @@
 
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
-#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -479,14 +478,10 @@ SHAMap::getMissingNodes(int max, SHAMapSyncFilter const* filter)
 bool
 SHAMap::getNodeFat(
     SHAMapNodeID const& wanted,
-    std::vector<SHAMapNodeData>& data,
     bool fatLeaves,
     std::uint32_t depth,
-    std::size_t maxNodes) const
+    std::function<bool(SHAMapNodeID const&, bool, Slice)> const& visit) const
 {
-    // Gets a node and some of its children
-    // to a specified depth
-
     auto node = root_.get();
     SHAMapNodeID nodeID;
 
@@ -517,17 +512,19 @@ SHAMap::getNodeFat(
     stack.emplace(node, nodeID, depth);
 
     Serializer s(8192);
+    auto const visitNode = [&](SHAMapTreeNode const& n, SHAMapNodeID const& id) {
+        s.erase();
+        n.serializeForWire(s);
+        return visit(id, n.isLeaf(), s.slice());
+    };
 
-    // The reply stops growing at maxNodes, counting what the caller already holds in data.
-    while (!stack.empty() && data.size() < maxNodes)
+    while (!stack.empty())
     {
         std::tie(node, nodeID, depth) = stack.top();
         stack.pop();
 
-        // Add this node to the reply
-        s.erase();
-        node->serializeForWire(s);
-        data.emplace_back(nodeID, node->isLeaf(), s.getData());
+        if (!visitNode(*node, nodeID))
+            return true;
 
         if (node->isInner())
         {
@@ -539,7 +536,7 @@ SHAMap::getNodeFat(
             if ((depth > 0) || (bc == 1))
             {
                 // We need to process this node's children
-                for (auto i = 0u; i < kBranchFactor && data.size() < maxNodes; ++i)
+                for (auto i = 0u; i < kBranchFactor; ++i)
                 {
                     if (!inner->isEmptyBranch(i))
                     {
@@ -552,12 +549,10 @@ SHAMap::getNodeFat(
                             // If only one child, follow the chain
                             stack.emplace(childNode, childID, (bc > 1) ? (depth - 1) : depth);
                         }
-                        else if (childNode->isInner() || fatLeaves)
+                        else if (
+                            (childNode->isInner() || fatLeaves) && !visitNode(*childNode, childID))
                         {
-                            // Just include this node
-                            s.erase();
-                            childNode->serializeForWire(s);
-                            data.emplace_back(childID, childNode->isLeaf(), s.getData());
+                            return true;
                         }
                     }
                 }

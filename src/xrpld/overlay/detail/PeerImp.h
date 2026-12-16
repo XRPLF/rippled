@@ -1164,16 +1164,18 @@ private:
 
 protected:
     /**
-     * @brief Answer a request from the ledger or transaction set it names, or relay it to a peer
-     * that has it.
+     * @brief Answer a request from the ledger or transaction set it names, or
+     * relay it to a peer that has it.
      *
-     * Nodes stop at kHardMaxReplyNodes or about kSoftMaxReplyBytes of node data. Each node is
-     * collected in wire form by SHAMap::getNodeFat(), which stops at the room left in the reply.
-     * Does nothing while the send queue is busy (for a transaction set candidate, only by bytes).
+     * Nodes stop at kHardMaxReplyNodes or about kSoftMaxReplyBytes of node
+     * data. The walk of SHAMap::getNodeFat() passes each node in wire form to
+     * a LedgerNodeSink, which appends it to the reply and stops the walk where
+     * the reply stops taking nodes. Does nothing while the send queue is busy
+     * (for a transaction set candidate, only by bytes).
      *
      * @param m The request. Its ledger and info type select the map.
-     * @param nodeIDs The positions of the nodes asked for, parsed and bounded in count by the
-     * caller.
+     * @param nodeIDs The positions of the nodes asked for, parsed and bounded
+     *        in count by the caller.
      */
     void
     processLedgerRequest(
