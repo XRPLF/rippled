@@ -4585,8 +4585,9 @@ public:
             BEAST_EXPECT(
                 apply(trustedKeys, oversized, blob, publisher.sign(blob)) ==
                 ListDisposition::Invalid);
+            // The manifest given is the collection manifest, which is checked first.
             BEAST_EXPECTS(
-                sink.messages().str().contains("UNL manifest exceeds maximum size"),
+                sink.messages().str().contains("UNL collection manifest exceeds maximum size"),
                 sink.messages().str());
         }
     }
@@ -4719,7 +4720,8 @@ public:
         }
         {
             // Copies of the newest list, each with its own manifest and another global
-            // manifest, are one list: they do not push out the current list before it.
+            // manifest, do not push out the current list before it. A global manifest that
+            // is not a manifest of the publisher is refused, so no copy is kept.
             ManifestCache manifests;
             auto const publisher = makeUovPublisher();
             auto const trustedKeys = makeValidatorList(manifests, publisher.master.reference);
@@ -4750,7 +4752,7 @@ public:
                         },
                     },
                     "uov-activation.test");
-                BEAST_EXPECT(replay.bestDisposition() == ListDisposition::Kept);
+                BEAST_EXPECT(replay.bestDisposition() == ListDisposition::Invalid);
             }
 
             updateTrusted(*trustedKeys, true);
