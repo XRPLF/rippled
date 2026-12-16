@@ -330,7 +330,7 @@ SponsorshipTransfer::doApply()
         if (!isLedgerEntryOwner(view(), *objectSle, sponseeID))
             return tefINTERNAL;  // LCOV_EXCL_LINE
 
-        auto ownerSle = AccountRootEntryW(sponseeID, view());
+        AccountRootEntryW ownerSle(sponseeID, view(), ctx_.journal);
         if (!ownerSle)
             return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -348,7 +348,7 @@ SponsorshipTransfer::doApply()
             if (!newSponsor)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
             auto const newSponsorID = *newSponsor;
-            auto newSponsorSle = AccountRootEntryW(newSponsorID, view());
+            AccountRootEntryW newSponsorSle(newSponsorID, view(), ctx_.journal);
             if (!newSponsorSle)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -377,7 +377,7 @@ SponsorshipTransfer::doApply()
                 auto const oldSponsorID = objectSle->getAccountID(sponsorField);
                 if (!oldSponsorID)
                     return tefINTERNAL;  // LCOV_EXCL_LINE
-                auto oldSponsorSle = AccountRootEntryW(oldSponsorID, view());
+                AccountRootEntryW oldSponsorSle(oldSponsorID, view(), ctx_.journal);
                 if (!oldSponsorSle)
                     return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -414,7 +414,7 @@ SponsorshipTransfer::doApply()
             auto const oldSponsorID = objectSle->getAccountID(sponsorField);
             if (!oldSponsorID)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
-            auto oldSponsorSle = AccountRootEntryW(oldSponsorID, view());
+            AccountRootEntryW oldSponsorSle(oldSponsorID, view(), ctx_.journal);
             if (!oldSponsorSle)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -468,7 +468,7 @@ SponsorshipTransfer::doApply()
             if (!newSponsor)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
             auto const newSponsorID = *newSponsor;
-            auto newSponsorSle = AccountRootEntryW(newSponsorID, view());
+            AccountRootEntryW newSponsorSle(newSponsorID, view(), ctx_.journal);
             if (!newSponsorSle)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -487,7 +487,7 @@ SponsorshipTransfer::doApply()
                 auto const oldSponsorID = sponseeSle->getAccountID(sfSponsor);
                 if (!oldSponsorID)
                     return tefINTERNAL;  // LCOV_EXCL_LINE
-                auto oldSponsorSle = AccountRootEntryW(oldSponsorID, view());
+                AccountRootEntryW oldSponsorSle(oldSponsorID, view(), ctx_.journal);
                 if (!oldSponsorSle)
                     return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -513,7 +513,7 @@ SponsorshipTransfer::doApply()
             auto const oldSponsorID = sponseeSle->getAccountID(sfSponsor);
             if (!oldSponsorID)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
-            auto oldSponsorSle = AccountRootEntryW(oldSponsorID, view());
+            AccountRootEntryW oldSponsorSle(oldSponsorID, view(), ctx_.journal);
             if (!oldSponsorSle)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
