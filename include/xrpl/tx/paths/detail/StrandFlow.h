@@ -904,9 +904,9 @@ flow(
         {
             // With fixCleanup3_5_1, a self-crossed offer is removed only
             // because of this transaction, so its removal is not persistent.
-            bool const fix360Enabled = sb.rules().enabled(fixCleanup3_5_1);
+            bool const fix351Enabled = sb.rules().enabled(fixCleanup3_5_1);
             boost::container::flat_set<UInt256> selfCrossed;
-            if (fix360Enabled)
+            if (fix351Enabled)
                 addSelfCrossedOffers(strands, selfCrossed);
 
             for (auto const& o : ofrsToRm)
@@ -924,7 +924,7 @@ flow(
                 // With fixCleanup3_5_1, the transactor erases the persistent
                 // entries again after a tec reset, so only a removal that does
                 // not depend on this transaction is persistent.
-                bool const persistent = !fix360Enabled || (keepOnFail && !selfCrossed.contains(o));
+                bool const persistent = !fix351Enabled || (keepOnFail && !selfCrossed.contains(o));
                 if (auto const ok = sb.peek(keylet::offer(o)))
                 {
                     offerDelete(

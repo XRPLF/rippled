@@ -5583,7 +5583,7 @@ public:
         testcase("Persistent delete: payment that misses DeliverMin");
         using namespace jtx;
 
-        bool const fix360Enabled = features[fixCleanup3_5_1];
+        bool const fix351Enabled = features[fixCleanup3_5_1];
 
         Env env{*this, features};
         Account const gw{"gw"};
@@ -5636,7 +5636,7 @@ public:
         env.close();
         BEAST_EXPECT(env.le(directOffer));
         BEAST_EXPECT(env.le(bridgedOffer));
-        BEAST_EXPECT(static_cast<bool>(env.le(danOffer)) != fix360Enabled);
+        BEAST_EXPECT(static_cast<bool>(env.le(danOffer)) != fix351Enabled);
 
         // frank's funded offer is behind bob's bridged offer, so the bridged
         // strand steps over bob's offer and succeeds in the second iteration.

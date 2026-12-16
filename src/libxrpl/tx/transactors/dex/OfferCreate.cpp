@@ -581,10 +581,10 @@ OfferCreate::flowCross(
         // If stale offers were found remove them. With fixCleanup3_5_1, a
         // self-crossed offer is removed only because of this transaction, so
         // its removal is not persistent.
-        bool const fix360Enabled = psb.rules().enabled(fixCleanup3_5_1);
+        bool const fix351Enabled = psb.rules().enabled(fixCleanup3_5_1);
         for (auto const& toRemove : result.removableOffers)
         {
-            auto const eraseMode = fix360Enabled && result.selfCrossedOffers.contains(toRemove)
+            auto const eraseMode = fix351Enabled && result.selfCrossedOffers.contains(toRemove)
                 ? EraseMode::Normal
                 : EraseMode::Persistent;
             if (auto const otr = psb.peek(keylet::offer(toRemove)))
