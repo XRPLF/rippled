@@ -7,6 +7,7 @@
 #include <boost/intrusive/set.hpp>
 
 #include <chrono>
+#include <cstddef>
 #include <type_traits>
 #include <utility>
 
@@ -51,6 +52,12 @@ private:
         virtual void
         operator()() const = 0;
 
+        /**
+         * @return The size of the allocation that holds this event.
+         */
+        [[nodiscard]] virtual std::size_t
+        size() const = 0;
+
         Event(TimePoint when) : when(when)
         {
         }
@@ -84,6 +91,12 @@ private:
         {
             h_();
         }
+
+        [[nodiscard]] std::size_t
+        size() const override
+        {
+            return sizeof(EventImpl);
+        }
     };
 
     class QueueType
@@ -94,6 +107,14 @@ private:
         // alloc_ is owned by the scheduler
         boost::container::pmr::monotonic_buffer_resource* alloc_;
         ByWhenSet byWhen_;
+
+        /**
+         * Destroy an unlinked event and free its memory.
+         *
+         * @param e The event.
+         */
+        void
+        dispose(Event& e);
 
     public:
         using Iterator = ByWhenSet::iterator;
@@ -275,10 +296,16 @@ inline Scheduler::QueueType::QueueType(boost::container::pmr::monotonic_buffer_r
 inline Scheduler::QueueType::~QueueType()
 {
     // Unlink each event before its destruction.
-    byWhen_.clear_and_dispose([this](Event* e) {
-        e->~Event();
-        alloc_->deallocate(e, sizeof(e));  // NOLINT(bugprone-sizeof-expression)
-    });
+    byWhen_.clear_and_dispose([this](Event* e) { dispose(*e); });
+}
+
+inline void
+Scheduler::QueueType::dispose(Event& e)
+{
+    // The destructor ends the lifetime of the object that knows its size.
+    auto const size = e.size();
+    e.~Event();
+    alloc_->deallocate(&e, size);
 }
 
 inline bool
@@ -314,8 +341,7 @@ Scheduler::QueueType::erase(Iterator iter) -> ByWhenSet::iterator
 {
     auto& e = *iter;
     auto const next = byWhen_.erase(iter);
-    e.~Event();
-    alloc_->deallocate(&e, sizeof(e));
+    dispose(e);
     return next;
 }
 
