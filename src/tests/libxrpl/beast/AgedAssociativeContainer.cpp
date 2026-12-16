@@ -2680,7 +2680,7 @@ struct PropagatingAllocator : TrackingAllocator<T>
      * @param log The record of the storage, which must exist for longer than the allocator.
      * @param id The identifier of the allocator.
      */
-    PropagatingAllocator(AllocationLog& log, int id) : TrackingAllocator<T>(log, id)
+    PropagatingAllocator(TrackingLog& log, int id) : TrackingAllocator<T>(log, id)
     {
     }
 
@@ -2837,7 +2837,7 @@ struct AgedContainerAllocator : ::testing::Test
     }
 
     TestClock clock;
-    AllocationLog log;
+    TrackingLog log;
 };
 
 TYPED_TEST_SUITE(AgedContainerAllocator, PropagatingTypes);
