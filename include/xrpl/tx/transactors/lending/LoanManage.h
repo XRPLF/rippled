@@ -4,6 +4,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/LoanBrokerEntry.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STTx.h>
@@ -38,13 +39,24 @@ public:
     preclaim(PreclaimContext const& ctx);
 
     /**
-     * Helper function that might be needed by other transactors
+     * Defaults a Loan. Other transactors can call this helper.
+     *
+     * @param view The apply view.
+     * @param loanSle The Loan to default.
+     * @param brokerSle The LoanBroker that owns the Loan. Its DebtTotal and
+     * CoverAvailable are updated.
+     * @param vaultSle The Vault that funds the LoanBroker.
+     * @param j Journal for logging.
+     *
+     * @return `tesSUCCESS` on success. Returns `tefBAD_LEDGER` if the Vault
+     * totals are inconsistent with the Loan, `tecINTERNAL` if the cover
+     * accounting underflows, or the error TER from the cover transfer.
      */
     static TER
     defaultLoan(
         ApplyView& view,
         SLE::Ref loanSle,
-        SLE::Ref brokerSle,
+        LoanBrokerEntryW& brokerSle,
         SLE::Ref vaultSle,
         beast::Journal j);
 

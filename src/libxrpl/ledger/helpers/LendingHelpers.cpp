@@ -9,6 +9,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/LoanBrokerEntry.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
@@ -38,7 +39,7 @@ namespace xrpl {
 [[nodiscard]] TER
 canApplyToBrokerCover(
     ReadView const& view,
-    SLE::ConstRef sleBroker,
+    LoanBrokerEntryR const& sleBroker,
     Asset const& vaultAsset,
     STAmount const& amount,
     beast::Journal j,
@@ -254,7 +255,7 @@ getLoanDefaultFreezeExemptAccounts(ReadView const& view, STTx const& tx)
     // rejects deletion while DebtTotal != 0), and a LoanBroker can't outlive
     // its Vault (VaultDelete's preclaim has the equivalent guard) -- so these
     // two lookups are structurally guaranteed to succeed here.
-    auto const brokerSle = view.read(keylet::loanBroker(loanSle->at(sfLoanBrokerID)));
+    LoanBrokerEntryR const brokerSle(loanSle->at(sfLoanBrokerID), view);
     if (!brokerSle)
         return std::nullopt;  // LCOV_EXCL_LINE
 
@@ -1742,12 +1743,19 @@ computeOverpaymentComponents(
     return result;
 }
 
-/* Derives the two rate values every make*Payment() helper needs: the
+/**
+ * Derives the two rate values every make*Payment() helper needs: the
  * broker's management fee rate, and the loan's periodic (per-payment-period)
  * interest rate.
+ *
+ * @param loan The Loan being paid.
+ * @param brokerSle The LoanBroker that owns the Loan.
+ *
+ * @return The broker's management fee rate and the loan's periodic interest
+ * rate.
  */
 std::pair<TenthBips16, Number>
-loanRatesFor(SLE::ConstRef loan, SLE::ConstRef brokerSle)
+loanRatesFor(SLE::ConstRef loan, LoanBrokerEntryR const& brokerSle)
 {
     TenthBips16 const managementFeeRate{brokerSle->at(sfManagementFeeRate)};
     TenthBips32 const interestRate{loan->at(sfInterestRate)};
@@ -1756,16 +1764,27 @@ loanRatesFor(SLE::ConstRef loan, SLE::ConstRef brokerSle)
     return {managementFeeRate, periodicRate};
 }
 
-/* Handles a full (early payoff) payment. Implements the "full payment"
+/**
+ * Handles a full (early payoff) payment. Implements the "full payment"
  * branch of the make_payment function from the XLS-66 spec, Section
  * 3.2.4.4.
+ *
+ * @param asset The Loan's asset.
+ * @param view The view, used for rules and the parent close time.
+ * @param loan The Loan being paid.
+ * @param brokerSle The LoanBroker that owns the Loan.
+ * @param amount The amount the borrower sent.
+ * @param j Journal for logging.
+ *
+ * @return The parts the payment is split into, or the error TER from
+ * computeFullPayment (for example, `tecTOO_SOON` or `tecINSUFFICIENT_PAYMENT`).
  */
 std::expected<LoanPaymentParts, TER>
 makeFullPayment(
     Asset const& asset,
     ApplyView const& view,
     SLE::Ref loan,
-    SLE::ConstRef brokerSle,
+    LoanBrokerEntryR const& brokerSle,
     STAmount const& amount,
     beast::Journal j)
 {
@@ -1781,16 +1800,27 @@ makeFullPayment(
     return std::unexpected(fullPaymentComponents.error());
 }
 
-/* Handles a late payment (past due date, with the late-payment flag set).
+/**
+ * Handles a late payment (past due date, with the late-payment flag set).
  * Implements the "late payment" branch of the make_payment function from
  * the XLS-66 spec, Section 3.2.4.4.
+ *
+ * @param asset The Loan's asset.
+ * @param view The view, used for rules and the parent close time.
+ * @param loan The Loan being paid.
+ * @param brokerSle The LoanBroker that owns the Loan.
+ * @param amount The amount the borrower sent.
+ * @param j Journal for logging.
+ *
+ * @return The parts the payment is split into, or the error TER from
+ * computeLatePayment (for example, `tecTOO_SOON` or `tecINSUFFICIENT_PAYMENT`).
  */
 std::expected<LoanPaymentParts, TER>
 makeLatePayment(
     Asset const& asset,
     ApplyView const& view,
     SLE::Ref loan,
-    SLE::ConstRef brokerSle,
+    LoanBrokerEntryR const& brokerSle,
     STAmount const& amount,
     beast::Journal j)
 {
@@ -1815,16 +1845,29 @@ makeLatePayment(
     return std::unexpected(latePaymentComponents.error());
 }
 
-/* Handles regular scheduled payments, including an optional overpayment tail.
+/**
+ * Handles regular scheduled payments, including an optional overpayment tail.
  * Implements the "regular" and "overpayment" branches of the make_payment
  * function from the XLS-66 spec, Section 3.2.4.4.
+ *
+ * @param asset The Loan's asset.
+ * @param view The view, used for rules and the parent close time.
+ * @param loan The Loan being paid.
+ * @param brokerSle The LoanBroker that owns the Loan.
+ * @param amount The amount the borrower sent.
+ * @param paymentType `Regular`, or `Overpayment` to apply any excess to
+ * principal.
+ * @param j Journal for logging.
+ *
+ * @return The parts the payment is split into, or an error TER (for example,
+ * `tecINSUFFICIENT_PAYMENT`).
  */
 std::expected<LoanPaymentParts, TER>
 makeRegularPayment(
     Asset const& asset,
     ApplyView const& view,
     SLE::Ref loan,
-    SLE::ConstRef brokerSle,
+    LoanBrokerEntryR const& brokerSle,
     STAmount const& amount,
     LoanPaymentType const paymentType,
     beast::Journal j)
@@ -2400,18 +2443,12 @@ computeLoanProperties(
     };
 }
 
-/*
- * This is the main function to make a loan payment.
- * This function handles regular, late, full, and overpayments.
- * It is an implementation of the make_payment function from the XLS-66
- * spec. Section 3.2.4.4
- */
 std::expected<LoanPaymentParts, TER>
 loanMakePayment(
     Asset const& asset,
     ApplyView& view,
     SLE::Ref loan,
-    SLE::ConstRef brokerSle,
+    LoanBrokerEntryR const& brokerSle,
     STAmount const& amount,
     LoanPaymentType const paymentType,
     beast::Journal j)

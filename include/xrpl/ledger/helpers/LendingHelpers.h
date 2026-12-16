@@ -7,6 +7,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/LoanBrokerEntry.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
@@ -50,7 +51,7 @@ namespace xrpl {
 [[nodiscard]] TER
 canApplyToBrokerCover(
     ReadView const& view,
-    SLE::ConstRef sleBroker,
+    LoanBrokerEntryR const& sleBroker,
     Asset const& vaultAsset,
     STAmount const& amount,
     beast::Journal j,
@@ -746,12 +747,30 @@ isRounded(Asset const& asset, Number const& value, std::int32_t scale);
 // potential extra work at the end.
 enum class LoanPaymentType { Regular = 0, Late, Full, Overpayment };
 
+/**
+ * Makes a loan payment. Handles regular, late, full, and overpayments.
+ * Implements the make_payment function from the XLS-66 spec, Section 3.2.4.4.
+ *
+ * @param asset The Loan's asset.
+ * @param view The apply view. The Loan is updated in it.
+ * @param loan The Loan being paid.
+ * @param brokerSle The LoanBroker that owns the Loan.
+ * @param amount The amount the borrower sent.
+ * @param paymentType The kind of payment to make.
+ * @param j Journal for logging.
+ *
+ * @return The parts the payment is split into. On error, returns `tecKILLED`
+ * if the Loan is already paid off, `tecEXPIRED` if the payment is late and
+ * `paymentType` is not `Late`, `tecINTERNAL` if the next payment due date is
+ * not set, or the error TER of the payment-type handler (for example,
+ * `tecTOO_SOON` or `tecINSUFFICIENT_PAYMENT`).
+ */
 std::expected<LoanPaymentParts, TER>
 loanMakePayment(
     Asset const& asset,
     ApplyView& view,
     SLE::Ref loan,
-    SLE::ConstRef brokerSle,
+    LoanBrokerEntryR const& brokerSle,
     STAmount const& amount,
     LoanPaymentType const paymentType,
     beast::Journal j);

@@ -7,6 +7,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/LoanBrokerEntry.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
@@ -117,7 +118,7 @@ LoanManage::preclaim(PreclaimContext const& ctx)
     }
 
     auto const loanBrokerID = loanSle->at(sfLoanBrokerID);
-    auto const loanBrokerSle = ctx.view.read(keylet::loanBroker(loanBrokerID));
+    LoanBrokerEntryR const loanBrokerSle(loanBrokerID, ctx.view);
     if (!loanBrokerSle)
     {
         // should be impossible
@@ -176,18 +177,30 @@ LoanManage::calculateDefaultCover(SLE::Ref loanSle, SLE::Ref brokerSle, SLE::Ref
 
 namespace {
 
-// Defaults a Loan on a FixedPrecision Vault. Cover is the raw XLS-66
-// First-Loss Capital amount, capped at the LoanBroker's CoverAvailable and
-// floored so AssetsAvailable + cover lands exactly on its posterior grid (a
-// no-op for integral assets). AssetsAvailable rises by cover through the cash writer;
-// AssetsDeployed drops by the Loan's full PrincipalOutstanding exactly, and
-// AssetsTotal is re-derived from AssetsAvailable + AssetsDeployed by the
-// writer's sync -- this function never touches sfAssetsTotal directly.
+/**
+ * Defaults a Loan on a FixedPrecision Vault. Cover is the raw XLS-66
+ * First-Loss Capital amount, capped at the LoanBroker's CoverAvailable and
+ * floored so AssetsAvailable + cover lands exactly on its posterior grid (a
+ * no-op for integral assets). AssetsAvailable rises by cover through the cash
+ * writer; AssetsDeployed drops by the Loan's full PrincipalOutstanding
+ * exactly, and AssetsTotal is re-derived from AssetsAvailable +
+ * AssetsDeployed by the writer's sync. This function never touches
+ * sfAssetsTotal directly.
+ *
+ * @param view The apply view.
+ * @param loanSle The Loan to default.
+ * @param brokerSle The LoanBroker that owns the Loan. Its DebtTotal and
+ * CoverAvailable are updated.
+ * @param vaultSle The Vault that funds the LoanBroker.
+ * @param j Journal for logging.
+ *
+ * @return `tesSUCCESS` on success, or the error TER from the cover transfer.
+ */
 [[nodiscard]] TER
 defaultLoanFixedPrecision(
     ApplyView& view,
     SLE::Ref loanSle,
-    SLE::Ref brokerSle,
+    LoanBrokerEntryW& brokerSle,
     SLE::Ref vaultSle,
     beast::Journal j)
 {
@@ -195,7 +208,8 @@ defaultLoanFixedPrecision(
     Number const scheduledInterest = loanSle->at(sfTotalValueOutstanding) - principalOutstanding -
         loanSle->at(sfManagementFeeOutstanding);
 
-    STAmount const coverAmount = LoanManage::calculateDefaultCover(loanSle, brokerSle, vaultSle);
+    STAmount const coverAmount =
+        LoanManage::calculateDefaultCover(loanSle, brokerSle.mutableRawSle(), vaultSle);
 
     // The broker's CoverAvailable decrease and the broker-to-vault transfer
     // both use this amount. AssetsAvailable + cover is exact unless
@@ -220,7 +234,7 @@ defaultLoanFixedPrecision(
 
     brokerSle->at(sfDebtTotal) -= principalOutstanding;
     brokerSle->at(sfCoverAvailable) -= coverAmount;
-    view.update(brokerSle);
+    brokerSle.updateInView();
 
     loanSle->setFlag(lsfLoanDefault);
     loanSle->at(sfTotalValueOutstanding) = 0;
@@ -249,7 +263,7 @@ TER
 LoanManage::defaultLoan(
     ApplyView& view,
     SLE::Ref loanSle,
-    SLE::Ref brokerSle,
+    LoanBrokerEntryW& brokerSle,
     SLE::Ref vaultSle,
     beast::Journal j)
 {
@@ -373,7 +387,7 @@ LoanManage::defaultLoan(
             // LCOV_EXCL_STOP
         }
         coverAvailableProxy -= defaultCovered;
-        view.update(brokerSle);
+        brokerSle.updateInView();
     }
 
     // Update the Loan object:
@@ -544,7 +558,7 @@ LoanManage::doApply()
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     auto const brokerID = loanSle->at(sfLoanBrokerID);
-    auto const brokerSle = view.peek(keylet::loanBroker(brokerID));
+    LoanBrokerEntryW brokerSle(brokerID, view);
     if (!brokerSle)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
