@@ -8,6 +8,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PayChan.h>
@@ -81,7 +82,7 @@ PaymentChannelClaim::preflight(PreflightContext const& ctx)
             return temBAD_AMOUNT;
 
         Keylet const k(ltPAYCHAN, ctx.tx[sfChannel]);
-        if (!publicKeyType(ctx.tx[sfPublicKey], ctx.rules))
+        if (!isKeyAllowed(ctx.tx[sfPublicKey], KeyRole::Account, ctx.rules))
             return temMALFORMED;
 
         if (ctx.rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(ctx.tx[sfPublicKey]))
@@ -166,7 +167,7 @@ PaymentChannelClaim::doApply()
         if (ctx_.tx[~sfSignature])
         {
             auto const& storedKey = (*slep)[sfPublicKey];
-            if (!publicKeyType(storedKey))
+            if (!isKeyAllowed(storedKey, KeyRole::Account, ctx_.view().rules()))
             {
                 // A non-key value stored in sfPublicKey should be impossible;
                 // tefBAD_LEDGER prevents this transaction from being broadcast.

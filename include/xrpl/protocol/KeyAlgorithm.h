@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <span>
 #include <type_traits>
+#include <utility>
 
 namespace xrpl {
 
@@ -17,6 +18,7 @@ class Buffer;
 class PublicKey;
 class Rules;
 class SecretKey;
+class Seed;
 class Slice;
 
 /**
@@ -113,6 +115,11 @@ struct KeyOperations
      * Derive the public key of a secret key.
      */
     PublicKey (*derivePublic)(SecretKey const& sk);
+
+    /**
+     * Derive a key pair from a seed. A row with KeyRole::Account sets it.
+     */
+    std::pair<PublicKey, SecretKey> (*keyPairFromSeed)(Seed const& seed);
 };
 
 /**

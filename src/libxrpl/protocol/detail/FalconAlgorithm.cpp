@@ -6,12 +6,14 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/detail/falcon.h>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <utility>
 
 // The PQClean header declares C functions without extern "C".
 extern "C" {
@@ -101,6 +103,13 @@ falconDerivePublic(SecretKey const& sk)
     return PublicKey{Slice{pk, sizeof(pk)}};
 }
 
+std::pair<PublicKey, SecretKey>
+falconKeyPairFromSeed(Seed const& seed)
+{
+    auto const sk = generateSecretKey(KeyType::Falcon, seed);
+    return {falconDerivePublic(sk), sk};
+}
+
 }  // namespace
 
 constinit KeyOperations const kFalconOperations{
@@ -109,6 +118,7 @@ constinit KeyOperations const kFalconOperations{
     .signMessage = &falconSignMessage,
     .verifyMessage = &falconVerifyMessage,
     .derivePublic = &falconDerivePublic,
+    .keyPairFromSeed = &falconKeyPairFromSeed,
 };
 
 }  // namespace xrpl::detail
