@@ -321,8 +321,7 @@ SponsorshipSet::createSponsorship(
 
     // NOLINTNEXTLINE(readability-suspicious-call-argument)
     sponsorAccSle.increaseOwnerCount(1, sponsorPtr(reserveSponsorAccSle));
-    if (reserveSponsorAccSle.has_value())
-        addSponsorToLedgerEntry(newSle, reserveSponsorAccSle->rawSle());
+    addSponsorToLedgerEntry(newSle, rawSleOrNull(reserveSponsorAccSle));
 
     ctx_.view().insert(newSle);
     return tesSUCCESS;
