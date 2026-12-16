@@ -107,6 +107,14 @@ struct FailingAllocator
     }
 };
 
+using FailingMap = AgedUnorderedMap<
+    std::size_t,
+    std::size_t,
+    std::chrono::steady_clock,
+    std::hash<std::size_t>,
+    std::equal_to<std::size_t>,
+    FailingAllocator<std::pair<std::size_t const, std::size_t>>>;
+
 }  // namespace
 
 TEST(AgedUnorderedContainer, clear_keeps_the_container_usable)
@@ -140,14 +148,6 @@ TEST(AgedUnorderedContainer, copy_assignment_to_a_container_with_more_buckets)
 
 TEST(AgedUnorderedContainer, assignment_that_cannot_allocate_keeps_the_container_usable)
 {
-    using FailingMap = AgedUnorderedMap<
-        std::size_t,
-        std::size_t,
-        std::chrono::steady_clock,
-        std::hash<std::size_t>,
-        std::equal_to<std::size_t>,
-        FailingAllocator<std::pair<std::size_t const, std::size_t>>>;
-
     Clock clock;
     FailingMap target(clock);
     for (auto i = 0uz; i < kMany; ++i)
@@ -160,6 +160,23 @@ TEST(AgedUnorderedContainer, assignment_that_cannot_allocate_keeps_the_container
     for (auto i = 0uz; i < kMany / 2; ++i)
         target.emplace(i, i);
     EXPECT_EQ(target.size(), kMany / 2);
+}
+
+TEST(AgedUnorderedContainer, insertion_that_cannot_allocate_keeps_the_container_usable)
+{
+    Clock clock;
+    FailingMap map(clock);
+    for (auto i = 0uz; i < kMany; ++i)
+    {
+        // The first allocation of an insertion is that of the new buckets, if it needs them.
+        gFailNextAllocation = true;
+        EXPECT_THROW(map.emplace(i, i), std::bad_alloc);
+        map.emplace(i, i);
+    }
+
+    ASSERT_EQ(map.size(), kMany);
+    for (auto i = 0uz; i < kMany; ++i)
+        ASSERT_NE(map.find(i), map.end()) << i;
 }
 
 TEST(AgedUnorderedContainer, move_assignment_to_a_container_with_more_buckets)
