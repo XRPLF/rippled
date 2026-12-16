@@ -268,10 +268,16 @@ private:
      * from it.
      *
      * The hash table copies the hash function and the key equality in each lookup, so a copy of
-     * them must be cheap.
+     * them must be cheap. A copy of them may throw. A swap of them must not throw.
      */
     class Table
     {
+        // A swap that throws after a part of the exchange leaves two tables that mix the state
+        // of both.
+        static_assert(
+            std::is_nothrow_swappable_v<Hash> && std::is_nothrow_swappable_v<KeyEqual>,
+            "The swap of the hash function and of the key equality must not throw.");
+
         using VecType = std::vector<
             BucketType,
             typename std::allocator_traits<Allocator>::template rebind_alloc<BucketType>>;
@@ -347,7 +353,8 @@ private:
          * Take the elements, the buckets and the maximum load factor of another table.
          *
          * The other table becomes an empty table with new buckets and with a copy of the hash
-         * function and of the key equality.
+         * function and of the key equality. The other table does not change if the allocation
+         * of the buckets or one of the copies throws.
          *
          * @param other The table to move from.
          */
@@ -747,6 +754,40 @@ private:
         ElementAllocatorTraits::destroy(config_.alloc(), p);
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
         ElementAllocatorTraits::deallocate(config_.alloc(), const_cast<Element*>(p), 1);
+    }
+
+    /**
+     * Destroys an element that is in neither the age list nor the table.
+     */
+    struct ElementDeleter
+    {
+        AgedUnorderedContainer* container;
+
+        /**
+         * @param p The element.
+         */
+        void
+        operator()(Element* p) const
+        {
+            container->deleteElement(p);
+        }
+    };
+
+    using ElementPtr = std::unique_ptr<Element, ElementDeleter>;
+
+    /**
+     * Make an element that is destroyed again unless the caller releases it. The caller
+     * releases the element when the table has it, because a lookup in the table can throw.
+     *
+     * @tparam Args The types of the constructor arguments of the value.
+     * @param args The constructor arguments of the value.
+     * @return The owner of the new element.
+     */
+    template <class... Args>
+    ElementPtr
+    newOwnedElement(Args&&... args)
+    {
+        return ElementPtr(newElement(std::forward<Args>(args)...), ElementDeleter{this});
     }
 
     /**
@@ -2905,9 +2946,9 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     requires MaybeMulti
 {
     maybeRehash(1);
-    Element* const p(newElement(value));
-    chronological.list_.push_back(*p);
+    auto p(newOwnedElement(value));
     auto const iter(table_.insert(*p));
+    chronological.list_.push_back(*p.release());
     return Iterator(iter);
 }
 
@@ -2955,9 +2996,9 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     requires(MaybeMulti && !MaybeMap)
 {
     maybeRehash(1);
-    Element* const p(newElement(std::move(value)));
-    chronological.list_.push_back(*p);
+    auto p(newOwnedElement(std::move(value)));
     auto const iter(table_.insert(*p));
+    chronological.list_.push_back(*p.release());
     return Iterator(iter);
 }
 
@@ -2980,14 +3021,13 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     maybeRehash(1);
     // VFALCO NOTE Its unfortunate that we need to
     //             construct element here
-    Element* const p(newElement(std::forward<Args>(args)...));
+    auto p(newOwnedElement(std::forward<Args>(args)...));
     auto const result(table_.insert(*p));
     if (result.second)
     {
-        chronological.list_.push_back(*p);
+        chronological.list_.push_back(*p.release());
         return std::make_pair(Iterator(result.first), true);
     }
-    deleteElement(p);
     return std::make_pair(Iterator(result.first), false);
 }
 
@@ -3008,9 +3048,9 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     requires MaybeMulti
 {
     maybeRehash(1);
-    Element* const p(newElement(std::forward<Args>(args)...));
-    chronological.list_.push_back(*p);
+    auto p(newOwnedElement(std::forward<Args>(args)...));
     auto const iter(table_.insert(*p));
+    chronological.list_.push_back(*p.release());
     return Iterator(iter);
 }
 
@@ -3034,16 +3074,15 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     maybeRehash(1);
     // VFALCO NOTE Its unfortunate that we need to
     //             construct element here
-    Element* const p(newElement(std::forward<Args>(args)...));
+    auto p(newOwnedElement(std::forward<Args>(args)...));
     typename ContType::insert_commit_data d;
     auto const result(table_.insertCheck(extract(p->value), d));
     if (result.second)
     {
         auto const iter(table_.insertCommit(*p, d));
-        chronological.list_.push_back(*p);
+        chronological.list_.push_back(*p.release());
         return std::make_pair(Iterator(iter), true);
     }
-    deleteElement(p);
     return std::make_pair(Iterator(result.first), false);
 }
 
@@ -3287,9 +3326,9 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     ValueType const& value) -> Iterator
     requires MaybeMulti
 {
-    Element* const p(newElement(value));
-    chronological.list_.push_back(*p);
+    auto p(newOwnedElement(value));
     auto const iter(table_.insert(*p));
+    chronological.list_.push_back(*p.release());
     return Iterator(iter);
 }
 
