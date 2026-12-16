@@ -18,16 +18,19 @@
 #include <xrpld/rpc/Role.h>
 #include <xrpld/rpc/handlers/Handlers.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/core/Job.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
@@ -38,6 +41,7 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/SeqProxy.h>
@@ -54,6 +58,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -1958,6 +1963,45 @@ struct PayChan_test : public beast::unit_test::Suite
     }
 
     void
+    testStoredKeyOfNoAlgorithm(FeatureBitset features)
+    {
+        testcase("Stored key of no algorithm");
+        using namespace jtx;
+        using namespace std::literals::chrono_literals;
+        Env env{*this, features};
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        env.fund(XRP(10'000), alice, bob);
+        env.close();
+
+        auto const chan = channel(alice, bob, env.seq(alice));
+        env(create(alice, bob, XRP(1'000), 100s, alice.pk()));
+        env.close();
+
+        // No transaction can store such a key, so the entry is replaced in
+        // the open ledger. The key has the size of a key, with a first byte
+        // that no algorithm has. A close after this would drop the
+        // replacement.
+        BEAST_EXPECT(env.app().getOpenLedger().modify([&chan](OpenView& view, beast::Journal) {
+            auto const sle = view.read({ltPAYCHAN, chan});
+            if (!sle)
+                return false;
+            auto const replacement = std::make_shared<SLE>(*sle);
+            replacement->setFieldVL(sfPublicKey, Blob(33, 0x09));
+            view.rawReplace(replacement);
+            return true;
+        }));
+
+        auto const authAmt = XRP(100);
+        auto const sig = signClaimAuth(alice.pk(), alice.sk(), chan, authAmt);
+        env(claim(bob, chan, authAmt.value(), authAmt.value(), Slice(sig), alice.pk()),
+            Ter(tefBAD_LEDGER));
+        BEAST_EXPECTS(
+            channelBalance(*env.current(), chan) == XRP(0),
+            channelBalance(*env.current(), chan).getText());
+    }
+
+    void
     testMetaAndOwnership(FeatureBitset features)
     {
         testcase("Metadata & Ownership");
@@ -2317,6 +2361,7 @@ struct PayChan_test : public beast::unit_test::Suite
         testAuthVerifyRPC(features);
         testOptionalFields(features);
         testMalformedPK(features);
+        testStoredKeyOfNoAlgorithm(features);
         testMetaAndOwnership(features);
         testAccountDelete(features);
         testUsingTickets(features);

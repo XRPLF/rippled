@@ -369,6 +369,23 @@ TEST(KeyAlgorithm, base58_round_trip_per_row)
     }
 }
 
+TEST(KeyAlgorithm, account_row_makes_its_key_pair_from_a_seed)
+{
+    auto const seed = generateSeed("masterpassphrase");
+
+    for (auto const& row : kKeyAlgorithms)
+    {
+        if (!intersects(row.roles, KeyRole::Account))
+            continue;
+
+        SCOPED_TRACE(to_string(row.type));
+        ASSERT_NE(row.operations->keyPairFromSeed, nullptr);
+
+        auto const [pk, sk] = generateKeyPair(row.type, seed);
+        EXPECT_EQ(derivePublicKey(row.type, sk), pk);
+    }
+}
+
 TEST(KeyAlgorithm, operations_sign_and_verify)
 {
     auto const seed = generateSeed("masterpassphrase");

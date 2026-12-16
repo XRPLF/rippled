@@ -11,12 +11,14 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 
 #pragma push_macro("L")
 #pragma push_macro("K")
@@ -264,6 +266,13 @@ derivePublic(SecretKey const& sk)
     return PublicKey{Slice{pkData, CRYPTO_PUBLICKEYBYTES}};
 }
 
+std::pair<PublicKey, SecretKey>
+keyPairFromSeed(Seed const& seed)
+{
+    auto const sk = generateSecretKey(KeyType::Dilithium, seed);
+    return {derivePublic(sk), sk};
+}
+
 }  // namespace
 
 constinit KeyOperations const kDilithiumOperations{
@@ -272,6 +281,7 @@ constinit KeyOperations const kDilithiumOperations{
     .signMessage = &signMessage,
     .verifyMessage = &verifyMessage,
     .derivePublic = &derivePublic,
+    .keyPairFromSeed = &keyPairFromSeed,
 };
 
 }  // namespace xrpl::detail

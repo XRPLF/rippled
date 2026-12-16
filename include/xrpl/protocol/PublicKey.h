@@ -66,7 +66,7 @@ public:
      * Create a public key.
      *
      * Preconditions:
-     *     publicKeyType(slice) != std::nullopt, or the slice is an account
+     *     keyAlgorithmOf(slice) != nullptr, or the slice is an account
      *     reference or a validator reference
      */
     explicit PublicKey(Slice const& slice);
@@ -180,7 +180,9 @@ parseBase58(TokenType type, std::string const& s);
 /**
  * Returns the type of public key.
  *
- * Reads no amendment.
+ * The lookup reads no rules, so it accepts a key whose algorithm needs an
+ * amendment. A site with a ledger calls isKeyAllowed() with the rules of the
+ * ledger.
  *
  * @return std::nullopt If the public key does not
  *         represent a known type, or is a reference.
