@@ -46,7 +46,11 @@ work without `ca-certificates` being installed in the base image.
    - compiles the C++ test programs in
      [`test_files/cpp/sources/`](./test_files/cpp/sources) with both `g++` and
      `clang++`, and sanitizers (their runtimes linked statically), and an MSan
-     program with `msan-clang++` (see [MSan libc++](#msan-libc)), and
+     program with `msan-clang++` (see [MSan libc++](#msan-libc)),
+   - checks with
+     [`test_files/cpp/check-reports.sh`](./test_files/cpp/check-reports.sh)
+     that each sanitizer report names its function and source line (the clang
+     runtimes use `llvm-symbolizer` for it), and
    - compiles the Rust test programs in
      [`test_files/rust/sources/`](./test_files/rust/sources) with `rustc`, and
      builds the [`test_files/rust/proc_macro/`](./test_files/rust/proc_macro)
