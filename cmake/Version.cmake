@@ -1,3 +1,5 @@
+include_guard(GLOBAL)
+
 find_package(Git)
 
 set(GIT_BUILD_BRANCH "")

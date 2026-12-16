@@ -7,7 +7,8 @@
    so they can be called unconditionally.
 
    target_enable_coverage(<target> <PRIVATE|PUBLIC|INTERFACE>)
-     Compile and link the target, or its consumers, with coverage instrumentation.
+     Compile and link the target, or its consumers, with coverage
+     instrumentation.
 
    add_coverage_report(<name>
                        [FORMAT html-details|html|xml|json|lcov|txt]
@@ -33,7 +34,7 @@ if(NOT coverage)
 endif()
 
 if(is_msvc)
-    message(FATAL_ERROR "Coverage is not supported with MSVC")
+    message(FATAL_ERROR "coverage=ON is not supported with MSVC")
 endif()
 
 set(coverage_compile_options --coverage -fprofile-update=atomic)
