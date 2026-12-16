@@ -253,7 +253,7 @@ struct FoldedEqual
 /**
  * The record of the storage that a set of TrackingAllocator objects gave out.
  */
-struct AllocationLog
+struct TrackingLog
 {
     // The identifier of the allocator of each block that is not freed.
     std::map<void const*, int> live;
@@ -277,14 +277,14 @@ struct TrackingAllocator
     using propagate_on_container_swap = std::true_type;
     // NOLINTEND(readability-identifier-naming)
 
-    AllocationLog* log;
+    TrackingLog* log;
     int id;
 
     /**
      * @param log The record of the storage, which must exist for longer than the allocator.
      * @param id The identifier of the allocator.
      */
-    TrackingAllocator(AllocationLog& log, int id) : log(&log), id(id)
+    TrackingAllocator(TrackingLog& log, int id) : log(&log), id(id)
     {
     }
 
@@ -2373,13 +2373,16 @@ TYPED_TEST(AgedUnorderedAssociativeContainer, observers_give_the_hash_and_the_ke
 
 TYPED_TEST(AgedUnorderedAssociativeContainer, rehash_keeps_the_elements_and_their_iterators)
 {
+    using Iterator = TypeParam::Iterator;
+    using ValueType = TypeParam::ValueType;
+
     /**
      * An iterator to an element and the address of the element, from before the rehash.
      */
     struct Held
     {
-        TypeParam::Iterator position;
-        TypeParam::ValueType const* address;
+        Iterator position;
+        ValueType const* address;
     };
 
     auto const& v = this->values;
@@ -2471,7 +2474,7 @@ TYPED_TEST(AgedAssociativeContainer, allocator_with_state_frees_what_it_allocate
 
     auto const& v = this->values;
     Values<TypeParam> const other{this->extra};
-    AllocationLog log;
+    TrackingLog log;
     {
         Allocator const first(log, 1);
         Allocator const second(log, 2);
@@ -2551,7 +2554,7 @@ TYPED_TEST(AgedAssociativeContainer, emplace_that_throws_changes_nothing)
     using Allocator = TrackingAllocator<ValueFor<TypeParam, Fragile>>;
     using Cont = Rebuilt<TypeParam, Fragile, FragileHash, Allocator>;
 
-    AllocationLog log;
+    TrackingLog log;
     {
         Cont c(this->clock, Allocator(log, 1));
         ++this->clock;
