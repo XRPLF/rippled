@@ -4206,7 +4206,10 @@ private:
             BEAST_EXPECT(trustedKeys->listed(validator.masterPublic));
             BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
             BEAST_EXPECT(changes.added.contains(calcNodeID(validator.masterPublic)));
-            BEAST_EXPECT(trustedKeys->getQuorumKeys().second.contains(validator.signingPublic));
+            BEAST_EXPECT(
+                trustedKeys->getQuorumKeys().second.contains(calcNodeID(validator.masterPublic)));
+            BEAST_EXPECT(
+                trustedKeys->getTrustedKey(validator.signingPublic) == validator.masterPublic);
 
             // the same blob again is the same sequence and changes nothing
             BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::SameSequence);
@@ -4225,13 +4228,18 @@ private:
             BEAST_EXPECT(apply(*trustedKeys, publisher, blob) == ListDisposition::Accepted);
             updateTrusted(*trustedKeys, now, false);
             BEAST_EXPECT(trustedKeys->trusted(validator.masterPublic));
-            BEAST_EXPECT(trustedKeys->getQuorumKeys().second.contains(validator.masterPublic));
+            // The manifest was left out, so the master key is the signing key.
+            BEAST_EXPECT(manifests.getSigningKey(validator.masterPublic) == validator.masterPublic);
+            BEAST_EXPECT(!trustedKeys->trusted(validator.signingPublic));
 
             auto const changes = updateTrusted(*trustedKeys, now, true);
             BEAST_EXPECT(changes.added.empty() && changes.removed.empty());
-            auto const signingKeys = trustedKeys->getQuorumKeys().second;
-            BEAST_EXPECT(signingKeys.contains(validator.signingPublic));
-            BEAST_EXPECT(!signingKeys.contains(validator.masterPublic));
+            BEAST_EXPECT(
+                trustedKeys->getQuorumKeys().second.contains(calcNodeID(validator.masterPublic)));
+            BEAST_EXPECT(
+                manifests.getSigningKey(validator.masterPublic) == validator.signingPublic);
+            BEAST_EXPECT(
+                trustedKeys->getTrustedKey(validator.signingPublic) == validator.masterPublic);
         }
         {
             // (3) a Falcon validator in a pending list stored before QuantumFalconFalcon is listed
