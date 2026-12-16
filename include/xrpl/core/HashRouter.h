@@ -22,7 +22,10 @@ enum class HashRouterFlags : std::uint16_t {
     UNDEFINED = 0x00,
     BAD = 0x02,  // Temporarily bad
     SAVED = 0x04,
-    HELD = 0x08,     // Held by LedgerMaster after potential processing failure
+    // Held by LedgerMaster after potential processing failure. On the id of a
+    // validation, set by PeerImp: a validation by a uov reference that was
+    // dropped for want of its manifest or of QuantumUOV; a copy is parsed again.
+    HELD = 0x08,
     TRUSTED = 0x10,  // Comes from a trusted source
 
     // Private flags. Each group is owned by one file; do not read, set, or
