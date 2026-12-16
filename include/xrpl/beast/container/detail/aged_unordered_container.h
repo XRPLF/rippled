@@ -1,48 +1,58 @@
 #pragma once
 
-#include <xrpl/beast/clock/abstract_clock.h>
 #include <xrpl/beast/container/aged_container.h>
 #include <xrpl/beast/container/detail/aged_associative_container.h>
+#include <xrpl/beast/container/detail/aged_container_base.h>
 #include <xrpl/beast/container/detail/aged_container_iterator.h>
-#include <xrpl/beast/container/detail/empty_base_optimization.h>
-#include <xrpl/beast/utility/instrumentation.h>
 
-#include <boost/intrusive/list.hpp>
-#include <boost/intrusive/unordered_set.hpp>
+#include <boost/multi_index/hashed_index.hpp>
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <functional>
 #include <initializer_list>
-#include <iterator>
 #include <memory>
-#include <stdexcept>
-#include <tuple>
 #include <type_traits>
 #include <utility>
-#include <vector>
-
-/*
-
-TODO
-
-- Add constructor variations that take a bucket count
-
-- Review for noexcept and exception guarantees
-
-- Call the safe version of is_permutation that takes 4 iterators
-
-*/
-
-#ifndef BEAST_NO_CXX14_IS_PERMUTATION
-#define BEAST_NO_CXX14_IS_PERMUTATION 1
-#endif
 
 namespace beast {
 namespace detail {
+
+/**
+ * The base class of an unordered aged container.
+ *
+ * @tparam IsMulti true if more than one element can have the same key.
+ * @tparam IsMap true if the value is a pair of a key and a mapped value.
+ * @tparam Key The key type.
+ * @tparam T The mapped type.
+ * @tparam Clock The clock type.
+ * @tparam Hash The hash function type.
+ * @tparam KeyEqual The key equality type.
+ * @tparam Allocator The allocator type.
+ */
+template <
+    bool IsMulti,
+    bool IsMap,
+    class Key,
+    class T,
+    class Clock,
+    class Hash,
+    class KeyEqual,
+    class Allocator>
+using AgedUnorderedContainerBase = AgedContainerBase<
+    IsMulti,
+    IsMap,
+    Key,
+    T,
+    Clock,
+    Allocator,
+    std::conditional_t<
+        IsMulti,
+        boost::multi_index::
+            hashed_non_unique<AgedContainerKeyOf<IsMap, Key, T, Clock>, Hash, KeyEqual>,
+        boost::multi_index::
+            hashed_unique<AgedContainerKeyOf<IsMap, Key, T, Clock>, Hash, KeyEqual>>>;
 
 /**
  * Associative container where each element is also indexed by time.
@@ -59,6 +69,17 @@ namespace detail {
  * whose items expire after a certain amount of time. The chronological
  * iterators allow for fully customizable expiration strategies.
  *
+ * A copy gets the time of the clock for each element. A move construction keeps the times.
+ *
+ * @tparam IsMulti true if more than one element can have the same key.
+ * @tparam IsMap true if the value is a pair of a key and a mapped value.
+ * @tparam Key The key type.
+ * @tparam T The mapped type.
+ * @tparam Clock The clock type.
+ * @tparam Hash The hash function type.
+ * @tparam KeyEqual The key equality type.
+ * @tparam Allocator The allocator type.
+ *
  * @see AgedUnorderedSet, AgedUnorderedMultiset
  * @see AgedUnorderedMap, AgedUnorderedMultimap
  */
@@ -72,662 +93,29 @@ template <
     class KeyEqual = std::equal_to<Key>,
     class Allocator = std::allocator<std::conditional_t<IsMap, std::pair<Key const, T>, Key>>>
 class AgedUnorderedContainer
+    : public AgedUnorderedContainerBase<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
 {
+    using Base =
+        AgedUnorderedContainerBase<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>;
+    using KeyIndexType = Base::KeyIndexType;
+
 public:
-    using ClockType = AbstractClock<Clock>;
-    using TimePoint = ClockType::time_point;
-    using Duration = ClockType::duration;
-    using KeyType = Key;
-    using MappedType = T;
-    using ValueType = std::conditional_t<IsMap, std::pair<Key const, T>, Key>;
-    using SizeType = std::size_t;
-    using DifferenceType = std::ptrdiff_t;
+    using ClockType = Base::ClockType;
+    using ValueType = Base::ValueType;
+    using SizeType = Base::SizeType;
+    using Iterator = Base::Iterator;
+    using ConstIterator = Base::ConstIterator;
 
     // Introspection (for unit tests)
     using IsUnorderedType = std::true_type;
-    using IsMultiType = std::integral_constant<bool, IsMulti>;
-    using IsMapType = std::integral_constant<bool, IsMap>;
 
-private:
-    static Key const&
-    extract(ValueType const& value)
-    {
-        return AgedAssociativeContainerExtractT<IsMap>()(value);
-    }
-
-    // VFALCO TODO hoist to remove template argument dependencies
-    struct Element : boost::intrusive::unordered_set_base_hook<
-                         boost::intrusive::link_mode<boost::intrusive::normal_link>>,
-                     boost::intrusive::list_base_hook<
-                         boost::intrusive::link_mode<boost::intrusive::normal_link>>
-    {
-        // Stash types here so the iterator doesn't
-        // need to see the container declaration.
-        struct Stashed
-        {
-            explicit Stashed() = default;
-
-            using ValueType = AgedUnorderedContainer::ValueType;
-            using TimePoint = AgedUnorderedContainer::TimePoint;
-        };
-
-        Element(TimePoint const& when, ValueType const& value) : value(value), when(when)
-        {
-        }
-
-        Element(TimePoint const& when, ValueType&& value) : value(std::move(value)), when(when)
-        {
-        }
-
-        template <class... Args>
-        Element(TimePoint const& when, Args&&... args)
-            requires(std::is_constructible_v<ValueType, Args...>)
-            : value(std::forward<Args>(args)...), when(when)
-        {
-        }
-
-        ValueType value;
-        TimePoint when;
-    };
-
-    // VFALCO TODO hoist to remove template argument dependencies
-    class ValueHash : public Hash
-    {
-    public:
-        using ArgumentType = Element;
-        using ResultType = size_t;
-
-        ValueHash() = default;
-
-        ValueHash(Hash const& h) : Hash(h)
-        {
-        }
-
-        std::size_t
-        operator()(Element const& e) const
-        {
-            return Hash::operator()(extract(e.value));
-        }
-
-        Hash&
-        hashFunction()
-        {
-            return *this;
-        }
-
-        [[nodiscard]] Hash const&
-        hashFunction() const
-        {
-            return *this;
-        }
-    };
-
-    // Compares value_type against element, used in find/insert_check
-    // VFALCO TODO hoist to remove template argument dependencies
-    class KeyValueEqual : public KeyEqual
-    {
-    public:
-        using FirstArgumentType = Key;
-        using SecondArgumentType = Element;
-        using ResultType = bool;
-
-        KeyValueEqual() = default;
-
-        KeyValueEqual(KeyEqual const& keyEqual) : KeyEqual(keyEqual)
-        {
-        }
-
-        bool
-        operator()(Key const& k, Element const& e) const
-        {
-            return KeyEqual::operator()(k, extract(e.value));
-        }
-
-        bool
-        operator()(Element const& e, Key const& k) const
-        {
-            return KeyEqual::operator()(extract(e.value), k);
-        }
-
-        bool
-        operator()(Element const& lhs, Element const& rhs) const
-        {
-            return KeyEqual::operator()(extract(lhs.value), extract(rhs.value));
-        }
-
-        KeyEqual&
-        keyEq()
-        {
-            return *this;
-        }
-
-        [[nodiscard]] KeyEqual const&
-        keyEq() const
-        {
-            return *this;
-        }
-    };
-
-    using ListType =
-        boost::intrusive::make_list<Element, boost::intrusive::constant_time_size<false>>::type;
-
-    using ContType = std::conditional_t<
-        IsMulti,
-        typename boost::intrusive::make_unordered_multiset<
-            Element,
-            boost::intrusive::constant_time_size<true>,
-            boost::intrusive::hash<ValueHash>,
-            boost::intrusive::equal<KeyValueEqual>,
-            boost::intrusive::cache_begin<true>>::type,
-        typename boost::intrusive::make_unordered_set<
-            Element,
-            boost::intrusive::constant_time_size<true>,
-            boost::intrusive::hash<ValueHash>,
-            boost::intrusive::equal<KeyValueEqual>,
-            boost::intrusive::cache_begin<true>>::type>;
-
-    using BucketType = ContType::bucket_type;
-    using BucketTraits = ContType::bucket_traits;
-
-    using ElementAllocator = std::allocator_traits<Allocator>::template rebind_alloc<Element>;
-
-    using ElementAllocatorTraits = std::allocator_traits<ElementAllocator>;
-
-    using BucketAllocator = std::allocator_traits<Allocator>::template rebind_alloc<Element>;
-
-    using BucketAllocatorTraits = std::allocator_traits<BucketAllocator>;
-
-    class ConfigT : private ValueHash,
-                    private KeyValueEqual,
-                    private beast::detail::EmptyBaseOptimization<ElementAllocator>
-    {
-    public:
-        explicit ConfigT(ClockType& clock) : clock(clock)
-        {
-        }
-
-        ConfigT(ClockType& clock, Hash const& hash) : ValueHash(hash), clock(clock)
-        {
-        }
-
-        ConfigT(ClockType& clock, KeyEqual const& keyEqual) : KeyValueEqual(keyEqual), clock(clock)
-        {
-        }
-
-        ConfigT(ClockType& clock, Allocator const& alloc)
-            : beast::detail::EmptyBaseOptimization<ElementAllocator>(alloc), clock(clock)
-        {
-        }
-
-        ConfigT(ClockType& clock, Hash const& hash, KeyEqual const& keyEqual)
-            : ValueHash(hash), KeyValueEqual(keyEqual), clock(clock)
-        {
-        }
-
-        ConfigT(ClockType& clock, Hash const& hash, Allocator const& alloc)
-            : ValueHash(hash)
-            , beast::detail::EmptyBaseOptimization<ElementAllocator>(alloc)
-            , clock(clock)
-        {
-        }
-
-        ConfigT(ClockType& clock, KeyEqual const& keyEqual, Allocator const& alloc)
-            : KeyValueEqual(keyEqual)
-            , beast::detail::EmptyBaseOptimization<ElementAllocator>(alloc)
-            , clock(clock)
-        {
-        }
-
-        ConfigT(
-            ClockType& clock,
-            Hash const& hash,
-            KeyEqual const& keyEqual,
-            Allocator const& alloc)
-            : ValueHash(hash)
-            , KeyValueEqual(keyEqual)
-            , beast::detail::EmptyBaseOptimization<ElementAllocator>(alloc)
-            , clock(clock)
-        {
-        }
-
-        ConfigT(ConfigT const& other)
-            : ValueHash(other.hashFunction())
-            , KeyValueEqual(other.keyEq())
-            , beast::detail::EmptyBaseOptimization<ElementAllocator>(
-                  ElementAllocatorTraits::select_on_container_copy_construction(other.alloc()))
-            , clock(other.clock)
-        {
-        }
-
-        ConfigT(ConfigT const& other, Allocator const& alloc)
-            : ValueHash(other.hashFunction())
-            , KeyValueEqual(other.keyEq())
-            , beast::detail::EmptyBaseOptimization<ElementAllocator>(alloc)
-            , clock(other.clock)
-        {
-        }
-
-        ConfigT(ConfigT&& other)
-            : ValueHash(std::move(other.hashFunction()))
-            , KeyValueEqual(std::move(other.keyEq()))
-            , beast::detail::EmptyBaseOptimization<ElementAllocator>(std::move(other.alloc()))
-            , clock(other.clock)
-        {
-        }
-
-        ConfigT(
-            ConfigT&& other,  // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
-            Allocator const& alloc)
-            : ValueHash(std::move(other.hashFunction()))
-            , KeyValueEqual(std::move(other.keyEq()))
-            , beast::detail::EmptyBaseOptimization<ElementAllocator>(alloc)
-            , clock(other.clock)
-        {
-        }
-
-        ConfigT&
-        operator=(ConfigT const& other)
-        {
-            hashFunction() = other.hashFunction();
-            keyEq() = other.keyEq();
-            alloc() = other.alloc();
-            clock = other.clock;
-            return *this;
-        }
-
-        ConfigT&
-        operator=(ConfigT&& other)
-        {
-            hashFunction() = std::move(other.hashFunction());
-            keyEq() = std::move(other.keyEq());
-            alloc() = std::move(other.alloc());
-            clock = other.clock;
-            return *this;
-        }
-
-        ValueHash&
-        valueHash()
-        {
-            return *this;
-        }
-
-        [[nodiscard]] ValueHash const&
-        valueHash() const
-        {
-            return *this;
-        }
-
-        Hash&
-        hashFunction()
-        {
-            return ValueHash::hashFunction();
-        }
-
-        [[nodiscard]] Hash const&
-        hashFunction() const
-        {
-            return ValueHash::hashFunction();
-        }
-
-        KeyValueEqual&
-        keyValueEqual()
-        {
-            return *this;
-        }
-
-        [[nodiscard]] KeyValueEqual const&
-        keyValueEqual() const
-        {
-            return *this;
-        }
-
-        KeyEqual&
-        keyEq()
-        {
-            return keyValueEqual().keyEq();
-        }
-
-        [[nodiscard]] KeyEqual const&
-        keyEq() const
-        {
-            return keyValueEqual().keyEq();
-        }
-
-        ElementAllocator&
-        alloc()
-        {
-            return beast::detail::EmptyBaseOptimization<ElementAllocator>::member();
-        }
-
-        [[nodiscard]] ElementAllocator const&
-        alloc() const
-        {
-            return beast::detail::EmptyBaseOptimization<ElementAllocator>::member();
-        }
-
-        std::reference_wrapper<ClockType> clock;
-    };
-
-    /**
-     * The hash table together with its bucket array, which the hash table does not own.
-     */
-    class Table
-    {
-        using VecType = std::vector<
-            BucketType,
-            typename std::allocator_traits<Allocator>::template rebind_alloc<BucketType>>;
-
-        float maxLoadFactor_ = 1.f;
-        // The hash table refers to the buckets, so the buckets must exist for longer.
-        VecType vec_;
-        ContType mutable cont_;
-
-    public:
-        /**
-         * @param config The hash function, the key comparison and the allocator of the table.
-         */
-        explicit Table(ConfigT const& config)
-            : vec_(ContType::suggested_upper_bucket_count(0), config.alloc())
-            , cont_(
-                  BucketTraits(vec_.data(), vec_.size()),
-                  std::cref(config.valueHash()),
-                  std::cref(config.keyValueEqual()))
-        {
-        }
-
-        Table(Table const&) = delete;
-        Table&
-        operator=(Table const&) = delete;
-        Table(Table&& other) = default;
-        Table&
-        operator=(Table&&) = delete;
-
-        /**
-         * @return The hash table, for the operations on elements.
-         */
-        ContType*
-        operator->() const
-        {
-            return &cont_;
-        }
-
-        /**
-         * Exchange the elements and the buckets with another table.
-         *
-         * @param other The other table.
-         */
-        void
-        swap(Table& other) noexcept
-        {
-            std::swap(maxLoadFactor_, other.maxLoadFactor_);
-            vec_.swap(other.vec_);
-            cont_.swap(other.cont_);
-        }
-
-        /**
-         * Replace the buckets of the empty table with new ones.
-         *
-         * @param alloc The allocator of the new buckets.
-         */
-        void
-        reset(Allocator const& alloc)
-        {
-            VecType fresh(ContType::suggested_upper_bucket_count(0), alloc);
-            cont_.rehash(BucketTraits(fresh.data(), fresh.size()));
-            // A move construction keeps the address of the buckets and cannot throw.
-            std::destroy_at(&vec_);
-            std::construct_at(&vec_, std::move(fresh));
-            maxLoadFactor_ = 1.f;
-        }
-
-        [[nodiscard]] SizeType
-        maxBucketCount() const
-        {
-            return vec_.max_size();
-        }
-
-        float&
-        maxLoadFactor()
-        {
-            return maxLoadFactor_;
-        }
-
-        [[nodiscard]] float const&
-        maxLoadFactor() const
-        {
-            return maxLoadFactor_;
-        }
-
-        /**
-         * Change the number of buckets.
-         *
-         * @param count The new number of buckets.
-         */
-        void
-        rehash(SizeType count)
-        {
-            SizeType const size(vec_.size());
-            if (count == size)
-                return;
-            if (count > vec_.capacity())
-            {
-                // Need two vectors otherwise we
-                // will destroy non-empty buckets.
-                VecType vec(vec_.get_allocator());
-                std::swap(vec_, vec);
-                vec_.resize(count);
-                cont_.rehash(BucketTraits(vec_.data(), vec_.size()));
-                return;
-            }
-            // Rehash in place.
-            if (count > size)
-            {
-                // This should not reallocate since
-                // we checked capacity earlier.
-                vec_.resize(count);
-                cont_.rehash(BucketTraits(vec_.data(), count));
-                return;
-            }
-            // Resize must happen after rehash otherwise
-            // we might destroy non-empty buckets.
-            cont_.rehash(BucketTraits(vec_.data(), count));
-            vec_.resize(count);
-        }
-
-        /**
-         * Change the number of buckets to hold a number of elements.
-         *
-         * @param n The number of elements.
-         */
-        void
-        resize(SizeType n)
-        {
-            rehash(ContType::suggested_upper_bucket_count(n));
-        }
-    };
-
-    template <class... Args>
-    Element*
-    newElement(Args&&... args)
-    {
-        struct Deleter
-        {
-            std::reference_wrapper<ElementAllocator> a;
-            Deleter(ElementAllocator& a) : a(a)
-            {
-            }
-
-            void
-            operator()(Element* p)
-            {
-                ElementAllocatorTraits::deallocate(a.get(), p, 1);
-            }
-        };
-
-        std::unique_ptr<Element, Deleter> p(
-            ElementAllocatorTraits::allocate(config_.alloc(), 1), Deleter(config_.alloc()));
-        ElementAllocatorTraits::construct(
-            config_.alloc(), p.get(), clock().now(), std::forward<Args>(args)...);
-        return p.release();
-    }
-
-    void
-    deleteElement(Element const* p)
-    {
-        ElementAllocatorTraits::destroy(config_.alloc(), p);
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-        ElementAllocatorTraits::deallocate(config_.alloc(), const_cast<Element*>(p), 1);
-    }
-
-    void
-    unlinkAndDeleteElement(Element const* p)
-    {
-        chronological.list_.erase(chronological.list_.iterator_to(*p));
-        table_->erase(table_->iterator_to(*p));
-        deleteElement(p);
-    }
-
-public:
     using Hasher = Hash;
     // Named KeyEq, not KeyEqual: the latter is this template's own parameter,
     // and redeclaring a template parameter in its scope is ill-formed.
     using KeyEq = KeyEqual;
-    using AllocatorType = Allocator;
-    using Reference = ValueType&;
-    using ConstReference = ValueType const&;
-    using Pointer = std::allocator_traits<Allocator>::pointer;
-    using ConstPointer = std::allocator_traits<Allocator>::const_pointer;
 
-    // A set iterator (IsMap==false) is always const
-    // because the elements of a set are immutable.
-    using Iterator = beast::detail::AgedContainerIterator<!IsMap, typename ContType::iterator>;
-    using ConstIterator = beast::detail::AgedContainerIterator<true, typename ContType::iterator>;
-
-    using LocalIterator =
-        beast::detail::AgedContainerIterator<!IsMap, typename ContType::local_iterator>;
-    using ConstLocalIterator =
-        beast::detail::AgedContainerIterator<true, typename ContType::local_iterator>;
-
-    //--------------------------------------------------------------------------
-    //
-    // Chronological ordered iterators
-    //
-    // "Memberspace"
-    // http://accu.org/index.php/journals/1527
-    //
-    //--------------------------------------------------------------------------
-
-    class ChronologicalT
-    {
-    public:
-        // A set iterator (IsMap==false) is always const
-        // because the elements of a set are immutable.
-        using Iterator = beast::detail::AgedContainerIterator<!IsMap, typename ListType::iterator>;
-        using ConstIterator =
-            beast::detail::AgedContainerIterator<true, typename ListType::iterator>;
-        using ReverseIterator =
-            beast::detail::AgedContainerIterator<!IsMap, typename ListType::reverse_iterator>;
-        using ConstReverseIterator =
-            beast::detail::AgedContainerIterator<true, typename ListType::reverse_iterator>;
-
-        Iterator
-        begin()
-        {
-            return Iterator(list_.begin());
-        }
-
-        ConstIterator
-        begin() const
-        {
-            return ConstIterator(list_.begin());
-        }
-
-        ConstIterator
-        cbegin() const
-        {
-            return ConstIterator(list_.begin());
-        }
-
-        Iterator
-        end()
-        {
-            return Iterator(list_.end());
-        }
-
-        ConstIterator
-        end() const
-        {
-            return ConstIterator(list_.end());
-        }
-
-        ConstIterator
-        cend() const
-        {
-            return ConstIterator(list_.end());
-        }
-
-        ReverseIterator
-        rbegin()
-        {
-            return ReverseIterator(list_.rbegin());
-        }
-
-        ConstReverseIterator
-        rbegin() const
-        {
-            return ConstReverseIterator(list_.rbegin());
-        }
-
-        ConstReverseIterator
-        crbegin() const
-        {
-            return ConstReverseIterator(list_.rbegin());
-        }
-
-        ReverseIterator
-        rend()
-        {
-            return ReverseIterator(list_.rend());
-        }
-
-        ConstReverseIterator
-        rend() const
-        {
-            return ConstReverseIterator(list_.rend());
-        }
-
-        ConstReverseIterator
-        crend() const
-        {
-            return ConstReverseIterator(list_.rend());
-        }
-
-        Iterator
-        iteratorTo(ValueType& value)
-        {
-            static_assert(std::is_standard_layout_v<Element>, "must be standard layout");
-            return list_.iterator_to(*reinterpret_cast<Element*>(
-                reinterpret_cast<uint8_t*>(&value) -
-                ((std::size_t)std::addressof(((Element*)0)->member))));
-        }
-
-        ConstIterator
-        iteratorTo(ValueType const& value) const
-        {
-            static_assert(std::is_standard_layout_v<Element>, "must be standard layout");
-            return list_.iterator_to(*reinterpret_cast<Element const*>(
-                reinterpret_cast<uint8_t const*>(&value) -
-                ((std::size_t)std::addressof(((Element*)0)->member))));
-        }
-
-        ChronologicalT(ChronologicalT const&) = delete;
-        ChronologicalT(ChronologicalT&&) = delete;
-        ChronologicalT() = default;
-
-    private:
-        friend class AgedUnorderedContainer;
-        ListType mutable list_;
-    } chronological;
+    using LocalIterator = AgedContainerIterator<!IsMap, typename KeyIndexType::local_iterator>;
+    using ConstLocalIterator = AgedContainerIterator<true, typename KeyIndexType::local_iterator>;
 
     //--------------------------------------------------------------------------
     //
@@ -737,125 +125,174 @@ public:
 
     AgedUnorderedContainer() = delete;
 
-    explicit AgedUnorderedContainer(ClockType& clock);
+    /**
+     * @param clock The clock that gives the time of an element.
+     */
+    explicit AgedUnorderedContainer(ClockType& clock)
+        : AgedUnorderedContainer(clock, Hash(), KeyEqual(), Allocator())
+    {
+    }
 
-    AgedUnorderedContainer(ClockType& clock, Hash const& hash);
+    /**
+     * @param clock The clock that gives the time of an element.
+     * @param hash The hash function.
+     */
+    AgedUnorderedContainer(ClockType& clock, Hash const& hash)
+        : AgedUnorderedContainer(clock, hash, KeyEqual(), Allocator())
+    {
+    }
 
-    AgedUnorderedContainer(ClockType& clock, KeyEqual const& keyEq);
+    /**
+     * @param clock The clock that gives the time of an element.
+     * @param keyEq The key equality.
+     */
+    AgedUnorderedContainer(ClockType& clock, KeyEqual const& keyEq)
+        : AgedUnorderedContainer(clock, Hash(), keyEq, Allocator())
+    {
+    }
 
-    AgedUnorderedContainer(ClockType& clock, Allocator const& alloc);
+    /**
+     * @param clock The clock that gives the time of an element.
+     * @param alloc The allocator.
+     */
+    AgedUnorderedContainer(ClockType& clock, Allocator const& alloc)
+        : AgedUnorderedContainer(clock, Hash(), KeyEqual(), alloc)
+    {
+    }
 
-    AgedUnorderedContainer(ClockType& clock, Hash const& hash, KeyEqual const& keyEq);
+    /**
+     * @param clock The clock that gives the time of an element.
+     * @param hash The hash function.
+     * @param keyEq The key equality.
+     */
+    AgedUnorderedContainer(ClockType& clock, Hash const& hash, KeyEqual const& keyEq)
+        : AgedUnorderedContainer(clock, hash, keyEq, Allocator())
+    {
+    }
 
-    AgedUnorderedContainer(ClockType& clock, Hash const& hash, Allocator const& alloc);
+    /**
+     * @param clock The clock that gives the time of an element.
+     * @param hash The hash function.
+     * @param alloc The allocator.
+     */
+    AgedUnorderedContainer(ClockType& clock, Hash const& hash, Allocator const& alloc)
+        : AgedUnorderedContainer(clock, hash, KeyEqual(), alloc)
+    {
+    }
 
-    AgedUnorderedContainer(ClockType& clock, KeyEqual const& keyEq, Allocator const& alloc);
+    /**
+     * @param clock The clock that gives the time of an element.
+     * @param keyEq The key equality.
+     * @param alloc The allocator.
+     */
+    AgedUnorderedContainer(ClockType& clock, KeyEqual const& keyEq, Allocator const& alloc)
+        : AgedUnorderedContainer(clock, Hash(), keyEq, alloc)
+    {
+    }
 
+    /**
+     * @param clock The clock that gives the time of an element.
+     * @param hash The hash function.
+     * @param keyEq The key equality.
+     * @param alloc The allocator.
+     */
     AgedUnorderedContainer(
         ClockType& clock,
         Hash const& hash,
         KeyEqual const& keyEq,
-        Allocator const& alloc);
+        Allocator const& alloc)
+        : Base(clock, ctorArgs(hash, keyEq), alloc)
+    {
+    }
 
-    template <class InputIt>
-    AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock);
+    /**
+     * Construct a container with a copy of each value of a range.
+     *
+     * @tparam InputIt The iterator type of the range.
+     * @tparam Args The types of the hash function, the key equality and the allocator, each of
+     *              which is optional.
+     * @param first The start of the range.
+     * @param last The end of the range.
+     * @param clock The clock that gives the time of an element.
+     * @param args The hash function, the key equality and the allocator.
+     */
+    template <class InputIt, class... Args>
+    AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock, Args const&... args)
+        requires(std::is_constructible_v<AgedUnorderedContainer, ClockType&, Args const&...>)
+        : AgedUnorderedContainer(clock, args...)
+    {
+        this->insert(first, last);
+    }
 
-    template <class InputIt>
-    AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock, Hash const& hash);
-
-    template <class InputIt>
-    AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock, KeyEqual const& keyEq);
-
-    template <class InputIt>
-    AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock, Allocator const& alloc);
-
-    template <class InputIt>
+    /**
+     * Construct a container with a copy of each value of a list.
+     *
+     * @tparam Args The types of the hash function, the key equality and the allocator, each of
+     *              which is optional.
+     * @param init The list.
+     * @param clock The clock that gives the time of an element.
+     * @param args The hash function, the key equality and the allocator.
+     */
+    template <class... Args>
     AgedUnorderedContainer(
-        InputIt first,
-        InputIt last,
+        std::initializer_list<ValueType> init,
         ClockType& clock,
-        Hash const& hash,
-        KeyEqual const& keyEq);
+        Args const&... args)
+        requires(std::is_constructible_v<AgedUnorderedContainer, ClockType&, Args const&...>)
+        : AgedUnorderedContainer(clock, args...)
+    {
+        this->insert(init.begin(), init.end());
+    }
 
-    template <class InputIt>
-    AgedUnorderedContainer(
-        InputIt first,
-        InputIt last,
-        ClockType& clock,
-        Hash const& hash,
-        Allocator const& alloc);
+    /**
+     * Copy the elements of another container. Each copy gets the time of the clock.
+     *
+     * @param other The container to copy from.
+     */
+    AgedUnorderedContainer(AgedUnorderedContainer const& other)
+        : AgedUnorderedContainer(
+              other,
+              std::allocator_traits<Allocator>::select_on_container_copy_construction(
+                  other.getAllocator()))
+    {
+    }
 
-    template <class InputIt>
-    AgedUnorderedContainer(
-        InputIt first,
-        InputIt last,
-        ClockType& clock,
-        KeyEqual const& keyEq,
-        Allocator const& alloc);
+    /**
+     * Copy the elements of another container. Each copy gets the time of the clock.
+     *
+     * @param other The container to copy from.
+     * @param alloc The allocator.
+     */
+    AgedUnorderedContainer(AgedUnorderedContainer const& other, Allocator const& alloc)
+        : AgedUnorderedContainer(other.clock_, other.hashFunction(), other.keyEq(), alloc)
+    {
+        this->insert(other.cbegin(), other.cend());
+    }
 
-    template <class InputIt>
-    AgedUnorderedContainer(
-        InputIt first,
-        InputIt last,
-        ClockType& clock,
-        Hash const& hash,
-        KeyEqual const& keyEq,
-        Allocator const& alloc);
+    /**
+     * Take the elements of another container, with their times and the order of their age.
+     *
+     * @param other The container to move from, which becomes empty.
+     */
+    AgedUnorderedContainer(AgedUnorderedContainer&& other) = default;
 
-    AgedUnorderedContainer(AgedUnorderedContainer const& other);
-
-    AgedUnorderedContainer(AgedUnorderedContainer const& other, Allocator const& alloc);
-
-    AgedUnorderedContainer(AgedUnorderedContainer&& other);
-
+    /**
+     * Copy the elements of another container, which becomes empty. Each copy gets the time of
+     * the clock.
+     *
+     * @param other The container to move from.
+     * @param alloc The allocator.
+     */
     AgedUnorderedContainer(
         // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
         AgedUnorderedContainer&& other,
-        Allocator const& alloc);
+        Allocator const& alloc)
+        : AgedUnorderedContainer(std::as_const(other), alloc)
+    {
+        other.clear();
+    }
 
-    AgedUnorderedContainer(std::initializer_list<ValueType> init, ClockType& clock);
-
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        Hash const& hash);
-
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        KeyEqual const& keyEq);
-
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        Allocator const& alloc);
-
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        Hash const& hash,
-        KeyEqual const& keyEq);
-
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        Hash const& hash,
-        Allocator const& alloc);
-
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        KeyEqual const& keyEq,
-        Allocator const& alloc);
-
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        Hash const& hash,
-        KeyEqual const& keyEq,
-        Allocator const& alloc);
-
-    ~AgedUnorderedContainer();
+    ~AgedUnorderedContainer() = default;
 
     /**
      * Replace the elements with copies of the elements of another container.
@@ -864,365 +301,58 @@ public:
      * @return This container.
      */
     AgedUnorderedContainer&
-    operator=(AgedUnorderedContainer const& other);
+    operator=(AgedUnorderedContainer const& other)
+    {
+        if (this != &other)
+        {
+            // The container is empty and usable if the copy throws.
+            this->clear();
+            AgedUnorderedContainer copy(other);
+            swap(copy);
+        }
+        return *this;
+    }
 
     /**
-     * Replace the elements with the elements of another container, which becomes empty.
+     * Replace the elements with copies of the elements of another container, which becomes
+     * empty.
      *
      * @param other The container to move from.
      * @return This container.
      */
     AgedUnorderedContainer&
-    operator=(AgedUnorderedContainer&& other);
-
-    AgedUnorderedContainer&
-    operator=(std::initializer_list<ValueType> init);
-
-    AllocatorType
-    getAllocator() const
+    // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
+    operator=(AgedUnorderedContainer&& other)
     {
-        return config_.alloc();
+        *this = std::as_const(other);
+        other.clear();
+        return *this;
     }
-
-    ClockType&
-    clock()
-    {
-        return config_.clock;
-    }
-
-    ClockType const&
-    clock() const
-    {
-        return config_.clock;
-    }
-
-    //--------------------------------------------------------------------------
-    //
-    // Element access (maps)
-    //
-    //--------------------------------------------------------------------------
-
-    template <class K, bool MaybeMulti = IsMulti, bool MaybeMap = IsMap>
-    std::conditional_t<IsMap, T, void*>&
-    at(K const& k)
-        requires(MaybeMap && !MaybeMulti);
-
-    template <class K, bool MaybeMulti = IsMulti, bool MaybeMap = IsMap>
-    std::conditional<IsMap, T, void*>::type const&
-    at(K const& k) const
-        requires(MaybeMap && !MaybeMulti);
-
-    template <bool MaybeMulti = IsMulti, bool MaybeMap = IsMap>
-    std::conditional_t<IsMap, T, void*>&
-    operator[](Key const& key)
-        requires(MaybeMap && !MaybeMulti);
-
-    template <bool MaybeMulti = IsMulti, bool MaybeMap = IsMap>
-    std::conditional_t<IsMap, T, void*>&
-    operator[](Key&& key)
-        requires(MaybeMap && !MaybeMulti);
-
-    //--------------------------------------------------------------------------
-    //
-    // Iterators
-    //
-    //--------------------------------------------------------------------------
-
-    Iterator
-    begin()
-    {
-        return Iterator(table_->begin());
-    }
-
-    ConstIterator
-    begin() const
-    {
-        return ConstIterator(table_->begin());
-    }
-
-    ConstIterator
-    cbegin() const
-    {
-        return ConstIterator(table_->begin());
-    }
-
-    Iterator
-    end()
-    {
-        return Iterator(table_->end());
-    }
-
-    ConstIterator
-    end() const
-    {
-        return ConstIterator(table_->end());
-    }
-
-    ConstIterator
-    cend() const
-    {
-        return ConstIterator(table_->end());
-    }
-
-    Iterator
-    iteratorTo(ValueType& value)
-    {
-        static_assert(std::is_standard_layout_v<Element>, "must be standard layout");
-        return table_->iterator_to(*reinterpret_cast<Element*>(
-            reinterpret_cast<uint8_t*>(&value) -
-            ((std::size_t)std::addressof(((Element*)0)->member))));
-    }
-
-    ConstIterator
-    iteratorTo(ValueType const& value) const
-    {
-        static_assert(std::is_standard_layout_v<Element>, "must be standard layout");
-        return table_->iterator_to(*reinterpret_cast<Element const*>(
-            reinterpret_cast<uint8_t const*>(&value) -
-            ((std::size_t)std::addressof(((Element*)0)->member))));
-    }
-
-    //--------------------------------------------------------------------------
-    //
-    // Capacity
-    //
-    //--------------------------------------------------------------------------
-
-    bool
-    empty() const noexcept
-    {
-        return table_->empty();
-    }
-
-    SizeType
-    size() const noexcept
-    {
-        return table_->size();
-    }
-
-    SizeType
-    maxSize() const noexcept
-    {
-        return config_.max_size();
-    }
-
-    //--------------------------------------------------------------------------
-    //
-    // Modifiers
-    //
-    //--------------------------------------------------------------------------
 
     /**
-     * Remove every element. The buckets stay.
+     * Replace the elements with copies of the values of a list.
+     *
+     * @param init The list.
+     * @return This container.
+     */
+    AgedUnorderedContainer&
+    operator=(std::initializer_list<ValueType> init)
+    {
+        this->clear();
+        this->insert(init);
+        return *this;
+    }
+
+    /**
+     * Exchange the elements, the buckets, the clock, the hash function and the key equality
+     * with another container.
+     *
+     * @param other The other container.
      */
     void
-    clear();
-
-    // map, set
-    template <bool MaybeMulti = IsMulti>
-    auto
-    insert(ValueType const& value) -> std::pair<Iterator, bool>
-        requires(!MaybeMulti);
-
-    // multimap, multiset
-    template <bool MaybeMulti = IsMulti>
-    auto
-    insert(ValueType const& value) -> Iterator
-        requires MaybeMulti;
-
-    template <bool MaybeMulti = IsMulti, bool MaybeMap = IsMap>
-    auto
-    insert(ValueType&& value) -> std::pair<Iterator, bool>
-        requires(!MaybeMulti && !MaybeMap);
-
-    template <bool MaybeMulti = IsMulti, bool MaybeMap = IsMap>
-    auto
-    insert(ValueType&& value) -> Iterator
-        requires(MaybeMulti && !MaybeMap);
-
-    // map, set
-    template <bool MaybeMulti = IsMulti>
-    Iterator
-    insert(ConstIterator /*hint*/, ValueType const& value)
-        requires(!MaybeMulti)
+    swap(AgedUnorderedContainer& other) noexcept
     {
-        // Hint is ignored but we provide the interface so
-        // callers may use ordered and unordered interchangeably.
-        return insert(value).first;
-    }
-
-    // multimap, multiset
-    template <bool MaybeMulti = IsMulti>
-    Iterator
-    insert(ConstIterator /*hint*/, ValueType const& value)
-        requires MaybeMulti
-    {
-        // VFALCO TODO The hint could be used to let
-        //             the client order equal ranges
-        return insert(value);
-    }
-
-    // map, set
-    template <bool MaybeMulti = IsMulti>
-    Iterator
-    insert(ConstIterator /*hint*/, ValueType&& value)
-        requires(!MaybeMulti)
-    {
-        // Hint is ignored but we provide the interface so
-        // callers may use ordered and unordered interchangeably.
-        return insert(std::move(value)).first;
-    }
-
-    // multimap, multiset
-    template <bool MaybeMulti = IsMulti>
-    Iterator
-    insert(ConstIterator /*hint*/, ValueType&& value)
-        requires MaybeMulti
-    {
-        // VFALCO TODO The hint could be used to let
-        //             the client order equal ranges
-        return insert(std::move(value));
-    }
-
-    // map, multimap
-    template <class P, bool MaybeMap = IsMap>
-    std::conditional_t<IsMulti, Iterator, std::pair<Iterator, bool>>
-    insert(P&& value)
-        requires(MaybeMap && std::is_constructible_v<ValueType, P&&>)
-    {
-        return emplace(std::forward<P>(value));
-    }
-
-    // map, multimap
-    template <class P, bool MaybeMap = IsMap>
-    std::conditional_t<IsMulti, Iterator, std::pair<Iterator, bool>>
-    insert(ConstIterator hint, P&& value)
-        requires(MaybeMap && std::is_constructible_v<ValueType, P&&>)
-    {
-        return emplaceHint(hint, std::forward<P>(value));
-    }
-
-    template <class InputIt>
-    void
-    insert(InputIt first, InputIt last)
-    {
-        insert(first, last, typename std::iterator_traits<InputIt>::iterator_category());
-    }
-
-    void
-    insert(std::initializer_list<ValueType> init)
-    {
-        insert(init.begin(), init.end());
-    }
-
-    // set, map
-    template <bool MaybeMulti = IsMulti, class... Args>
-    auto
-    emplace(Args&&... args) -> std::pair<Iterator, bool>
-        requires(!MaybeMulti);
-
-    // multiset, multimap
-    template <bool MaybeMulti = IsMulti, class... Args>
-    auto
-    emplace(Args&&... args) -> Iterator
-        requires MaybeMulti;
-
-    // set, map
-    template <bool MaybeMulti = IsMulti, class... Args>
-    auto
-    emplaceHint(ConstIterator /*hint*/, Args&&... args) -> std::pair<Iterator, bool>
-        requires(!MaybeMulti);
-
-    // multiset, multimap
-    template <bool MaybeMulti = IsMulti, class... Args>
-    Iterator
-    emplaceHint(ConstIterator /*hint*/, Args&&... args)
-        requires MaybeMulti
-    {
-        // VFALCO TODO The hint could be used for multi, to let
-        //             the client order equal ranges
-        return emplace<MaybeMulti>(std::forward<Args>(args)...);
-    }
-
-    template <bool IsConst, class OtherIterator>
-    beast::detail::AgedContainerIterator<false, OtherIterator>
-    erase(beast::detail::AgedContainerIterator<IsConst, OtherIterator> pos);
-
-    template <bool IsConst, class OtherIterator>
-    beast::detail::AgedContainerIterator<false, OtherIterator>
-    erase(
-        beast::detail::AgedContainerIterator<IsConst, OtherIterator> first,
-        beast::detail::AgedContainerIterator<IsConst, OtherIterator> last);
-
-    template <class K>
-    auto
-    erase(K const& k) -> SizeType;
-
-    void
-    swap(AgedUnorderedContainer& other) noexcept;
-
-    template <bool IsConst, class OtherIterator>
-    void
-    touch(beast::detail::AgedContainerIterator<IsConst, OtherIterator> pos)
-    {
-        touch(pos, clock().now());
-    }
-
-    template <class K>
-    auto
-    touch(K const& k) -> SizeType;
-
-    //--------------------------------------------------------------------------
-    //
-    // Lookup
-    //
-    //--------------------------------------------------------------------------
-
-    // VFALCO TODO Respect is_transparent (c++14)
-    template <class K>
-    SizeType
-    count(K const& k) const
-    {
-        return table_->count(
-            k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()));
-    }
-
-    // VFALCO TODO Respect is_transparent (c++14)
-    template <class K>
-    Iterator
-    find(K const& k)
-    {
-        return Iterator(
-            table_->find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
-    }
-
-    // VFALCO TODO Respect is_transparent (c++14)
-    template <class K>
-    ConstIterator
-    find(K const& k) const
-    {
-        return ConstIterator(
-            table_->find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
-    }
-
-    // VFALCO TODO Respect is_transparent (c++14)
-    template <class K>
-    std::pair<Iterator, Iterator>
-    equalRange(K const& k)
-    {
-        auto const r(table_->equal_range(
-            k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
-        return std::make_pair(Iterator(r.first), Iterator(r.second));
-    }
-
-    // VFALCO TODO Respect is_transparent (c++14)
-    template <class K>
-    std::pair<ConstIterator, ConstIterator>
-    equalRange(K const& k) const
-    {
-        auto const r(table_->equal_range(
-            k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
-        return std::make_pair(ConstIterator(r.first), ConstIterator(r.second));
+        Base::swap(other);
     }
 
     //--------------------------------------------------------------------------
@@ -1231,68 +361,107 @@ public:
     //
     //--------------------------------------------------------------------------
 
+    using Base::begin;
+    using Base::cbegin;
+    using Base::cend;
+    using Base::end;
+
+    /**
+     * @param n The index of a bucket.
+     * @return The iterator to the first element of the bucket.
+     */
     LocalIterator
     begin(SizeType n)
     {
-        return LocalIterator(table_->begin(n));
+        return LocalIterator(this->keyIndex().begin(n));
     }
 
+    /**
+     * @param n The index of a bucket.
+     * @return The iterator to the first element of the bucket.
+     */
     ConstLocalIterator
     begin(SizeType n) const
     {
-        return ConstLocalIterator(table_->begin(n));
+        return ConstLocalIterator(this->keyIndex().begin(n));
     }
 
+    /**
+     * @param n The index of a bucket.
+     * @return The iterator to the first element of the bucket.
+     */
     ConstLocalIterator
     cbegin(SizeType n) const
     {
-        return ConstLocalIterator(table_->begin(n));
+        return ConstLocalIterator(this->keyIndex().begin(n));
     }
 
+    /**
+     * @param n The index of a bucket.
+     * @return The iterator after the last element of the bucket.
+     */
     LocalIterator
     end(SizeType n)
     {
-        return LocalIterator(table_->end(n));
+        return LocalIterator(this->keyIndex().end(n));
     }
 
+    /**
+     * @param n The index of a bucket.
+     * @return The iterator after the last element of the bucket.
+     */
     ConstLocalIterator
     end(SizeType n) const
     {
-        return ConstLocalIterator(table_->end(n));
+        return ConstLocalIterator(this->keyIndex().end(n));
     }
 
+    /**
+     * @param n The index of a bucket.
+     * @return The iterator after the last element of the bucket.
+     */
     ConstLocalIterator
     cend(SizeType n) const
     {
-        return ConstLocalIterator(table_->end(n));
+        return ConstLocalIterator(this->keyIndex().end(n));
     }
 
+    /**
+     * @return The number of buckets.
+     */
     SizeType
     bucketCount() const
     {
-        return table_->bucket_count();
+        return this->keyIndex().bucket_count();
     }
 
+    /**
+     * @return The largest number of buckets that the container can have.
+     */
     SizeType
     maxBucketCount() const
     {
-        return table_.maxBucketCount();
+        return this->keyIndex().max_bucket_count();
     }
 
+    /**
+     * @param n The index of a bucket.
+     * @return The number of elements in the bucket.
+     */
     SizeType
     bucketSize(SizeType n) const
     {
-        return table_->bucket_size(n);
+        return this->keyIndex().bucket_size(n);
     }
 
+    /**
+     * @param k A key.
+     * @return The index of the bucket for the key.
+     */
     SizeType
     bucket(Key const& k) const
     {
-        XRPL_ASSERT(
-            bucketCount() != 0,
-            "beast::detail::AgedUnorderedContainer::bucket : nonzero bucket "
-            "count");
-        return table_->bucket(k, std::cref(config_.hashFunction()));
+        return this->keyIndex().bucket(k);
     }
 
     //--------------------------------------------------------------------------
@@ -1301,35 +470,55 @@ public:
     //
     //--------------------------------------------------------------------------
 
+    /**
+     * @return The number of elements for each bucket.
+     */
     float
     loadFactor() const
     {
-        return size() / static_cast<float>(table_->bucket_count());
+        return this->keyIndex().load_factor();
     }
 
+    /**
+     * @return The load factor above which the container adds buckets.
+     */
     float
     maxLoadFactor() const
     {
-        return table_.maxLoadFactor();
+        return this->keyIndex().max_load_factor();
     }
 
+    /**
+     * Increase the load factor above which the container adds buckets.
+     *
+     * @param ml The new maximum load factor. A value below the current one has no effect.
+     */
     void
     maxLoadFactor(float ml)
     {
-        table_.maxLoadFactor() = std::max(ml, table_.maxLoadFactor());
+        this->keyIndex().max_load_factor(std::max(ml, maxLoadFactor()));
     }
 
+    /**
+     * Add buckets.
+     *
+     * @param count The minimum number of buckets.
+     */
     void
     rehash(SizeType count)
     {
-        count = std::max(count, SizeType(size() / maxLoadFactor()));
-        table_.rehash(count);
+        this->keyIndex().rehash(count);
     }
 
+    /**
+     * Add buckets for a number of elements.
+     *
+     * @param count The number of elements.
+     */
     void
     reserve(SizeType count)
     {
-        rehash(std::ceil(count / maxLoadFactor()));
+        this->keyIndex().reserve(count);
     }
 
     //--------------------------------------------------------------------------
@@ -1338,16 +527,22 @@ public:
     //
     //--------------------------------------------------------------------------
 
-    Hasher const&
+    /**
+     * @return A copy of the hash function.
+     */
+    Hasher
     hashFunction() const
     {
-        return config_.hashFunction();
+        return this->keyIndex().hash_function();
     }
 
-    KeyEq const&
+    /**
+     * @return A copy of the key equality.
+     */
+    KeyEq
     keyEq() const
     {
-        return config_.keyEq();
+        return this->keyIndex().key_eq();
     }
 
     //--------------------------------------------------------------------------
@@ -1356,18 +551,26 @@ public:
     //
     //--------------------------------------------------------------------------
 
-    // This differs from the standard in that the comparison
-    // is only done on the key portion of the value type, ignoring
-    // the mapped type.
-    //
+    /**
+     * Compare the keys of two containers with unique keys. This differs from the standard in
+     * that the comparison ignores the mapped values.
+     *
+     * @tparam OtherIsMap true if the value of the other container is a pair.
+     * @tparam OtherKey The key type of the other container.
+     * @tparam OtherT The mapped type of the other container.
+     * @tparam OtherDuration The clock type of the other container.
+     * @tparam OtherHash The hash function type of the other container.
+     * @tparam OtherAllocator The allocator type of the other container.
+     * @param other The other container.
+     * @return true if the containers have the same keys.
+     */
     template <
         bool OtherIsMap,
         class OtherKey,
         class OtherT,
         class OtherDuration,
         class OtherHash,
-        class OtherAllocator,
-        bool MaybeMulti = IsMulti>
+        class OtherAllocator>
     bool
     operator==(AgedUnorderedContainer<
                false,
@@ -1378,16 +581,39 @@ public:
                OtherHash,
                KeyEqual,
                OtherAllocator> const& other) const
-        requires(!MaybeMulti);
+        requires(!IsMulti)
+    {
+        if (this->size() != other.size())
+            return false;
+        for (auto iter(this->cbegin()), last(this->cend()), otherLast(other.cend()); iter != last;
+             ++iter)
+        {
+            if (other.find(Base::keyOf(*iter)) == otherLast)
+                return false;
+        }
+        return true;
+    }
 
+    /**
+     * Compare the elements of two containers that can have equal keys.
+     *
+     * @tparam OtherIsMap true if the value of the other container is a pair.
+     * @tparam OtherKey The key type of the other container.
+     * @tparam OtherT The mapped type of the other container.
+     * @tparam OtherDuration The clock type of the other container.
+     * @tparam OtherHash The hash function type of the other container.
+     * @tparam OtherAllocator The allocator type of the other container.
+     * @param other The other container.
+     * @return true if, for each key, the values of one container are a permutation of the values
+     *         of the other container.
+     */
     template <
         bool OtherIsMap,
         class OtherKey,
         class OtherT,
         class OtherDuration,
         class OtherHash,
-        class OtherAllocator,
-        bool MaybeMulti = IsMulti>
+        class OtherAllocator>
     bool
     operator==(AgedUnorderedContainer<
                true,
@@ -1398,1268 +624,39 @@ public:
                OtherHash,
                KeyEqual,
                OtherAllocator> const& other) const
-        requires MaybeMulti;
-
-private:
-    bool
-    wouldExceed(SizeType additional) const
+        requires IsMulti
     {
-        return size() + additional > bucketCount() * maxLoadFactor();
-    }
-
-    void
-    maybeRehash(SizeType additional)
-    {
-        if (wouldExceed(additional))
-            table_.resize(size() + additional);
-        XRPL_ASSERT(
-            loadFactor() <= maxLoadFactor(),
-            "beast::detail::AgedUnorderedContainer::maybeRehash : maximum "
-            "load factor");
-    }
-
-    // map, set
-    template <bool MaybeMulti = IsMulti>
-    auto
-    insertUnchecked(ValueType const& value) -> std::pair<Iterator, bool>
-        requires(!MaybeMulti);
-
-    // multimap, multiset
-    template <bool MaybeMulti = IsMulti>
-    auto
-    insertUnchecked(ValueType const& value) -> Iterator
-        requires MaybeMulti;
-
-    template <class InputIt>
-    void
-    insertUnchecked(InputIt first, InputIt last)
-    {
-        for (; first != last; ++first)
-            insertUnchecked(*first);
-    }
-
-    template <class InputIt>
-    void
-    insert(InputIt first, InputIt last, std::input_iterator_tag)
-    {
-        for (; first != last; ++first)
-            insert(*first);
-    }
-
-    template <class InputIt>
-    void
-    insert(InputIt first, InputIt last, std::random_access_iterator_tag)
-    {
-        auto const n(std::distance(first, last));
-        maybeRehash(n);
-        insertUnchecked(first, last);
-    }
-
-    template <bool IsConst, class OtherIterator>
-    void
-    touch(
-        beast::detail::AgedContainerIterator<IsConst, OtherIterator> pos,
-        ClockType::time_point const& now)
-    {
-        auto& e(*pos.iterator());
-        e.when = now;
-        chronological.list_.erase(chronological.list_.iterator_to(e));
-        chronological.list_.push_back(e);
-    }
-
-    template <
-        bool MaybePropagate = std::allocator_traits<Allocator>::propagate_on_container_swap::value>
-    void
-    swapData(AgedUnorderedContainer& other) noexcept
-        requires MaybePropagate
-    {
-        std::swap(config_.hashFunction(), other.config_.hashFunction());
-        std::swap(config_.keyEq(), other.config_.keyEq());
-        std::swap(config_.alloc(), other.config_.alloc());
-        std::swap(config_.clock, other.config_.clock);
-    }
-
-    template <
-        bool MaybePropagate = std::allocator_traits<Allocator>::propagate_on_container_swap::value>
-    void
-    swapData(AgedUnorderedContainer& other) noexcept
-        requires(!MaybePropagate)
-    {
-        std::swap(config_.hashFunction(), other.config_.hashFunction());
-        std::swap(config_.keyEq(), other.config_.keyEq());
-        std::swap(config_.clock, other.config_.clock);
+        if (this->size() != other.size())
+            return false;
+        for (auto iter(this->cbegin()), last(this->cend()); iter != last;)
+        {
+            auto const& k(Base::keyOf(*iter));
+            auto const eq(this->equalRange(k));
+            auto const oeq(other.equalRange(k));
+            if (!std::is_permutation(eq.first, eq.second, oeq.first, oeq.second))
+                return false;
+            iter = eq.second;
+        }
+        return true;
     }
 
 private:
-    ConfigT config_;
-    Table table_;
+    /**
+     * @param hash The hash function.
+     * @param keyEq The key equality.
+     * @return The constructor arguments of the indices.
+     */
+    static Base::ContType::ctor_args_list
+    ctorArgs(Hash const& hash, KeyEqual const& keyEq)
+    {
+        using Args = Base::ContType::ctor_args_list;
+        // A bucket count of 0 gives the smallest number of buckets.
+        return Args(
+            typename KeyIndexType::ctor_args(
+                0, AgedContainerKeyOf<IsMap, Key, T, Clock>(), hash, keyEq),
+            typename Args::tail_type());
+    }
 };
-
-//------------------------------------------------------------------------------
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(ClockType& clock)
-    : config_(clock), table_(config_)
-{
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(ClockType& clock, Hash const& hash)
-    : config_(clock, hash), table_(config_)
-{
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(ClockType& clock, KeyEqual const& keyEq)
-    : config_(clock, keyEq), table_(config_)
-{
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(ClockType& clock, Allocator const& alloc)
-    : config_(clock, alloc), table_(config_)
-{
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(ClockType& clock, Hash const& hash, KeyEqual const& keyEq)
-    : config_(clock, hash, keyEq), table_(config_)
-{
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(ClockType& clock, Hash const& hash, Allocator const& alloc)
-    : config_(clock, hash, alloc), table_(config_)
-{
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(ClockType& clock, KeyEqual const& keyEq, Allocator const& alloc)
-    : config_(clock, keyEq, alloc), table_(config_)
-{
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        ClockType& clock,
-        Hash const& hash,
-        KeyEqual const& keyEq,
-        Allocator const& alloc)
-    : config_(clock, hash, keyEq, alloc), table_(config_)
-{
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class InputIt>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock)
-    : config_(clock), table_(config_)
-{
-    insert(first, last);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class InputIt>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock, Hash const& hash)
-    : config_(clock, hash), table_(config_)
-{
-    insert(first, last);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class InputIt>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock, KeyEqual const& keyEq)
-    : config_(clock, keyEq), table_(config_)
-{
-    insert(first, last);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class InputIt>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(InputIt first, InputIt last, ClockType& clock, Allocator const& alloc)
-    : config_(clock, alloc), table_(config_)
-{
-    insert(first, last);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class InputIt>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        InputIt first,
-        InputIt last,
-        ClockType& clock,
-        Hash const& hash,
-        KeyEqual const& keyEq)
-    : config_(clock, hash, keyEq), table_(config_)
-{
-    insert(first, last);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class InputIt>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        InputIt first,
-        InputIt last,
-        ClockType& clock,
-        Hash const& hash,
-        Allocator const& alloc)
-    : config_(clock, hash, alloc), table_(config_)
-{
-    insert(first, last);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class InputIt>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        InputIt first,
-        InputIt last,
-        ClockType& clock,
-        KeyEqual const& keyEq,
-        Allocator const& alloc)
-    : config_(clock, keyEq, alloc), table_(config_)
-{
-    insert(first, last);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class InputIt>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        InputIt first,
-        InputIt last,
-        ClockType& clock,
-        Hash const& hash,
-        KeyEqual const& keyEq,
-        Allocator const& alloc)
-    : config_(clock, hash, keyEq, alloc), table_(config_)
-{
-    insert(first, last);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(AgedUnorderedContainer const& other)
-    : config_(other.config_), table_(config_)
-{
-    insert(other.cbegin(), other.cend());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(AgedUnorderedContainer const& other, Allocator const& alloc)
-    : config_(other.config_, alloc), table_(config_)
-{
-    insert(other.cbegin(), other.cend());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(AgedUnorderedContainer&& other)
-    : config_(std::move(other.config_)), table_(std::move(other.table_))
-{
-    chronological.list_ = std::move(other.chronological.list_);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
-        AgedUnorderedContainer&& other,
-        Allocator const& alloc)
-    : config_(std::move(other.config_), alloc), table_(config_)
-{
-    insert(other.cbegin(), other.cend());
-    other.clear();
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(std::initializer_list<ValueType> init, ClockType& clock)
-    : config_(clock), table_(config_)
-{
-    insert(init.begin(), init.end());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        Hash const& hash)
-    : config_(clock, hash), table_(config_)
-{
-    insert(init.begin(), init.end());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        KeyEqual const& keyEq)
-    : config_(clock, keyEq), table_(config_)
-{
-    insert(init.begin(), init.end());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        Allocator const& alloc)
-    : config_(clock, alloc), table_(config_)
-{
-    insert(init.begin(), init.end());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        Hash const& hash,
-        KeyEqual const& keyEq)
-    : config_(clock, hash, keyEq), table_(config_)
-{
-    insert(init.begin(), init.end());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        Hash const& hash,
-        Allocator const& alloc)
-    : config_(clock, hash, alloc), table_(config_)
-{
-    insert(init.begin(), init.end());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        KeyEqual const& keyEq,
-        Allocator const& alloc)
-    : config_(clock, keyEq, alloc), table_(config_)
-{
-    insert(init.begin(), init.end());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    AgedUnorderedContainer(
-        std::initializer_list<ValueType> init,
-        ClockType& clock,
-        Hash const& hash,
-        KeyEqual const& keyEq,
-        Allocator const& alloc)
-    : config_(clock, hash, keyEq, alloc), table_(config_)
-{
-    insert(init.begin(), init.end());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::
-    ~AgedUnorderedContainer()
-{
-    clear();
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::operator=(
-    AgedUnorderedContainer const& other) -> AgedUnorderedContainer&
-{
-    if (this != &other)
-    {
-        SizeType const n(other.size());
-        clear();
-        config_ = other.config_;
-        table_.reset(config_.alloc());
-        maybeRehash(n);
-        insertUnchecked(other.begin(), other.end());
-    }
-    return *this;
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::operator=(
-    AgedUnorderedContainer&& other) -> AgedUnorderedContainer&
-{
-    SizeType const n(other.size());
-    clear();
-    config_ = std::move(other.config_);
-    table_.reset(config_.alloc());
-    maybeRehash(n);
-    insertUnchecked(other.begin(), other.end());
-    other.clear();
-    return *this;
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::operator=(
-    std::initializer_list<ValueType> init) -> AgedUnorderedContainer&
-{
-    clear();
-    insert(init);
-    return *this;
-}
-
-//------------------------------------------------------------------------------
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class K, bool MaybeMulti, bool MaybeMap>
-std::conditional_t<IsMap, T, void*>&
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::at(K const& k)
-    requires(MaybeMap && !MaybeMulti)
-{
-    auto const iter(
-        table_->find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
-    if (iter == table_->end())
-        throw std::out_of_range("key not found");
-    return iter->value.second;
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class K, bool MaybeMulti, bool MaybeMap>
-std::conditional<IsMap, T, void*>::type const&
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::at(
-    K const& k) const
-    requires(MaybeMap && !MaybeMulti)
-{
-    auto const iter(
-        table_->find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
-    if (iter == table_->end())
-        throw std::out_of_range("key not found");
-    return iter->value.second;
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool MaybeMulti, bool MaybeMap>
-std::conditional_t<IsMap, T, void*>&
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::operator[](
-    Key const& key)
-    requires(MaybeMap && !MaybeMulti)
-{
-    maybeRehash(1);
-    typename ContType::insert_commit_data d;
-    auto const result(table_->insert_check(
-        key, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()), d));
-    if (result.second)
-    {
-        Element* const p(newElement(
-            std::piecewise_construct, std::forward_as_tuple(key), std::forward_as_tuple()));
-        table_->insert_commit(*p, d);
-        chronological.list_.push_back(*p);
-        return p->value.second;
-    }
-    return result.first->value.second;
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool MaybeMulti, bool MaybeMap>
-std::conditional_t<IsMap, T, void*>&
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::operator[](
-    Key&& key)
-    requires(MaybeMap && !MaybeMulti)
-{
-    maybeRehash(1);
-    typename ContType::insert_commit_data d;
-    auto const result(table_->insert_check(
-        key, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()), d));
-    if (result.second)
-    {
-        Element* const p(newElement(
-            std::piecewise_construct,
-            std::forward_as_tuple(std::move(key)),
-            std::forward_as_tuple()));
-        table_->insert_commit(*p, d);
-        chronological.list_.push_back(*p);
-        return p->value.second;
-    }
-    return result.first->value.second;
-}
-
-//------------------------------------------------------------------------------
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-void
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::clear()
-{
-    for (auto iter(chronological.list_.begin()); iter != chronological.list_.end();)
-        unlinkAndDeleteElement(&*iter++);
-    chronological.list_.clear();
-    table_->clear();
-}
-
-// map, set
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool MaybeMulti>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::insert(
-    ValueType const& value) -> std::pair<Iterator, bool>
-    requires(!MaybeMulti)
-{
-    maybeRehash(1);
-    typename ContType::insert_commit_data d;
-    auto const result(table_->insert_check(
-        extract(value), std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()), d));
-    if (result.second)
-    {
-        Element* const p(newElement(value));
-        auto const iter(table_->insert_commit(*p, d));
-        chronological.list_.push_back(*p);
-        return std::make_pair(Iterator(iter), true);
-    }
-    return std::make_pair(Iterator(result.first), false);
-}
-
-// multimap, multiset
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool MaybeMulti>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::insert(
-    ValueType const& value) -> Iterator
-    requires MaybeMulti
-{
-    maybeRehash(1);
-    Element* const p(newElement(value));
-    chronological.list_.push_back(*p);
-    auto const iter(table_->insert(*p));
-    return Iterator(iter);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool MaybeMulti, bool MaybeMap>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::insert(
-    ValueType&& value) -> std::pair<Iterator, bool>
-    requires(!MaybeMulti && !MaybeMap)
-{
-    maybeRehash(1);
-    typename ContType::insert_commit_data d;
-    auto const result(table_->insert_check(
-        extract(value), std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()), d));
-    if (result.second)
-    {
-        Element* const p(newElement(std::move(value)));
-        auto const iter(table_->insert_commit(*p, d));
-        chronological.list_.push_back(*p);
-        return std::make_pair(Iterator(iter), true);
-    }
-    return std::make_pair(Iterator(result.first), false);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool MaybeMulti, bool MaybeMap>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::insert(
-    ValueType&& value) -> Iterator
-    requires(MaybeMulti && !MaybeMap)
-{
-    maybeRehash(1);
-    Element* const p(newElement(std::move(value)));
-    chronological.list_.push_back(*p);
-    auto const iter(table_->insert(*p));
-    return Iterator(iter);
-}
-
-// set, map
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool MaybeMulti, class... Args>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::emplace(
-    Args&&... args) -> std::pair<Iterator, bool>
-    requires(!MaybeMulti)
-{
-    maybeRehash(1);
-    // VFALCO NOTE Its unfortunate that we need to
-    //             construct element here
-    Element* const p(newElement(std::forward<Args>(args)...));
-    auto const result(table_->insert(*p));
-    if (result.second)
-    {
-        chronological.list_.push_back(*p);
-        return std::make_pair(Iterator(result.first), true);
-    }
-    deleteElement(p);
-    return std::make_pair(Iterator(result.first), false);
-}
-
-// multiset, multimap
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool MaybeMulti, class... Args>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::emplace(
-    Args&&... args) -> Iterator
-    requires MaybeMulti
-{
-    maybeRehash(1);
-    Element* const p(newElement(std::forward<Args>(args)...));
-    chronological.list_.push_back(*p);
-    auto const iter(table_->insert(*p));
-    return Iterator(iter);
-}
-
-// set, map
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool MaybeMulti, class... Args>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::emplaceHint(
-    ConstIterator /*hint*/,
-    Args&&... args) -> std::pair<Iterator, bool>
-    requires(!MaybeMulti)
-{
-    maybeRehash(1);
-    // VFALCO NOTE Its unfortunate that we need to
-    //             construct element here
-    Element* const p(newElement(std::forward<Args>(args)...));
-    typename ContType::insert_commit_data d;
-    auto const result(table_->insert_check(
-        extract(p->value),
-        std::cref(config_.hashFunction()),
-        std::cref(config_.keyValueEqual()),
-        d));
-    if (result.second)
-    {
-        auto const iter(table_->insert_commit(*p, d));
-        chronological.list_.push_back(*p);
-        return std::make_pair(Iterator(iter), true);
-    }
-    deleteElement(p);
-    return std::make_pair(Iterator(result.first), false);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool IsConst, class OtherIterator>
-beast::detail::AgedContainerIterator<false, OtherIterator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::erase(
-    beast::detail::AgedContainerIterator<IsConst, OtherIterator> pos)
-{
-    unlinkAndDeleteElement(&*(pos++).iterator());
-    return beast::detail::AgedContainerIterator<false, OtherIterator>(pos.iterator());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool IsConst, class OtherIterator>
-beast::detail::AgedContainerIterator<false, OtherIterator>
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::erase(
-    beast::detail::AgedContainerIterator<IsConst, OtherIterator> first,
-    beast::detail::AgedContainerIterator<IsConst, OtherIterator> last)
-{
-    for (; first != last;)
-        unlinkAndDeleteElement(&*(first++).iterator());
-
-    return beast::detail::AgedContainerIterator<false, OtherIterator>(first.iterator());
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class K>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::erase(K const& k)
-    -> SizeType
-{
-    auto iter(
-        table_->find(k, std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual())));
-    if (iter == table_->end())
-        return 0;
-    SizeType n(0);
-    for (;;)
-    {
-        auto p(&*iter++);
-        bool const done(config_(*p, extract(iter->value)));
-        unlinkAndDeleteElement(p);
-        ++n;
-        if (done)
-            break;
-    }
-    return n;
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-void
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::swap(
-    AgedUnorderedContainer& other) noexcept
-{
-    swapData(other);
-    chronological.list_.swap(other.chronological.list_);
-    table_.swap(other.table_);
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <class K>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::touch(K const& k)
-    -> SizeType
-{
-    auto const now(clock().now());
-    SizeType n(0);
-    auto const range(equal_range(k));
-    for (auto iter : range)
-    {
-        touch(iter, now);
-        ++n;
-    }
-    return n;
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <
-    bool OtherIsMap,
-    class OtherKey,
-    class OtherT,
-    class OtherDuration,
-    class OtherHash,
-    class OtherAllocator,
-    bool MaybeMulti>
-bool
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::operator==(
-    AgedUnorderedContainer<
-        false,
-        OtherIsMap,
-        OtherKey,
-        OtherT,
-        OtherDuration,
-        OtherHash,
-        KeyEqual,
-        OtherAllocator> const& other) const
-    requires(!MaybeMulti)
-{
-    if (size() != other.size())
-        return false;
-    for (auto iter(cbegin()), last(cend()), otherLast(other.cend()); iter != last; ++iter)
-    {
-        auto const otherIter(other.find(extract(*iter)));
-        if (otherIter == otherLast)
-            return false;
-    }
-    return true;
-}
-
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <
-    bool OtherIsMap,
-    class OtherKey,
-    class OtherT,
-    class OtherDuration,
-    class OtherHash,
-    class OtherAllocator,
-    bool MaybeMulti>
-bool
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::operator==(
-    AgedUnorderedContainer<
-        true,
-        OtherIsMap,
-        OtherKey,
-        OtherT,
-        OtherDuration,
-        OtherHash,
-        KeyEqual,
-        OtherAllocator> const& other) const
-    requires MaybeMulti
-{
-    if (size() != other.size())
-        return false;
-    for (auto iter(cbegin()), last(cend()); iter != last;)
-    {
-        auto const& k(extract(*iter));
-        auto const eq(equalRange(k));
-        auto const oeq(other.equalRange(k));
-#if BEAST_NO_CXX14_IS_PERMUTATION
-        if (std::distance(eq.first, eq.second) != std::distance(oeq.first, oeq.second) ||
-            !std::is_permutation(eq.first, eq.second, oeq.first))
-            return false;
-#else
-        if (!std::is_permutation(eq.first, eq.second, oeq.first, oeq.second))
-            return false;
-#endif
-        iter = eq.second;
-    }
-    return true;
-}
-
-//------------------------------------------------------------------------------
-
-// map, set
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool MaybeMulti>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::insertUnchecked(
-    ValueType const& value) -> std::pair<Iterator, bool>
-    requires(!MaybeMulti)
-{
-    typename ContType::insert_commit_data d;
-    auto const result(table_->insert_check(
-        extract(value), std::cref(config_.hashFunction()), std::cref(config_.keyValueEqual()), d));
-    if (result.second)
-    {
-        Element* const p(newElement(value));
-        auto const iter(table_->insert_commit(*p, d));
-        chronological.list_.push_back(*p);
-        return std::make_pair(Iterator(iter), true);
-    }
-    return std::make_pair(Iterator(result.first), false);
-}
-
-// multimap, multiset
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-template <bool MaybeMulti>
-auto
-AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>::insertUnchecked(
-    ValueType const& value) -> Iterator
-    requires MaybeMulti
-{
-    Element* const p(newElement(value));
-    chronological.list_.push_back(*p);
-    auto const iter(table_->insert(*p));
-    return Iterator(iter);
-}
-
-//------------------------------------------------------------------------------
 
 }  // namespace detail
 
@@ -2683,6 +680,12 @@ struct IsAgedContainer<
 
 // Free functions
 
+/**
+ * Exchange the contents of two containers.
+ *
+ * @param lhs The first container.
+ * @param rhs The second container.
+ */
 template <
     bool IsMulti,
     bool IsMap,
@@ -2704,6 +707,10 @@ swap(
 
 /**
  * Expire aged container items past the specified age.
+ *
+ * @param c The container.
+ * @param age The age above which an element expires.
+ * @return The number of elements removed.
  */
 template <
     bool IsMulti,

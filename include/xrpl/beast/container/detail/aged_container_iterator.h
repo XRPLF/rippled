@@ -125,6 +125,9 @@ public:
 
 private:
     template <bool, bool, class, class, class, class, class>
+    friend class AgedContainerBase;
+
+    template <bool, bool, class, class, class, class, class>
     friend class AgedOrderedContainer;
 
     template <bool, bool, class, class, class, class, class, class>
