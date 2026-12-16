@@ -1844,6 +1844,92 @@ struct Escrow_test : public beast::unit_test::Suite
                 env.require(Balance(carol, XRP(5'000)));
             }
         }
+
+        {
+            testcase("Key condition of no algorithm");
+
+            // The key has the size of a key and a first byte, 0x05, that no
+            // algorithm has. The rest of it is 32 zero bytes. The
+            // fingerprint is the SHA-256 of `30 23 80 21 <key>`.
+            std::array<std::uint8_t, 39> const condition = {
+                {0xA5, 0x27, 0x80, 0x20, 0x1B, 0x25, 0xD3, 0x74, 0xB0, 0x6D, 0xC7, 0x0C, 0x3E,
+                 0x68, 0x82, 0x42, 0xA6, 0xA0, 0x4E, 0xAC, 0x99, 0xAC, 0x99, 0x59, 0xE4, 0xD5,
+                 0x59, 0xA6, 0x11, 0x70, 0x8B, 0xFE, 0xDD, 0xEB, 0x04, 0xAA, 0x81, 0x01, 0x21},
+            };
+            // `A5 65 80 21 <key> 81 40 <signature>` with a signature of 64
+            // zero bytes.
+            std::vector<std::uint8_t> fulfillment{0xA5, 0x65, 0x80, 0x21, 0x05};
+            fulfillment.resize(37, 0x00);
+            fulfillment.insert(fulfillment.end(), {0x81, 0x40});
+            fulfillment.resize(103, 0x00);
+
+            Env env{*this, features};
+            auto const baseFee = env.current()->fees().base;
+            env.fund(XRP(5'000), alice, bob, carol);
+            env.close();
+
+            // The condition holds a hash of the key, so the escrow is made.
+            auto const seq = env.seq(alice);
+            env(escrow::create(alice, carol, XRP(1'000)),
+                escrow::kCondition(condition),
+                escrow::kCancelTime(env.now() + 100s));
+            env.close();
+
+            env(escrow::finish(bob, alice, seq),
+                escrow::kCondition(condition),
+                escrow::kFulfillment(makeSlice(fulfillment)),
+                Fee(150 * baseFee),
+                Ter(disabledTer));
+            env.close();
+            env.require(Balance(carol, XRP(5'000)));
+        }
+    }
+
+    void
+    testKeyConditionActivation(FeatureBitset features)
+    {
+        testcase("Key condition before and after EscrowKeyCondition");
+
+        using namespace jtx;
+        using namespace std::chrono;
+
+        Account const alice{"alice"};
+        Account const bob{"bob"};
+        Account const carol{"carol"};
+
+        Env env{*this, features - featureEscrowKeyCondition};
+        auto const baseFee = env.current()->fees().base;
+        env.fund(XRP(5'000), alice, bob, carol);
+        env.close();
+
+        auto const [pk, sk] = generateKeyPair(KeyType::Secp256k1, generateSeed("signer"));
+        auto const condition = escrow::keyCondition(pk);
+        auto const seq = env.seq(alice);
+        auto const jt = env.jt(
+            escrow::finish(bob, alice, seq),
+            escrow::kCondition(condition),
+            escrow::kFulfillment(escrow::keyFulfillment(pk, sk, alice.id(), seq, 0)),
+            Fee(150 * baseFee));
+
+        // Preflight keeps the result of the signature check for the id of
+        // the transaction. The call is direct, because a submit keeps a
+        // malformed transaction as bad and refuses it a second time.
+        auto const pf = preflight(env.app(), env.current()->rules(), *jt.stx, TapNone, env.journal);
+        BEAST_EXPECTS(pf.ter == temMALFORMED, transToken(pf.ter));
+
+        env.enableFeature(featureEscrowKeyCondition);
+        env.close();
+
+        env(escrow::create(alice, carol, XRP(1'000)),
+            escrow::kCondition(condition),
+            escrow::kCancelTime(env.now() + 100s));
+        env.close();
+
+        // The same transaction finishes the escrow: the result kept before
+        // the amendment does not hold the rules.
+        env(jt);
+        env.close();
+        env.require(Balance(carol, XRP(6'000)));
     }
 
     void
@@ -1933,6 +2019,8 @@ struct Escrow_test : public beast::unit_test::Suite
         if (features[featureEscrowKeyCondition])
         {
             testKeyCondition(features);
+            if (features[fixCleanup3_5_0])
+                testKeyConditionActivation(features);
         }
         else
         {

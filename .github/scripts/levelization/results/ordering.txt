@@ -6,6 +6,7 @@ benchmarks.libxrpl > xrpl.shamap
 libxrpl.basics > xrpl.basics
 libxrpl.conditions > xrpl.basics
 libxrpl.conditions > xrpl.conditions
+libxrpl.conditions > xrpl.protocol
 libxrpl.config > xrpl.basics
 libxrpl.config > xrpl.config
 libxrpl.consensus > xrpl.basics

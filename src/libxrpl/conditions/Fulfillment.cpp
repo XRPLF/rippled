@@ -51,8 +51,6 @@ Fulfillment::deserialize(Slice s, std::error_code& ec)
     //     rsaSha256        [3] RsaSha256Fulfillment,
     //     ed25519Sha256    [4] Ed25519Sha512Fulfillment
     // }
-    //
-    // Tag 5, keySignature, is not in the RFC.
 
     if (s.empty())
     {

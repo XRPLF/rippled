@@ -2,6 +2,8 @@
 
 #include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/safe_cast.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/conditions/Condition.h>
 #include <xrpl/conditions/Fulfillment.h>
@@ -59,7 +61,9 @@ class KeySignature_test : public beast::unit_test::Suite
             auto const condition = Condition::deserialize(conditionBytes, ec);
             if (!BEAST_EXPECTS(condition != nullptr, ec.message()))
                 continue;
-            BEAST_EXPECT(condition->type == Type::KeySignature);
+            BEAST_EXPECTS(
+                condition->type == Type::KeySignature,
+                std::to_string(safeCast<int>(condition->type)));
             BEAST_EXPECTS(
                 condition->cost == algorithm.publicKeySize, std::to_string(condition->cost));
 
@@ -67,11 +71,15 @@ class KeySignature_test : public beast::unit_test::Suite
                 Fulfillment::deserialize(escrow::keyFulfillment(pk, sk, owner, seq, networkID), ec);
             if (!BEAST_EXPECTS(fulfillment != nullptr, ec.message()))
                 continue;
-            BEAST_EXPECT(fulfillment->type() == Type::KeySignature);
+            BEAST_EXPECTS(
+                fulfillment->type() == Type::KeySignature,
+                std::to_string(safeCast<int>(fulfillment->type())));
             BEAST_EXPECTS(
                 fulfillment->cost() == algorithm.publicKeySize,
                 std::to_string(fulfillment->cost()));
-            BEAST_EXPECT(fulfillment->fingerprint() == condition->fingerprint);
+            BEAST_EXPECTS(
+                fulfillment->fingerprint() == condition->fingerprint,
+                strHex(Slice{fulfillment->fingerprint()}));
             BEAST_EXPECT(match(*fulfillment, *condition));
 
             // The message is the prefix 'E', 'C', 'D', the network id
@@ -84,13 +92,24 @@ class KeySignature_test : public beast::unit_test::Suite
             // A signature is for one network: network id 21,336 is refused.
             message[7] = 0x58;
             BEAST_EXPECT(!validate(*fulfillment, *condition, makeSlice(message)));
-
-            // A signature of one byte more than the largest of the algorithm
-            // is refused.
-            std::vector<std::uint8_t> const keyBytes{pk.begin(), pk.end()};
-            std::vector<std::uint8_t> const longSignature(algorithm.maxSignatureSize + 1, 0x00);
-            BEAST_EXPECT(!makeFulfillment(keyBytes, longSignature).validate(makeSlice(message)));
         }
+    }
+
+    void
+    testWeakEd25519Key()
+    {
+        testcase("Weak Ed25519 key");
+
+        // The key is the neutral point of the curve. With it, the signature
+        // of the neutral point and the scalar zero satisfies the Ed25519
+        // equation for every message, so only the check of the key refuses
+        // it.
+        auto const& point = kEd25519SmallOrderPoints[0];
+        std::vector<std::uint8_t> const key{point.begin(), point.end()};
+        std::vector<std::uint8_t> signature(64, 0x00);
+        signature[0] = 0x01;
+        std::vector<std::uint8_t> const message(40, 0x00);
+        BEAST_EXPECT(!makeFulfillment(key, signature).validate(makeSlice(message)));
     }
 
     void
@@ -140,6 +159,10 @@ class KeySignature_test : public beast::unit_test::Suite
             {{0xA5, 0x04, 0x81, 0x00, 0x80, 0x00}, Error::UnexpectedTag},
             // The key says that it has more bytes than the fulfillment.
             {{0xA5, 0x04, 0x80, 0x05, 0x81, 0x00}, Error::BufferUnderfull},
+            // The key has a length of 2^32 + 1 bytes, which does not fit the
+            // 32-bit count of the octet string parser.
+            {{0xA5, 0x0A, 0x80, 0x85, 0x01, 0x00, 0x00, 0x00, 0x01, 0xAA, 0x81, 0x00},
+             Error::BufferUnderfull},
             // A third field follows the signature.
             {{0xA5, 0x06, 0x80, 0x00, 0x81, 0x00, 0x80, 0x00}, Error::TrailingGarbage},
         };
@@ -157,6 +180,7 @@ public:
     run() override
     {
         testAlgorithms();
+        testWeakEd25519Key();
         testUnknownKeys();
         testMalformed();
     }

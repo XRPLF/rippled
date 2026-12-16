@@ -148,9 +148,6 @@ Condition::deserialize(Slice s, std::error_code& ec)
     //     rsaSha256        [3] SimpleSha256Condition,
     //     ed25519Sha256    [4] SimpleSha256Condition
     // }
-    //
-    // Tag 5, keySignature, is not in the RFC. It has the form of a
-    // SimpleSha256Condition.
     if (s.empty())
     {
         ec = Error::BufferEmpty;

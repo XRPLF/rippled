@@ -49,10 +49,12 @@ constexpr HashRouterFlags kSfCfValid = HashRouterFlags::PRIVATE6;
 
 //------------------------------------------------------------------------------
 
+namespace {
+
 // The message that the key of a key condition signs to finish the escrow of
 // a transaction. It names one escrow of one network, so a signature finishes
 // no other escrow of the same key, and no escrow of another network.
-static Serializer
+[[nodiscard]] Serializer
 keyConditionMessage(STTx const& tx, std::uint32_t networkID)
 {
     Serializer msg;
@@ -65,7 +67,7 @@ keyConditionMessage(STTx const& tx, std::uint32_t networkID)
 // Reads no rules: the result is kept for the transaction id, and must be the
 // same on a node that saw the transaction before an amendment and on one that
 // saw it after.
-static bool
+[[nodiscard]] bool
 checkCondition(Slice f, Slice c, Slice m)
 {
     using namespace xrpl::cryptoconditions;
@@ -86,17 +88,17 @@ checkCondition(Slice f, Slice c, Slice m)
 // Check whether the rules of a ledger refuse a condition or a fulfillment
 // because it is a key condition: the amendment is off, or the ledger does not
 // have the algorithm of the key.
-static bool
+[[nodiscard]] bool
 isKeyConditionDisabled(Slice f, Slice c, Rules const& rules)
 {
     using namespace xrpl::cryptoconditions;
 
-    bool const keyConditionEnabled = rules.enabled(featureEscrowKeyCondition);
+    bool const escrowKeyConditionEnabled = rules.enabled(featureEscrowKeyCondition);
 
     std::error_code ec;
 
     if (auto const condition = Condition::deserialize(c, ec);
-        condition && condition->type == Type::KeySignature && !keyConditionEnabled)
+        condition && condition->type == Type::KeySignature && !escrowKeyConditionEnabled)
         return true;
 
     auto const fulfillment = Fulfillment::deserialize(f, ec);
@@ -104,7 +106,7 @@ isKeyConditionDisabled(Slice f, Slice c, Rules const& rules)
     if (key == nullptr)
         return false;
 
-    if (!keyConditionEnabled)
+    if (!escrowKeyConditionEnabled)
         return true;
 
     // Bytes that are a key of no algorithm are refused too. A later build
@@ -113,6 +115,8 @@ isKeyConditionDisabled(Slice f, Slice c, Rules const& rules)
     auto const* const algorithm = keyAlgorithmOf(key->publicKey());
     return algorithm == nullptr || !EnabledAlgorithms{rules}.contains(*algorithm);
 }
+
+}  // namespace
 
 bool
 EscrowFinish::checkExtraFeatures(PreflightContext const& ctx)
