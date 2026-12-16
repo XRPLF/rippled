@@ -3275,8 +3275,15 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& packet)
 
         if (!added)
         {
-            onDuplicateValidation(*packet, key, relayed);
-            return;
+            // A validation by a uov reference that was dropped below is held,
+            // not handled: a copy is checked again, because the manifest or
+            // the amendment it waits for can be there now.
+            if (!any(app_.getHashRouter().getFlags(key) & HashRouterFlags::HELD))
+            {
+                onDuplicateValidation(*packet, key, relayed);
+                return;
+            }
+            app_.getHashRouter().clearFlags(key, HashRouterFlags::HELD);
         }
 
         auto const closeTime = app_.getTimeKeeper().closeTime();
@@ -3295,6 +3302,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& packet)
             {
                 JLOG(pJournal_.debug()) << "Validation: uov reference before featureQuantumUOV";
                 fee_.update(resource::kFeeInvalidData, "uov validation");
+                app_.getHashRouter().setFlags(key, HashRouterFlags::HELD);
                 return;
             }
 
@@ -3303,6 +3311,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& packet)
             if (!val->getSigningKeyForm())
             {
                 JLOG(pJournal_.debug()) << "Validation: no current manifest for the uov reference";
+                app_.getHashRouter().setFlags(key, HashRouterFlags::HELD);
                 return;
             }
         }

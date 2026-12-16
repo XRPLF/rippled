@@ -6,6 +6,7 @@
 #include <test/unit_test/SuiteJournal.h>
 
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
+#include <xrpld/app/consensus/RCLValidations.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/ValidatorList.h>
@@ -84,6 +85,19 @@ class UOVPeerGate_test : public beast::unit_test::Suite
     suppressed(jtx::Env& env, UInt256 const& key)
     {
         return !env.app().getHashRouter().addSuppressionPeer(key, 9999);
+    }
+
+    // true when the handler went past the uov checks of a validation: the HashRouter holds
+    // its id, and the id is not held for a later copy. The handler adds the id before it
+    // reads the validation, so a validation that waits for its manifest or for QuantumUOV
+    // has the id with the HELD flag.
+    static bool
+    validationHandled(jtx::Env& env, Slice const& serialized)
+    {
+        auto const key = validationUniqueId(serialized);
+        auto& router = env.app().getHashRouter();
+        return !router.addSuppressionPeer(key, 9999) &&
+            !any(router.getFlags(key) & HashRouterFlags::HELD);
     }
 
     static FeatureBitset
@@ -272,7 +286,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 m->set_validation(s.data(), s.size());
                 peer->onMessage(m);
                 BEAST_EXPECT(relayedFor(env, *other, signing.reference));
-                BEAST_EXPECT(suppressed(env, sha512Half(s.slice())));
+                BEAST_EXPECT(validationHandled(env, s.slice()));
             }
 
             // A uov master over a secp256k1 signing key: refused.
@@ -305,7 +319,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             m->set_validation(s.data(), s.size());
             peer->onMessage(m);
             BEAST_EXPECT(relayedFor(env, *other, signing.reference));
-            BEAST_EXPECT(suppressed(env, sha512Half(s.slice())));
+            BEAST_EXPECT(validationHandled(env, s.slice()));
             BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
         }
 
@@ -327,7 +341,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             m->set_validation(s.data(), s.size());
             peer->onMessage(m);
             BEAST_EXPECT(!relayedFor(env, *other, signing.reference));
-            BEAST_EXPECT(!suppressed(env, sha512Half(s.slice())));
+            BEAST_EXPECT(!validationHandled(env, s.slice()));
             BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
         }
 
@@ -342,7 +356,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
             auto const m = std::make_shared<protocol::TMValidation>();
             m->set_validation(s.data(), s.size());
             peer->onMessage(m);
-            BEAST_EXPECT(!suppressed(env, sha512Half(s.slice())));
+            BEAST_EXPECT(!validationHandled(env, s.slice()));
             BEAST_EXPECT(peer->feeCharge() == resource::kFeeInvalidData);
         }
     }
@@ -910,7 +924,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 auto const m = std::make_shared<protocol::TMValidation>();
                 m->set_validation(s.data(), s.size());
                 twice(m);
-                BEAST_EXPECT(suppressed(env, sha512Half(s.slice())));
+                BEAST_EXPECT(validationHandled(env, s.slice()));
             }
             BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
             BEAST_EXPECT(std::ranges::none_of(peer->charges(), [](auto const& c) {
@@ -941,7 +955,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         m->set_validation(s.data(), s.size());
         peer->onMessage(m);
         BEAST_EXPECT(!relayedFor(env, *other, signing.reference));
-        BEAST_EXPECT(!suppressed(env, sha512Half(s.slice())));
+        BEAST_EXPECT(!validationHandled(env, s.slice()));
         BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
 
         // Once validated, the job the next miss adds applies the manifest, and the same
@@ -952,7 +966,7 @@ class UOVPeerGate_test : public beast::unit_test::Suite
         BEAST_EXPECT(env.app().getValidatorManifests().getSigningKeyForm(signing.reference));
         peer->onMessage(m);
         env.app().getJobQueue().rendezvous();
-        BEAST_EXPECT(suppressed(env, sha512Half(s.slice())));
+        BEAST_EXPECT(validationHandled(env, s.slice()));
         BEAST_EXPECT(peer->feeCharge() == resource::kFeeTrivialPeer);
     }
 
