@@ -70,6 +70,13 @@ for compiler in g++ clang++ msan-clang++; do
     done
 done
 
+# b2 builds Boost with a target that has no vendor.
+arch="$(uname -m)"
+target="${arch/aarch64/arm64}-pc-linux"
+echo "=== Linking with msan-clang++ and --target=${target} ==="
+msan-clang++ --target="${target}" -std=c++23 -pthread -fsanitize=memory -fPIC -pie \
+    "${src_dir}/regular.cpp" -o "$(mktemp)"
+
 echo "=== All binaries compiled ==="
 
 ls -la "${dst_dir}"
