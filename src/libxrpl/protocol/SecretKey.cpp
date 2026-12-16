@@ -271,6 +271,13 @@ public:
     }
 };
 
+std::pair<PublicKey, SecretKey>
+secp256k1KeyPairFromSeed(Seed const& seed)
+{
+    Generator const g(seed);
+    return g(0);
+}
+
 }  // namespace detail
 
 Buffer
@@ -338,18 +345,11 @@ derivePublicKey(KeyType type, SecretKey const& sk)
 std::pair<PublicKey, SecretKey>
 generateKeyPair(KeyType type, Seed const& seed)
 {
-    switch (type)
-    {
-        case KeyType::Secp256k1: {
-            detail::Generator const g(seed);
-            return g(0);
-        }
-        default:
-        case KeyType::Ed25519: {
-            auto const sk = generateSecretKey(type, seed);
-            return {derivePublicKey(type, sk), sk};
-        }
-    }
+    auto const* const algorithm = keyAlgorithm(type);
+    if (algorithm == nullptr || algorithm->operations->keyPairFromSeed == nullptr)
+        logicError("generateKeyPair: unknown key type");
+
+    return algorithm->operations->keyPairFromSeed(seed);
 }
 
 std::pair<PublicKey, SecretKey>
