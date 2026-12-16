@@ -48,14 +48,6 @@ public:
     SecretKey(std::array<std::uint8_t, kSize> const& data);
     SecretKey(Slice const& slice);
 
-    /**
-     * Exchange the bytes of two keys.
-     *
-     * @param other the key to exchange with
-     */
-    void
-    swap(SecretKey& other) noexcept;
-
     [[nodiscard]] std::uint8_t const*
     data() const
     {

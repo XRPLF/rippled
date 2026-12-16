@@ -145,12 +145,6 @@ SecretKey::SecretKey(Slice const& slice) : bytes_(checkedSecretKey(slice))
 {
 }
 
-void
-SecretKey::swap(SecretKey& other) noexcept
-{
-    std::swap(bytes_, other.bytes_);
-}
-
 std::string
 SecretKey::toString() const
 {

@@ -409,9 +409,6 @@ TEST(FalconTest, key_value_semantics)
 
     skCopy = small.second;
     EXPECT_EQ(skCopy.size(), SecretKey::kSize);
-    moved.swap(skCopy);
-    EXPECT_EQ(moved.size(), SecretKey::kSize);
-    EXPECT_EQ(derivePublicKey(KeyType::Falcon, skCopy), pk);
 }
 
 TEST(FalconTest, base58_tokens)
