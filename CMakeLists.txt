@@ -166,7 +166,7 @@ if(rust)
 endif()
 include(XrplCore)
 
-include(XrplProtocolAutogen)
+add_subdirectory(codegen)
 include(XrplInstall)
 include(XrplValidatorKeys)
 # Must come after XrplValidatorKeys: the 'package' target depends on the
