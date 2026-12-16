@@ -55,7 +55,8 @@ private:
      * Creates the Sponsorship, links it into the sponsor's and sponsee's
      * directories, and charges the sponsor for any pre-funded fee and reserve.
      *
-     * @param sponsorship The not-yet-existing Sponsorship entry to create.
+     * @param sponsorship The not-yet-existing Sponsorship entry to create. Taken by
+     *     value: the caller's wrapper is not changed.
      * @param sponsorID The sponsor, who owns the Sponsorship.
      * @param sponseeID The sponsee.
      * @param sponsorAccSle The sponsor's AccountRoot.
@@ -66,7 +67,7 @@ private:
      */
     TER
     createSponsorship(
-        SponsorshipEntryW& sponsorship,
+        SponsorshipEntryW sponsorship,
         AccountID const& sponsorID,
         AccountID const& sponseeID,
         SLE::Ref sponsorAccSle,

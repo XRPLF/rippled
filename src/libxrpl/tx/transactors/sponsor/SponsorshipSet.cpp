@@ -1,5 +1,6 @@
 #include <xrpl/tx/transactors/sponsor/SponsorshipSet.h>
 
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -25,6 +26,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <utility>
 
 namespace xrpl {
 
@@ -160,7 +162,7 @@ SponsorshipSet::preclaim(PreclaimContext const& ctx)
 
 TER
 SponsorshipSet::createSponsorship(
-    SponsorshipEntryW& sponsorship,
+    SponsorshipEntryW sponsorship,
     AccountID const& sponsorID,
     AccountID const& sponseeID,
     SLE::Ref sponsorAccSle,
@@ -285,7 +287,7 @@ SponsorshipSet::doApply()
     if (!sponsorship)
     {
         return createSponsorship(
-            sponsorship, sponsorID, sponseeID, sponsorAccSle, *reserveSponsorAccSle);
+            std::move(sponsorship), sponsorID, sponseeID, sponsorAccSle, *reserveSponsorAccSle);
     }
 
     // Update the existing Sponsorship object.
@@ -360,7 +362,7 @@ SponsorshipSet::doApply()
         }
         else
         {
-            sponsorship->at(sfRemainingOwnerCount) = static_cast<std::uint32_t>(newCount);
+            sponsorship->at(sfRemainingOwnerCount) = unsafeCast<std::uint32_t>(newCount);
         }
     }
 

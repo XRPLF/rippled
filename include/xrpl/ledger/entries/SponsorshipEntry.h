@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -51,7 +52,7 @@ public:
     {
         std::uint32_t const currentCount =
             this->exists() ? this->sleRef().at(~sfRemainingOwnerCount).value_or(0u) : 0u;
-        return static_cast<std::int64_t>(currentCount) + remainingOwnerCountDelta.value_or(0);
+        return safeCast<std::int64_t>(currentCount) + remainingOwnerCountDelta.value_or(0);
     }
 
     /**
