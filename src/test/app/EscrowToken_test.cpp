@@ -1002,6 +1002,144 @@ struct EscrowToken_test : public beast::unit_test::Suite
     }
 
     void
+    testIOUFinishDisallowIncomingTrustline(FeatureBitset features)
+    {
+        testcase("IOU Finish Disallow Incoming Trustline");
+        using namespace jtx;
+        using namespace std::literals;
+
+        bool const fixEnabled = features[featureTokenPaychan];
+
+        // The destination finishes an escrow while it has no trust line to an
+        // issuer that disallows incoming trust lines.
+        {
+            Env env{*this, features};
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            auto const gw = Account("gw");
+            auto const usd = gw["USD"];
+            env.fund(XRP(10'000), alice, bob, gw);
+            env.close();
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.trust(usd(10'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env(fset(gw, asfDisallowIncomingTrustline));
+            env.close();
+
+            auto const seq = env.seq(alice);
+            env(escrow::create(alice, bob, usd(1'000)),
+                escrow::kFinishTime(env.now() + 1s),
+                escrow::kCancelTime(env.now() + 100s));
+            env.close();
+
+            auto const trustLineKey = keylet::trustLine(bob.id(), gw.id(), usd.currency);
+            auto const escrowKey = keylet::escrow(alice.id(), SeqProxy::rawSequence(seq));
+            env(escrow::finish(bob, alice, seq),
+                Ter(fixEnabled ? TER{tecNO_LINE} : TER{tesSUCCESS}));
+            env.close();
+
+            if (fixEnabled)
+            {
+                BEAST_EXPECT(!env.current()->exists(trustLineKey));
+                BEAST_EXPECT(env.le(escrowKey) != nullptr);
+                BEAST_EXPECT(env.balance(alice, usd) == usd(9'000));
+            }
+            else
+            {
+                BEAST_EXPECT(env.current()->exists(trustLineKey));
+                BEAST_EXPECT(!env.le(escrowKey));
+                BEAST_EXPECT(env.balance(bob, usd) == usd(1'000));
+            }
+        }
+
+        // The destination already holds a trust line, so the flag does not
+        // apply.
+        {
+            Env env{*this, features};
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            auto const gw = Account("gw");
+            auto const usd = gw["USD"];
+            env.fund(XRP(10'000), alice, bob, gw);
+            env.close();
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.trust(usd(10'000), alice, bob);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env(fset(gw, asfDisallowIncomingTrustline));
+            env.close();
+
+            auto const seq = env.seq(alice);
+            env(escrow::create(alice, bob, usd(1'000)),
+                escrow::kFinishTime(env.now() + 1s),
+                escrow::kCancelTime(env.now() + 100s));
+            env.close();
+
+            env(escrow::finish(bob, alice, seq));
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::escrow(alice.id(), SeqProxy::rawSequence(seq))));
+            BEAST_EXPECT(env.balance(bob, usd) == usd(1'000));
+        }
+
+        // The issuer allows incoming trust lines, so the finish creates the
+        // destination's line.
+        {
+            Env env{*this, features};
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            auto const gw = Account("gw");
+            auto const usd = gw["USD"];
+            env.fund(XRP(10'000), alice, bob, gw);
+            env.close();
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.trust(usd(10'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const seq = env.seq(alice);
+            env(escrow::create(alice, bob, usd(1'000)),
+                escrow::kFinishTime(env.now() + 1s),
+                escrow::kCancelTime(env.now() + 100s));
+            env.close();
+
+            env(escrow::finish(bob, alice, seq));
+            env.close();
+            BEAST_EXPECT(env.current()->exists(keylet::trustLine(bob.id(), gw.id(), usd.currency)));
+            BEAST_EXPECT(env.balance(bob, usd) == usd(1'000));
+        }
+
+        // The check runs in preclaim, before the FinishAfter check in doApply,
+        // so a finish before FinishAfter returns tecNO_LINE with the amendment.
+        {
+            Env env{*this, features};
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            auto const gw = Account("gw");
+            auto const usd = gw["USD"];
+            env.fund(XRP(10'000), alice, bob, gw);
+            env.close();
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.trust(usd(10'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env(fset(gw, asfDisallowIncomingTrustline));
+            env.close();
+
+            auto const seq = env.seq(alice);
+            env(escrow::create(alice, bob, usd(1'000)),
+                escrow::kFinishTime(env.now() + 100s),
+                escrow::kCancelTime(env.now() + 200s));
+            env.close();
+
+            env(escrow::finish(bob, alice, seq),
+                Ter(fixEnabled ? TER{tecNO_LINE} : TER{tecNO_PERMISSION}));
+            env.close();
+        }
+    }
+
+    void
     testIOUUnlockRoundsDown(FeatureBitset features)
     {
         testcase("IOU Unlock Rounds Down");
@@ -4496,6 +4634,7 @@ public:
         testIOUCancelReserveRecycle(all);
         for (FeatureBitset const& feats : {all - featureTokenPaychan, all})
         {
+            testIOUFinishDisallowIncomingTrustline(feats);
             testIOUUnlockRoundsDown(feats);
         }
     }
