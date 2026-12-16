@@ -759,8 +759,6 @@ directSendNoFeeIOU(
         auto const senderFreezeFlag = bSenderHigh ? lsfHighFreeze : lsfLowFreeze;
         auto const receiverReserveFlag = bSenderHigh ? lsfLowReserve : lsfHighReserve;
 
-        AccountRootEntryW senderSle(uSenderID, view, j);
-
         // FIXME This NEEDS to be cleaned up and simplified. It's impossible
         //       for anyone to understand.
         if (saBefore > beast::kZero
@@ -769,7 +767,8 @@ directSendNoFeeIOU(
             // Sender is zero or negative.
             && sleRippleState->isFlag(senderReserveFlag)
             // Sender reserve is set.
-            && sleRippleState->isFlag(senderNoRippleFlag) != senderSle->isFlag(lsfDefaultRipple) &&
+            && sleRippleState->isFlag(senderNoRippleFlag) !=
+                view.read(keylet::account(uSenderID))->isFlag(lsfDefaultRipple) &&
             !sleRippleState->isFlag(senderFreezeFlag) &&
             !sleRippleState->getFieldAmount(bSenderHigh ? sfHighLimit : sfLowLimit)
             // Sender trust limit is 0.
@@ -780,6 +779,7 @@ directSendNoFeeIOU(
         // Sender quality out is 0.
         {
             // Clear the reserve of the sender, possibly delete the line!
+            AccountRootEntryW senderSle(uSenderID, view, j);
             auto currentSponsor = getLedgerEntryReserveSponsor(
                 view, sleRippleState, j, !bSenderHigh ? sfLowSponsor : sfHighSponsor);
             senderSle.decreaseOwnerCount(1, sponsorPtr(currentSponsor));
@@ -832,13 +832,18 @@ directSendNoFeeIOU(
 
     bool const noRipple = !sleAccount->isFlag(lsfDefaultRipple);
 
+    // TODO: Pass the sponsor entry down from the callers.
+    std::optional<AccountRootEntryW> sponsor;
+    if (sponsorSle)
+        sponsor.emplace(sponsorSle->getAccountID(sfAccount), view);
+
     return trustCreate(
         view,
         bSenderHigh,
         uSenderID,
         uReceiverID,
         index.key,
-        sleAccount.mutableRawSle(),
+        sleAccount,
         false,
         noRipple,
         false,
@@ -847,7 +852,7 @@ directSendNoFeeIOU(
         saReceiverLimit,
         0,
         0,
-        sponsorSle,
+        sponsorPtr(sponsor),
         j);
 }
 
@@ -1023,12 +1028,8 @@ accountSendIOU(
      */
     TER terResult(tesSUCCESS);
 
-    SLE::Pointer const sender = uSenderID != beast::kZero
-        ? AccountRootEntryW(uSenderID, view).mutableRawSle()
-        : SLE::Pointer();
-    SLE::Pointer const receiver = uReceiverID != beast::kZero
-        ? AccountRootEntryW(uReceiverID, view).mutableRawSle()
-        : SLE::Pointer();
+    AccountRootEntryW sender(uSenderID, view);
+    AccountRootEntryW receiver(uReceiverID, view);
 
     if (auto const stream = j.trace())
     {
@@ -1036,10 +1037,10 @@ accountSendIOU(
         std::string receiverBal("-");
 
         if (sender)
-            senderBal = sender->getFieldAmount(sfBalance).getFullText();
+            senderBal = sender->at(sfBalance).value().getFullText();
 
         if (receiver)
-            receiverBal = receiver->getFieldAmount(sfBalance).getFullText();
+            receiverBal = receiver->at(sfBalance).value().getFullText();
 
         stream << "accountSendIOU> " << to_string(uSenderID) << " (" << senderBal << ") -> "
                << to_string(uReceiverID) << " (" << receiverBal << ") : " << saAmount.getFullText();
@@ -1047,7 +1048,7 @@ accountSendIOU(
 
     if (sender)
     {
-        if (sender->getFieldAmount(sfBalance) < saAmount)
+        if (sender->at(sfBalance) < saAmount)
         {
             // VFALCO Its laborious to have to mutate the
             //        TER based on params everywhere
@@ -1057,23 +1058,23 @@ accountSendIOU(
         }
         else
         {
-            auto const sndBal = sender->getFieldAmount(sfBalance);
+            auto const sndBal = sender->at(sfBalance);
             view.creditHookIOU(uSenderID, xrpAccount(), saAmount, sndBal);
 
             // Decrement XRP balance.
             sender->setFieldAmount(sfBalance, sndBal - saAmount);
-            view.update(sender);
+            sender.updateInView();
         }
     }
 
     if (tesSUCCESS == terResult && receiver)
     {
         // Increment XRP balance.
-        auto const rcvBal = receiver->getFieldAmount(sfBalance);
+        auto const rcvBal = receiver->at(sfBalance);
         receiver->setFieldAmount(sfBalance, rcvBal + saAmount);
         view.creditHookIOU(xrpAccount(), uReceiverID, saAmount, -rcvBal);
 
-        view.update(receiver);
+        receiver.updateInView();
     }
 
     if (auto const stream = j.trace())
@@ -1082,10 +1083,10 @@ accountSendIOU(
         std::string receiverBal("-");
 
         if (sender)
-            senderBal = sender->getFieldAmount(sfBalance).getFullText();
+            senderBal = sender->at(sfBalance).value().getFullText();
 
         if (receiver)
-            receiverBal = receiver->getFieldAmount(sfBalance).getFullText();
+            receiverBal = receiver->at(sfBalance).value().getFullText();
 
         stream << "accountSendIOU< " << to_string(uSenderID) << " (" << senderBal << ") -> "
                << to_string(uReceiverID) << " (" << receiverBal << ") : " << saAmount.getFullText();
@@ -1121,16 +1122,14 @@ accountSendMultiIOU(
      * ensure that transfers are balanced.
      */
 
-    SLE::Pointer const sender = senderID != beast::kZero
-        ? AccountRootEntryW(senderID, view).mutableRawSle()
-        : SLE::Pointer();
+    AccountRootEntryW sender(senderID, view);
 
     if (auto const stream = j.trace())
     {
         std::string senderBal("-");
 
         if (sender)
-            senderBal = sender->getFieldAmount(sfBalance).getFullText();
+            senderBal = sender->at(sfBalance).value().getFullText();
 
         stream << "accountSendMultiIOU> " << to_string(senderID) << " (" << senderBal << ") -> "
                << receivers.size() << " receivers.";
@@ -1154,16 +1153,14 @@ accountSendMultiIOU(
         if (!amount || (senderID == receiverID))
             continue;
 
-        SLE::Pointer const receiver = receiverID != beast::kZero
-            ? AccountRootEntryW(receiverID, view).mutableRawSle()
-            : SLE::Pointer();
+        AccountRootEntryW receiver(receiverID, view);
 
         if (auto const stream = j.trace())
         {
             std::string receiverBal("-");
 
             if (receiver)
-                receiverBal = receiver->getFieldAmount(sfBalance).getFullText();
+                receiverBal = receiver->at(sfBalance).value().getFullText();
 
             stream << "accountSendMultiIOU> " << to_string(senderID) << " -> "
                    << to_string(receiverID) << " (" << receiverBal
@@ -1177,11 +1174,11 @@ accountSendMultiIOU(
                 return tecINTERNAL;
 
             // Increment XRP balance.
-            auto const rcvBal = receiver->getFieldAmount(sfBalance);
+            auto const rcvBal = receiver->at(sfBalance);
             receiver->setFieldAmount(sfBalance, rcvBal + amount);
             view.creditHookIOU(xrpAccount(), receiverID, amount, -rcvBal);
 
-            view.update(receiver);
+            receiver.updateInView();
 
             // Take what is actually sent.
             takeFromSender += amount;
@@ -1192,7 +1189,7 @@ accountSendMultiIOU(
             std::string receiverBal("-");
 
             if (receiver)
-                receiverBal = receiver->getFieldAmount(sfBalance).getFullText();
+                receiverBal = receiver->at(sfBalance).value().getFullText();
 
             stream << "accountSendMultiIOU< " << to_string(senderID) << " -> "
                    << to_string(receiverID) << " (" << receiverBal
@@ -1202,16 +1199,16 @@ accountSendMultiIOU(
 
     if (sender)
     {
-        if (sender->getFieldAmount(sfBalance) < takeFromSender)
+        if (sender->at(sfBalance) < takeFromSender)
         {
             return TER{tecFAILED_PROCESSING};
         }
-        auto const sndBal = sender->getFieldAmount(sfBalance);
+        auto const sndBal = sender->at(sfBalance);
         view.creditHookIOU(senderID, xrpAccount(), takeFromSender, sndBal);
 
         // Decrement XRP balance.
         sender->setFieldAmount(sfBalance, sndBal - takeFromSender);
-        view.update(sender);
+        sender.updateInView();
     }
 
     if (auto const stream = j.trace())
@@ -1219,7 +1216,7 @@ accountSendMultiIOU(
         std::string senderBal("-");
 
         if (sender)
-            senderBal = sender->getFieldAmount(sfBalance).getFullText();
+            senderBal = sender->at(sfBalance).value().getFullText();
 
         stream << "accountSendMultiIOU< " << to_string(senderID) << " (" << senderBal << ") -> "
                << receivers.size() << " receivers.";
@@ -1645,15 +1642,15 @@ transferXRP(
     XRPL_ASSERT(from != to, "xrpl::transferXRP : sender is not receiver");
     XRPL_ASSERT(amount.native(), "xrpl::transferXRP : amount is XRP");
 
-    SLE::Pointer const sender = AccountRootEntryW(from, view).mutableRawSle();
-    SLE::Pointer const receiver = AccountRootEntryW(to, view).mutableRawSle();
+    AccountRootEntryW sender(from, view);
+    AccountRootEntryW receiver(to, view);
     if (!sender || !receiver)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
     JLOG(j.trace()) << "transferXRP: " << to_string(from) << " -> " << to_string(to)
                     << ") : " << amount.getFullText();
 
-    if (sender->getFieldAmount(sfBalance) < amount)
+    if (sender->at(sfBalance) < amount)
     {
         // VFALCO Its unfortunate we have to keep
         //        mutating these TER everywhere
@@ -1664,11 +1661,11 @@ transferXRP(
     }
 
     // Decrement XRP balance.
-    sender->setFieldAmount(sfBalance, sender->getFieldAmount(sfBalance) - amount);
-    view.update(sender);
+    sender->setFieldAmount(sfBalance, sender->at(sfBalance) - amount);
+    sender.updateInView();
 
-    receiver->setFieldAmount(sfBalance, receiver->getFieldAmount(sfBalance) + amount);
-    view.update(receiver);
+    receiver->setFieldAmount(sfBalance, receiver->at(sfBalance) + amount);
+    receiver.updateInView();
 
     return tesSUCCESS;
 }
