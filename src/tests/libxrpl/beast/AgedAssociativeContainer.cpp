@@ -929,6 +929,93 @@ TYPED_TEST(AgedAssociativeContainer, touch_moves_an_element_to_the_end_of_the_ag
     EXPECT_TRUE(std::ranges::equal(c.chronological, v, SameKey()));
 }
 
+TYPED_TEST(AgedAssociativeContainer, touch_of_a_key_makes_its_elements_the_newest)
+{
+    auto const& v = this->values;
+    TypeParam c(v.begin(), v.end(), this->clock);
+    auto const key = keyOf(v.front());
+    auto const before = this->clock.now();
+    ++this->clock;
+
+    EXPECT_EQ(c.touch(key), 1u);
+    EXPECT_EQ(c.touch(Key("missing")), 0u);
+
+    ASSERT_EQ(c.size(), v.size());
+    auto const newest = c.chronological.crbegin();
+    EXPECT_EQ(keyOf(*newest), key);
+    EXPECT_EQ(newest.when(), this->clock.now());
+    EXPECT_EQ(c.chronological.cbegin().when(), before);
+}
+
+TYPED_TEST(AgedAssociativeContainer, erase_of_a_key_removes_its_elements)
+{
+    auto const& v = this->values;
+    TypeParam c(v.begin(), v.end(), this->clock);
+    auto const key = keyOf(v.front());
+    if constexpr (TypeParam::IsMultiType::value)
+        c.insert(v.front());
+    auto const count = c.count(key);
+
+    EXPECT_EQ(c.erase(key), count);
+    EXPECT_EQ(c.erase(key), 0u);
+
+    Values<TypeParam> const rest(std::next(v.begin()), v.end());
+    ASSERT_NO_FATAL_FAILURE(expectContents(c, rest));
+}
+
+TYPED_TEST(AgedAssociativeContainer, iterator_to_finds_the_element_of_a_value)
+{
+    auto const& v = this->values;
+    TypeParam c(v.begin(), v.end(), this->clock);
+
+    for (auto iter = c.begin(); iter != c.end(); ++iter)
+    {
+        EXPECT_TRUE(c.iteratorTo(*iter) == iter);
+        EXPECT_TRUE(std::as_const(c).iteratorTo(*iter) == iter);
+    }
+    auto& chronological = c.chronological;
+    for (auto iter = chronological.begin(); iter != chronological.end(); ++iter)
+    {
+        EXPECT_TRUE(chronological.iteratorTo(*iter) == iter);
+        EXPECT_TRUE(std::as_const(chronological).iteratorTo(*iter) == iter);
+    }
+}
+
+TYPED_TEST(AgedAssociativeContainer, swap_exchanges_the_elements_and_the_clocks)
+{
+    auto const& v = this->values;
+    TestClock otherClock;
+    TypeParam c1(v.begin(), v.end(), this->clock);
+    TypeParam c2(otherClock);
+
+    c1.swap(c2);
+    ASSERT_NO_FATAL_FAILURE(expectContents(c1, Values<TypeParam>{}));
+    ASSERT_NO_FATAL_FAILURE(expectContents(c2, v));
+    EXPECT_EQ(&c1.clock(), &otherClock);
+    EXPECT_EQ(&c2.clock(), &this->clock);
+
+    swap(c1, c2);
+    ASSERT_NO_FATAL_FAILURE(expectContents(c1, v));
+    EXPECT_GE(c1.maxSize(), c1.size());
+}
+
+TYPED_TEST(AgedAssociativeContainer, copy_gets_the_time_of_the_clock_and_move_keeps_the_times)
+{
+    TypeParam c(this->clock);
+    fillInReverseKeyOrder(c, this->clock, this->values);
+    auto const oldest = c.chronological.cbegin().when();
+    auto const oldestKey = keyOf(*c.chronological.cbegin());
+    ++this->clock;
+
+    TypeParam const copy(c);
+    for (auto iter = copy.chronological.cbegin(); iter != copy.chronological.cend(); ++iter)
+        EXPECT_EQ(iter.when(), this->clock.now());
+
+    TypeParam const moved(std::move(c));
+    EXPECT_EQ(moved.chronological.cbegin().when(), oldest);
+    EXPECT_EQ(keyOf(*moved.chronological.cbegin()), oldestKey);
+}
+
 TYPED_TEST(AgedUniqueMapContainer, subscript_creates_an_element)
 {
     auto const& v = this->values;
