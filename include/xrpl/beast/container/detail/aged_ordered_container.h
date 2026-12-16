@@ -278,10 +278,9 @@ public:
     {
         if (this != &other)
         {
-            assignCopies(
-                other,
-                PropagateAllocator{std::allocator_traits<
-                    Allocator>::propagate_on_container_copy_assignment::value});
+            auto const propagate =
+                std::allocator_traits<Allocator>::propagate_on_container_copy_assignment::value;
+            assignCopies(other, PropagateAllocator{propagate});
         }
         return *this;
     }
@@ -303,10 +302,9 @@ public:
     {
         if (this != &other)
         {
-            assignCopies(
-                other,
-                PropagateAllocator{std::allocator_traits<
-                    Allocator>::propagate_on_container_move_assignment::value});
+            auto const propagate =
+                std::allocator_traits<Allocator>::propagate_on_container_move_assignment::value;
+            assignCopies(other, PropagateAllocator{propagate});
             other.clear();
         }
         return *this;
