@@ -157,7 +157,7 @@ VaultDelete::doApply()
         return tefBAD_LEDGER;
         // LCOV_EXCL_STOP
     }
-    decreaseOwnerCountForObject(view(), pseudoAcct, mpt, 1);
+    decreaseOwnerCountForObject(pseudoAcct, mpt, 1);
 
     view().erase(mpt);
 
@@ -216,7 +216,7 @@ VaultDelete::doApply()
     }
 
     // We are destroying Vault and PseudoAccount, hence decrease by 2
-    decreaseOwnerCountForObject(view(), owner, vault, 2);
+    decreaseOwnerCountForObject(owner, vault, 2);
 
     // Destroy the vault.
     view().erase(vault);

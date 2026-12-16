@@ -171,7 +171,7 @@ DelegateSet::deleteDelegate(ApplyView& view, SLE::Ref sle, beast::Journal j)
     if (!sleOwner)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
-    decreaseOwnerCountForObject(view, sleOwner, sle, 1);
+    decreaseOwnerCountForObject(sleOwner, sle, 1);
 
     view.erase(sle);
 

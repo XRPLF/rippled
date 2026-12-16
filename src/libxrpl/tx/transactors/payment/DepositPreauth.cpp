@@ -295,7 +295,7 @@ DepositPreauth::removeFromLedger(ApplyView& view, UInt256 const& preauthIndex, b
     if (!sleOwner)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
-    decreaseOwnerCountForObject(view, sleOwner, slePreauth.mutableRawSle(), 1);
+    decreaseOwnerCountForObject(sleOwner, slePreauth.mutableRawSle(), 1);
     // Remove DepositPreauth from ledger.
     slePreauth.eraseFromView();
 
