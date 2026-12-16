@@ -6027,6 +6027,7 @@ struct PayChanToken_test : public beast::unit_test::Suite
             run(feats, 0, {{1, 1}, {9, 9}});
         };
         runSplits(features);
+        runSplits(features - fixCleanup3_4_0);
 
         // The issuer lowers the fee from 25% to 10% after a claim of 3. The
         // first claim delivers floor(3 / 1.25) = 2. The second delivers

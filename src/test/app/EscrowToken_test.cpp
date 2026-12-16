@@ -21,11 +21,13 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/Sandbox.h>
+#include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/Rate.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/SeqProxy.h>
@@ -996,6 +998,68 @@ struct EscrowToken_test : public beast::unit_test::Suite
             env.close();
             BEAST_EXPECT(!env.le(escrowKey));
             BEAST_EXPECT(env.balance(alice, usd) == usd(10'000));
+        }
+    }
+
+    void
+    testIOUUnlockRoundsDown(FeatureBitset features)
+    {
+        testcase("IOU Unlock Rounds Down");
+        using namespace jtx;
+        using namespace std::literals;
+
+        bool const fixEnabled = features[featureTokenPaychan];
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const gw = Account("gw");
+        auto const usd = gw["USD"];
+        Rate const lockedRate{1'300'000'000};
+
+        // 1 USD at a rate of 1.3 delivers 1 / 1.3, which has no exact IOU
+        // value. With featureTokenPaychan it rounds down, without it rounds up.
+        STAmount const down = subtractTransferFee(usd(1), lockedRate);
+        STAmount const up = divideRound(usd(1), lockedRate, usd.issue(), true);
+        BEAST_EXPECT(down < up);
+
+        // Creates alice's escrow of 1 USD to bob at a rate of 1.3, with bob's
+        // limit at bobLimit, and returns its sequence.
+        auto const setup = [&](Env& env, STAmount const& bobLimit) {
+            env.fund(XRP(10'000), alice, bob, gw);
+            env.close();
+            env(fset(gw, asfAllowTrustLineLocking));
+            env(rate(gw, 1.3));
+            env.trust(usd(10'000), alice);
+            env.trust(bobLimit, bob);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const seq = env.seq(alice);
+            env(escrow::create(alice, bob, usd(1)),
+                escrow::kFinishTime(env.now() + 1s),
+                escrow::kCancelTime(env.now() + 100s));
+            env.close();
+            return seq;
+        };
+
+        // The delivered amount.
+        {
+            Env env{*this, features};
+            auto const seq = setup(env, usd(10'000));
+            env(escrow::finish(bob, alice, seq));
+            env.close();
+            BEAST_EXPECT(env.balance(bob, usd) == (fixEnabled ? down : up));
+        }
+
+        // bob's limit holds the rounded-down amount and not the rounded-up
+        // one, and alice finishes, so the limit is checked.
+        {
+            Env env{*this, features};
+            auto const seq = setup(env, down);
+            env(escrow::finish(alice, alice, seq),
+                Ter(fixEnabled ? TER{tesSUCCESS} : TER{tecLIMIT_EXCEEDED}));
+            env.close();
+            BEAST_EXPECT(env.balance(bob, usd) == (fixEnabled ? down : usd(0)));
         }
     }
 
@@ -3896,7 +3960,9 @@ struct EscrowToken_test : public beast::unit_test::Suite
             env.close();
         }
 
-        auto const feeBurned = withCleanup340 ? escrowCount : 0;
+        // With featureTokenPaychan or fixCleanup3_4_0 the delivered amount
+        // rounds down; without both it rounds up.
+        auto const feeBurned = withCleanup340 || features[featureTokenPaychan] ? escrowCount : 0;
         BEAST_EXPECT(env.balance(alice, mpt) == mpt(10'000 - totalLocked));
         BEAST_EXPECT(env.balance(bob, mpt) == mpt(totalLocked - feeBurned));
         BEAST_EXPECT(env.balance(gw, mpt) == mpt(-10'000 + feeBurned));
@@ -3918,6 +3984,8 @@ struct EscrowToken_test : public beast::unit_test::Suite
         auto const gw = Account("gw");
 
         for (auto const testFeatures : {
+                 features - featureMPTokensV2 - fixCleanup3_4_0 - fixCleanup3_5_0 -
+                     featureTokenPaychan,
                  features - featureMPTokensV2 - fixCleanup3_4_0 - fixCleanup3_5_0,
                  features - featureMPTokensV2 - fixCleanup3_4_0,
                  features - featureMPTokensV2 - fixCleanup3_5_0,
@@ -3936,10 +4004,13 @@ struct EscrowToken_test : public beast::unit_test::Suite
             // fixCleanup3_4_0 is disabled. With fixCleanup3_4_0 the split uses
             // mulRatio (128-bit intermediate), which cannot overflow. Without
             // it, this large amount overflows unless divideRound takes the
-            // Number path, which MPTokensV2 or fixCleanup3_5_0 enables. So the
-            // finish succeeds when any of these amendments is enabled.
+            // Number path, which MPTokensV2 or fixCleanup3_5_0 enables.
+            // featureTokenPaychan uses subtractTransferFee, which calls
+            // mulRatio. So the finish succeeds when any of these amendments
+            // is enabled.
             bool const cleanup340 = testFeatures[fixCleanup3_4_0];
-            bool const noOverflow = cleanup340 || mptV2 || testFeatures[fixCleanup3_5_0];
+            bool const noOverflow = cleanup340 || mptV2 || testFeatures[fixCleanup3_5_0] ||
+                testFeatures[featureTokenPaychan];
             auto const expectedErr = noOverflow ? Ter(tesSUCCESS) : Ter(tefEXCEPTION);
 
             // Finish with a large MPT amount and non-zero transfer fee. When the
@@ -4413,14 +4484,20 @@ public:
         {
             testIOUWithFeats(feats);
             testIOUWithFeats(feats - fixCleanup3_2_0);
+            testIOUWithFeats(feats - featureTokenPaychan);
             testMPTWithFeats(feats);
             testMPTWithFeats(feats - fixTokenEscrowV1);
         }
+        testMPTSplitEscrowTransferFee(all - fixCleanup3_4_0 - featureTokenPaychan);
         testMPTSplitEscrowTransferFee(all - fixCleanup3_4_0);
         testMPTSplitEscrowTransferFee(all);
         testIOUCancelReserveRecycle(all - fixCleanup3_4_0 - featureTokenPaychan);
         testIOUCancelReserveRecycle(all - fixCleanup3_4_0);
         testIOUCancelReserveRecycle(all);
+        for (FeatureBitset const& feats : {all - featureTokenPaychan, all})
+        {
+            testIOUUnlockRoundsDown(feats);
+        }
     }
 };
 

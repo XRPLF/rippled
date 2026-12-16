@@ -412,11 +412,18 @@ escrowUnlockApplyHelper<Issue>(
     auto finalAmt = amount;
     if ((!senderIssuer && !receiverIssuer) && lockedRate != kParityRate)
     {
-        // compute transfer fee, if any
-        auto const xferFee =
-            amount.value() - divideRound(amount, lockedRate, amount.get<Issue>(), true);
-        // compute balance to transfer
-        finalAmt = amount.value() - xferFee;
+        if (ctx.view.rules().enabled(featureTokenPaychan))
+        {
+            finalAmt = subtractTransferFee(amount, lockedRate);
+        }
+        else
+        {
+            // compute transfer fee, if any
+            auto const xferFee =
+                amount.value() - divideRound(amount, lockedRate, amount.get<Issue>(), true);
+            // compute balance to transfer
+            finalAmt = amount.value() - xferFee;
+        }
     }
 
     // validate the line limit if the account submitting txn is not the receiver
@@ -487,7 +494,11 @@ escrowUnlockDeliveredMPT(
     STAmount finalAmt = amount;
     if ((!senderIssuer && !receiverIssuer) && lockedRate != kParityRate)
     {
-        if (view.rules().enabled(fixCleanup3_4_0))
+        if (view.rules().enabled(featureTokenPaychan))
+        {
+            finalAmt = subtractTransferFee(amount, lockedRate);
+        }
+        else if (view.rules().enabled(fixCleanup3_4_0))
         {
             XRPL_ASSERT(
                 lockedRate >= kParityRate,
