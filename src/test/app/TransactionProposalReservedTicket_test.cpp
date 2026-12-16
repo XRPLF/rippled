@@ -1231,7 +1231,11 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
         // so that target < alice < carol < bob with every account key type.
         // The outer account sorts ahead of bob for the first case below.
         std::array<Account, 4> accounts{
-            Account{"alice"}, Account{"target"}, Account{"bob"}, Account{"carol"}};
+            Account{"alice"},
+            Account{"target"},
+            Account{"bob"},
+            Account{"carol"},
+        };
         std::ranges::sort(accounts, {}, &Account::id);
         auto const& [target, alice, carol, bob] = accounts;
         env.fund(XRP(10000), alice, target, bob, carol);

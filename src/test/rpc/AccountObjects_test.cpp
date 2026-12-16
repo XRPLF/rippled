@@ -257,7 +257,8 @@ public:
             keylet::offer(bob, SeqProxy::rawSequence(bobSeq)).key,
             keylet::trustLine(bob, usD1).key,
             keylet::trustLine(bob, usD2).key,
-            keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key};
+            keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key,
+        };
         std::ranges::sort(keys);
 
         // The expected entries, built from the transactions above: a passive
@@ -303,11 +304,17 @@ public:
             return v;
         };
         std::map<uint256, json::Value> const expected{
-            {keylet::offer(bob, SeqProxy::rawSequence(bobSeq)).key, offerJson(bobSeq, bob["USD"])},
-            {keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key,
-             offerJson(bobSeq + 1, usD1)},
+            {
+                keylet::offer(bob, SeqProxy::rawSequence(bobSeq)).key,
+                offerJson(bobSeq, bob["USD"]),
+            },
+            {
+                keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key,
+                offerJson(bobSeq + 1, usD1),
+            },
             {keylet::trustLine(bob, usD1).key, lineJson(gw1)},
-            {keylet::trustLine(bob, usD2).key, lineJson(gw2)}};
+            {keylet::trustLine(bob, usD2).key, lineJson(gw2)},
+        };
         json::Value bobj[4];
         std::vector<json::Value> bobLines;
         for (int i = 0; i < 4; ++i)

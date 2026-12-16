@@ -116,21 +116,28 @@ public:
         // or by sequence number: account_offers walks bob's owner directory,
         // which is sorted by key (ApplyView::dirInsert).
         std::vector<ExpectedOffer> offers{
-            {.key = keylet::offer(bob, SeqProxy::rawSequence(bobSeq)).key,
-             .quality = "100000000",
-             .issuer = bob,
-             .value = "1",
-             .pays = "100000000"},
-            {.key = keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key,
-             .quality = "100000000",
-             .issuer = gw,
-             .value = "2",
-             .pays = "200000000"},
-            {.key = keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 2)).key,
-             .quality = "5000000",
-             .issuer = gw,
-             .value = "6",
-             .pays = "30000000"}};
+            {
+                .key = keylet::offer(bob, SeqProxy::rawSequence(bobSeq)).key,
+                .quality = "100000000",
+                .issuer = bob,
+                .value = "1",
+                .pays = "100000000",
+            },
+            {
+                .key = keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key,
+                .quality = "100000000",
+                .issuer = gw,
+                .value = "2",
+                .pays = "200000000",
+            },
+            {
+                .key = keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 2)).key,
+                .quality = "5000000",
+                .issuer = gw,
+                .value = "6",
+                .pays = "30000000",
+            },
+        };
         std::ranges::sort(offers, {}, &ExpectedOffer::key);
 
         // make the RPC call
@@ -151,7 +158,11 @@ public:
         // The directory also holds the trust line, which counts toward the
         // limit of a page and gives no offer.
         std::vector<uint256> dir{
-            offers[0].key, offers[1].key, offers[2].key, keylet::trustLine(bob, usdGw).key};
+            offers[0].key,
+            offers[1].key,
+            offers[2].key,
+            keylet::trustLine(bob, usdGw).key,
+        };
         std::ranges::sort(dir);
         auto const lineAt = static_cast<unsigned>(
             std::ranges::find(dir, keylet::trustLine(bob, usdGw).key) - dir.begin());

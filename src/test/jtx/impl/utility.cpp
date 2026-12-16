@@ -147,7 +147,7 @@ nameDefaultKeyType(json::Value& params)
     // transaction.
     json::Value const& request = params;
     auto const& txJson = request[jss::tx_json];
-    auto const& account = [&]() -> json::Value const& {
+    auto const& account = [&] -> json::Value const& {
         if (request.isMember(jss::account))
             return request[jss::account];
         if (txJson.isMember(sfDelegate.jsonName))
