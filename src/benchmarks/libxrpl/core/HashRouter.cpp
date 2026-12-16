@@ -5,7 +5,6 @@
 
 #include <benchmark/benchmark.h>
 
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <random>
@@ -28,6 +27,8 @@ std::vector<UInt256> const&
 keys()
 {
     static std::vector<UInt256> const kKeys = [] {
+        // A fixed seed gives the same hashes in each run.
+        // NOLINTNEXTLINE(bugprone-random-generator-seed)
         std::mt19937_64 engine(kKeyCount);
         std::vector<UInt256> result(kKeyCount);
         for (auto& key : result)

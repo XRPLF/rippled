@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -166,7 +167,7 @@ bmFind(benchmark::State& state)
     auto i = 0uz;
     for (auto const _ : state)
     {
-        benchmark::DoNotOptimize(map.find(k[2 * i + (Hit ? 0 : 1)]));
+        benchmark::DoNotOptimize(map.find(k[(2 * i) + (Hit ? 0 : 1)]));
         if (++i == n)
             i = 0;
     }
@@ -211,11 +212,13 @@ bmErase(benchmark::State& state)
     auto const n = static_cast<std::size_t>(state.range(0));
     Clock clock;
     Map map(clock);
+    // The vector outlives the loop body so that the timer does not measure its release.
+    std::vector<typename Map::Iterator> iters;
     for (auto const _ : state)
     {
         state.PauseTiming();
         fill(map, clock, n);
-        auto const iters = shuffledIterators(map);
+        iters = shuffledIterators(map);
         state.ResumeTiming();
         for (auto const& iter : iters)
             map.erase(iter);

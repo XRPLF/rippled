@@ -7,6 +7,7 @@
 #include <boost/multi_index/sequenced_index.hpp>
 #include <boost/multi_index_container.hpp>
 
+#include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <functional>
@@ -86,6 +87,28 @@ struct AgedContainerKeyOf
     {
         return AgedAssociativeContainerExtractT<IsMap>()(element.value);
     }
+};
+
+/**
+ * true if the functions of a key index accept a lookup key of another type than the key: the key
+ * comparison declares is_transparent.
+ *
+ * @tparam Index The type of the key index.
+ */
+template <class Index>
+constexpr bool kTakesOtherKeys = requires { typename Index::key_compare::is_transparent; };
+
+/**
+ * true if the functions of a hashed key index accept a lookup key of another type than the key:
+ * the hash function and the key equality both declare is_transparent.
+ *
+ * @tparam Index The type of the key index.
+ */
+template <class Index>
+    requires requires { typename Index::hasher; }
+constexpr bool kTakesOtherKeys<Index> = requires {
+    typename Index::hasher::is_transparent;
+    typename Index::key_equal::is_transparent;
 };
 
 /**
@@ -172,15 +195,48 @@ protected:
     }
 
     /**
-     * @param value The value of an element of a container.
-     * @return The element.
+     * Get the key that a lookup gives to the key index.
+     *
+     * A key of another type goes to the functions of the key index unchanged only if they declare
+     * that they accept it. Otherwise the functions can give another result for the other type
+     * than for the key, so the lookup converts it to the key type one time.
+     *
+     * @tparam K The type of the lookup key.
+     * @param k The lookup key.
+     * @return The lookup key, or its conversion to the key type.
      */
-    static Element const&
-    elementOf(ValueType const& value)
+    template <class K>
+    static std::conditional_t<std::same_as<K, Key> || kTakesOtherKeys<KeyIndexType>, K const&, Key>
+    lookupKey(K const& k)
     {
-        // The value is the first member, so it has the address of the element.
-        static_assert(std::is_standard_layout_v<Element>, "must be standard layout");
-        return *reinterpret_cast<Element const*>(std::addressof(value));
+        return k;
+    }
+
+    /**
+     * @param cont The Boost.MultiIndex container that has the elements.
+     * @param value The value of an element of that container.
+     * @return The iterator of the key index to the element.
+     */
+    static KeyIndexType::iterator
+    keyIteratorTo(ContType const& cont, ValueType const& value)
+    {
+        auto const& index = cont.template get<kKeyIndex>();
+        if constexpr (std::is_standard_layout_v<Element>)
+        {
+            // The value is the first member, so it has the address of the element.
+            return index.iterator_to(*reinterpret_cast<Element const*>(std::addressof(value)));
+        }
+        else
+        {
+            // Only an element with a standard layout has the address of its first member.
+            auto range = index.equal_range(keyOf(value));
+            while (range.first != range.second &&
+                   std::addressof(range.first->value) != std::addressof(value))
+            {
+                ++range.first;
+            }
+            return range.first;
+        }
     }
 
 public:
@@ -329,7 +385,7 @@ public:
         Iterator
         iteratorTo(ValueType& value)
         {
-            return Iterator(list().iterator_to(elementOf(value)));
+            return Iterator(cont_.template project<kAgeIndex>(keyIteratorTo(cont_, value)));
         }
 
         /**
@@ -339,7 +395,7 @@ public:
         ConstIterator
         iteratorTo(ValueType const& value) const
         {
-            return ConstIterator(list().iterator_to(elementOf(value)));
+            return ConstIterator(cont_.template project<kAgeIndex>(keyIteratorTo(cont_, value)));
         }
 
         ChronologicalT(ChronologicalT const&) = delete;
@@ -411,7 +467,7 @@ public:
     //--------------------------------------------------------------------------
 
     /**
-     * @tparam K A type that the key index can compare with a key.
+     * @tparam K The key type, or a type that converts to it or that the key index accepts.
      * @param k The key.
      * @return The mapped value of the key.
      * @throws std::out_of_range if the container does not have the key.
@@ -421,14 +477,14 @@ public:
     at(K const& k)
         requires(IsMap && !IsMulti)
     {
-        auto const iter = keyIndex().find(k);
+        auto const iter = keyIndex().find(lookupKey(k));
         if (iter == keyIndex().end())
             throw std::out_of_range("key not found");
         return iter->value.second;
     }
 
     /**
-     * @tparam K A type that the key index can compare with a key.
+     * @tparam K The key type, or a type that converts to it or that the key index accepts.
      * @param k The key.
      * @return The mapped value of the key.
      * @throws std::out_of_range if the container does not have the key.
@@ -438,7 +494,7 @@ public:
     at(K const& k) const
         requires(IsMap && !IsMulti)
     {
-        auto const iter = keyIndex().find(k);
+        auto const iter = keyIndex().find(lookupKey(k));
         if (iter == keyIndex().end())
             throw std::out_of_range("key not found");
         return iter->value.second;
@@ -533,7 +589,7 @@ public:
     Iterator
     iteratorTo(ValueType& value)
     {
-        return Iterator(keyIndex().iterator_to(elementOf(value)));
+        return Iterator(keyIteratorTo(cont(), value));
     }
 
     /**
@@ -543,7 +599,7 @@ public:
     ConstIterator
     iteratorTo(ValueType const& value) const
     {
-        return ConstIterator(keyIndex().iterator_to(elementOf(value)));
+        return ConstIterator(keyIteratorTo(cont(), value));
     }
 
     //--------------------------------------------------------------------------
@@ -555,7 +611,7 @@ public:
     /**
      * @return true if the container has no elements.
      */
-    bool
+    [[nodiscard]] bool
     empty() const noexcept
     {
         return cont().empty();
@@ -564,7 +620,7 @@ public:
     /**
      * @return The number of elements.
      */
-    SizeType
+    [[nodiscard]] SizeType
     size() const noexcept
     {
         return cont().size();
@@ -573,7 +629,7 @@ public:
     /**
      * @return The largest number of elements that the container can have.
      */
-    SizeType
+    [[nodiscard]] SizeType
     maxSize() const noexcept
     {
         return cont().max_size();
@@ -802,7 +858,7 @@ public:
     /**
      * Remove the elements that have a key.
      *
-     * @tparam K A type that the key index can compare with a key.
+     * @tparam K The key type, or a type that converts to it or that the key index accepts.
      * @param k The key.
      * @return The number of elements removed.
      */
@@ -810,7 +866,7 @@ public:
     SizeType
     erase(K const& k)
     {
-        auto const range = keyIndex().equal_range(k);
+        auto const range = keyIndex().equal_range(lookupKey(k));
         auto const count = static_cast<SizeType>(std::distance(range.first, range.second));
         keyIndex().erase(range.first, range.second);
         return count;
@@ -834,7 +890,7 @@ public:
     /**
      * Make the elements that have a key the newest: set their time to the time of the clock.
      *
-     * @tparam K A type that the key index can compare with a key.
+     * @tparam K The key type, or a type that converts to it or that the key index accepts.
      * @param k The key.
      * @return The number of elements touched.
      */
@@ -843,7 +899,7 @@ public:
     touch(K const& k)
     {
         auto const now = clock().now();
-        auto const range = keyIndex().equal_range(k);
+        auto const range = keyIndex().equal_range(lookupKey(k));
         SizeType count = 0;
         for (auto iter = range.first; iter != range.second; ++iter, ++count)
             touch(iter, now);
@@ -857,7 +913,7 @@ public:
     //--------------------------------------------------------------------------
 
     /**
-     * @tparam K A type that the key index can compare with a key.
+     * @tparam K The key type, or a type that converts to it or that the key index accepts.
      * @param k The key.
      * @return The number of elements that have the key.
      */
@@ -865,11 +921,11 @@ public:
     SizeType
     count(K const& k) const
     {
-        return keyIndex().count(k);
+        return keyIndex().count(lookupKey(k));
     }
 
     /**
-     * @tparam K A type that the key index can compare with a key.
+     * @tparam K The key type, or a type that converts to it or that the key index accepts.
      * @param k The key.
      * @return The iterator to an element that has the key, or end() if there is none.
      */
@@ -877,11 +933,11 @@ public:
     Iterator
     find(K const& k)
     {
-        return Iterator(keyIndex().find(k));
+        return Iterator(keyIndex().find(lookupKey(k)));
     }
 
     /**
-     * @tparam K A type that the key index can compare with a key.
+     * @tparam K The key type, or a type that converts to it or that the key index accepts.
      * @param k The key.
      * @return The iterator to an element that has the key, or end() if there is none.
      */
@@ -889,11 +945,11 @@ public:
     ConstIterator
     find(K const& k) const
     {
-        return ConstIterator(keyIndex().find(k));
+        return ConstIterator(keyIndex().find(lookupKey(k)));
     }
 
     /**
-     * @tparam K A type that the key index can compare with a key.
+     * @tparam K The key type, or a type that converts to it or that the key index accepts.
      * @param k The key.
      * @return The range of the elements that have the key.
      */
@@ -901,12 +957,12 @@ public:
     std::pair<Iterator, Iterator>
     equalRange(K const& k)
     {
-        auto const range = keyIndex().equal_range(k);
+        auto const range = keyIndex().equal_range(lookupKey(k));
         return {Iterator(range.first), Iterator(range.second)};
     }
 
     /**
-     * @tparam K A type that the key index can compare with a key.
+     * @tparam K The key type, or a type that converts to it or that the key index accepts.
      * @param k The key.
      * @return The range of the elements that have the key.
      */
@@ -914,7 +970,7 @@ public:
     std::pair<ConstIterator, ConstIterator>
     equalRange(K const& k) const
     {
-        auto const range = keyIndex().equal_range(k);
+        auto const range = keyIndex().equal_range(lookupKey(k));
         return {ConstIterator(range.first), ConstIterator(range.second)};
     }
 
@@ -949,7 +1005,7 @@ protected:
      * @return The constructor arguments of the indices.
      */
     static ContType::ctor_args_list
-    ctorArgs(typename KeyIndexType::ctor_args const& keyArgs)
+    ctorArgs(KeyIndexType::ctor_args const& keyArgs)
     {
         using Args = ContType::ctor_args_list;
         using KeyArgs = Args::tail_type;
@@ -960,13 +1016,41 @@ protected:
     /**
      * Exchange the elements, the clock and the functions of the key index with another container.
      *
+     * Only the exchange of the functions of the key index can throw.
+     *
      * @param other The other container.
      */
     void
-    swap(AgedContainerBase& other) noexcept
+    // NOLINTNEXTLINE(cppcoreguidelines-noexcept-swap, performance-noexcept-swap)
+    swap(AgedContainerBase& other)
     {
         cont().swap(other.cont());
         std::swap(clock_, other.clock_);
+    }
+
+    /**
+     * Take the elements, the clock, the functions of the key index and the allocator of a
+     * temporary container.
+     *
+     * @param other The temporary container. Its allocator is the allocator that this container
+     *              must have after the assignment.
+     */
+    void
+    assign(AgedContainerBase& other)
+    {
+        using Traits = std::allocator_traits<typename ContType::allocator_type>;
+        // A move assignment of Boost.MultiIndex takes the allocator only if the allocator
+        // propagates on a move. A copy assignment takes an allocator that propagates on a copy.
+        if (Traits::propagate_on_container_move_assignment::value ||
+            cont().get_allocator() == other.cont().get_allocator())
+        {
+            cont() = std::move(other.cont());
+        }
+        else
+        {
+            cont() = std::as_const(other.cont());
+        }
+        clock_ = other.clock_;
     }
 
     /**
@@ -1093,3 +1177,49 @@ private:
 };
 
 }  // namespace beast::detail
+
+namespace beast {
+
+/**
+ * Expire aged container items past the specified age.
+ *
+ * @tparam IsMulti true if more than one element can have the same key.
+ * @tparam IsMap true if the value is a pair of a key and a mapped value.
+ * @tparam Key The key type.
+ * @tparam T The mapped type.
+ * @tparam Clock The clock type.
+ * @tparam Allocator The allocator type.
+ * @tparam KeyIndex The Boost.MultiIndex specifier of the key index.
+ * @tparam Rep The representation type of the age.
+ * @tparam Period The period type of the age.
+ * @param c The container.
+ * @param age The age above which an element expires.
+ * @return The number of elements removed.
+ */
+template <
+    bool IsMulti,
+    bool IsMap,
+    class Key,
+    class T,
+    class Clock,
+    class Allocator,
+    class KeyIndex,
+    class Rep,
+    class Period>
+std::size_t
+expire(
+    detail::AgedContainerBase<IsMulti, IsMap, Key, T, Clock, Allocator, KeyIndex>& c,
+    std::chrono::duration<Rep, Period> const& age)
+{
+    std::size_t n(0);
+    auto const expired(c.clock().now() - age);
+    for (auto iter(c.chronological.cbegin());
+         iter != c.chronological.cend() && iter.when() <= expired;)
+    {
+        iter = c.erase(iter);
+        ++n;
+    }
+    return n;
+}
+
+}  // namespace beast

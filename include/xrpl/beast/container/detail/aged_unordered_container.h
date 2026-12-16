@@ -295,7 +295,11 @@ public:
     ~AgedUnorderedContainer() = default;
 
     /**
-     * Replace the elements with copies of the elements of another container.
+     * Replace the elements with copies of the elements of another container. Each copy gets the
+     * time of the clock.
+     *
+     * As for a standard container, this container takes the allocator of the other container
+     * only if the allocator type propagates on a copy assignment.
      *
      * @param other The container to copy from.
      * @return This container.
@@ -305,27 +309,35 @@ public:
     {
         if (this != &other)
         {
-            // The container is empty and usable if the copy throws.
-            this->clear();
-            AgedUnorderedContainer copy(other);
-            swap(copy);
+            assignCopies(
+                other,
+                std::allocator_traits<Allocator>::propagate_on_container_copy_assignment::value);
         }
         return *this;
     }
 
     /**
      * Replace the elements with copies of the elements of another container, which becomes
-     * empty.
+     * empty. Each copy gets the time of the clock.
      *
-     * @param other The container to move from.
+     * As for a standard container, this container takes the allocator of the other container
+     * only if the allocator type propagates on a move assignment.
+     *
+     * @param other The container to move from. An assignment of a container to itself has no
+     *              effect.
      * @return This container.
      */
     AgedUnorderedContainer&
     // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
     operator=(AgedUnorderedContainer&& other)
     {
-        *this = std::as_const(other);
-        other.clear();
+        if (this != &other)
+        {
+            assignCopies(
+                other,
+                std::allocator_traits<Allocator>::propagate_on_container_move_assignment::value);
+            other.clear();
+        }
         return *this;
     }
 
@@ -347,10 +359,13 @@ public:
      * Exchange the elements, the buckets, the clock, the hash function and the key equality
      * with another container.
      *
+     * As for a standard container, the allocators must be equal or must propagate on a swap.
+     *
      * @param other The other container.
      */
     void
-    swap(AgedUnorderedContainer& other) noexcept
+    swap(AgedUnorderedContainer& other) noexcept(
+        std::is_nothrow_swappable_v<Hash> && std::is_nothrow_swappable_v<KeyEqual>)
     {
         Base::swap(other);
     }
@@ -473,7 +488,7 @@ public:
     /**
      * @return The number of elements for each bucket.
      */
-    float
+    [[nodiscard]] float
     loadFactor() const
     {
         return this->keyIndex().load_factor();
@@ -482,7 +497,7 @@ public:
     /**
      * @return The load factor above which the container adds buckets.
      */
-    float
+    [[nodiscard]] float
     maxLoadFactor() const
     {
         return this->keyIndex().max_load_factor();
@@ -491,12 +506,15 @@ public:
     /**
      * Increase the load factor above which the container adds buckets.
      *
-     * @param ml The new maximum load factor. A value below the current one has no effect.
+     * @param ml The new maximum load factor. A value that is not above the current one has no
+     *           effect.
      */
     void
     maxLoadFactor(float ml)
     {
-        this->keyIndex().max_load_factor(std::max(ml, maxLoadFactor()));
+        // A value that is not a number is not above the current one.
+        if (ml > maxLoadFactor())
+            this->keyIndex().max_load_factor(ml);
     }
 
     /**
@@ -642,6 +660,21 @@ public:
 
 private:
     /**
+     * Replace the elements with copies of the elements of another container.
+     *
+     * @param other The container to copy from.
+     * @param propagate true if this container takes the allocator of the other container.
+     */
+    void
+    assignCopies(AgedUnorderedContainer const& other, bool propagate)
+    {
+        // The container is empty and usable if the copy throws.
+        this->clear();
+        AgedUnorderedContainer copy(other, propagate ? other.getAllocator() : this->getAllocator());
+        Base::assign(copy);
+    }
+
+    /**
      * @param hash The hash function.
      * @param keyEq The key equality.
      * @return The constructor arguments of the indices.
@@ -656,7 +689,43 @@ private:
     }
 };
 
+/**
+ * Exchange the contents of two containers.
+ *
+ * The function is in the namespace of the container, so that a call without a namespace finds it.
+ *
+ * @tparam IsMulti true if more than one element can have the same key.
+ * @tparam IsMap true if the value is a pair of a key and a mapped value.
+ * @tparam Key The key type.
+ * @tparam T The mapped type.
+ * @tparam Clock The clock type.
+ * @tparam Hash The hash function type.
+ * @tparam KeyEqual The key equality type.
+ * @tparam Allocator The allocator type.
+ * @param lhs The first container.
+ * @param rhs The second container.
+ */
+template <
+    bool IsMulti,
+    bool IsMap,
+    class Key,
+    class T,
+    class Clock,
+    class Hash,
+    class KeyEqual,
+    class Allocator>
+void
+swap(
+    AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>& lhs,
+    AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>&
+        rhs) noexcept(noexcept(lhs.swap(rhs)))
+{
+    lhs.swap(rhs);
+}
+
 }  // namespace detail
+
+using detail::swap;
 
 //------------------------------------------------------------------------------
 
@@ -675,67 +744,5 @@ struct IsAgedContainer<
 {
     explicit IsAgedContainer() = default;
 };
-
-// Free functions
-
-/**
- * Exchange the contents of two containers.
- *
- * @param lhs The first container.
- * @param rhs The second container.
- */
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator>
-void
-swap(
-    beast::detail::AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>&
-        lhs,
-    beast::detail::AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>&
-        rhs) noexcept
-{
-    lhs.swap(rhs);
-}
-
-/**
- * Expire aged container items past the specified age.
- *
- * @param c The container.
- * @param age The age above which an element expires.
- * @return The number of elements removed.
- */
-template <
-    bool IsMulti,
-    bool IsMap,
-    class Key,
-    class T,
-    class Clock,
-    class Hash,
-    class KeyEqual,
-    class Allocator,
-    class Rep,
-    class Period>
-std::size_t
-expire(
-    beast::detail::AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>&
-        c,
-    std::chrono::duration<Rep, Period> const& age) noexcept
-{
-    std::size_t n(0);
-    auto const expired(c.clock().now() - age);
-    for (auto iter(c.chronological.cbegin());
-         iter != c.chronological.cend() && iter.when() <= expired;)
-    {
-        iter = c.erase(iter);
-        ++n;
-    }
-    return n;
-}
 
 }  // namespace beast

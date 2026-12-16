@@ -962,19 +962,26 @@ public:
 
     //--------------------------------------------------------------------------
 
-    // Returns `true` if the address matches a fixed slot address
-    // Must have the lock held
-    bool
+    /**
+     * The caller must hold the lock.
+     *
+     * @param endpoint The endpoint.
+     * @return true if the endpoint is a fixed slot address.
+     */
+    [[nodiscard]] bool
     fixed(beast::ip::Endpoint const& endpoint) const
     {
         return std::ranges::any_of(
             fixed_, [&endpoint](auto const& entry) { return entry.first == endpoint; });
     }
 
-    // Returns `true` if the address matches a fixed slot address
-    // Note that this does not use the port information in the ip::Endpoint
-    // Must have the lock held
-    bool
+    /**
+     * The caller must hold the lock.
+     *
+     * @param address The address. The port of a fixed slot address is not compared.
+     * @return true if the address is the address of a fixed slot.
+     */
+    [[nodiscard]] bool
     fixed(beast::ip::Address const& address) const
     {
         return std::ranges::any_of(
@@ -1177,7 +1184,10 @@ public:
     //
     //--------------------------------------------------------------------------
 
-    Counts const&
+    /**
+     * @return The counts of the slots.
+     */
+    [[nodiscard]] Counts const&
     counts() const
     {
         return counts_;

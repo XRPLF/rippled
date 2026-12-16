@@ -29,55 +29,58 @@ public:
     // outbound
     SlotImp(beast::ip::Endpoint remoteEndpoint, bool fixed, ClockType& clock);
 
-    bool
+    [[nodiscard]] bool
     inbound() const override
     {
         return inbound_;
     }
 
-    bool
+    [[nodiscard]] bool
     fixed() const override
     {
         return fixed_;
     }
 
-    bool
+    [[nodiscard]] bool
     reserved() const override
     {
         return reserved_;
     }
 
-    State
+    [[nodiscard]] State
     state() const override
     {
         return state_;
     }
 
-    beast::ip::Endpoint const&
+    [[nodiscard]] beast::ip::Endpoint const&
     remoteEndpoint() const override
     {
         return remoteEndpoint_;
     }
 
-    std::optional<beast::ip::Endpoint> const&
+    [[nodiscard]] std::optional<beast::ip::Endpoint> const&
     localEndpoint() const override
     {
         return localEndpoint_;
     }
 
-    std::optional<PublicKey> const&
+    [[nodiscard]] std::optional<PublicKey> const&
     publicKey() const override
     {
         return publicKey_;
     }
 
-    std::string
+    /**
+     * @return The text that starts each log line about this slot.
+     */
+    [[nodiscard]] std::string
     prefix() const
     {
         return "[" + getFingerprint(remoteEndpoint(), publicKey()) + "] ";
     }
 
-    std::optional<std::uint16_t>
+    [[nodiscard]] std::optional<std::uint16_t>
     listeningPort() const override
     {
         std::uint32_t const value = listeningPort_;
