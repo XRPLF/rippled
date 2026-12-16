@@ -324,14 +324,6 @@ public:
         auto const thresh = beast::Severity::Info;
         auto logs = std::make_unique<Logs>(thresh);
 
-        protocol::TMManifests const manifests;
-        protocol::TMEndpoints const endpoints;
-        protocol::TMTransaction const transaction;
-        protocol::TMGetLedger const getLedger;
-        protocol::TMLedgerData const ledgerData;
-        protocol::TMGetObjectByHash const getObject;
-        protocol::TMValidatorListCollection const validatorListCollection;
-
         // 4.5KB
         doTest(buildManifests(20), protocol::mtMANIFESTS, 4, "TMManifests20");
         // 22KB
