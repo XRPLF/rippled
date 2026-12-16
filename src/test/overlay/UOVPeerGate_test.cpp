@@ -434,11 +434,11 @@ class UOVPeerGate_test : public beast::unit_test::Suite
                 dynamic_cast<OverlayImpl&>(env.app().getOverlay()));
 
             auto const before = peer->sent().size();
-            handler.squelch(signing.reference, peer->id(), 300);
+            handler.squelch(signing.reference, peer->id(), std::chrono::seconds{300});
             handler.unsquelch(signing.reference, peer->id());
             BEAST_EXPECT(peer->sent().size() == before + (uov ? 2 : 0));
 
-            handler.squelch(secp, peer->id(), 300);
+            handler.squelch(secp, peer->id(), std::chrono::seconds{300});
             BEAST_EXPECT(peer->sent().size() == before + (uov ? 3 : 1));
         }
     }
