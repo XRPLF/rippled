@@ -51,9 +51,6 @@ expectFilled(Map const& map, std::size_t count)
     }
 }
 
-// Set to make the next allocation of a FailingAllocator throw.
-bool gFailNextAllocation = false;
-
 /**
  * An allocator that throws std::bad_alloc on request.
  *
@@ -66,15 +63,33 @@ struct FailingAllocator
     // NOLINTNEXTLINE(readability-identifier-naming)
     using value_type = T;
 
-    FailingAllocator() = default;
+    // Owned by the test, which sets it to make the next allocation throw.
+    bool* failNextAllocation;
 
-    template <class U>
-    FailingAllocator(FailingAllocator<U> const&) noexcept
+    /**
+     * Construct an allocator that reads the flag of a test.
+     *
+     * @param failNextAllocation The flag that makes the next allocation throw.
+     */
+    explicit FailingAllocator(bool* failNextAllocation) noexcept
+        : failNextAllocation(failNextAllocation)
     {
     }
 
     /**
-     * Allocate storage, or throw if gFailNextAllocation is set.
+     * Construct an allocator that shares the flag of another allocator.
+     *
+     * @tparam U The type that the other allocator allocates.
+     * @param other The allocator whose flag to share.
+     */
+    template <class U>
+    FailingAllocator(FailingAllocator<U> const& other) noexcept
+        : failNextAllocation(other.failNextAllocation)
+    {
+    }
+
+    /**
+     * Allocate storage, or throw if the flag is set.
      *
      * @param count The number of objects.
      * @return The storage.
@@ -82,7 +97,7 @@ struct FailingAllocator
     T*
     allocate(std::size_t count)
     {
-        if (std::exchange(gFailNextAllocation, false))
+        if (std::exchange(*failNextAllocation, false))
             throw std::bad_alloc();
         return std::allocator<T>().allocate(count);
     }
@@ -99,21 +114,29 @@ struct FailingAllocator
         std::allocator<T>().deallocate(pointer, count);
     }
 
+    /**
+     * Compare with another allocator.
+     *
+     * @tparam U The type that the other allocator allocates.
+     * @param other The allocator to compare with.
+     * @return Whether the two allocators share one flag.
+     */
     template <class U>
     bool
-    operator==(FailingAllocator<U> const&) const noexcept
+    operator==(FailingAllocator<U> const& other) const noexcept
     {
-        return true;
+        return failNextAllocation == other.failNextAllocation;
     }
 };
 
+using FailingMapAllocator = FailingAllocator<std::pair<std::size_t const, std::size_t>>;
 using FailingMap = AgedUnorderedMap<
     std::size_t,
     std::size_t,
     std::chrono::steady_clock,
     std::hash<std::size_t>,
     std::equal_to<std::size_t>,
-    FailingAllocator<std::pair<std::size_t const, std::size_t>>>;
+    FailingMapAllocator>;
 
 }  // namespace
 
@@ -149,12 +172,14 @@ TEST(AgedUnorderedContainer, copy_assignment_to_a_container_with_more_buckets)
 TEST(AgedUnorderedContainer, assignment_that_cannot_allocate_keeps_the_container_usable)
 {
     Clock clock;
-    FailingMap target(clock);
+    auto failNextAllocation = false;
+    FailingMapAllocator const allocator(&failNextAllocation);
+    FailingMap target(clock, allocator);
     for (auto i = 0uz; i < kMany; ++i)
         target.emplace(i, i);
-    FailingMap const source(clock);
+    FailingMap const source(clock, allocator);
 
-    gFailNextAllocation = true;
+    failNextAllocation = true;
     EXPECT_THROW(target = source, std::bad_alloc);
 
     for (auto i = 0uz; i < kMany / 2; ++i)
@@ -165,11 +190,12 @@ TEST(AgedUnorderedContainer, assignment_that_cannot_allocate_keeps_the_container
 TEST(AgedUnorderedContainer, insertion_that_cannot_allocate_keeps_the_container_usable)
 {
     Clock clock;
-    FailingMap map(clock);
+    auto failNextAllocation = false;
+    FailingMap map(clock, FailingMapAllocator(&failNextAllocation));
     for (auto i = 0uz; i < kMany; ++i)
     {
         // The first allocation of an insertion is that of the new buckets, if it needs them.
-        gFailNextAllocation = true;
+        failNextAllocation = true;
         EXPECT_THROW(map.emplace(i, i), std::bad_alloc);
         map.emplace(i, i);
     }

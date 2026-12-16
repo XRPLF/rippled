@@ -425,8 +425,9 @@ private:
             vec_.resize(ContType::suggested_upper_bucket_count(0));
         }
 
+        // No copy, because no container would refer to its buckets.
         // No assignment, because only a function that takes the container can replace the buckets.
-        Buckets(Buckets const&) = default;
+        Buckets(Buckets const&) = delete;
         Buckets&
         operator=(Buckets const&) = delete;
         Buckets(Buckets&&) = default;
