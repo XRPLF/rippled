@@ -1,7 +1,9 @@
+#include <test/jtx/dilithium.h>
 #include <test/unit_test/utils.h>
 
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/rngfill.h>
 #include <xrpl/crypto/csprng.h>
@@ -10,6 +12,8 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/DilithiumAlgorithm.h>
+#include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
 
@@ -18,8 +22,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <stdexcept>
 #include <string>
-#include <type_traits>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -47,6 +52,22 @@ class SecretKey_test : public beast::unit_test::Suite
 
 public:
     using Blob = std::vector<std::uint8_t>;
+
+    // Whether f throws std::invalid_argument.
+    template <class F>
+    static bool
+    throwsInvalidArgument(F const& f)
+    {
+        try
+        {
+            f();
+        }
+        catch (std::invalid_argument const&)
+        {
+            return true;
+        }
+        return false;
+    }
 
     // Ensure that verification does the right thing with
     // respect to the matrix of canonicality variables.
@@ -423,7 +444,7 @@ public:
     void
     testArrayConstructors()
     {
-        testcase("Construction from fixed-size arrays");
+        testcase("Construction from an array and from a Dilithium-sized slice");
 
         std::array<std::uint8_t, SecretKey::kSize> small{};
         small.fill(0x11);
@@ -431,10 +452,10 @@ public:
         BEAST_EXPECT(smallKey.size() == SecretKey::kSize);
         BEAST_EXPECT(std::equal(small.begin(), small.end(), smallKey.data()));
 
-        std::array<std::uint8_t, SecretKey::kDilithiumSize> large{};
+        std::array<std::uint8_t, xrpl::detail::kDilithiumSecretKeySize> large{};
         large.fill(0x22);
-        SecretKey const largeKey(large);
-        BEAST_EXPECT(largeKey.size() == SecretKey::kDilithiumSize);
+        SecretKey const largeKey(Slice{large.data(), large.size()});
+        BEAST_EXPECT(largeKey.size() == xrpl::detail::kDilithiumSecretKeySize);
         BEAST_EXPECT(std::equal(large.begin(), large.end(), largeKey.data()));
     }
 
@@ -443,7 +464,7 @@ public:
     {
         testcase("parseBase58 accepts only secret key sizes");
 
-        for (std::size_t const size : {SecretKey::kSize, SecretKey::kDilithiumSize})
+        for (std::size_t const size : {SecretKey::kSize, xrpl::detail::kDilithiumSecretKeySize})
         {
             std::vector<std::uint8_t> const payload(size, 0x33);
             auto const token = encodeBase58Token(TokenType::NodePrivate, payload.data(), size);
@@ -462,19 +483,12 @@ public:
     {
         testcase("Copy, assignment and move across key sizes");
 
-        static_assert(std::is_nothrow_move_constructible_v<SecretKey>);
-        static_assert(std::is_nothrow_move_assignable_v<SecretKey>);
         static_assert(sizeof(SecretKey) <= 48);
 
         auto const dil = randomSecretKey(KeyType::Dilithium);
         auto const small = randomSecretKey(KeyType::Secp256k1);
         auto const dilHex = dil.toString();
         auto const smallHex = small.toString();
-
-        auto const isMovedFrom = [](SecretKey const& key) {
-            return key.size() == SecretKey::kSize &&
-                std::ranges::all_of(key, [](std::uint8_t b) { return b == 0; });
-        };
 
         // A copy of either size has its own bytes with the same value.
         for (SecretKey const* key : {&dil, &small})
@@ -491,36 +505,41 @@ public:
         BEAST_EXPECTS(key.size() == SecretKey::kSize, std::to_string(key.size()));
         BEAST_EXPECT(key.toString() == smallHex);
         key = dil;
-        BEAST_EXPECTS(key.size() == SecretKey::kDilithiumSize, std::to_string(key.size()));
+        BEAST_EXPECTS(
+            key.size() == xrpl::detail::kDilithiumSecretKeySize, std::to_string(key.size()));
         BEAST_EXPECT(key.toString() == dilHex);
         BEAST_EXPECT(key.data() != dil.data());
 
-        // A move takes the value and leaves the source as 32 zero bytes.
+        // A move is a copy: the target takes the value and the source keeps it.
         for (SecretKey const* original : {&dil, &small})
         {
+            // NOLINTNEXTLINE(misc-const-correctness) a const source cannot show a move
             SecretKey source{*original};
+            // NOLINTNEXTLINE(performance-move-const-arg) the test shows that a move is a copy
             SecretKey const target{std::move(source)};
             BEAST_EXPECT(test::equal(target, *original));
             // NOLINTNEXTLINE(bugprone-use-after-move) the test checks the moved-from state
-            BEAST_EXPECT(isMovedFrom(source));
+            BEAST_EXPECT(test::equal(source, *original));
         }
 
         // A move assignment across sizes, both ways.
         for (auto const& [from, to] :
              {std::pair{&dil, &small}, std::pair{&small, &dil}, std::pair{&dil, &dil}})
         {
+            // NOLINTNEXTLINE(misc-const-correctness) a const source cannot show a move
             SecretKey source{*from};
             SecretKey target{*to};
+            // NOLINTNEXTLINE(performance-move-const-arg) the test shows that a move is a copy
             target = std::move(source);
             BEAST_EXPECT(test::equal(target, *from));
             // NOLINTNEXTLINE(bugprone-use-after-move) the test checks the moved-from state
-            BEAST_EXPECT(isMovedFrom(source));
+            BEAST_EXPECT(test::equal(source, *from));
         }
 
-        // A move assignment of a key to itself leaves it unchanged.
+        // A move is a copy, so a key assigned to itself through an alias is unchanged.
         SecretKey self{dil};
-        SecretKey& alias = self;
-        self = std::move(alias);
+        SecretKey const& alias = self;
+        self = alias;
         BEAST_EXPECT(self.toString() == dilHex);
     }
 
@@ -544,6 +563,95 @@ public:
     }
 
     void
+    testDilithiumSecretTrMismatch()
+    {
+        testcase("Dilithium secret key whose tr does not match its public key");
+
+        auto const [pk, sk] = randomKeyPair(KeyType::Dilithium);
+        BEAST_EXPECT(derivePublicKey(KeyType::Dilithium, sk) == pk);
+
+        SecretKey const tampered = test::jtx::withChangedTr(sk);
+        BEAST_EXPECT(throwsInvalidArgument(
+            [&] { std::ignore = derivePublicKey(KeyType::Dilithium, tampered); }));
+    }
+
+    void
+    testDilithiumSecretWrongSize()
+    {
+        testcase("Dilithium signing refuses a secret key of the wrong size");
+
+        auto const pk = randomKeyPair(KeyType::Dilithium).first;
+        auto const sk = randomSecretKey();
+        BEAST_EXPECT(sk.size() == SecretKey::kSize);
+        BEAST_EXPECT(
+            throwsInvalidArgument([&] { std::ignore = derivePublicKey(KeyType::Dilithium, sk); }));
+        BEAST_EXPECT(throwsInvalidArgument(
+            [&] { std::ignore = sign(pk, sk, makeSlice(std::string("message"))); }));
+        BEAST_EXPECT(throwsInvalidArgument(
+            [&] { std::ignore = signDigest(pk, sk, sha512Half(Slice{"message", 7})); }));
+    }
+
+    void
+    testDigestSigningVectors()
+    {
+        testcase("secp256k1: digest signing vectors");
+
+        // RFC 6979 makes a secp256k1 signature a function of the key and the
+        // digest alone, so these bytes are fixed.
+        auto const [pk, sk] = generateKeyPair(KeyType::Secp256k1, generateSeed("masterpassphrase"));
+
+        struct Vector
+        {
+            char const* digest;
+            char const* signature;
+        };
+        static constexpr Vector kVectors[] = {
+            {
+                .digest = "0000000000000000000000000000000000000000000000000000000000000001",
+                .signature =
+                    "304402207EF7B1F786001B343A7FC44F7A819F60C070B9503977B97D822D58B2851098CD"
+                    "02202E8C75F35EACBC0209BADC196CF4807BB00EF8103D0AF087C7C77CCE45746625",
+            },
+            {
+                .digest = "4BC50C1B9E3F6A2D7C8E5F1A0B9D8C7E6F5A4B3C2D1E0F9A8B7C6D5E4F3A2B1C",
+                .signature =
+                    "3045022100AE5EF8050C44DCC217DF4AB3B557A7AB17486A18A1353799087FBE799221E1"
+                    "9702201611CF7BD46E020F15076076BE3496635B827A4732B0498BB2652E26FF497E0F",
+            },
+            {
+                .digest = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+                .signature =
+                    "3045022100FD4921BA29ECE49BEA3ACB81D541B555F654E8E050B0DFCAF20E955A1CAD25"
+                    "E60220354DBC5B3709F88D61ACE7E1581B5C31DA73FE08E30C212D48DB87A558FB8E1A",
+            },
+        };
+
+        for (auto const& vector : kVectors)
+        {
+            UInt256 digest;
+            if (!BEAST_EXPECT(digest.parseHex(vector.digest)))
+                continue;
+
+            auto const sig = signDigest(pk, sk, digest);
+            auto const hex = strHex(Slice{sig.data(), sig.size()});
+            BEAST_EXPECTS(hex == vector.signature, hex);
+            BEAST_EXPECT(verifyDigest(pk, digest, sig, true));
+        }
+
+        // 33 bytes with the first byte of a secp256k1 key and an X coordinate
+        // larger than the field prime: no point of the curve has these bytes,
+        // so no signature verifies.
+        std::array<std::uint8_t, 33> bytes{};
+        bytes.fill(0xFF);
+        bytes[0] = 0x02;
+        PublicKey const offCurve{Slice{bytes.data(), bytes.size()}};
+        UInt256 const digest{1};
+        auto const sig = signDigest(pk, sk, digest);
+        BEAST_EXPECT(verifyDigest(pk, digest, sig, true));
+        BEAST_EXPECT(!verifyDigest(offCurve, digest, sig, true));
+    }
+
+    void
     run() override
     {
         testBase58();
@@ -552,6 +660,7 @@ public:
         testKeyDerivationSecp256k1();
         testSigning(KeyType::Secp256k1);
         testDigestSigning(KeyType::Secp256k1);
+        testDigestSigningVectors();
         testCanonicality();
 
         // Ed25519
@@ -568,6 +677,8 @@ public:
         testParseBase58Sizes();
         testCopyAndMoveAcrossSizes();
         testVerifyDigestKeyTypes();
+        testDilithiumSecretTrMismatch();
+        testDilithiumSecretWrongSize();
     }
 
 private:

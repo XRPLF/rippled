@@ -3,6 +3,7 @@
 #include <xrpld/rpc/Context.h>
 #include <xrpld/rpc/detail/SpecBridge.hpp>
 
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/ErrorCodes.h>
@@ -11,11 +12,13 @@
 #include <rpcspec/Errors.hpp>
 #include <rpcspec/handlers/account_currencies/Types.hpp>
 
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <set>
+#include <utility>
 
 namespace xrpl::rpc {
 
@@ -36,6 +39,11 @@ public:
         std::optional<ErrorCodeI> error;         ///< An error written with the ledger fields.
         std::set<Currency> send;                 ///< Currencies the account can send.
         std::set<Currency> receive;              ///< Currencies the account can receive.
+        std::uint32_t limit{};                   ///< The limit used; written only with a marker.
+        /**
+         * Where the next page starts: the entry's key and its owner directory page.
+         */
+        std::optional<std::pair<UInt256, std::uint64_t>> marker;
     };
 
     /**

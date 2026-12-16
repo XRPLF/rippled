@@ -282,6 +282,12 @@ Payment::preflight(PreflightContext const& ctx)
         }
     }
 
+    if (ctx.rules.enabled(fixCleanup3_5_0) && hasPaths && !isCanonical(tx.getFieldPathSet(sfPaths)))
+    {
+        JLOG(j.trace()) << "Malformed transaction: non-canonical path element.";
+        return temBAD_PATH;
+    }
+
     if (auto const err = credentials::checkFields(ctx.tx, ctx.rules, ctx.j); !isTesSuccess(err))
         return err;
 

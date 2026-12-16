@@ -5,6 +5,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
+#include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
@@ -13,31 +14,42 @@
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SOTemplate.h>
 #include <xrpl/protocol/STExchange.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
-#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/rdb/DatabaseCon.h>
 #include <xrpl/server/Wallet.h>
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <shared_mutex>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -58,15 +70,140 @@ to_string(Manifest const& m)
         toBase58(TokenType::NodePublic, *m.signingKey) + ")";
 }
 
+namespace {
+
+/**
+ * Whether an STObject can be built from `slice` and `format` applied to it without throwing. That
+ * holds when each field is one `format` names, encoded as SerialIter reads it, appears once and
+ * fits within `slice`; every required field is present; and no SoeDefault field holds its default.
+ * Building the object to find out costs an exception and a log line for each run of bytes a peer
+ * sends that is not a manifest.
+ *
+ * @param slice The serialized object, no larger than the largest manifest of this build.
+ * @param format The template. Its fields must be UINT16, UINT32 or VL.
+ * @return true if the object can be built and the template applied.
+ */
+bool
+fitsTemplate(Slice const slice, SOTemplate const& format)
+{
+    // A 3-byte VL header gives a length no manifest has room for, so such a field never fits.
+    static constexpr auto kLargestManifest = maxManifestBytes(EnabledAlgorithms::compiled());
+    static_assert(kLargestManifest < Serializer::kMinValueOfLengthFor3ByteHeader);
+    XRPL_ASSERT(slice.size() <= kLargestManifest, "xrpl::fitsTemplate : no larger than a manifest");
+
+    static constexpr std::size_t kMaxFields{16};
+    if (format.size() > kMaxFields)
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::fitsTemplate : template too large");
+        return false;
+        // LCOV_EXCL_STOP
+    }
+
+    auto seen = std::array<bool, kMaxFields>{};
+    std::size_t at{};
+    // Every byte is read through this, so `at` never passes the end of `slice`.
+    auto const read = [&] -> std::optional<std::uint8_t> {
+        if (at == slice.size())
+            return std::nullopt;
+        return slice[at++];
+    };
+
+    while (auto const header = read())
+    {
+        // The field's type and code, as SerialIter::getFieldID reads them.
+        std::int32_t type{*header >> 4};
+        std::int32_t code{*header & 15};
+        if (type == 0)
+        {
+            auto const uncommon = read();
+            if (!uncommon || *uncommon < 16)
+                return false;
+            type = *uncommon;
+        }
+        if (code == 0)
+        {
+            auto const uncommon = read();
+            if (!uncommon || *uncommon < 16)
+                return false;
+            code = *uncommon;
+        }
+
+        auto const entry = std::ranges::find_if(format, [&](SOElement const& e) {
+            return e.sField().fieldType == type && e.sField().fieldValue == code;
+        });
+        if (entry == format.end())
+            return false;
+        auto const index{static_cast<std::size_t>(std::distance(format.begin(), entry))};
+        if (seen[index])
+            return false;
+        seen[index] = true;
+
+        std::size_t bytes{};
+        switch (type)
+        {
+            case STI_UINT16:
+                bytes = 2;
+                break;
+            case STI_UINT32:
+                bytes = 4;
+                break;
+            case STI_VL: {
+                // The length, as SerialIter::getVLDataLength reads it.
+                auto const first = read();
+                if (!first || *first > Serializer::kMaxValueOfFirstByteFor2ByteHeader)
+                    return false;
+                if (*first <= Serializer::kMaxValueOfFirstByteFor1ByteHeader)
+                {
+                    bytes = static_cast<std::size_t>(Serializer::decodeVLLength(std::byte{*first}));
+                    break;
+                }
+                auto const second = read();
+                if (!second)
+                    return false;
+                bytes = static_cast<std::size_t>(
+                    Serializer::decodeVLLength(std::byte{*first}, std::byte{*second}));
+                break;
+            }
+            default:
+                // LCOV_EXCL_START
+                UNREACHABLE("xrpl::fitsTemplate : unsupported field type");
+                return false;
+                // LCOV_EXCL_STOP
+        }
+        if (slice.size() - at < bytes)
+            return false;
+
+        // A number is its default when zero, a VL when empty.
+        auto const value = std::span{slice.begin() + at, bytes};
+        bool const isDefault = type == STI_VL
+            ? value.empty()
+            : std::ranges::all_of(value, [](std::uint8_t b) { return b == 0; });
+        if (isDefault && entry->style() == SoeDefault)
+            return false;
+        at += bytes;
+    }
+
+    return std::ranges::none_of(std::views::zip(format, seen), [](auto const& field) {
+        auto const& [entry, present] = field;
+        return !present && entry.style() == SoeRequired;
+    });
+}
+
+}  // namespace
+
 std::optional<Manifest>
 deserializeManifest(Slice s, beast::Journal journal)
 {
     if (s.empty())
         return std::nullopt;
 
+    // A manifest is parsed with no ledger, so no amendment is read here.
+    auto const enabled = EnabledAlgorithms::compiled();
+
     // A valid manifest has a fixed maximum size, so reject anything larger
     // before parsing it.
-    if (s.size() > kMaxManifestBytes)
+    if (s.size() > maxManifestBytes(enabled))
         return std::nullopt;
 
     static SOTemplate const kManifestFormat{
@@ -96,6 +233,11 @@ deserializeManifest(Slice s, beast::Journal journal)
 
     try
     {
+        // Bytes that are not a manifest are refused here, without the exception and log line
+        // building their STObject would cost.
+        if (!fitsTemplate(s, kManifestFormat))
+            return std::nullopt;
+
         SerialIter sit{s};
         STObject st{sit, sfGeneric};
 
@@ -107,7 +249,7 @@ deserializeManifest(Slice s, beast::Journal journal)
 
         auto const pk = st.getFieldVL(sfPublicKey);
 
-        if (!publicKeyType(makeSlice(pk)))
+        if (!isKeyAllowed(makeSlice(pk), KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled))
             return std::nullopt;
 
         PublicKey const masterKey = PublicKey(makeSlice(pk));
@@ -152,7 +294,8 @@ deserializeManifest(Slice s, beast::Journal journal)
 
             auto const spk = st.getFieldVL(sfSigningPubKey);
 
-            if (!publicKeyType(makeSlice(spk)))
+            if (!isKeyAllowed(
+                    makeSlice(spk), KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled))
                 return std::nullopt;
 
             signingKey.emplace(makeSlice(spk));
@@ -174,12 +317,25 @@ deserializeManifest(Slice s, beast::Journal journal)
     }
 }
 
+std::optional<Manifest>
+deserializeManifest(STObject const& st, beast::Journal journal)
+{
+    Serializer s;
+    st.add(s);
+    return deserializeManifest(makeSlice(s.peekData()), journal);
+}
+
 template <class Stream>
 Stream&
-logMftAct(Stream& s, std::string const& action, PublicKey const& pk, std::uint32_t seq)
+logMftAct(
+    Stream& s,
+    std::string const& action,
+    PublicKey const& pk,
+    std::uint32_t seq,
+    std::string_view extra = {})
 {
     s << "Manifest: " << action << ";Pk: " << toBase58(TokenType::NodePublic, pk) << ";Seq: " << seq
-      << ";";
+      << ";" << extra;
     return s;
 }
 
@@ -190,11 +346,32 @@ logMftAct(
     std::string const& action,
     PublicKey const& pk,
     std::uint32_t seq,
-    std::uint32_t oldSeq)
+    std::uint32_t oldSeq,
+    std::string_view extra = {})
 {
     s << "Manifest: " << action << ";Pk: " << toBase58(TokenType::NodePublic, pk) << ";Seq: " << seq
-      << ";OldSeq: " << oldSeq << ";";
+      << ";OldSeq: " << oldSeq << ";" << extra;
     return s;
+}
+
+std::string
+ManifestCache::tierCounts(std::unique_lock<std::shared_mutex> const& lock) const
+{
+    XRPL_ASSERT(
+        lock.owns_lock() && lock.mutex() == &mutex_, "xrpl::ManifestCache::tierCounts : locked");
+    return "Live: " + std::to_string(liveUntrustedCount_) + "/" +
+        std::to_string(maxUntrustedCount_) +
+        ";Probation: " + std::to_string(probationOrder_.size()) + "/" +
+        std::to_string(maxProbationCount()) + ";";
+}
+
+std::uint32_t
+ManifestCache::cachedSeq(PublicKey const& pk, std::unique_lock<std::shared_mutex> const& lock) const
+{
+    XRPL_ASSERT(
+        lock.owns_lock() && lock.mutex() == &mutex_, "xrpl::ManifestCache::cachedSeq : locked");
+    auto const iter = map_.find(pk);
+    return iter == map_.end() ? 0 : iter->second.sequence;
 }
 
 bool
@@ -383,8 +560,7 @@ loadValidatorToken(std::vector<std::string> const& blob, beast::Journal journal)
             {
                 auto const key = strUnHex(k.asString());
 
-                if (key &&
-                    (key->size() == SecretKey::kSize || key->size() == SecretKey::kDilithiumSize))
+                if (key && isSecretKeySize(key->size()))
                 {
                     return ValidatorToken{
                         .manifest = m.asString(),
@@ -401,6 +577,20 @@ loadValidatorToken(std::vector<std::string> const& blob, beast::Journal journal)
         JLOG(journal.error()) << "Exception in " << __func__ << ": " << ex.what();
         return std::nullopt;
     }
+}
+
+std::size_t
+ManifestCache::untrustedKeyCount() const
+{
+    std::shared_lock const lock{mutex_};
+    return untrustedKeys_.size();
+}
+
+std::size_t
+ManifestCache::uncappedKeyCount() const
+{
+    std::shared_lock const lock{mutex_};
+    return map_.size() - untrustedKeys_.size();
 }
 
 std::optional<PublicKey>
@@ -424,6 +614,18 @@ ManifestCache::getMasterKey(PublicKey const& pk) const
         return iter->second;
 
     return pk;
+}
+
+std::optional<PublicKey>
+ManifestCache::getSigningKeyForm(PublicKey const& reference) const
+{
+    std::shared_lock const lock{mutex_};
+
+    if (auto const iter = referenceToSigningKey_.find(reference);
+        iter != referenceToSigningKey_.end())
+        return iter->second;
+
+    return std::nullopt;
 }
 
 std::optional<std::uint32_t>
@@ -474,6 +676,216 @@ ManifestCache::revoked(PublicKey const& pk) const
     return false;
 }
 
+std::optional<std::pair<std::uint32_t, std::string>>
+ManifestCache::getRawManifest(PublicKey const& pk) const
+{
+    std::shared_lock const lock{mutex_};
+
+    if (auto const iter = map_.find(pk); iter != map_.end())
+        return std::make_pair(iter->second.sequence, iter->second.serialized);
+
+    return std::nullopt;
+}
+
+namespace {
+
+// The manifest that the fields of a ltMANIFEST entry make, or nullopt when
+// they do not make one. The caller verifies it.
+std::optional<Manifest>
+manifestFromSLE(SLE const& sle, beast::Journal j)
+{
+    STObject st{sfGeneric};
+    st.at(sfSequence) = sle.at(sfSequence);
+    st.at(sfPublicKey) = sle.at(sfPublicKey);
+    st.at(sfMasterSignature) = sle.at(sfMasterSignature);
+    st.at(~sfSigningPubKey) = sle.at(~sfSigningPubKey);
+    st.at(~sfSignature) = sle.at(~sfSignature);
+    st.at(~sfDomain) = sle.at(~sfDomain);
+    return deserializeManifest(st, j);
+}
+
+}  // namespace
+
+LedgerManifests
+ManifestCache::applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> const& masterKeys)
+{
+    LedgerManifests found;
+
+    // The held keys are copied, because applyManifest() takes the write lock
+    // on mutex_ inside the loop.
+    std::vector<PublicKey> keys{masterKeys.begin(), masterKeys.end()};
+    {
+        std::shared_lock const lock{mutex_};
+        for (auto const& [pk, held] : map_)
+        {
+            if (!masterKeys.contains(pk))
+                keys.push_back(pk);
+        }
+    }
+
+    for (auto const& pk : keys)
+    {
+        bool const given = masterKeys.contains(pk);
+        auto const sle = read(keylet::manifest(pk));
+        if (!sle || sle->getType() != ltMANIFEST)
+            continue;
+
+        auto const ledgerSeq = sle->at(sfSequence);
+        bool heldNewer = false;
+        {
+            std::shared_lock const lock{mutex_};
+
+            // Cheap reject before the signature check, which is the expensive
+            // part: applyManifest() would call this stale anyway. A revoked
+            // manifest counts here, which getSequence() leaves out.
+            if (auto const held = map_.find(pk); held != map_.end())
+            {
+                if (held->second.sequence == ledgerSeq)
+                    continue;
+                heldNewer = held->second.sequence > ledgerSeq;
+            }
+
+            if (auto const declined = declined_.find(pk);
+                !heldNewer && declined != declined_.end() && declined->second == ledgerSeq)
+                continue;
+        }
+
+        // Only a key that the caller gave is reported.
+        if (heldNewer && !given)
+            continue;
+
+        auto mo = manifestFromSLE(*sle, j_);
+
+        // The entry at the key of a master key can be the signing copy of
+        // another account, and a ledger that is not validated can hold an
+        // entry under a key that did not sign it. Only the manifest of the
+        // key that was asked for is applied or reported.
+        if (!mo || mo->masterKey != pk)
+            continue;
+
+        if (heldNewer)
+        {
+            found.heldNewer.push_back(pk);
+            continue;
+        }
+
+        // An `Uncapped` update takes the key out of the untrusted cap, so a
+        // key that the caller did not give stays `Capped`.
+        auto const disposition = applyManifest(
+            std::move(*mo),
+            given ? ManifestRateLimitCapPolicy::Uncapped : ManifestRateLimitCapPolicy::Capped);
+        if (disposition == ManifestDisposition::Accepted ||
+            disposition == ManifestDisposition::AcceptedProbation ||
+            disposition == ManifestDisposition::UntrustedThrottled)
+        {
+            ++found.accepted;
+        }
+        else if (disposition != ManifestDisposition::Stale)
+        {
+            std::scoped_lock const lock{mutex_};
+            declined_[pk] = ledgerSeq;
+        }
+    }
+
+    return found;
+}
+
+ManifestDisposition
+ManifestCache::applyGossip(
+    ManifestLedgerReader const& read,
+    Manifest&& m,
+    ManifestRateLimitCapPolicy policy)
+{
+    // The ledger is read for a manifest that is newer than the held one of
+    // its master key. For a master key that the cache holds no manifest of,
+    // the ledger is read only when the policy is `Uncapped`. A new `Capped`
+    // key gets no read here. applyLedger() reads the entry of that key after
+    // the cache holds the key.
+    bool readLedger = false;
+    {
+        std::shared_lock const lock{mutex_};
+        auto const held = map_.find(m.masterKey);
+        readLedger = held == map_.end() ? policy == ManifestRateLimitCapPolicy::Uncapped
+                                        : held->second.sequence < m.sequence;
+    }
+
+    if (readLedger)
+    {
+        auto const sle = read(keylet::manifest(m.masterKey));
+        if (sle && sle->getType() == ltMANIFEST)
+        {
+            // When the fields of the entry make the bytes of `m`, `m` is
+            // applied as gossip, so that the caller sees it accepted.
+            if (auto onLedger = manifestFromSLE(*sle, j_); onLedger &&
+                onLedger->masterKey == m.masterKey && onLedger->serialized != m.serialized &&
+                onLedger->sequence >= m.sequence)
+            {
+                auto const disposition = applyManifest(std::move(*onLedger), policy);
+                if (disposition == ManifestDisposition::Accepted ||
+                    disposition == ManifestDisposition::Stale)
+                    return ManifestDisposition::Stale;
+            }
+        }
+    }
+
+    return applyManifest(std::move(m), policy);
+}
+
+std::optional<PublicKey>
+ManifestCache::applyLedgerSigningKey(
+    ManifestLedgerReader const& read,
+    std::uint32_t ledgerSeq,
+    PublicKey const& signingKey)
+{
+    auto const held = [this, &signingKey] -> std::optional<PublicKey> {
+        std::shared_lock const lock{mutex_};
+
+        if (auto const iter = signingToMasterKeys_.find(signingKey);
+            iter != signingToMasterKeys_.end())
+            return iter->second;
+
+        return std::nullopt;
+    };
+
+    // A manifest for this key may have arrived by gossip or in a published
+    // list while the caller was deciding to ask.
+    if (auto const known = held())
+        return known;
+
+    {
+        std::scoped_lock const lock{probedMutex_};
+
+        if (probed_.size() >= kProbeLimit)
+            probed_.clear();
+
+        // One read per key per ledger. Reaching here already cost the sender a
+        // signature and this node a verification, so the read is not the
+        // cheapest thing an unknown key can ask for; the cap is to stop
+        // repeating it, not to stop anyone.
+        auto const [iter, inserted] = probed_.try_emplace(signingKey, ledgerSeq);
+        if (!inserted && iter->second == ledgerSeq)
+            return std::nullopt;
+
+        iter->second = ledgerSeq;
+    }
+
+    auto const sle = read(keylet::manifest(signingKey));
+    if (!sle || sle->getType() != ltMANIFEST)
+        return std::nullopt;
+
+    // Every manifest is written at both its master and its ephemeral keylet,
+    // so an object here is either the manifest naming signingKey as its
+    // ephemeral key -- the case worth having -- or the manifest of a master
+    // key that is what was asked about. Ingesting either is correct, and
+    // applyManifest() verifies both signatures, so nothing found here can
+    // assert a binding its key holder did not sign for.
+    if (auto mo = manifestFromSLE(*sle, j_))
+        std::ignore = applyManifest(std::move(*mo), ManifestRateLimitCapPolicy::Capped);
+
+    // Only a signing key resolves: a master key is its own master.
+    return held();
+}
+
 ManifestDisposition
 ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
 {
@@ -484,9 +896,11 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
     // time it is read; the second run (under the write lock) skips it.
     bool checkSignature = true;
 
+    auto const now = clock_.now();
+
     // Check the manifest against the conditions that do not require a
     // `unique_lock` (write lock) on the `mutex_`.
-    auto const prewriteCheck = [this, &m, &checkSignature](
+    auto const prewriteCheck = [this, &m, &checkSignature, uncapped, now](
                                    auto const& iter,
                                    auto const& lock) -> std::optional<ManifestDisposition> {
         XRPL_ASSERT(lock.owns_lock(), "xrpl::ManifestCache::applyManifest::prewriteCheck : locked");
@@ -501,6 +915,16 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
             if (auto stream = j_.debug())
                 logMftAct(stream, "Stale", m.masterKey, m.sequence, iter->second.sequence);
             return ManifestDisposition::Stale;
+        }
+
+        // At the probation cap, a new capped key must have validated recently.
+        // Checked before the signature so a flood costs a lookup per key.
+        if (iter == map_.end() && !uncapped && probationOrder_.size() >= maxProbationCount() &&
+            !(m.signingKey && recentlyValidated(*m.signingKey, now)))
+        {
+            if (auto stream = j_.debug())
+                logMftAct(stream, "Refused", m.masterKey, m.sequence);
+            return ManifestDisposition::UntrustedCapacity;
         }
 
         if (checkSignature)
@@ -571,50 +995,27 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
         return std::nullopt;
     };
 
-    // Reject a brand-new manifest for an unlisted key once the untrusted cap
-    // is full. Updates to a cached key and uncapped manifests always pass.
-    // Called under both the read and write lock, since the cap can be reached
-    // between the two. The lock param enforces that.
-    auto const atUntrustedCap = [this, &m, uncapped](auto const& iter, auto const& lock) {
-        XRPL_ASSERT(
-            lock.owns_lock(), "xrpl::ManifestCache::applyManifest::atUntrustedCap : locked");
-        (void)lock;  // not used. parameter is present to ensure the mutex is
-                     // locked when the lambda is called.
-        if (iter == map_.end() && !uncapped && untrustedKeys_.size() >= maxUntrustedCount_)
-        {
-            // Log each rejection at debug, but warn only once per interval so a
-            // flood does not fill the log.
-            if (auto stream = j_.debug())
-                logMftAct(stream, "UntrustedCapacity", m.masterKey, m.sequence);
-            if (auto const n = untrustedRejectCount_.fetch_add(1) + 1;
-                n % kUntrustedRejectCount == 0)
-            {
-                JLOG(j_.warn()) << "Untrusted manifest cap reached; " << n
-                                << " manifests rejected so far";
-            }
-            return true;
-        }
-        return false;
-    };
-
+    bool firstSight = false;
     {
         std::shared_lock const sl{mutex_};
         auto const iter = map_.find(m.masterKey);
 
-        if (atUntrustedCap(iter, sl))
-            return ManifestDisposition::UntrustedCapacity;
-
         if (auto d = prewriteCheck(iter, sl); d.has_value())
             return *d;
+
+        firstSight = iter == map_.end();
     }
+
+    // Hashed before the write lock is taken.
+    auto const reference = m.signingKey ? validatorReference(*m.signingKey) : std::nullopt;
+
+    // Liveness evidence for a brand-new capped key, gathered while no cache
+    // lock is held.
+    bool const validatedRecently = !uncapped && firstSight && !m.revoked() && m.signingKey &&
+        recentlyValidated(*m.signingKey, now);
 
     std::unique_lock const sl{mutex_};
     auto const iter = map_.find(m.masterKey);
-
-    // Re-check the cap under the write lock: the cache may have grown while the
-    // read lock above was released.
-    if (atUntrustedCap(iter, sl))
-        return ManifestDisposition::UntrustedCapacity;
 
     // Since we released the previously held read lock, it's possible that the
     // collections have been written to. This means we need to run
@@ -633,24 +1034,60 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
     // only ever happen once per validator run.
     if (iter == map_.end())
     {
-        if (auto stream = j_.info())
-            logMftAct(stream, "AcceptedNew", m.masterKey, m.sequence);
+        // Capped keys enter probation unless a recent validation from the
+        // signing key earns a live slot. Uncapped keys (listed, configured,
+        // or DB-loaded) have no tier.
+        std::optional<UntrustedTier> tier;
+        if (!uncapped)
+        {
+            tier = UntrustedTier::Probation;
+            if (validatedRecently && liveSlotAvailable(now, sl))
+                tier = UntrustedTier::Live;
+        }
 
         if (!revoked)
         {
             signingToMasterKeys_.emplace(
                 *m.signingKey, m.masterKey);  // NOLINT(bugprone-unchecked-optional-access)
                                               // non-revoked manifest always has signingKey
+            if (reference)
+            {
+                referenceToSigningKey_.emplace(
+                    *reference, *m.signingKey);  // NOLINT(bugprone-unchecked-optional-access)
+            }
         }
 
         auto const masterKey = m.masterKey;
 
-        // Count this key against the untrusted cap. Uncapped keys (listed,
-        // configured, or DB-loaded) are not tracked.
-        if (!uncapped)
-            untrustedKeys_.insert(masterKey);
+        if (tier)
+        {
+            auto const [ut, inserted] = untrustedKeys_.try_emplace(masterKey, *tier, now);
+            XRPL_ASSERT(inserted, "xrpl::ManifestCache::applyManifest : new untrusted key");
+            if (*tier == UntrustedTier::Live)
+            {
+                ++liveUntrustedCount_;
+            }
+            else
+            {
+                ut->second.lruPos = probationOrder_.insert(probationOrder_.end(), masterKey);
+                trimProbation(sl);
+            }
+        }
+
+        if (auto stream = j_.info())
+        {
+            logMftAct(
+                stream,
+                tier == UntrustedTier::Probation ? "AcceptedProbation" : "AcceptedNew",
+                masterKey,
+                m.sequence,
+                tierCounts(sl));
+        }
 
         map_.emplace(masterKey, std::move(m));
+
+        if (tier == UntrustedTier::Probation)
+            return ManifestDisposition::AcceptedProbation;
 
         // Something has changed. Keep track of it.
         seq_++;
@@ -658,28 +1095,95 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
         return ManifestDisposition::Accepted;
     }
 
+    // If this key had a tier but now arrives uncapped, free its slot without
+    // waiting for promoteToTrusted.
+    auto ut = untrustedKeys_.find(m.masterKey);
+    if (uncapped && ut != untrustedKeys_.end())
+    {
+        eraseUntrusted(ut);
+        ut = untrustedKeys_.end();
+    }
+
+    // An update to a tiered key inside the minimum interval is stored but not
+    // relayed; revocations, uncapped manifests and untiered keys are exempt.
+    bool const throttle = ut != untrustedKeys_.end() && !revoked &&
+        now - ut->second.lastAccepted < kUntrustedUpdateMinInterval;
+
     // An ephemeral key was revoked and superseded by a new key. This is
     // expected, but should happen infrequently.
-    if (auto stream = j_.info())
-        logMftAct(stream, "AcceptedUpdate", m.masterKey, m.sequence, iter->second.sequence);
-
-    // If this key was counted against the cap but now arrives uncapped, free
-    // its slot without waiting for promoteToTrusted.
-    if (uncapped)
-        untrustedKeys_.erase(m.masterKey);
+    if (throttle)
+    {
+        ++throttledTotal_;
+        if (auto stream = j_.debug())
+        {
+            logMftAct(
+                stream,
+                "UntrustedThrottled",
+                m.masterKey,
+                m.sequence,
+                iter->second.sequence,
+                tierCounts(sl) + "Throttled: " + std::to_string(throttledTotal_) + ";");
+        }
+    }
+    else if (auto stream = j_.info())
+    {
+        bool const probation =
+            ut != untrustedKeys_.end() && ut->second.tier == UntrustedTier::Probation;
+        logMftAct(
+            stream,
+            probation ? "AcceptedUpdateProbation" : "AcceptedUpdate",
+            m.masterKey,
+            m.sequence,
+            iter->second.sequence,
+            tierCounts(sl));
+    }
 
     signingToMasterKeys_.erase(
         *iter->second.signingKey);  // NOLINT(bugprone-unchecked-optional-access) prewriteCheck
                                     // ensures old manifest is not revoked
+    if (auto const old = validatorReference(
+            *iter->second.signingKey))  // NOLINT(bugprone-unchecked-optional-access)
+        referenceToSigningKey_.erase(*old);
 
     if (!revoked)
     {
         signingToMasterKeys_.emplace(
             *m.signingKey, m.masterKey);  // NOLINT(bugprone-unchecked-optional-access)
                                           // non-revoked manifest always has signingKey
+        if (reference)
+        {
+            referenceToSigningKey_.emplace(
+                *reference, *m.signingKey);  // NOLINT(bugprone-unchecked-optional-access)
+        }
     }
 
     iter->second = std::move(m);
+
+    if (ut != untrustedKeys_.end())
+    {
+        auto& state = ut->second;
+
+        // Probation order is refreshed by validation only, so an update
+        // cannot keep an unvalidated key ahead of older honest ones.
+        if (state.tier == UntrustedTier::Probation)
+        {
+            if (!throttle)
+                state.lastAccepted = now;
+            return throttle ? ManifestDisposition::UntrustedThrottled
+                            : ManifestDisposition::AcceptedProbation;
+        }
+
+        // Live: the throttled copy is served to new peers (seq_ bumps) and
+        // relayed by noteKeyUse once the interval has passed.
+        if (throttle)
+        {
+            state.relayPending = true;
+            seq_++;
+            return ManifestDisposition::UntrustedThrottled;
+        }
+        state.lastAccepted = now;
+        state.relayPending = false;
+    }
 
     // Something has changed. Keep track of it.
     seq_++;
@@ -687,31 +1191,359 @@ ManifestCache::applyManifest(Manifest m, ManifestRateLimitCapPolicy const cap)
     return ManifestDisposition::Accepted;
 }
 
+std::optional<std::string>
+ManifestCache::noteKeyUse(PublicKey const& signingKey)
+{
+    auto const now = clock_.now();
+    auto const nowRep = now.time_since_epoch().count();
+
+    // A live key's held-back update is relayed once the interval has passed.
+    // Both fields are written only under the unique lock.
+    auto const relayDue = [now](UntrustedKeyState const& state) {
+        return state.relayPending && now - state.lastAccepted >= kUntrustedUpdateMinInterval;
+    };
+
+    bool unknown = false;
+    {
+        std::shared_lock const sl{mutex_};
+        auto const sm = signingToMasterKeys_.find(signingKey);
+        if (sm == signingToMasterKeys_.end())
+        {
+            unknown = true;
+        }
+        else
+        {
+            auto const ut = untrustedKeys_.find(sm->second);
+            if (ut == untrustedKeys_.end())
+                return std::nullopt;
+
+            if (ut->second.tier == UntrustedTier::Live)
+            {
+                ut->second.lastUse.store(nowRep, std::memory_order_relaxed);
+                if (!relayDue(ut->second))
+                    return std::nullopt;
+            }
+            else
+            {
+                // Take the write lock only when it can do something: promote
+                // into a free slot, run a due sweep, or refresh this key's
+                // position in probationOrder_, at most once per interval.
+                // Otherwise a full live tier would cost one write lock per
+                // validation from every probation key.
+                ut->second.lastUse.store(nowRep, std::memory_order_relaxed);
+                bool const slotFree = liveUntrustedCount_ < maxUntrustedCount_;
+                bool const sweepDue =
+                    !lastSweep_ || now - *lastSweep_ >= kUntrustedSweepMinInterval;
+                // Timed from when the key was last placed, not from its
+                // previous validation: an active validator's previous
+                // validation is always more recent than the interval.
+                bool const refreshDue = now - ut->second.lastPlaced >= kUntrustedSweepMinInterval;
+                if (!slotFree && !sweepDue && !refreshDue)
+                    return std::nullopt;
+            }
+        }
+    }
+
+    // No manifest cached for this signer: remember it so the manifest is
+    // admitted live when it arrives. Taken with no cache lock held.
+    if (unknown)
+    {
+        noteUnknownSigner(signingKey, now);
+        return std::nullopt;
+    }
+
+    // Promote or release a relay under the write lock, re-checking the state
+    // since another thread may have changed it meanwhile.
+    std::unique_lock const sl{mutex_};
+    auto const sm = signingToMasterKeys_.find(signingKey);
+    if (sm == signingToMasterKeys_.end())
+        return std::nullopt;
+
+    auto const ut = untrustedKeys_.find(sm->second);
+    if (ut == untrustedKeys_.end())
+        return std::nullopt;
+
+    auto& state = ut->second;
+    state.lastUse.store(nowRep, std::memory_order_relaxed);
+
+    if (state.tier == UntrustedTier::Live)
+    {
+        if (!relayDue(state))
+            return std::nullopt;
+
+        auto const iter = map_.find(sm->second);
+        XRPL_ASSERT(iter != map_.end(), "xrpl::ManifestCache::noteKeyUse : live key is cached");
+
+        state.relayPending = false;
+        state.lastAccepted = now;
+        ++deferredRelayTotal_;
+
+        if (auto stream = j_.info())
+        {
+            logMftAct(
+                stream,
+                "RelayReleased",
+                sm->second,
+                iter->second.sequence,
+                tierCounts(sl) + "RelayReleased: " + std::to_string(deferredRelayTotal_) + ";");
+        }
+
+        return iter->second.serialized;
+    }
+
+    // Unlink first: a sweep may demote into a full probation tier and evict
+    // its front, which must not be this key.
+    probationOrder_.erase(state.lruPos);
+
+    if (!liveSlotAvailable(now, sl))
+    {
+        state.lruPos = probationOrder_.insert(probationOrder_.end(), sm->second);
+        state.lastPlaced = now;
+        trimProbation(sl);
+        return std::nullopt;
+    }
+
+    // The promotion relay starts the per-key relay interval.
+    state.tier = UntrustedTier::Live;
+    state.relayPending = false;
+    state.lastAccepted = now;
+    ++liveUntrustedCount_;
+    ++promotedTotal_;
+
+    auto const iter = map_.find(sm->second);
+    XRPL_ASSERT(iter != map_.end(), "xrpl::ManifestCache::noteKeyUse : tiered key is cached");
+
+    if (auto stream = j_.info())
+    {
+        logMftAct(
+            stream,
+            "Promoted",
+            sm->second,
+            iter->second.sequence,
+            tierCounts(sl) + "Promoted: " + std::to_string(promotedTotal_) + ";");
+    }
+
+    // Something has changed. Keep track of it.
+    seq_++;
+
+    return iter->second.serialized;
+}
+
 void
 ManifestCache::promoteToTrusted(PublicKey const& pk)
 {
     // Frees the key's untrusted slot; a no-op (and idempotent) if the key was
-    // never counted. Not re-added on de-listing, so list/de-list cannot grow
+    // never tracked. Not re-added on de-listing, so list/de-list cannot grow
     // the count.
     std::unique_lock const sl{mutex_};
-    untrustedKeys_.erase(pk);
+    auto const ut = untrustedKeys_.find(pk);
+    if (ut == untrustedKeys_.end())
+        return;
+
+    eraseUntrusted(ut);
+
+    // The key now goes out as trusted (a probation key was withheld).
+    seq_++;
+}
+
+bool
+ManifestCache::recentlyValidated(PublicKey const& signingKey, Stopwatch::time_point now) const
+{
+    std::scoped_lock const lock{recentMutex_};
+    auto const it = recentValidators_.find(signingKey);
+    return it != recentValidators_.end() && now - it->second.seen < kLivenessWindow;
 }
 
 void
-ManifestCache::load(DatabaseCon& dbCon, std::string const& dbTable)
+ManifestCache::noteUnknownSigner(PublicKey const& signingKey, Stopwatch::time_point now)
+{
+    std::scoped_lock const lock{recentMutex_};
+
+    if (auto const it = recentValidators_.find(signingKey); it != recentValidators_.end())
+    {
+        it->second.seen = now;
+        recentOrder_.splice(recentOrder_.end(), recentOrder_, it->second.lruPos);
+        return;
+    }
+
+    if (recentValidators_.size() >= maxRecentValidators())
+    {
+        recentValidators_.erase(recentOrder_.front());
+        recentOrder_.pop_front();
+    }
+
+    auto const pos = recentOrder_.insert(recentOrder_.end(), signingKey);
+    recentValidators_.emplace(signingKey, RecentValidator{.seen = now, .lruPos = pos});
+}
+
+void
+ManifestCache::eraseManifest(PublicKey const& masterKey)
+{
+    auto const iter = map_.find(masterKey);
+    if (iter == map_.end())
+        return;
+
+    if (iter->second.signingKey)
+    {
+        signingToMasterKeys_.erase(*iter->second.signingKey);
+        if (auto const reference = validatorReference(*iter->second.signingKey))
+            referenceToSigningKey_.erase(*reference);
+    }
+
+    map_.erase(iter);
+}
+
+void
+ManifestCache::eraseUntrusted(HashMap<PublicKey, UntrustedKeyState>::iterator it)
+{
+    if (it->second.tier == UntrustedTier::Live)
+    {
+        --liveUntrustedCount_;
+    }
+    else
+    {
+        probationOrder_.erase(it->second.lruPos);
+    }
+
+    untrustedKeys_.erase(it);
+}
+
+void
+ManifestCache::trimProbation(std::unique_lock<std::shared_mutex> const& lock)
+{
+    while (probationOrder_.size() > maxProbationCount())
+    {
+        auto const masterKey = probationOrder_.front();
+        auto const seq = cachedSeq(masterKey, lock);
+
+        eraseManifest(masterKey);
+        untrustedKeys_.erase(masterKey);
+        probationOrder_.pop_front();
+        ++probationEvictedTotal_;
+
+        if (auto stream = j_.debug())
+        {
+            logMftAct(
+                stream,
+                "ProbationEvicted",
+                masterKey,
+                seq,
+                tierCounts(lock) + "ProbationEvicted: " + std::to_string(probationEvictedTotal_) +
+                    ";");
+        }
+    }
+}
+
+bool
+ManifestCache::liveSlotAvailable(
+    Stopwatch::time_point now,
+    std::unique_lock<std::shared_mutex> const& lock)
+{
+    // Sweep on the interval even while slots remain.
+    bool const swept = !lastSweep_ || now - *lastSweep_ >= kUntrustedSweepMinInterval;
+    if (swept)
+    {
+        lastSweep_ = now;
+        sweepLive(now, lock);
+    }
+
+    if (liveUntrustedCount_ < maxUntrustedCount_)
+        return true;
+
+    // Warn only once per interval so a flood does not fill the log.
+    if (auto const n = untrustedRejectCount_.fetch_add(1) + 1; n % kUntrustedRejectCount == 0)
+    {
+        JLOG(j_.warn()) << "Live untrusted tier full; " << n << " live slots refused so far; "
+                        << tierCounts(lock) << (swept ? "" : " sweep deferred");
+    }
+    return false;
+}
+
+void
+ManifestCache::sweepLive(Stopwatch::time_point now, std::unique_lock<std::shared_mutex> const& lock)
+{
+    auto const lastUseOf = [](UntrustedKeyState const& state) {
+        return Stopwatch::time_point{
+            Stopwatch::duration{state.lastUse.load(std::memory_order_relaxed)}};
+    };
+
+    // Collect first: evicting below erases from untrustedKeys_.
+    std::vector<std::pair<Stopwatch::time_point, PublicKey>> stale;
+    for (auto const& [masterKey, state] : untrustedKeys_)
+    {
+        if (auto const lastUse = lastUseOf(state);
+            state.tier == UntrustedTier::Live && now - lastUse >= kLivenessWindow)
+        {
+            stale.emplace_back(lastUse, masterKey);
+        }
+    }
+
+    if (stale.empty())
+        return;
+
+    // Demote in lastUse order so a stale key cannot outlive probation keys
+    // validated more recently. Attribution stays via getMasterKey.
+    //
+    // probationOrder_ is sorted by lastUse, so with the stale keys sorted the
+    // insertion point only moves forward: one pass over the list places all
+    // of them, instead of a scan from the front per key.
+    std::ranges::sort(stale, {}, &std::pair<Stopwatch::time_point, PublicKey>::first);
+    auto pos = probationOrder_.begin();
+    for (auto const& [lastUse, masterKey] : stale)
+    {
+        auto const ut = untrustedKeys_.find(masterKey);
+        XRPL_ASSERT(
+            ut != untrustedKeys_.end(), "xrpl::ManifestCache::sweepLive : stale key tracked");
+        auto& state = ut->second;
+
+        while (pos != probationOrder_.end() &&
+               lastUseOf(untrustedKeys_.find(*pos)->second) <= lastUse)
+        {
+            ++pos;
+        }
+        state.tier = UntrustedTier::Probation;
+        state.lruPos = probationOrder_.insert(pos, masterKey);
+        state.lastPlaced = lastUse;
+        --liveUntrustedCount_;
+        ++demotedTotal_;
+        if (auto stream = j_.debug())
+        {
+            logMftAct(
+                stream,
+                "Demoted",
+                masterKey,
+                cachedSeq(masterKey, lock),
+                tierCounts(lock) + "Demoted: " + std::to_string(demotedTotal_) + ";");
+        }
+    }
+
+    // Trim once all are placed: the oldest keys overall are evicted, the same
+    // set as a trim per insert, and the cursor is never invalidated mid-pass.
+    trimProbation(lock);
+
+    JLOG(j_.info()) << "Manifest sweep: demoted " << stale.size() << ";" << tierCounts(lock)
+                    << "Totals: promoted " << promotedTotal_ << ", demoted " << demotedTotal_
+                    << ", probationEvicted " << probationEvictedTotal_ << ", throttled "
+                    << throttledTotal_ << ", relayReleased " << deferredRelayTotal_;
+    seq_++;
+}
+
+void
+ManifestCache::load(DatabaseCon& dbCon, std::string const& dbTable, Rules const& rules)
 {
     auto db = dbCon.checkoutDb();
-    xrpl::getManifests(*db, dbTable, *this, j_);
+    xrpl::getManifests(*db, dbTable, *this, rules, j_);
 }
 
 bool
 ManifestCache::load(
     DatabaseCon& dbCon,
     std::string const& dbTable,
+    Rules const& rules,
     std::string const& configManifest,
     std::vector<std::string> const& configRevocation)
 {
-    load(dbCon, dbTable);
+    load(dbCon, dbTable, rules);
 
     if (!configManifest.empty())
     {
@@ -766,11 +1598,11 @@ void
 ManifestCache::save(
     DatabaseCon& dbCon,
     std::string const& dbTable,
-    std::function<bool(PublicKey const&)> const& isTrusted)
+    std::function<bool(PublicKey const&)> const& shouldSave)
 {
     std::shared_lock const lock{mutex_};
     auto db = dbCon.checkoutDb();
 
-    saveManifests(*db, dbTable, isTrusted, map_, j_);
+    saveManifests(*db, dbTable, shouldSave, map_, j_);
 }
 }  // namespace xrpl

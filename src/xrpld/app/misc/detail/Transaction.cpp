@@ -101,12 +101,13 @@ Transaction::transactionFromSQL(
     boost::optional<std::uint64_t> const& ledgerSeq,
     boost::optional<std::string> const& status,
     Blob const& rawTxn,
+    UInt256 const& transID,
     Application& app)
 {
     auto const inLedger = rangeCheckedCast<std::uint32_t>(ledgerSeq.value_or(0));
 
     SerialIter it(makeSlice(rawTxn));
-    auto const txn = std::make_shared<STTx const>(it);
+    auto const txn = std::make_shared<STTx const>(it, transID);
     std::string reason;
     auto tr = std::make_shared<Transaction>(txn, reason, app);
 

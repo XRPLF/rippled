@@ -159,7 +159,6 @@ Msig::operator()(Env& env, JTx& jt) const
     auto const index = jt[sfBatchSigners.jsonName].size();
     auto& bso = bs[index][sfBatchSigner.getJsonName()];
     bso[jss::Account] = master.human();
-    bso[jss::SigningPubKey] = "";
     auto& is = bso[sfSigners.getJsonName()];
     for (std::size_t i = 0; i < mySigners.size(); ++i)
     {

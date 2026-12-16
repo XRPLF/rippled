@@ -1,4 +1,5 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/dilithium.h>
 
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/protocol/KeyType.h>
@@ -11,6 +12,8 @@
 
 #include <soci/session.h>
 
+#include <array>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -236,6 +239,91 @@ class Wallet_test : public beast::unit_test::Suite
         std::filesystem::remove(dbDir() / dbName);
     }
 
+    // A stored Dilithium identity whose secret key the server refuses (a tr that does not match
+    // the public key, or a secret of another size) is not returned; getNodeIdentity generates a
+    // new identity of the requested type instead.
+    void
+    testRejectsRefusedDilithiumSecret()
+    {
+        testcase("rejects_refused_dilithium_secret");
+
+        ensureDir();
+        std::string const dbName = "wallet_refused_dilithium.sqlite";
+
+        {
+            jtx::Env const env(*this);
+            DatabaseCon::Setup setup;
+            setup.dataDir = dbDir();
+            auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+
+            auto const [pk, sk] = randomKeyPair(KeyType::Dilithium);
+            auto const pkB58 = toBase58(TokenType::NodePublic, pk);
+
+            for (auto const& storedSk : {jtx::withChangedTr(sk), randomSecretKey()})
+            {
+                {
+                    auto session = dbCon->checkoutDb();
+                    insertIdentity(*session, pkB58, toBase58(TokenType::NodePrivate, storedSk));
+                }
+
+                auto session = dbCon->checkoutDb();
+                auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Dilithium);
+
+                BEAST_EXPECT(returnedPk != pk);
+                BEAST_EXPECT(returnedPk == derivePublicKey(KeyType::Dilithium, returnedSk));
+            }
+        }
+
+        std::filesystem::remove(dbDir() / dbName);
+    }
+
+    // A stored secp256k1 identity whose secret is not a valid scalar (zero, or the group order) is
+    // not returned; getNodeIdentity generates a new identity of the requested type instead.
+    void
+    testRejectsInvalidSecp256k1Secret()
+    {
+        testcase("rejects_invalid_secp256k1_secret");
+
+        ensureDir();
+        std::string const dbName = "wallet_invalid_secp256k1.sqlite";
+
+        {
+            jtx::Env const env(*this);
+            DatabaseCon::Setup setup;
+            setup.dataDir = dbDir();
+            auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+
+            auto const pk = randomKeyPair(KeyType::Secp256k1).first;
+            auto const pkB58 = toBase58(TokenType::NodePublic, pk);
+
+            std::array<std::uint8_t, SecretKey::kSize> const zero{};
+            // The order of the secp256k1 group.
+            std::array<std::uint8_t, SecretKey::kSize> const order{
+                0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48,
+                0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41,
+            };
+
+            for (auto const& bytes : {zero, order})
+            {
+                SecretKey const storedSk{bytes};
+                BEAST_EXPECT(!tryDerivePublicKey(KeyType::Secp256k1, storedSk));
+                {
+                    auto session = dbCon->checkoutDb();
+                    insertIdentity(*session, pkB58, toBase58(TokenType::NodePrivate, storedSk));
+                }
+
+                auto session = dbCon->checkoutDb();
+                auto const [returnedPk, returnedSk] = getNodeIdentity(*session, KeyType::Secp256k1);
+
+                BEAST_EXPECT(returnedPk != pk);
+                BEAST_EXPECT(returnedPk == derivePublicKey(KeyType::Secp256k1, returnedSk));
+            }
+        }
+
+        std::filesystem::remove(dbDir() / dbName);
+    }
+
     void
     run() override
     {
@@ -246,6 +334,8 @@ class Wallet_test : public beast::unit_test::Suite
         testRecoversFromCorruptedRow();
         testRejectsEd25519Identity();
         testRejectsUnparsableIdentity();
+        testRejectsRefusedDilithiumSecret();
+        testRejectsInvalidSecp256k1Secret();
     }
 };
 

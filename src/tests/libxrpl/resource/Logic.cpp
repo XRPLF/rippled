@@ -10,7 +10,7 @@
 #include <xrpl/resource/Consumer.h>
 #include <xrpl/resource/Disposition.h>
 #include <xrpl/resource/Gossip.h>
-#include <xrpl/resource/detail/Tuning.h>
+#include <xrpl/resource/Tuning.h>
 
 #include <boost/utility/base_from_member.hpp>
 

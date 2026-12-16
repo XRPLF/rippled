@@ -24,6 +24,8 @@ enum class HashRouterFlags : std::uint16_t {
     SAVED = 0x04,
     HELD = 0x08,     // Held by LedgerMaster after potential processing failure
     TRUSTED = 0x10,  // Comes from a trusted source
+    UNRESOLVED =
+        0x20,  // A validation whose validator reference named no key; a copy is parsed again
 
     // Private flags. Each group is owned by one file; do not read, set, or
     // reuse a flag outside the file noted.

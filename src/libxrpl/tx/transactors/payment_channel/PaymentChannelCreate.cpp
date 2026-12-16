@@ -63,7 +63,10 @@ PaymentChannelCreate::preflight(PreflightContext const& ctx)
     if (ctx.tx[sfAccount] == ctx.tx[sfDestination])
         return temDST_IS_SRC;
 
-    if (!enabledPublicKeyType(ctx.tx[sfPublicKey], ctx.rules))
+    if (!publicKeyType(ctx.tx[sfPublicKey], ctx.rules))
+        return temMALFORMED;
+
+    if (ctx.rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(ctx.tx[sfPublicKey]))
         return temMALFORMED;
 
     return tesSUCCESS;

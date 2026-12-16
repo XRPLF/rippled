@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 #ifndef _MSC_VER
 
@@ -26,7 +27,6 @@
 #include <random>
 #include <span>
 #include <sstream>
-#include <utility>
 
 namespace xrpl::test {
 namespace {
@@ -505,7 +505,7 @@ TEST(Base58Test, length_ceiling)
     EXPECT_FALSE(xrpl::b58_ref::detail::decodeBase58(legacySized).empty());
 }
 
-TEST(Base58Test, reference_fallback)
+TEST(Base58Test, key_token_caps_are_the_sizes_of_the_key_algorithm_table)
 {
     using namespace xrpl::b58_ref::detail;
     using xrpl::TokenCodecErrc;
@@ -565,6 +565,32 @@ TEST(Base58Test, encode_refused)
     EXPECT_TRUE(xrpl::encodeBase58Token(TokenType::NodePublic, payload.data(), 1313).empty());
     EXPECT_FALSE(xrpl::encodeBase58Token(TokenType::NodePublic, payload.data(), 1312).empty());
     EXPECT_TRUE(xrpl::encodeBase58Token(TokenType::AccountID, payload.data(), 200).empty());
+}
+
+TEST(Base58Test, reference_decode_bound)
+{
+    using xrpl::TokenType;
+
+    // The reference decoder refuses what the fast codec refuses: a key token longer than its
+    // type's longest text, and a token of another type longer than the fast codec's 52 characters.
+    std::string const overKey(1313, '\xAB');
+    auto const longKey =
+        xrpl::b58_ref::encodeBase58Token(TokenType::NodePublic, overKey.data(), overKey.size());
+    EXPECT_EQ(longKey.size(), 1800u);
+    EXPECT_TRUE(xrpl::b58_ref::decodeBase58Token(longKey, TokenType::NodePublic).empty());
+
+    std::string const overSeed(40, '\xAB');
+    auto const longSeed =
+        xrpl::b58_ref::encodeBase58Token(TokenType::FamilySeed, overSeed.data(), overSeed.size());
+    EXPECT_EQ(longSeed.size(), 61u);
+    EXPECT_TRUE(xrpl::b58_ref::decodeBase58Token(longSeed, TokenType::FamilySeed).empty());
+
+    // The longest key token still decodes.
+    std::string const key(1312, '\xAB');
+    auto const longest =
+        xrpl::b58_ref::encodeBase58Token(TokenType::NodePublic, key.data(), key.size());
+    EXPECT_EQ(longest.size(), 1799u);
+    EXPECT_EQ(xrpl::b58_ref::decodeBase58Token(longest, TokenType::NodePublic), key);
 }
 
 #endif  // _MSC_VER

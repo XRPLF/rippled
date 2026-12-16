@@ -85,10 +85,10 @@ class ValidatorListExpiration_test : public beast::unit_test::Suite
             validatorPublic, validatorSecret, validatorSigning.first, validatorSigning.second, 1));
 
         std::string const data = R"({"sequence":1,"effective":)" +
-            std::to_string(effective.time_since_epoch().count()) +
-            ",\"expiration\":" + std::to_string(expiration.time_since_epoch().count()) +
+            std::to_string(effective.time_since_epoch().count()) + R"(,"expiration":)" +
+            std::to_string(expiration.time_since_epoch().count()) +
             R"(,"validators":[{"validation_public_key":")" + strHex(validatorPublic) +
-            R"(","manifest":")" + validatorManifest + "\"}]}";
+            R"(","manifest":")" + validatorManifest + R"("}]})";
         auto const blob = base64Encode(data);
         auto const signature =
             strHex(sign(publisherSigning.first, publisherSigning.second, makeSlice(data)));
@@ -130,7 +130,7 @@ class ValidatorListExpiration_test : public beast::unit_test::Suite
         using namespace std::chrono_literals;
         jtx::Env env{*this};
         auto const now = env.timeKeeper().now();
-        auto const expiration = now + 365 * 24h;
+        auto const expiration = now + (365 * 24h);
 
         auto const applied = applyList(env, type, now, expiration);
         BEAST_EXPECT(applied.disposition == ListDisposition::Accepted);
@@ -145,7 +145,7 @@ class ValidatorListExpiration_test : public beast::unit_test::Suite
         using namespace std::chrono_literals;
         jtx::Env env{*this};
         // NetClock counts unsigned seconds from 2000, so the clock moves past two years first
-        env.timeKeeper().set(env.timeKeeper().now() + 800 * 24h);
+        env.timeKeeper().set(env.timeKeeper().now() + (800 * 24h));
         auto const now = env.timeKeeper().now();
 
         auto const applied = applyList(env, KeyType::Dilithium, now - 730 * 24h, now - 365 * 24h);

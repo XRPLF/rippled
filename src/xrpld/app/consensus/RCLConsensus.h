@@ -6,6 +6,7 @@
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/FeeVote.h>
 #include <xrpld/app/misc/NegativeUNLVote.h>
+#include <xrpld/app/misc/ValidatorKeys.h>
 
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
@@ -18,7 +19,6 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/CanonicalTXSet.h>
 #include <xrpl/protocol/Protocol.h>
-#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
 #include <xrpl/protocol/UintTypes.h>
 
@@ -41,7 +41,6 @@ namespace xrpl {
 class InboundTransactions;
 class LocalTxs;
 class LedgerMaster;
-class ValidatorKeys;
 
 /**
  * Manages the generic consensus algorithm for use by the RCL.
@@ -89,7 +88,6 @@ class RCLConsensus
     public:
         using LedgerT = RCLCxLedger;
         using NodeIDT = NodeID;
-        using NodeKeyT = PublicKey;
         using TxSetT = RCLTxSet;
         using PeerPositionT = RCLCxPeerPos;
 
@@ -131,6 +129,11 @@ class RCLConsensus
         /**
          * Called before kicking off a new consensus round.
          *
+         * The node validates the round only if it has validator keys, the
+         * prior ledger is past the last disallowed ledger, it is not amendment
+         * blocked, its validator list has not expired, and no manifest has
+         * revoked its validator master key or named a different signing key.
+         *
          * @param prevLedger Ledger that will be prior ledger for next round
          * @param nowTrusted the new validators
          * @return Whether we enter the round proposing
@@ -144,11 +147,11 @@ class RCLConsensus
         LedgerIndex
         getValidLedgerIndex() const;
 
-        std::pair<std::size_t, HashSet<NodeKeyT>>
+        std::pair<std::size_t, HashSet<NodeIDT>>
         getQuorumKeys() const;
 
         std::size_t
-        laggards(LedgerT::Seq const seq, HashSet<NodeKeyT>& trustedKeys) const;
+        getLaggards(LedgerT::Seq const seq, HashSet<NodeIDT>& trustedNodes) const;
 
         /**
          * Whether I am a validator.
@@ -267,6 +270,17 @@ class RCLConsensus
          */
         void
         propose(RCLCxPeerPos::Proposal const& proposal);
+
+        /**
+         * The validator reference that this node's proposals and
+         * validations carry in place of its signing key.
+         *
+         * @param keys This node's validator keys
+         * @return validatorSigningReference() of the last validated ledger,
+         *         or std::nullopt when there is none
+         */
+        [[nodiscard]] std::optional<PublicKey>
+        signingKeyReference(ValidatorKeys::Keys const& keys) const;
 
         /**
          * Share the given tx set to peers.
@@ -397,9 +411,10 @@ class RCLConsensus
          * @param roundTime Duration of this consensus round
          * @param failedTxs Populate with transactions that we could not
          *                  successfully apply.
-         * @return The newly built ledger
+         * @return The newly built ledger, or no value if the build threw.
+         *         The failure is logged. The ledger is not stored.
          */
-        RCLCxLedger
+        std::optional<RCLCxLedger>
         buildLCL(
             RCLCxLedger const& previousLedger,
             CanonicalTXSet& retriableTxs,

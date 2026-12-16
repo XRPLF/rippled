@@ -6,12 +6,14 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/scope.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -20,6 +22,7 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
+#include <xrpl/protocol/detail/DilithiumAlgorithm.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/Wallet.h>
@@ -27,6 +30,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -35,6 +39,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -197,7 +202,7 @@ public:
 
                 ManifestCache loaded;
 
-                loaded.load(*dbCon, "ValidatorManifests");
+                loaded.load(*dbCon, "ValidatorManifests", env.current()->rules());
 
                 // check that all loaded manifests are revocations
                 std::vector<Manifest const*> const loadedManifests(
@@ -220,7 +225,7 @@ public:
                     return unl->listed(pubKey);
                 });
                 ManifestCache loaded;
-                loaded.load(*dbCon, "ValidatorManifests");
+                loaded.load(*dbCon, "ValidatorManifests", env.current()->rules());
 
                 // check that the manifest caches are the same
                 std::vector<Manifest const*> const loadedManifests(
@@ -245,8 +250,12 @@ public:
                 std::vector<std::string> const emptyRevocation;
 
                 std::string const badManifest = "bad manifest";
-                BEAST_EXPECT(
-                    !loaded.load(*dbCon, "ValidatorManifests", badManifest, emptyRevocation));
+                BEAST_EXPECT(!loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    badManifest,
+                    emptyRevocation));
 
                 auto const sk = randomSecretKey(KeyType::Dilithium);
                 auto const pk = derivePublicKey(KeyType::Dilithium, sk);
@@ -255,8 +264,12 @@ public:
                 std::string const cfgManifest =
                     base64Encode(makeManifest(pk, sk, kp.first, kp.second, 0));
 
-                BEAST_EXPECT(
-                    loaded.load(*dbCon, "ValidatorManifests", cfgManifest, emptyRevocation));
+                BEAST_EXPECT(loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    cfgManifest,
+                    emptyRevocation));
             }
             {
                 // load config revocation
@@ -264,8 +277,12 @@ public:
                 std::string const emptyManifest;
 
                 std::vector<std::string> const badRevocation = {"bad revocation"};
-                BEAST_EXPECT(
-                    !loaded.load(*dbCon, "ValidatorManifests", emptyManifest, badRevocation));
+                BEAST_EXPECT(!loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    emptyManifest,
+                    badRevocation));
 
                 auto const sk = randomSecretKey(KeyType::Dilithium);
                 auto const keyType = KeyType::Dilithium;
@@ -275,25 +292,68 @@ public:
                     base64Encode(makeManifest(pk, sk, kp.first, kp.second, 0)),
                 };
 
-                BEAST_EXPECT(
-                    !loaded.load(*dbCon, "ValidatorManifests", emptyManifest, nonRevocation));
+                BEAST_EXPECT(!loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    emptyManifest,
+                    nonRevocation));
                 BEAST_EXPECT(!loaded.revoked(pk));
 
                 std::vector<std::string> const badSigRevocation = {
                     makeRevocationString(sk, keyType, true),
                 };
-                BEAST_EXPECT(
-                    !loaded.load(*dbCon, "ValidatorManifests", emptyManifest, badSigRevocation));
+                BEAST_EXPECT(!loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    emptyManifest,
+                    badSigRevocation));
                 BEAST_EXPECT(!loaded.revoked(pk));
 
                 std::vector<std::string> const cfgRevocation = {makeRevocationString(sk, keyType)};
-                BEAST_EXPECT(
-                    loaded.load(*dbCon, "ValidatorManifests", emptyManifest, cfgRevocation));
+                BEAST_EXPECT(loaded.load(
+                    *dbCon,
+                    "ValidatorManifests",
+                    env.current()->rules(),
+                    emptyManifest,
+                    cfgRevocation));
 
                 BEAST_EXPECT(loaded.revoked(pk));
             }
         }
         std::filesystem::remove(getDatabasePath() / std::filesystem::path(dbName));
+    }
+
+    void
+    testLoadMalformed()
+    {
+        testcase("load skips a malformed manifest");
+
+        std::string const dbName("ManifestMalformedTestDB");
+        ScopeExit const removeDb([&dbName] {
+            std::error_code ec;
+            std::filesystem::remove(getDatabasePath() / std::filesystem::path(dbName), ec);
+        });
+        {
+            jtx::Env const env(*this);
+            DatabaseCon::Setup setup;
+            setup.dataDir = getDatabasePath();
+            assert(!setup.useGlobalPragma);
+
+            auto dbCon = makeTestWalletDB(setup, dbName, env.journal);
+            {
+                auto db = dbCon->checkoutDb();
+                *db << "INSERT INTO ValidatorManifests (RawData) VALUES (X'00010203');";
+            }
+
+            ManifestCache loaded;
+            loaded.load(*dbCon, "ValidatorManifests", env.current()->rules());
+
+            std::size_t count = 0;
+            loaded.forEachManifest([&count](Manifest const&) { ++count; });
+            BEAST_EXPECTS(count == 0, std::to_string(count));
+        }
     }
 
     void
@@ -509,7 +569,7 @@ public:
             ManifestDisposition::Accepted ==
             cache.applyManifest(
                 buildManifest(sk, KeyType::Dilithium, kp0.second, KeyType::Dilithium, 0),
-                ManifestRateLimitCapPolicy::Capped));
+                ManifestRateLimitCapPolicy::Uncapped));
         BEAST_EXPECT(cache.getSigningKey(pk) == kp0.first);
         BEAST_EXPECT(cache.getMasterKey(kp0.first) == pk);
 
@@ -522,7 +582,7 @@ public:
             ManifestDisposition::Accepted ==
             cache.applyManifest(
                 buildManifest(sk, KeyType::Dilithium, kp1.second, KeyType::Dilithium, 1),
-                ManifestRateLimitCapPolicy::Capped));
+                ManifestRateLimitCapPolicy::Uncapped));
         BEAST_EXPECT(cache.getSigningKey(pk) == kp1.first);
         BEAST_EXPECT(cache.getMasterKey(kp1.first) == pk);
         BEAST_EXPECT(cache.getMasterKey(kp0.first) == kp0.first);
@@ -533,7 +593,7 @@ public:
             ManifestDisposition::BadEphemeralKey ==
             cache.applyManifest(
                 buildManifest(sk, KeyType::Dilithium, kp1.second, KeyType::Dilithium, 2),
-                ManifestRateLimitCapPolicy::Capped));
+                ManifestRateLimitCapPolicy::Uncapped));
         BEAST_EXPECT(cache.getSigningKey(pk) == kp1.first);
         BEAST_EXPECT(cache.getMasterKey(kp1.first) == pk);
         BEAST_EXPECT(cache.getMasterKey(kp0.first) == kp0.first);
@@ -544,11 +604,55 @@ public:
         BEAST_EXPECT(
             ManifestDisposition::Accepted ==
             cache.applyManifest(
-                buildRevocation(sk, KeyType::Dilithium), ManifestRateLimitCapPolicy::Capped));
+                buildRevocation(sk, KeyType::Dilithium), ManifestRateLimitCapPolicy::Uncapped));
         BEAST_EXPECT(cache.revoked(pk));
         BEAST_EXPECT(cache.getSigningKey(pk) == pk);
         BEAST_EXPECT(cache.getMasterKey(kp0.first) == kp0.first);
         BEAST_EXPECT(cache.getMasterKey(kp1.first) == kp1.first);
+    }
+
+    void
+    testValidatorReference()
+    {
+        testcase("Validator reference to the signing key");
+
+        ManifestCache cache;
+        auto const sk = randomSecretKey(KeyType::Dilithium);
+        auto const kp0 = randomKeyPair(KeyType::Dilithium);
+        auto const kp1 = randomKeyPair(KeyType::Dilithium);
+        auto const ref0 = validatorReference(kp0.first);
+        auto const ref1 = validatorReference(kp1.first);
+        if (!BEAST_EXPECT(ref0) || !BEAST_EXPECT(ref1))
+            return;
+        // NOLINTBEGIN(bugprone-unchecked-optional-access) BEAST_EXPECT checked both
+        BEAST_EXPECT(ref0->size() == kValidatorReferenceBytes);
+        BEAST_EXPECT(!cache.getSigningKeyForm(*ref0));
+
+        // A secp256k1 key has no reference.
+        BEAST_EXPECT(!validatorReference(randomKeyPair(KeyType::Secp256k1).first));
+
+        BEAST_EXPECT(
+            cache.applyManifest(
+                makeManifest(sk, KeyType::Dilithium, kp0.second, KeyType::Dilithium, 0),
+                ManifestRateLimitCapPolicy::Uncapped) == ManifestDisposition::Accepted);
+        BEAST_EXPECT(cache.getSigningKeyForm(*ref0) == kp0.first);
+
+        // A manifest that replaces the signing key replaces its reference.
+        BEAST_EXPECT(
+            cache.applyManifest(
+                makeManifest(sk, KeyType::Dilithium, kp1.second, KeyType::Dilithium, 1),
+                ManifestRateLimitCapPolicy::Uncapped) == ManifestDisposition::Accepted);
+        BEAST_EXPECT(!cache.getSigningKeyForm(*ref0));
+        BEAST_EXPECT(cache.getSigningKeyForm(*ref1) == kp1.first);
+
+        // A revocation leaves no reference.
+        BEAST_EXPECT(
+            cache.applyManifest(
+                makeRevocation(sk, KeyType::Dilithium), ManifestRateLimitCapPolicy::Uncapped) ==
+            ManifestDisposition::Accepted);
+        BEAST_EXPECT(!cache.getSigningKeyForm(*ref0));
+        BEAST_EXPECT(!cache.getSigningKeyForm(*ref1));
+        // NOLINTEND(bugprone-unchecked-optional-access)
     }
 
     void
@@ -606,7 +710,7 @@ public:
             BEAST_EXPECT(!loadValidatorToken(tokenWithSecret(std::string(66, '1'))));
             BEAST_EXPECT(loadValidatorToken(tokenWithSecret(std::string(64, '1'))));
             BEAST_EXPECT(loadValidatorToken(
-                tokenWithSecret(std::string(2 * SecretKey::kDilithiumSize, '1'))));
+                tokenWithSecret(std::string(2 * xrpl::detail::kDilithiumSecretKeySize, '1'))));
         }
     }
 
@@ -1007,6 +1111,76 @@ public:
     }
 
     void
+    testManifestVectors()
+    {
+        testcase("Fixed manifests");
+
+        // Ed25519 signatures and RFC 6979 secp256k1 signatures are functions
+        // of the key and the message alone, so a manifest made from fixed
+        // seeds has fixed bytes.
+        struct Vector
+        {
+            KeyType master;
+            KeyType signing;
+            char const* manifest;
+        };
+        static constexpr Vector kVectors[] = {
+            {
+                .master = KeyType::Ed25519,
+                .signing = KeyType::Secp256k1,
+                .manifest =
+                    "24000000077121ED26F62287F876990BAFAE69073F8A9FA8781E4B8C66A0C22649ACE1242"
+                    "D4EC4D673210267A5B3274C5498221B80D49160CB7D9BF4195DDF6521D7FC5B7A58E1328D"
+                    "16C57646304402206FD66CE957C13291654333D05A4BBDC8C43A5BB769136914EC92C1380"
+                    "833E35402206B852BEA18AFD5683EEBEC0D421C5CFC3B684B95F98A2C952D4736188D9B1E"
+                    "2E701240F0D6CD6A3F41ABC8986CCCEA039AB4ADF046C8433936AE66AB09AD3B5C849DB94"
+                    "9FE36C09BC53E642A90C6C779F1A4D1091D18B5C3B026B2524E082EEC9D0C0D",
+            },
+            {
+                .master = KeyType::Secp256k1,
+                .signing = KeyType::Ed25519,
+                .manifest =
+                    "2400000007712103DBAA74EDD06C6EC6ADF541D1D4557CF0E61B85BEF35F46CD16CD40EBC"
+                    "05DF0CE7321ED1E085173E7DE46E9ECCD0895CA552BA167BE8F87428F250A4CC6DBF01A00"
+                    "AB2476406B0F19026AFC3DBF7EC34F8A22F72C675EAE4919575E1AA970F170DA7A985973A"
+                    "DA550AE9617E5378FECBFE762E53108123C72A7E364551F66EEBE56109C23027012473045"
+                    "022100D44001529B0BE5EE640510B5533903A68C5F74A499117C66B9EF334EF8E192F1022"
+                    "04AD9DB283CAF969BE441CDE56734B949AC195D3DED8D63F9CAD0BF54AB2894B0",
+            },
+        };
+
+        for (auto const& vector : kVectors)
+        {
+            auto const sk = generateSecretKey(vector.master, generateSeed("master"));
+            auto const ssk = generateSecretKey(vector.signing, generateSeed("signing"));
+            auto const m = makeManifest(sk, vector.master, ssk, vector.signing, 7);
+
+            auto const hex = strHex(m.serialized);
+            BEAST_EXPECTS(hex == vector.manifest, hex);
+            BEAST_EXPECT(m.verify());
+
+            // A changed byte in either signature fails verification.
+            for (auto const* field : {&sfSignature, &sfMasterSignature})
+            {
+                STObject st(sfGeneric);
+                SerialIter sit(m.serialized.data(), m.serialized.size());
+                st.set(sit);
+                auto sig = st.getFieldVL(*field);
+                if (!BEAST_EXPECT(!sig.empty()))
+                    continue;
+                sig.back() ^= 1;
+                st.setFieldVL(*field, sig);
+
+                Serializer s;
+                st.add(s);
+                auto const changed =
+                    deserializeManifest(std::string(static_cast<char const*>(s.data()), s.size()));
+                BEAST_EXPECT(changed && !changed->verify());
+            }
+        }
+    }
+
+    void
     run() override
     {
         ManifestCache cache;
@@ -1047,28 +1221,28 @@ public:
             // higher sequence numbers
             auto const seq0 = cache.sequence();
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
             BEAST_EXPECT(cache.sequence() > seq0);
 
             auto const seq1 = cache.sequence();
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(cache.sequence() == seq1);
 
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
 
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA2), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA2), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::BadEphemeralKey);
 
             // applyManifest should accept manifests with max sequence numbers
@@ -1076,32 +1250,32 @@ public:
             BEAST_EXPECT(!cache.revoked(pkA));
             BEAST_EXPECT(sAMax.revoked());
             BEAST_EXPECT(
-                cache.applyManifest(clone(sAMax), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sAMax), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sAMax), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sAMax), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA1), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sA0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(cache.revoked(pkA));
 
             // applyManifest should reject manifests with invalid signatures
             BEAST_EXPECT(
-                cache.applyManifest(clone(sB0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sB0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sB0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sB0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Stale);
             BEAST_EXPECT(!deserializeManifest(fake));
             BEAST_EXPECT(
-                cache.applyManifest(clone(sB1), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sB1), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Invalid);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sB2), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sB2), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::Accepted);
 
             auto const sC0 = buildManifest(
@@ -1111,20 +1285,23 @@ public:
                 KeyType::Dilithium,
                 47);
             BEAST_EXPECT(
-                cache.applyManifest(clone(sC0), ManifestRateLimitCapPolicy::Capped) ==
+                cache.applyManifest(clone(sC0), ManifestRateLimitCapPolicy::Uncapped) ==
                 ManifestDisposition::BadMasterKey);
         }
 
         testLoadStore(cache);
+        testLoadMalformed();
         testGetSignature();
         testMakeManifestKeys();
         testMakeManifestRefusals();
         testMakeManifestDomain();
         testGetKeys();
+        testValidatorReference();
         testValidatorToken();
         testManifestDeserialization();
         testManifestDomainNames();
         testManifestVersioning();
+        testManifestVectors();
     }
 };
 

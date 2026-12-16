@@ -45,11 +45,7 @@ getNodeIdentity(Application& app, boost::program_options::variables_map const& c
 
     auto const keyType = configuredValidatorKeyType(app.config());
     if (!keyType)
-    {
-        Throw<std::runtime_error>(
-            std::string("Invalid key type specified in [") + Sections::kValidatorKeyType +
-            "]: it must be secp256k1 or dilithium");
-    }
+        Throw<std::runtime_error>(keyType.error());
 
     if (seed)
     {

@@ -7,6 +7,7 @@
 #include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/PeerReservationTable.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -59,6 +60,7 @@ getManifests(
     soci::session& session,
     std::string const& dbTable,
     ManifestCache& cache,
+    Rules const& rules,
     beast::Journal j)
 {
     // Load manifests stored in database
@@ -75,6 +77,19 @@ getManifests(
             if (!mo->verify())
             {
                 JLOG(j.warn()) << "Unverifiable manifest in db";
+                continue;
+            }
+
+            // A stored manifest is applied as a received one is: only with keys the rules in force
+            // enable.
+            auto const enabled = EnabledAlgorithms{rules};
+            if (!isKeyAllowed(
+                    mo->masterKey, KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled) ||
+                (mo->signingKey &&
+                 !isKeyAllowed(
+                     *mo->signingKey, KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled)))
+            {
+                JLOG(j.warn()) << "Manifest in db has a key type the rules do not enable";
                 continue;
             }
 
@@ -104,7 +119,7 @@ void
 saveManifests(
     soci::session& session,
     std::string const& dbTable,
-    std::function<bool(PublicKey const&)> const& isTrusted,
+    std::function<bool(PublicKey const&)> const& shouldSave,
     HashMap<PublicKey, Manifest> const& map,
     beast::Journal j)
 {
@@ -115,9 +130,9 @@ saveManifests(
     std::size_t skipped = 0;
     for (auto const& v : map)
     {
-        // Persist only trusted keys. Untrusted gossip is left out so a flood
-        // cannot survive a restart on disk.
-        if (!isTrusted(v.second.masterKey))
+        // Persist only keys shouldSave accepts. Untrusted gossip is left out so
+        // a flood cannot survive a restart on disk.
+        if (!shouldSave(v.second.masterKey))
         {
             ++skipped;
             continue;
@@ -138,6 +153,14 @@ addValidatorManifest(soci::session& session, std::string const& serialized)
 {
     soci::transaction tr(session);
     saveManifest(session, "ValidatorManifests", serialized);
+    tr.commit();
+}
+
+void
+addPublisherManifest(soci::session& session, std::string const& serialized)
+{
+    soci::transaction tr(session);
+    saveManifest(session, "PublisherManifests", serialized);
     tr.commit();
 }
 
@@ -163,16 +186,15 @@ getNodeIdentity(soci::session& session, KeyType newKeyType)
             auto const sk = parseBase58<SecretKey>(TokenType::NodePrivate, priKO.value_or(""));
             auto const pk = parseBase58<PublicKey>(TokenType::NodePublic, pubKO.value_or(""));
 
-            // Only use if the public and secret keys are a pair of a type the handshake accepts
-            // (secp256k1 or Dilithium), so an upgrade keeps the node's identity.
+            // Only use if the public and secret keys are a pair of a type the handshake accepts,
+            // so an upgrade keeps the node's identity. A secret key derivePublicKey refuses is not
+            // a pair.
             if (sk && pk)
             {
-                auto const kt = publicKeyType(pk->slice());
-                if ((kt == KeyType::Secp256k1 || kt == KeyType::Dilithium) &&
-                    (*pk == derivePublicKey(*kt, *sk)))
-                {
+                auto const* const algorithm =
+                    keyAlgorithmFor(*pk, KeyRole::NodeIdentity, EnabledAlgorithms::compiled());
+                if (algorithm != nullptr && tryDerivePublicKey(algorithm->type, *sk) == *pk)
                     return {*pk, *sk};
-                }
             }
         }
     }

@@ -923,6 +923,18 @@ public:
             }
         }
         {
+            // "deletion_blockers_only" with the value false lists each
+            // object, as a request without the parameter does.
+            json::Value params;
+            params[jss::account] = gw.human();
+            auto const all = env.rpc("json", "account_objects", to_string(params));
+            params[jss::deletion_blockers_only] = false;
+            auto const resp = env.rpc("json", "account_objects", to_string(params));
+            BEAST_EXPECT(
+                resp[jss::result][jss::account_objects].size() > 0 &&
+                resp[jss::result][jss::account_objects] == all[jss::result][jss::account_objects]);
+        }
+        {
             // See how "deletion_blockers_only" with `type` handles gw's
             // directory.
             json::Value params;

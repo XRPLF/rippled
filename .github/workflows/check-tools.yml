@@ -39,24 +39,26 @@ defaults:
     shell: bash
 
 jobs:
-  # The nix-nixos image tag is pinned alongside the build matrix in linux.json,
+  # The nix-ubuntu image is pinned alongside the build matrix in linux.json,
   # so snapshots are checked against the exact image CI builds against.
-  linux-image-tag:
+  linux-image:
     runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.tag.outputs.tag }}
+      image: ${{ steps.image.outputs.image }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Read nix image tag
-        id: tag
-        run: echo "tag=$(jq -r .image_tag .github/scripts/strategy-matrix/linux.json)" >>"${GITHUB_OUTPUT}"
+      - name: Read nix image
+        id: image
+        run: |
+          image=$(jq -er '.image.build | split("{distro}") | join("ubuntu")' .github/scripts/strategy-matrix/linux.json)
+          echo "image=${image}" >>"${GITHUB_OUTPUT}"
 
   # One job for all environments; they differ only in whether the tools come
-  # from the nix-nixos container (Linux) or `nix develop` (macOS).
+  # from the nix-ubuntu container (Linux) or `nix develop` (macOS).
   check-tools:
-    needs: linux-image-tag
+    needs: linux-image
     strategy:
       fail-fast: false
       matrix:
@@ -71,9 +73,9 @@ jobs:
             snapshot: nix/check-tools/macos.txt
             nix_develop: true
     runs-on: ${{ matrix.runner }}
-    # Linux runs inside the pinned nix-nixos image; macOS runs natively and uses
+    # Linux runs inside the pinned nix-ubuntu image; macOS runs natively and uses
     # the flake's dev shell instead (see the run step below).
-    container: ${{ !matrix.nix_develop && format('ghcr.io/xrplf/xrpld/nix-ubuntu:{0}', needs.linux-image-tag.outputs.tag) || null }}
+    container: ${{ !matrix.nix_develop && needs.linux-image.outputs.image || null }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

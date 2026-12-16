@@ -60,12 +60,15 @@ public:
     Transaction(std::shared_ptr<STTx const> const&, std::string&, Application&) noexcept;
 
     // The two boost::optional parameters are because SOCI requires
-    // boost::optional (not std::optional) parameters.
+    // boost::optional (not std::optional) parameters. transID is the TransID
+    // column: the RawTxn of a ledger with WitnessSeparation has no signing
+    // fields, so its hash is not the transaction ID.
     static Transaction::pointer
     transactionFromSQL(
         boost::optional<std::uint64_t> const& ledgerSeq,
         boost::optional<std::string> const& status,
         Blob const& rawTxn,
+        UInt256 const& transID,
         Application& app);
 
     // The boost::optional parameter is because SOCI requires
@@ -228,7 +231,7 @@ public:
     }
 
     /**
-     * @brief setQueued Set this flag once was put into held-txns queue
+     * @brief setQueued Set this flag once the transaction is in the transaction queue
      */
     void
     setQueued()
@@ -246,7 +249,8 @@ public:
     }
 
     /**
-     * @brief setKept Set this flag once was put to localtxns queue
+     * @brief setKept Set this flag once the transaction is kept for a later attempt: queued, held
+     *        or in the local transactions
      */
     void
     setKept()

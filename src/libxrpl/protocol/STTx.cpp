@@ -13,7 +13,10 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Batch.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/MPTIssue.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
@@ -23,7 +26,9 @@
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STBase.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STPathSet.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/Serializer.h>
@@ -72,23 +77,45 @@ STTx::STTx(STObject&& object)
     applyTemplate(getTxFormat(txType_)->getSOTemplate());  //  may throw
     tid_ = getHash(HashPrefix::TransactionId);
     buildBatchTxns();
+    setPublishedPqKeyID();
 }
 
-STTx::STTx(SerialIter& sit) : STObject(sfTransaction)
+// readFields sets txType_.
+STTx::STTx(SerialIter& sit) : STObject(sfTransaction), txType_{}
+{
+    readFields(sit);
+    tid_ = getHash(HashPrefix::TransactionId);
+    buildBatchTxns();
+    setPublishedPqKeyID();
+}
+
+// readFields sets txType_.
+STTx::STTx(SerialIter& sit, UInt256 const& id) : STObject(sfTransaction), tid_(id), txType_{}
+{
+    readFields(sit);
+    buildBatchTxns();
+    setPublishedPqKeyID();
+}
+
+void
+STTx::readFields(SerialIter& sit)
 {
     int const length = sit.getBytesLeft();
+
+    // A transaction the parser admits must be one Ledger::rawTxInsert can
+    // VL-encode.
+    static_assert(
+        kTxMaxSizeBytes <= Serializer::kMaxValueOfLengthFor3ByteHeader,
+        "kTxMaxSizeBytes exceeds the ledger VL encoder limit");
 
     if ((length < kTxMinSizeBytes) || (length > kTxMaxSizeBytes))
         Throw<std::runtime_error>("Transaction length invalid");
 
-    if (set(sit))
-        Throw<std::runtime_error>("Transaction contains an object terminator");
+    set(sit);
 
     txType_ = safeCast<TxType>(getFieldU16(sfTransactionType));
 
     applyTemplate(getTxFormat(txType_)->getSOTemplate());  // May throw
-    tid_ = getHash(HashPrefix::TransactionId);
-    buildBatchTxns();
 }
 
 STTx::STTx(TxType type, std::function<void(STObject&)> assembler) : STObject(sfTransaction)
@@ -110,6 +137,7 @@ STTx::STTx(TxType type, std::function<void(STObject&)> assembler) : STObject(sfT
 
     tid_ = getHash(HashPrefix::TransactionId);
     buildBatchTxns();
+    setPublishedPqKeyID();
 }
 
 STBase*
@@ -245,8 +273,20 @@ STTx::sign(
     tid_ = getHash(HashPrefix::TransactionId);
 }
 
+struct STTx::PQKeyContext
+{
+    Rules const& rules;
+    PqKeyLookup const& lookup;
+    // The key id and the key form of the key that a publishing PQKeySet
+    // carries. The key form is a view into the transaction.
+    std::optional<AccountID> ownKeyID;
+    Slice ownKey;
+    // Whether a signature by reference was not verified.
+    bool deferred = false;
+};
+
 std::expected<void, std::string>
-STTx::checkSign(Rules const& rules, STObject const& sigObject, SignatureRole role) const
+STTx::checkSign(STObject const& sigObject, SignatureRole role, PQKeyContext& keys) const
 {
     try
     {
@@ -256,9 +296,9 @@ STTx::checkSign(Rules const& rules, STObject const& sigObject, SignatureRole rol
 
         Blob const& signingPubKey = sigObject.getFieldVL(sfSigningPubKey);
         bool const multiSigning = signingPubKey.empty();
-        auto const prefix = signingPrefix(role, multiSigning, rules);
-        return multiSigning ? checkMultiSign(rules, sigObject, prefix)
-                            : checkSingleSign(rules, sigObject, prefix);
+        auto const prefix = signingPrefix(role, multiSigning, keys.rules);
+        return multiSigning ? checkMultiSign(sigObject, prefix, keys)
+                            : checkSingleSign(sigObject, prefix, keys);
     }
     catch (...)
     {
@@ -266,23 +306,42 @@ STTx::checkSign(Rules const& rules, STObject const& sigObject, SignatureRole rol
     }
 }
 
-std::expected<void, std::string>
-STTx::checkSign(Rules const& rules) const
+std::expected<STTx::SignatureCheck, std::string>
+STTx::checkSign(Rules const& rules, PqKeyLookup const& lookup) const
 {
-    if (auto const ret = checkSign(rules, *this, SignatureRole::Transaction); !ret)
-        return ret;
+    PQKeyContext keys{
+        .rules = rules,
+        .lookup = lookup,
+        .ownKeyID = publishedPqKeyID(),
+        .ownKey = {},
+        .deferred = false,
+    };
+    if (keys.ownKeyID)
+        keys.ownKey = (*this)[sfPQPublicKey];
+
+    if (auto const ret = checkSign(*this, SignatureRole::Transaction, keys); !ret)
+        return std::unexpected(ret.error());
+
+    // The key that a PQKeySet publishes signs for the account that publishes it.
+    if (keys.ownKeyID && isFieldPresent(sfPQKeySignature))
+    {
+        auto const data = buildMultiSigningData(
+            *this, getAccountID(sfAccount), signingPrefix(SignatureRole::Transaction, true, rules));
+        if (!verify(PublicKey(rawKey(keys.ownKey)), data.slice(), (*this)[sfPQKeySignature]))
+            return std::unexpected("PQKeySignature: Invalid signature.");
+    }
 
     if (isFieldPresent(sfCounterpartySignature))
     {
         auto const counterSig = getFieldObject(sfCounterpartySignature);
-        if (auto const ret = checkSign(rules, counterSig, SignatureRole::Counterparty); !ret)
+        if (auto const ret = checkSign(counterSig, SignatureRole::Counterparty, keys); !ret)
             return std::unexpected("Counterparty: " + ret.error());
     }
 
     if (isFieldPresent(sfSponsorSignature))
     {
         auto const sponsorSignatureObj = getFieldObject(sfSponsorSignature);
-        if (auto const ret = checkSign(rules, sponsorSignatureObj, SignatureRole::Sponsor); !ret)
+        if (auto const ret = checkSign(sponsorSignatureObj, SignatureRole::Sponsor, keys); !ret)
             return std::unexpected("Sponsor: " + ret.error());
     }
 
@@ -290,14 +349,14 @@ STTx::checkSign(Rules const& rules) const
     // of signature checking.
     if (isFieldPresent(sfBatchSigners))
     {
-        if (auto const ret = checkBatchSign(rules); !ret)
-            return ret;
+        if (auto const ret = checkBatchSign(keys); !ret)
+            return std::unexpected(ret.error());
     }
-    return {};
+    return keys.deferred ? SignatureCheck::Deferred : SignatureCheck::Verified;
 }
 
 std::expected<void, std::string>
-STTx::checkBatchSign(Rules const& rules) const
+STTx::checkBatchSign(PQKeyContext& keys) const
 {
     try
     {
@@ -331,8 +390,8 @@ STTx::checkBatchSign(Rules const& rules) const
         for (auto const& signer : signers)
         {
             Blob const& signingPubKey = signer.getFieldVL(sfSigningPubKey);
-            auto const result = signingPubKey.empty() ? checkBatchMultiSign(rules, signer, txIds)
-                                                      : checkBatchSingleSign(rules, signer, txIds);
+            auto const result = signingPubKey.empty() ? checkBatchMultiSign(signer, txIds, keys)
+                                                      : checkBatchSingleSign(signer, txIds, keys);
 
             if (!result)
                 return result;
@@ -346,6 +405,97 @@ STTx::checkBatchSign(Rules const& rules) const
         // LCOV_EXCL_STOP
     }
 }
+
+std::vector<AccountID>
+STTx::pqKeyReferences() const
+{
+    std::vector<AccountID> ids;
+    auto const addKey = [&ids](STObject const& object) {
+        if (auto const key = object[~sfSigningPubKey]; key && isAccountReference(*key))
+            ids.push_back(accountReferenceKeyID(*key));
+    };
+    auto const addSignatureObject = [&addKey](STObject const& object) {
+        addKey(object);
+        if (object.isFieldPresent(sfSigners))
+        {
+            for (auto const& signer : object.getFieldArray(sfSigners))
+                addKey(signer);
+        }
+    };
+
+    addSignatureObject(*this);
+    for (auto const* const field : {&sfCounterpartySignature, &sfSponsorSignature})
+    {
+        if (isFieldPresent(*field))
+            addSignatureObject(peekAtField(*field).downcast<STObject>());
+    }
+    if (isFieldPresent(sfBatchSigners))
+    {
+        for (auto const& batchSigner : getFieldArray(sfBatchSigners))
+            addSignatureObject(batchSigner);
+    }
+    return ids;
+}
+
+std::optional<AccountID>
+STTx::publishedPqKeyID() const
+{
+    return publishedPqKeyID_;
+}
+
+void
+STTx::setPublishedPqKeyID()
+{
+    if (getTxnType() != ttPQ_KEY_SET)
+        return;
+    if (auto const key = (*this)[~sfPQPublicKey])
+    {
+        if (auto const* const algorithm = keyAlgorithmOfKeyForm(*key))
+            publishedPqKeyID_ = calcKeyID(*algorithm, rawKey(*key));
+    }
+}
+
+namespace {
+
+// Whether `signature` is a signature of `data` by `key`: a key that the rules
+// accept, or an account reference while Quantum is enabled. The key form is
+// not a SigningPubKey: only PQKeySet.PQPublicKey carries it.
+//
+// A reference to `keys.ownKeyID` is verified with the key that the
+// publishing PQKeySet carries. Any other reference is verified with the key
+// of the entry that `keys.lookup` gives. When there is none, the signature is
+// not verified: the function sets `keys.deferred` and returns true.
+[[nodiscard]] bool
+verifyAnyKey(Slice const& key, Slice const& data, Slice const& signature, STTx::PQKeyContext& keys)
+{
+    if (publicKeyType(key, keys.rules))
+        return verify(PublicKey(key), data, signature);
+
+    if (!pq::isEnabled(keys.rules) || !isAccountReference(key))
+        return false;
+
+    auto const id = accountReferenceKeyID(key);
+    if (id == keys.ownKeyID)
+        return verify(PublicKey(rawKey(keys.ownKey)), data, signature);
+
+    auto const sle = keys.lookup ? keys.lookup(id) : nullptr;
+    if (!sle)
+    {
+        keys.deferred = true;
+        return true;
+    }
+
+    // The ledger, or whoever answered the lookup, is not trusted: the key must
+    // be one that the key id names.
+    auto const* const algorithm = keyAlgorithmOfKeyFormType(sle->at(sfPQPublicKeyType));
+    Slice const rawKey = sle->at(sfPQPublicKeyData);
+    if (algorithm == nullptr || rawKey.size() != algorithm->publicKeySize ||
+        calcKeyID(*algorithm, rawKey) != id)
+        return false;
+    return verify(PublicKey(rawKey), data, signature);
+}
+
+}  // namespace
 
 json::Value
 STTx::getJson(JsonOptions options) const
@@ -430,7 +580,7 @@ STTx::getMetaSQL(
 }
 
 static std::expected<void, std::string>
-singleSignHelper(Rules const& rules, STObject const& sigObject, Slice const& data)
+singleSignHelper(STObject const& sigObject, Slice const& data, STTx::PQKeyContext& keys)
 {
     // We don't allow both a non-empty sfSigningPubKey and an sfSigners.
     // That would allow the transaction to be signed two ways.  So if both
@@ -441,12 +591,7 @@ singleSignHelper(Rules const& rules, STObject const& sigObject, Slice const& dat
     bool validSig = false;
     try
     {
-        auto const spk = sigObject.getFieldVL(sfSigningPubKey);
-        if (enabledPublicKeyType(makeSlice(spk), rules))
-        {
-            Blob const signature = sigObject.getFieldVL(sfTxnSignature);
-            validSig = verify(PublicKey(makeSlice(spk)), data, makeSlice(signature));
-        }
+        validSig = verifyAnyKey(sigObject[sfSigningPubKey], data, sigObject[sfTxnSignature], keys);
     }
     catch (std::exception const&)
     {
@@ -460,31 +605,31 @@ singleSignHelper(Rules const& rules, STObject const& sigObject, Slice const& dat
 }
 
 std::expected<void, std::string>
-STTx::checkSingleSign(Rules const& rules, STObject const& sigObject, HashPrefix prefix) const
+STTx::checkSingleSign(STObject const& sigObject, HashPrefix prefix, PQKeyContext& keys) const
 {
     auto const data = getSigningData(*this, prefix);
-    return singleSignHelper(rules, sigObject, makeSlice(data));
+    return singleSignHelper(sigObject, makeSlice(data), keys);
 }
 
 std::expected<void, std::string>
 STTx::checkBatchSingleSign(
-    Rules const& rules,
     STObject const& batchSigner,
-    std::vector<UInt256> const& txIds) const
+    std::vector<UInt256> const& txIds,
+    PQKeyContext& keys) const
 {
     XRPL_ASSERT(getTxnType() == ttBATCH, "STTx::checkBatchSingleSign : batch transaction");
     Serializer msg;
     serializeBatch(msg, getAccountID(sfAccount), getSeqProxy().value(), getFlags(), txIds);
     finishMultiSigningData(batchSigner.getAccountID(sfAccount), msg);
-    return singleSignHelper(rules, batchSigner, msg.slice());
+    return singleSignHelper(batchSigner, msg.slice(), keys);
 }
 
 std::expected<void, std::string>
 multiSignHelper(
-    Rules const& rules,
     STObject const& sigObject,
     std::optional<AccountID> txnAccountID,
-    std::function<Serializer(AccountID const&)> makeMsg)
+    std::function<Serializer(AccountID const&)> makeMsg,
+    STTx::PQKeyContext& keys)
 {
     // Make sure the MultiSigners are present.  Otherwise they are not
     // attempting multi-signing and we just have a bad SigningPubKey.
@@ -531,13 +676,8 @@ multiSignHelper(
         std::optional<std::string> errorWhat;
         try
         {
-            auto const spk = signer.getFieldVL(sfSigningPubKey);
-            if (enabledPublicKeyType(makeSlice(spk), rules))
-            {
-                Blob const signature = signer.getFieldVL(sfTxnSignature);
-                validSig = verify(
-                    PublicKey(makeSlice(spk)), makeMsg(accountID).slice(), makeSlice(signature));
-            }
+            validSig = verifyAnyKey(
+                signer[sfSigningPubKey], makeMsg(accountID).slice(), signer[sfTxnSignature], keys);
         }
         catch (std::exception const& e)
         {
@@ -558,9 +698,9 @@ multiSignHelper(
 
 std::expected<void, std::string>
 STTx::checkBatchMultiSign(
-    Rules const& rules,
     STObject const& batchSigner,
-    std::vector<UInt256> const& txIds) const
+    std::vector<UInt256> const& txIds,
+    PQKeyContext& keys) const
 {
     XRPL_ASSERT(getTxnType() == ttBATCH, "STTx::checkBatchMultiSign : batch transaction");
     // We can ease the computational load inside the loop a bit by
@@ -571,18 +711,18 @@ STTx::checkBatchMultiSign(
     serializeBatch(dataStart, getAccountID(sfAccount), getSeqProxy().value(), getFlags(), txIds);
     dataStart.addBitString(batchSignerAccount);
     return multiSignHelper(
-        rules,
         batchSigner,
         batchSignerAccount,
         [&dataStart](AccountID const& accountID) -> Serializer {
             Serializer s = dataStart;
             finishMultiSigningData(accountID, s);
             return s;
-        });
+        },
+        keys);
 }
 
 std::expected<void, std::string>
-STTx::checkMultiSign(Rules const& rules, STObject const& sigObject, HashPrefix prefix) const
+STTx::checkMultiSign(STObject const& sigObject, HashPrefix prefix, PQKeyContext& keys) const
 {
     // Used inside the loop in multiSignHelper to enforce that
     // the account owner may not multisign for themselves.
@@ -596,11 +736,14 @@ STTx::checkMultiSign(Rules const& rules, STObject const& sigObject, HashPrefix p
     // with the stuff that stays constant from signature to signature.
     Serializer dataStart = startMultiSigningData(*this, prefix);
     return multiSignHelper(
-        rules, sigObject, txnAccountID, [&dataStart](AccountID const& accountID) -> Serializer {
+        sigObject,
+        txnAccountID,
+        [&dataStart](AccountID const& accountID) -> Serializer {
             Serializer s = dataStart;
             finishMultiSigningData(accountID, s);
             return s;
-        });
+        },
+        keys);
 }
 
 void
@@ -856,10 +999,56 @@ isBatchRawTransactionOkay(STTx const& tx, std::string& reason)
     return true;
 }
 
+static bool
+isPathSetOkay(STTx const& tx, std::string& reason)
+{
+    if (tx.isFieldPresent(sfPaths) && !isCanonical(tx.getFieldPathSet(sfPaths)))
+    {
+        reason = "A path element is not canonical.";
+        return false;
+    }
+
+    return true;
+}
+
+bool
+isArrayElementOkay(STObject const& st, std::string& reason)
+{
+    for (auto const& field : st)
+    {
+        if (field.getSType() == STI_OBJECT)
+        {
+            if (!isArrayElementOkay(field.downcast<STObject>(), reason))
+                return false;
+            continue;
+        }
+        if (field.getSType() != STI_ARRAY)
+            continue;
+
+        auto const& array = field.downcast<STArray>();
+        auto const* element = array.getFName().getElementField();
+        for (auto const& entry : array)
+        {
+            if (element != nullptr && entry.getFName() != *element)
+            {
+                reason =
+                    array.getFName().getName() + " element is " + entry.getFName().getName() + ".";
+                return false;
+            }
+            if (!isArrayElementOkay(entry, reason))
+                return false;
+        }
+    }
+    return true;
+}
+
 bool
 passesLocalChecks(STTx const& tx, std::string& reason)
 {
     if (!isMemoOkay(tx, reason))
+        return false;
+
+    if (!isArrayElementOkay(tx, reason))
         return false;
 
     if (!isAccountFieldOkay(tx))
@@ -881,6 +1070,9 @@ passesLocalChecks(STTx const& tx, std::string& reason)
     }
 
     if (!isBatchRawTransactionOkay(tx, reason))
+        return false;
+
+    if (!isPathSetOkay(tx, reason))
         return false;
 
     return true;
@@ -906,6 +1098,13 @@ isPseudoTx(STObject const& tx)
     auto const tt = safeCast<TxType>(*t);
 
     return tt == ttAMENDMENT || tt == ttFEE || tt == ttUNL_MODIFY;
+}
+
+bool
+signaturesOmitted(STTx const& tx)
+{
+    return !tx.isFieldPresent(sfTxnSignature) && !tx.isFieldPresent(sfSigners) && !isPseudoTx(tx) &&
+        !tx.isFlag(tfInnerBatchTxn);
 }
 
 }  // namespace xrpl

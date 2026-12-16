@@ -72,8 +72,8 @@ set_target_properties(
 
 # randombytes.c is not compiled, so the library has no randombytes definition.
 # The only one at link time is the extern "C" randombytes in
-# src/libxrpl/protocol/SecretKey.cpp, which draws from xrpl::cryptoPrng()
-# rather than reading /dev/urandom directly.
+# src/libxrpl/protocol/detail/DilithiumAlgorithm.cpp, which draws from
+# xrpl::cryptoPrng() rather than reading /dev/urandom directly.
 
 add_library(dilithium::dilithium2_ref ALIAS dilithium_dilithium2_ref)
 add_library(dilithium::libfips202_ref ALIAS dilithium_fips202_ref)

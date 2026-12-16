@@ -7,6 +7,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
@@ -680,10 +681,15 @@ repairNFTokenDirectoryLinks(ApplyView& view, AccountID const& owner)
         view.update(page);
     }
 
+    bool const fixCleanup = view.rules().enabled(fixCleanup3_5_0);
+    auto const succFrom = [fixCleanup](uint256 const& key) {
+        return fixCleanup ? key : key.next();
+    };
+
     SLE::pointer nextPage;
-    while (
-        (nextPage = view.peek(Keylet(
-             ltNFTOKEN_PAGE, view.succ(page->key().next(), last.key.next()).value_or(last.key)))))
+    while ((
+        nextPage = view.peek(Keylet(
+            ltNFTOKEN_PAGE, view.succ(succFrom(page->key()), last.key.next()).value_or(last.key)))))
     {
         if (!page->isFieldPresent(sfNextPageMin) ||
             page->getFieldH256(sfNextPageMin) != nextPage->key())
@@ -1042,6 +1048,17 @@ checkTrustlineAuthorized(
             {
                 return tecNO_AUTH;
             }
+        }
+    }
+
+    if (view.rules().enabled(fixCleanup3_5_0))
+    {
+        if (auto const ter = checkLPTokenAuthorization(view, id, issue); !isTesSuccess(ter))
+        {
+            JLOG(j.debug()) << "xrpl::nft::checkTrustlineAuthorized: not "
+                               "authorized for the AMM's assets: "
+                            << to_string(id);
+            return ter;
         }
     }
 

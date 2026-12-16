@@ -79,6 +79,10 @@ message TransactionAndMetadata {
   bytes transaction_blob = 1;
 
   bytes metadata_blob = 2;
+
+  // The transaction ID. Under WitnessSeparation, transaction_blob leaves out
+  // the signing fields, so the ID cannot be computed from it.
+  bytes hash = 3;
 }
 
 message TransactionAndMetadataList {

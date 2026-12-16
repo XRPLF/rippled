@@ -9,6 +9,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/jss.h>
 
 #include <rpcspec/Errors.hpp>
@@ -97,6 +98,8 @@ TransactionEntryHandler::writeResult(json::Value& value, Output const& output) c
     }
 
     insertDeliverMax(value[jss::tx_json], output.tx->getTxnType(), context.apiVersion);
+    if (signaturesOmitted(*output.tx))
+        value[jss::signatures_omitted] = true;
 
     auto const jsonMeta = (context.apiVersion > 1 ? jss::meta : jss::metadata);
     if (output.meta)

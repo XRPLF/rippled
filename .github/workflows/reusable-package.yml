@@ -2,13 +2,14 @@
 # validator-keys artifacts, in these stages:
 #
 #   - 'package' builds and signs one format per config that carries a "package"
-#     map in linux.json; that map names the container image and the format
+#     map in linux.json; its distro picks the container image and the format
 #   - 'test-install-deb' and 'test-install-rpm' call
 #     reusable-package-test-install.yml to install what was built on a range of
 #     distros and run the binaries there, so a package that cannot be installed
 #     never reaches Nexus
 #   - 'publish' uploads with the image's publish_pkg.py, doing a --dry-run
-#     unless 'publish: true'
+#     unless 'publish: true' and the config's "package" map does not set
+#     "publish" to false
 #   - 'docker' builds an Ubuntu image from the tested DEB, and one with the
 #     voidstar binary for Antithesis, pushing them to Docker Hub and to the
 #     Antithesis registry only with 'publish: true'
@@ -220,7 +221,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
-    name: "publish ${{ matrix.xrpld_artifact_name }}${{ !inputs.publish && ' (dry run)' || '' }}"
+    name: "publish ${{ matrix.xrpld_artifact_name }}${{ !(inputs.publish && matrix.publish) && ' (dry run)' || '' }}"
     permissions:
       contents: read
     runs-on: ["self-hosted", "Linux", "X64", "heavy"]
@@ -251,10 +252,10 @@ jobs:
       - name: Publish package
         env:
           CHANNEL: ${{ steps.release_info.outputs.channel }}
-          DRY_RUN_OPTION: ${{ !inputs.publish && '--dry-run' || '' }}
+          DRY_RUN_OPTION: ${{ !(inputs.publish && matrix.publish) && '--dry-run' || '' }}
           NEXUS_URL: ${{ inputs.nexus_url }}
-          NEXUS_USERNAME: ${{ inputs.publish && secrets.remote_username || '' }}
-          NEXUS_PASSWORD: ${{ inputs.publish && secrets.remote_password || '' }}
+          NEXUS_USERNAME: ${{ inputs.publish && matrix.publish && secrets.remote_username || '' }}
+          NEXUS_PASSWORD: ${{ inputs.publish && matrix.publish && secrets.remote_password || '' }}
         run: |
           publish_pkg.py \
               --channel "${CHANNEL}" \

@@ -112,6 +112,20 @@ std::unique_ptr<Config>
 validator(std::unique_ptr<Config>, std::string const&);
 
 /**
+ * @brief set the network ID of the configuration
+ *
+ * this is intended for use with envconfig, as in
+ * envconfig(networkID, id)
+ *
+ * @param cfg config instance to be modified
+ * @param id the network ID
+ *
+ * @return unique_ptr to Config instance
+ */
+std::unique_ptr<Config>
+networkID(std::unique_ptr<Config> cfg, std::uint32_t id);
+
+/**
  * @brief add a grpc address and port to config
  *
  * This is intended for use with envconfig, for tests that require a grpc

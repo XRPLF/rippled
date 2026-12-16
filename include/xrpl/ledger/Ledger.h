@@ -243,6 +243,12 @@ public:
     // TxsRawView
     //
 
+    /**
+     * Add a transaction and its metadata to the tx map under `key`.
+     *
+     * With WitnessSeparation enabled in this ledger's rules, the leaf holds the transaction
+     * without its top-level signing fields; `key` stays the ID of the full transaction.
+     */
     void
     rawTxInsert(
         UInt256 const& key,
@@ -288,9 +294,10 @@ public:
      *        fields. The transaction and account hashes are recomputed from the
      *        maps too, but only the first time.
      * @return false if either map is Invalid, leaving the immutable flag as it
-     *         was and the header untouched. A map invalidated partway through can
-     *         still leave the other one immutable, so a false return means the
-     *         ledger must be discarded rather than retried.
+     *         was and the header untouched, or if setup() fails after both are
+     *         set. A map invalidated partway through can still leave the other
+     *         one immutable, so a false return means the ledger must be
+     *         discarded rather than retried.
      */
     [[nodiscard]] bool
     setImmutable(bool rehash = true);
@@ -442,7 +449,9 @@ private:
     /**
      * @brief Deserialize a SHAMapItem containing STTx + STObject metadata.
      *
-     * The SHAMapItem must contain two variable length serialization objects.
+     * The SHAMapItem must contain two variable length serialization objects. The transaction's
+     * ID is the item's key, not a hash of the bytes, because a leaf written under
+     * WitnessSeparation holds the transaction without its signing fields.
      *
      * @param item The SHAMapItem to deserialize.
      * @return A pair containing shared pointers to the deserialized transaction

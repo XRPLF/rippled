@@ -348,6 +348,24 @@ OfferCreate::checkAcceptAsset(
                 }
             }
 
+            if (view.rules().enabled(fixCleanup3_5_0) && issuerAccount->isFieldPresent(sfAMMID))
+            {
+                if (auto const ter = checkLPTokenAuthorization(view, id, issue); !isTesSuccess(ter))
+                {
+                    JLOG(j.debug()) << "delay: can't acquire an LPToken without "
+                                       "authorization for the AMM's assets.";
+
+                    if ((flags & TapRetry) != 0u)
+                    {
+                        if (ter == tecNO_LINE)
+                            return TER{terNO_LINE};
+                        if (ter == tecNO_AUTH)
+                            return TER{terNO_AUTH};
+                    }
+                    return ter;
+                }
+            }
+
             if (!trustLine)
             {
                 return tesSUCCESS;
@@ -418,6 +436,9 @@ OfferCreate::flowCross(
         // Payment flow code compares quality after the transfer rate is
         // included, so the threshold is computed from the grossed-up input.
         STAmount thresholdIn = sendMax;
+        // Set when the grossed-up input is not representable but the
+        // fee-adjusted price is.
+        std::optional<Quality> feeAdjustedThreshold;
         if (!sendMax.native() && (accountID_ != sendMax.getIssuer()))
         {
             gatewayXferRate = transferRate(psb, sendMax);
@@ -431,35 +452,70 @@ OfferCreate::flowCross(
                 }
                 catch (std::overflow_error const&)
                 {
-                    // Only an MPT amount can overflow here (IOU rescales and
-                    // XRP has no transfer rate), and MPT offers require
-                    // featureMPTokensV2 at preflight, so this legacy re-throw
-                    // is unreachable in practice.
-                    // LCOV_EXCL_START
-                    if (!takerAmount.in.holds<MPTIssue>() ||
-                        !psb.rules().enabled(featureMPTokensV2))
-                        throw;
-                    // LCOV_EXCL_STOP
-
-                    // The grossed-up MPT amount exceeds 2^63-1. The taker can't
-                    // send more than its balance anyway. The threshold only
-                    // needs the ratio, so compute it as an IOU, which can't
-                    // overflow.
-                    sendMax = inStartBalance;
-                    thresholdIn = multiplyRound(
-                        STAmount{noIssue(), takerAmount.in.mantissa()},
-                        gatewayXferRate,
-                        noIssue(),
-                        true);
+                    // The grossed-up amount is not representable: an MPT
+                    // amount above 2^63-1, or an IOU amount at the limit of
+                    // the representable range. The taker can't send more than
+                    // its balance anyway. The threshold only needs the ratio.
+                    // Legacy behavior: the exception escapes and the
+                    // transaction fails with tecINTERNAL.
+                    if (takerAmount.in.holds<MPTIssue>())
+                    {
+                        if (!psb.rules().enabled(featureMPTokensV2))
+                            throw;
+                        // Compute the ratio as an IOU, which can't overflow.
+                        sendMax = inStartBalance;
+                        thresholdIn = multiplyRound(
+                            STAmount{noIssue(), takerAmount.in.mantissa()},
+                            gatewayXferRate,
+                            noIssue(),
+                            true);
+                    }
+                    else
+                    {
+                        if (!psb.rules().enabled(fixCleanup3_5_0))
+                            throw;
+                        sendMax = inStartBalance;
+                        // The grossed-up amount does not fit, but the
+                        // fee-adjusted price usually does: compose the
+                        // taker's own quality with the transfer rate, as
+                        // BookStep does for offers. If that overflows too,
+                        // or the taker's own price is not representable
+                        // either (getRate() returns zero), the threshold
+                        // stays at the taker's own price, as it is without
+                        // a transfer fee. It is stricter than the
+                        // fee-adjusted one, so the taker crosses no offer
+                        // worse than its own price.
+                        feeAdjustedThreshold = [&] -> std::optional<Quality> {
+                            Quality const ownQuality{takerAmount.out, takerAmount.in};
+                            if (ownQuality.rate() == beast::kZero)
+                                return std::nullopt;
+                            try
+                            {
+                                Quality const feeQ{getRate(
+                                    STAmount(QUALITY_ONE), STAmount(gatewayXferRate.value))};
+                                return composedQuality(feeQ, ownQuality);
+                            }
+                            catch (std::overflow_error const&)
+                            {
+                                return std::nullopt;
+                            }
+                        }();
+                    }
                 }
             }
         }
 
-        Quality threshold{takerAmount.out, thresholdIn};
+        Quality threshold = feeAdjustedThreshold.has_value()
+            ? *feeAdjustedThreshold
+            : Quality{takerAmount.out, thresholdIn};
 
         // If we're creating a passive offer adjust the threshold so we only
-        // cross offers that have a better quality than this one.
-        if (ctx_.tx.isFlag(tfPassive))
+        // cross offers that have a better quality than this one. A zero
+        // threshold (the taker's price is not representable) already admits
+        // no offer, and incrementing it wraps around to the worst quality,
+        // which admits every offer.
+        if (ctx_.tx.isFlag(tfPassive) &&
+            !(psb.rules().enabled(fixCleanup3_5_0) && threshold.rate() == beast::kZero))
             ++threshold;
 
         // Don't send more than our balance.

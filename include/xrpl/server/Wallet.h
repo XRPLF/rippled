@@ -7,6 +7,7 @@
 #include <xrpl/core/PeerReservationTable.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/rdb/DatabaseCon.h>
 #include <xrpl/server/Manifest.h>
@@ -49,6 +50,7 @@ makeTestWalletDB(DatabaseCon::Setup const& setup, std::string const& dbname, bea
  * @param dbTable Name of the database table from which the manifest will be
  *        extracted.
  * @param cache_ Cache for storing the manifest.
+ * @param rules The rules in force: a manifest is applied only when its keys are enabled under them.
  * @param j Journal.
  */
 void
@@ -56,13 +58,15 @@ getManifests(
     soci::session& session,
     std::string const& dbTable,
     ManifestCache& cache,
+    Rules const& rules,
     beast::Journal j);
 
 /**
  * @brief saveManifests Saves all given manifests to the database.
  * @param session Session with the database.
  * @param dbTable Name of the database table that will store the manifest.
- * @param isTrusted Callback that returns true if the key is trusted.
+ * @param shouldSave Callback that returns true if the manifest for this
+ *        master key should be saved.
  * @param map Maps public keys to manifests.
  * @param j Journal.
  */
@@ -70,7 +74,7 @@ void
 saveManifests(
     soci::session& session,
     std::string const& dbTable,
-    std::function<bool(PublicKey const&)> const& isTrusted,
+    std::function<bool(PublicKey const&)> const& shouldSave,
     HashMap<PublicKey, Manifest> const& map,
     beast::Journal j);
 
@@ -82,6 +86,15 @@ saveManifests(
  */
 void
 addValidatorManifest(soci::session& session, std::string const& serialized);
+
+/**
+ * @brief addPublisherManifest Saves the manifest of a validator list
+ *        publisher to the database.
+ * @param session Session with the database.
+ * @param serialized Manifest of the publisher in raw format.
+ */
+void
+addPublisherManifest(soci::session& session, std::string const& serialized);
 
 /**
  * Delete any saved public/private key associated with this node.

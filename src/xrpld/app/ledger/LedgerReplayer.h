@@ -97,12 +97,15 @@ public:
      * Process a ledger delta (extracted from a TMReplayDeltaResponse message)
      * @param info  ledger info
      * @param txns  set of Txns of the ledger
+     * @param signaturesOmitted  the peer sent the Txns without their signing
+     *        fields, so `txns` is empty and only `info` is verified
      * @note info and txns must have been verified against the ledger hash
      */
     void
     gotReplayDelta(
         LedgerHeader const& info,
-        std::map<std::uint32_t, std::shared_ptr<STTx const>>&& txns);
+        std::map<std::uint32_t, std::shared_ptr<STTx const>>&& txns,
+        bool signaturesOmitted);
 
     /**
      * Remove completed tasks

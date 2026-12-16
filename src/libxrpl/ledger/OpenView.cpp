@@ -87,6 +87,7 @@ OpenView::OpenView(OpenView const& rhs)
     , base_{rhs.base_}
     , items_{rhs.items_}
     , hold_{rhs.hold_}
+    , innerTxCount_{rhs.innerTxCount_}
     , open_{rhs.open_} {};
 
 OpenView::OpenView(OpenLedgerT, ReadView const* base, Rules rules, std::shared_ptr<void const> hold)
@@ -122,7 +123,14 @@ OpenView::OpenView(ReadView const* base, std::shared_ptr<void const> hold)
 std::size_t
 OpenView::txCount() const
 {
-    return baseTxCount_ + txs_.size();
+    return baseTxCount_ + txs_.size() + innerTxCount_;
+}
+
+void
+OpenView::addInnerTxCount(std::size_t count)
+{
+    if (open())
+        innerTxCount_ += count;
 }
 
 void
@@ -131,6 +139,13 @@ OpenView::apply(TxsRawView& to) const
     items_.apply(to);
     for (auto const& item : txs_)
         to.rawTxInsert(item.first, item.second.txn, item.second.meta);
+}
+
+void
+OpenView::apply(OpenView& to) const
+{
+    apply(static_cast<TxsRawView&>(to));
+    to.addInnerTxCount(innerTxCount_);
 }
 
 //---

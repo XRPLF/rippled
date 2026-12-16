@@ -6,31 +6,45 @@
 #include <xrpl/basics/base64.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/server/Manifest.h>
 
+#include <algorithm>
+#include <expected>
 #include <optional>
+#include <string>
 #include <utility>
 
 namespace xrpl {
 
-std::optional<KeyType>
+std::expected<KeyType, std::string>
 configuredValidatorKeyType(Config const& config)
 {
     if (!config.exists(Sections::kValidatorKeyType))
         return KeyType::Secp256k1;
 
-    auto const& lines = config.section(Sections::kValidatorKeyType).lines();
-    if (lines.empty())
-        return std::nullopt;
+    auto const invalid = [](std::string const& reason) {
+        return std::unexpected(
+            std::string("Invalid key type specified in [") + Sections::kValidatorKeyType +
+            "]: " + reason);
+    };
 
-    auto const type = keyTypeFromString(lines.front());
-    if (type != KeyType::Secp256k1 && type != KeyType::Dilithium)
-        return std::nullopt;
-    return type;
+    auto const& lines = config.section(Sections::kValidatorKeyType).lines();
+    auto const type = lines.empty() ? std::nullopt : keyTypeFromString(lines.front());
+    if (!type || (*type != KeyType::Secp256k1 && *type != KeyType::Dilithium))
+        return invalid("it must be secp256k1 or dilithium");
+    if (std::ranges::any_of(
+            lines, [&type](std::string const& line) { return keyTypeFromString(line) != type; }))
+    {
+        return invalid(
+            "it names more than one key type (the validators file's section is added to the "
+            "main file's)");
+    }
+    return *type;
 }
 
 ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
@@ -50,8 +64,7 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
     if (!keyType)
     {
         configInvalid_ = true;
-        JLOG(j.fatal()) << "Invalid key type specified in [" << Sections::kValidatorKeyType
-                        << "]: it must be secp256k1 or dilithium";
+        JLOG(j.fatal()) << keyType.error();
         return;
     }
 
@@ -67,9 +80,8 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
             return;
         }
 
-        auto const secretSize =
-            *keyType == KeyType::Dilithium ? SecretKey::kDilithiumSize : SecretKey::kSize;
-        if (token->validationSecret.size() != secretSize)
+        // keyTypeFromString returns only a type that has a row.
+        if (token->validationSecret.size() != keyAlgorithm(*keyType)->secretKeySize)
         {
             configInvalid_ = true;
             JLOG(j.fatal()) << "The secret in [" << Sections::kValidatorToken << "] is not a "
@@ -77,16 +89,16 @@ ValidatorKeys::ValidatorKeys(Config const& config, beast::Journal j)
             return;
         }
 
-        auto const pk = derivePublicKey(*keyType, token->validationSecret);
+        auto const pk = tryDerivePublicKey(*keyType, token->validationSecret);
         auto const m = deserializeManifest(base64Decode(token->manifest));
-        if (!m || pk != m->signingKey)
+        if (!pk || !m || *pk != m->signingKey)
         {
             configInvalid_ = true;
             JLOG(j.fatal()) << "Invalid token specified in [" << Sections::kValidatorToken << "]";
             return;
         }
 
-        keys.emplace(m->masterKey, pk, token->validationSecret);
+        keys.emplace(m->masterKey, *pk, token->validationSecret);
         nodeID = calcNodeID(m->masterKey);
         sequence = m->sequence;
         manifest = std::move(token->manifest);

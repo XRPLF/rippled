@@ -17,6 +17,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerHeader.h>
@@ -158,7 +159,7 @@ Ledger::Ledger(
     , stateMap_(SHAMapType::STATE, family)
     , fees_(fees)
     , rules_(std::move(rules))
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.seq = 1;
     header_.drops = kInitialXrp;
@@ -269,7 +270,7 @@ Ledger::Ledger(Ledger const& prevLedger, NetClock::time_point closeTime)
     , stateMap_(prevLedger.stateMap_, true)
     , fees_(prevLedger.fees_)
     , rules_(prevLedger.rules_)
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(prevLedger.j_)
 {
     header_.seq = prevLedger.header_.seq + 1;
     header_.parentCloseTime = prevLedger.header_.closeTime;
@@ -296,7 +297,7 @@ Ledger::Ledger(LedgerHeader const& info, Rules rules, Family& family)
     , stateMap_(SHAMapType::STATE, info.accountHash, family)
     , rules_(std::move(rules))
     , header_(info)
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.hash = calculateLedgerHash(header_);
 }
@@ -312,7 +313,7 @@ Ledger::Ledger(
     , stateMap_(SHAMapType::STATE, family)
     , fees_(fees)
     , rules_(std::move(rules))
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.seq = ledgerSeq;
     header_.closeTime = closeTime;
@@ -359,7 +360,19 @@ Ledger::setImmutable(bool rehash)
 
     // Set last, so isImmutable() reports only a ledger whose maps are both immutable.
     immutable_ = true;
-    setup();
+
+    // The maps are already immutable and the header may have been rehashed, so a failure
+    // here cannot be undone; every caller discards the ledger on false, which is why the
+    // state it is left in does not matter.
+    try
+    {
+        setup();
+    }
+    catch (std::exception const& ex)
+    {
+        JLOG(j_.error()) << "Ledger " << header_.seq << " setup failed: " << ex.what();
+        return false;
+    }
     return true;
 }
 
@@ -411,7 +424,7 @@ Ledger::deserializeTxPlusMeta(SHAMapItem const& item)
     SerialIter sit(item.slice());
     {
         SerialIter s(sit.getSlice(sit.getVLDataLength()));
-        result.first = std::make_shared<STTx const>(s);
+        result.first = std::make_shared<STTx const>(s, item.key());
     }
     {
         SerialIter s(sit.getSlice(sit.getVLDataLength()));
@@ -578,7 +591,18 @@ Ledger::rawTxInsert(
 
     // low-level - just add to table
     Serializer s(txn->getDataLength() + metaData->getDataLength() + 16);
-    s.addVL(txn->peekData());
+    if (rules_.enabled(featureWitnessSeparation))
+    {
+        // The leaf keeps the transaction without its top-level signing fields. The key stays the
+        // ID of the full transaction, so the tree still commits to the signatures.
+        Serializer stripped(txn->getDataLength());
+        STObject(SerialIter{txn->slice()}, sfTransaction).addWithoutSigningFields(stripped);
+        s.addVL(stripped.peekData());
+    }
+    else
+    {
+        s.addVL(txn->peekData());
+    }
     s.addVL(metaData->peekData());
     if (!txMap_.addGiveItem(SHAMapNodeType::TnTransactionMd, makeShamapitem(key, s.slice())))
         logicError("duplicate_tx: " + to_string(key));
@@ -597,9 +621,8 @@ Ledger::setup()
     {
         ret = false;
     }
-    catch (std::exception const& ex)
+    catch (std::exception const&)
     {
-        JLOG(j_.error()) << "Exception in " << __func__ << ": " << ex.what();
         rethrow();
     }
 
@@ -675,9 +698,8 @@ Ledger::setup()
     {
         ret = false;
     }
-    catch (std::exception const& ex)
+    catch (std::exception const&)
     {
-        JLOG(j_.error()) << "Exception in " << __func__ << ": " << ex.what();
         rethrow();
     }
 
@@ -709,7 +731,7 @@ Ledger::negativeUNL() const
             {
                 auto const d = n.getFieldVL(sfPublicKey);
                 auto const s = makeSlice(d);
-                if (!publicKeyType(s))
+                if (!isKeyAllowed(s, KeyRole::ValidatorMaster, EnabledAlgorithms::compiled()))
                 {
                     continue;
                 }
@@ -728,7 +750,7 @@ Ledger::validatorToDisable() const
     {
         auto const d = sle->getFieldVL(sfValidatorToDisable);
         auto const s = makeSlice(d);
-        if (publicKeyType(s))
+        if (isKeyAllowed(s, KeyRole::ValidatorMaster, EnabledAlgorithms::compiled()))
             return PublicKey(s);
     }
 
@@ -743,7 +765,7 @@ Ledger::validatorToReEnable() const
     {
         auto const d = sle->getFieldVL(sfValidatorToReEnable);
         auto const s = makeSlice(d);
-        if (publicKeyType(s))
+        if (isKeyAllowed(s, KeyRole::ValidatorMaster, EnabledAlgorithms::compiled()))
             return PublicKey(s);
     }
 

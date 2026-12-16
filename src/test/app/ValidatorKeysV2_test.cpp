@@ -1,21 +1,29 @@
 #include <test/jtx/Env.h>
+#include <test/jtx/dilithium.h>
 #include <test/jtx/envconfig.h>
+#include <test/unit_test/FileDirGuard.h>
 
 #include <xrpld/app/misc/ValidatorKeys.h>
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/base64.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
+#include <xrpl/json/json_value.h>
+#include <xrpl/json/to_string.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/detail/DilithiumAlgorithm.h>
 #include <xrpl/protocol/tokens.h>
 #include <xrpl/server/Manifest.h>
 
+#include <filesystem>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -740,6 +748,58 @@ class ValidatorKeysV2_test : public beast::unit_test::Suite
         }
     }
 
+    // A token whose Dilithium secret has a tr that does not match the manifest's signing key makes
+    // the configuration invalid.
+    void
+    testDilithiumTokenTrMismatch(beast::Journal const& journal)
+    {
+        testcase("dilithium token secret with a mismatched tr");
+
+        auto const secret =
+            parseBase58<SecretKey>(TokenType::NodePrivate, dilithiumData_.tokenSecretStr);
+        if (!BEAST_EXPECT(secret && secret->size() == xrpl::detail::kDilithiumSecretKeySize))
+            return;
+
+        // clang-tidy does not see that BEAST_EXPECT checks `secret`
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        auto const changed = jtx::withChangedTr(*secret);
+
+        json::Value token;
+        token["manifest"] = dilithiumData_.tokenManifest;
+        token["validation_secret_key"] = strHex(Slice{changed.data(), changed.size()});
+        Config c;
+        c.section(Sections::kValidatorToken).append(base64Encode(to_string(token)));
+        c.section(Sections::kValidatorKeyType).append(dilithiumData_.name);
+        ValidatorKeys const k{c, journal};
+        BEAST_EXPECT(k.configInvalid());
+        BEAST_EXPECT(!k.keys);
+    }
+
+    // [validator_key_type] in the main file and in the validators file must name the same type.
+    void
+    testDifferingKeyTypes(beast::Journal const& journal)
+    {
+        testcase("validator_key_type values that differ");
+
+        xrpl::detail::FileDirGuard const validators(
+            *this,
+            "test_cfg",
+            "validators_differing_key_type.txt",
+            "[validators]\nn949f75evCHwgyP4fPVgaHqNHxUVN15PsJEZ3B3HnXPcPjcZAoy7\n\n"
+            "[validator_key_type]\ndilithium\n");
+        Config c;
+        c.loadFromString(
+            std::format(
+                "[validation_seed]\n{}\n\n[validator_key_type]\nsecp256k1\n\n[validators_file]\n{}"
+                "\n",
+                secpData_.seed,
+                absolute(validators.file()).string()));
+        BEAST_EXPECT(!configuredValidatorKeyType(c));
+        ValidatorKeys const k{c, journal};
+        BEAST_EXPECT(k.configInvalid());
+        BEAST_EXPECT(!k.keys);
+    }
+
 public:
     void
     run() override
@@ -751,6 +811,8 @@ public:
 
         testKeyType(secpData_, journal);
         testKeyType(dilithiumData_, journal);
+        testDilithiumTokenTrMismatch(journal);
+        testDifferingKeyTypes(journal);
     }
 };
 

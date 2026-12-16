@@ -4,10 +4,12 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/tx/applySteps.h>
 
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -39,6 +41,24 @@ enum class Validity {
 /**
  * Checks transaction signature and local checks.
  *
+ * A SetManifest with empty SigningPubKey and TxnSignature carries no account
+ * signature. When OnChainManifests is enabled, its envelope must be the
+ * canonical one for `networkID`, and the manifest's own signatures are
+ * verified instead.
+ *
+ * @param router The hash router that caches the verdict
+ * @param tx The transaction to check
+ * @param rules The rules to check it under
+ * @param networkID This server's network ID
+ * @param pqKeyLedger The ledger that resolves the account references the
+ *     transaction signs with: the open ledger for sign, submit and a
+ *     transaction from a peer, the applied view for
+ *     Transactor::checkSign. Without it (preflight2) a reference is not
+ *     verified, except the reference of a publishing PQKeySet to its own key,
+ *     which is verified with the PQPublicKey field. A good verdict is kept
+ *     only when every signature was verified; a signature that was not
+ *     verified does not make the verdict bad.
+ *
  * @return A `Validity` enum representing how valid the
  *     `STTx` is and, if not `Valid`, a reason string.
  *
@@ -51,7 +71,39 @@ enum class Validity {
  * @see Validity
  */
 std::pair<Validity, std::string>
-checkValidity(HashRouter& router, STTx const& tx, Rules const& rules);
+checkValidity(
+    HashRouter& router,
+    STTx const& tx,
+    Rules const& rules,
+    std::uint32_t networkID,
+    ReadView const* pqKeyLedger = nullptr);
+
+/**
+ * Whether the signature verdict for a transaction under a set of rules changes when featureQuantum
+ * is enabled: the amendment is not enabled in the rules and a signature object of the transaction
+ * has a Dilithium key or a reference to one. Such a verdict is not cached, so the transaction is
+ * judged again once the amendment is enabled.
+ *
+ * @param tx The transaction.
+ * @param rules The rules its signatures are checked under.
+ * @return true when no verdict for the transaction under these rules may be cached.
+ */
+[[nodiscard]] bool
+quantumGatesSignature(STTx const& tx, Rules const& rules);
+
+/**
+ * Whether a signature of a transaction names an account reference that a view cannot resolve.
+ *
+ * checkValidity does not verify such a signature and keeps no good verdict for the transaction,
+ * and Transactor::checkSign returns terNO_PQ_KEY for it.
+ *
+ * @param tx The transaction.
+ * @param view The view that holds the PQPublicKey entries.
+ * @return true when a 0xF1 SigningPubKey of the transaction (STTx::pqKeyReferences) names a key id
+ *     that has no PQPublicKey entry in `view` and is not the key that the transaction publishes.
+ */
+[[nodiscard]] bool
+hasUnresolvedPQKeyReference(STTx const& tx, ReadView const& view);
 
 /**
  * Sets the validity of a given transaction in the cache.

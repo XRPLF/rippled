@@ -5,6 +5,7 @@
 #include <xrpld/app/misc/NegativeUNLVote.h>
 #include <xrpld/app/misc/ValidatorList.h>
 
+#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
@@ -17,7 +18,11 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STArray.h>
+#include <xrpl/protocol/STLedgerEntry.h>
+#include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -34,6 +39,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -511,6 +517,63 @@ class NegativeUNL_test : public beast::unit_test::Suite
         }
     }
 
+    /**
+     * A key that no key algorithm has is not a validator master key: the
+     * ttUNL_MODIFY Tx that names it fails, and the readers of the negative UNL
+     * ledger entry skip it.
+     */
+    void
+    testMalformedKeys()
+    {
+        testcase("Malformed validator keys");
+        jtx::Env env(*this, jtx::testableAmendments());
+        auto l = std::make_shared<Ledger>(
+            kCreateGenesis,
+            Rules{env.app().config().features},
+            env.app().config().fees.toFees(),
+            std::vector<UInt256>{},
+            env.app().getNodeFamily());
+        for (auto i = 0; i < 256 - 1; ++i)
+            l = std::make_shared<Ledger>(*l, env.app().getTimeKeeper().closeTime());
+        BEAST_EXPECT(l->isFlagLedger());
+
+        // 33 bytes, as a key has, with a first byte that no key has.
+        Blob malformed(33, 0);
+        malformed[0] = 0x04;
+        auto const good = createPublicKeys(1)[0];
+
+        {
+            STTx const tx(ttUNL_MODIFY, [&](auto& obj) {
+                obj.setFieldU8(sfUNLModifyDisabling, 1);
+                obj.setFieldU32(sfLedgerSequence, l->seq());
+                obj.setFieldVL(sfUNLModifyValidator, malformed);
+            });
+            OpenView accum(&*l);
+            BEAST_EXPECT(applyAndTestResult(env, accum, tx, false));
+            accum.apply(*l);
+            BEAST_EXPECT(negUnlSizeTest(l, 0, false, false));
+        }
+
+        auto const sle = std::make_shared<SLE>(keylet::negativeUNL());
+        sle->setFieldVL(sfValidatorToDisable, malformed);
+        sle->setFieldVL(sfValidatorToReEnable, malformed);
+        STArray disabled;
+        for (auto const& key : {malformed, Blob(good.begin(), good.end())})
+        {
+            disabled.pushBack(STObject::makeInnerObject(sfDisabledValidator));
+            disabled.back().setFieldVL(sfPublicKey, key);
+            disabled.back().setFieldU32(sfFirstLedgerSequence, l->seq());
+        }
+        sle->setFieldArray(sfDisabledValidators, disabled);
+        l->rawInsert(sle);
+
+        BEAST_EXPECT(!l->validatorToDisable());
+        BEAST_EXPECT(!l->validatorToReEnable());
+        auto const negUnl = l->negativeUNL();
+        BEAST_EXPECTS(negUnl.size() == 1, std::to_string(negUnl.size()));
+        BEAST_EXPECT(negUnl.contains(good));
+    }
+
     void
     testUNLModifyDilithium()
     {
@@ -544,6 +607,7 @@ class NegativeUNL_test : public beast::unit_test::Suite
     {
         testNegativeUNL();
         testUNLModifyDilithium();
+        testMalformedKeys();
     }
 };
 

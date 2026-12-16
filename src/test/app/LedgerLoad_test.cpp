@@ -14,6 +14,7 @@
 #include <xrpl/core/StartUpType.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/jss.h>
 
@@ -28,6 +29,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <utility>
 
 namespace xrpl {
 
@@ -46,6 +48,14 @@ class LedgerLoad_test : public beast::unit_test::Suite
         assert(!dbPath.empty());
         cfg->legacy("database_path", dbPath);
         return cfg;
+    }
+
+    // The ledgers that setupLedger saves are replayed, and --replay refuses a ledger whose parent
+    // has WitnessSeparation.
+    static FeatureBitset
+    replayableFeatures()
+    {
+        return test::jtx::testableAmendments() - featureWitnessSeparation;
     }
 
     // setup for test cases
@@ -68,7 +78,7 @@ class LedgerLoad_test : public beast::unit_test::Suite
 
         retval.ledgerFile = td.file("ledgerdata.json");
 
-        Env env{*this};
+        Env env{*this, replayableFeatures()};
         std::optional<Account> prev;
 
         for (auto i = 0; i < 20; ++i)
@@ -291,6 +301,35 @@ class LedgerLoad_test : public beast::unit_test::Suite
     }
 
     void
+    testReplayRefusedWithWitnessSeparation(SetupData const& sd)
+    {
+        testcase("Replay refused with WitnessSeparation");
+        using namespace test::jtx;
+
+        auto ledgerHash = to_string(sd.hashes[sd.hashes.size() - 1]);
+        boost::erase_all(ledgerHash, "\"");
+        try
+        {
+            // Throws: the parent's rules include WitnessSeparation, so the leaves to replay
+            // would have no signing fields. Env enables its features after the ledger loads, so
+            // the feature goes in the config that the load reads.
+            auto cfg =
+                ledgerConfig(envconfig(), sd.dbPath, ledgerHash, StartUpType::Replay, std::nullopt);
+            cfg->features.insert(featureWitnessSeparation);
+            Env const env(*this, std::move(cfg), nullptr, beast::Severity::Disabled);
+            BEAST_EXPECT(false);
+        }
+        catch (std::runtime_error const&)
+        {
+            BEAST_EXPECT(true);
+        }
+        catch (...)
+        {
+            BEAST_EXPECT(false);
+        }
+    }
+
+    void
     testLoadLatest(SetupData const& sd)
     {
         testcase("Load by keyword");
@@ -340,6 +379,7 @@ public:
         testReplay(sd);
         testReplayTx(sd);
         testReplayTxFail(sd);
+        testReplayRefusedWithWitnessSeparation(sd);
         testLoadLatest(sd);
         testLoadIndex(sd);
     }

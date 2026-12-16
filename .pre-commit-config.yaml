@@ -9,6 +9,7 @@
 # - `pre-commit run <hook_id> --all-files`
 # To run the hooks against only the staged files, use:
 # - `pre-commit run`
+
 # nodeenv<1.12 resolves the default `latest` to Node pre-releases and crashes parsing them.
 default_language_version:
   node: lts
@@ -129,7 +130,7 @@ repos:
     rev: ad26ebfa797fcb9b8f83275937c1c1d6e126719c # frozen: v2.4.1
     hooks:
       - id: mypy
-        args: [--strict]
+        args: [--strict, --python-version, "3.13"]
         exclude: |
           (?x)^(
             \.github/scripts/format-inline-bash\.py|

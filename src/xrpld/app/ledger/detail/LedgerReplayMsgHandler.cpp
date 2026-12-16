@@ -9,6 +9,8 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/safe_cast.h>
+#include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/SField.h>
@@ -67,16 +69,28 @@ LedgerReplayMsgHandler::processProofPathRequest(
     }
 
     auto const path = [&] -> std::optional<std::vector<Blob>> {
-        switch (packet.type())
+        try
         {
-            case protocol::lmACCOUNT_STATE:
-                return ledger->stateMap().getProofPath(key);
-            case protocol::lmTRANSACTION:
-                return ledger->txMap().getProofPath(key);
-            default:
-                // should not be here
-                // because already tested with TMLedgerMapType_IsValid()
-                return {};
+            switch (packet.type())
+            {
+                case protocol::lmACCOUNT_STATE:
+                    return ledger->stateMap().getProofPath(key);
+                case protocol::lmTRANSACTION:
+                    return ledger->txMap().getProofPath(key);
+                default:
+                    // LCOV_EXCL_START
+                    // TMLedgerMapType_IsValid() already refused any other type.
+                    UNREACHABLE(
+                        "xrpl::LedgerReplayMsgHandler::processProofPathRequest : invalid map type");
+                    return {};
+                    // LCOV_EXCL_STOP
+            }
+        }
+        catch (SHAMapMissingNode const& mn)
+        {
+            JLOG(journal_.warn()) << "getProofPath: Missing node in ledger " << ledgerHash
+                                  << " for key " << key << ": " << mn.what();
+            return {};
         }
     }();
 
@@ -222,9 +236,21 @@ LedgerReplayMsgHandler::processReplayDeltaRequest(
     reply.set_ledgerheader(nData.getDataPtr(), nData.getLength());
     // pack transactions
     auto const& txMap = ledger->txMap();
-    txMap.visitLeaves([&](boost::intrusive_ptr<SHAMapItem const> const& txNode) {
-        reply.add_transaction(txNode->data(), txNode->size());
-    });
+    try
+    {
+        txMap.visitLeaves([&](boost::intrusive_ptr<SHAMapItem const> const& txNode) {
+            reply.add_transaction(txNode->data(), txNode->size());
+        });
+    }
+    catch (SHAMapMissingNode const& mn)
+    {
+        JLOG(journal_.warn()) << "getReplayDelta: Missing node in ledger " << ledgerHash << ": "
+                              << mn.what();
+        reply.clear_ledgerheader();
+        reply.clear_transaction();
+        reply.set_error(protocol::TMReplyError::reNO_LEDGER);
+        return reply;
+    }
 
     JLOG(journal_.debug()) << "getReplayDelta for ledger " << ledgerHash << " txMap hash "
                            << txMap.getHash().asUInt256();
@@ -290,6 +316,24 @@ LedgerReplayMsgHandler::processReplayDeltaResponse(
                 JLOG(journal_.debug()) << "ReplayDeltaResponse: malformed (tx deserialize)";
                 return ReplayMsgStatus::Malformed;
             }
+            // A transaction without its signing fields does not hash to its key, so the tree
+            // cannot be checked. A ledger stores its transactions so only when its parent has
+            // WitnessSeparation enabled; LedgerDeltaAcquire::tryBuild acquires such a ledger from
+            // InboundLedgers. When the parent is local and does not have it, the peer sent data
+            // no honest peer sends. Otherwise the delta gets the checked header alone, marked,
+            // and tryBuild decides from the parent's rules.
+            if (signaturesOmitted(*tx))
+            {
+                auto const parent = app_.getLedgerMaster().getLedgerByHash(info.parentHash);
+                if (parent && !parent->rules().enabled(featureWitnessSeparation))
+                {
+                    JLOG(journal_.debug()) << "ReplayDeltaResponse: malformed (stripped tx)";
+                    return ReplayMsgStatus::Malformed;
+                }
+                JLOG(journal_.debug()) << "ReplayDeltaResponse: stripped transactions";
+                replayer_.gotReplayDelta(info, {}, true);
+                return ReplayMsgStatus::Ok;
+            }
             auto const tid = tx->getTransactionID();
             STObject meta(metaSit, sfMetadata);
             orderedTxns.emplace(meta[sfTransactionIndex], std::move(tx));
@@ -315,7 +359,7 @@ LedgerReplayMsgHandler::processReplayDeltaResponse(
         return ReplayMsgStatus::Malformed;
     }
 
-    replayer_.gotReplayDelta(info, std::move(orderedTxns));
+    replayer_.gotReplayDelta(info, std::move(orderedTxns), false);
     return ReplayMsgStatus::Ok;
 }
 

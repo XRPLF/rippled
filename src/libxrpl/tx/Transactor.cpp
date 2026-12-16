@@ -23,18 +23,20 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/Protocol.h>
-#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>  // IWYU pragma: keep
 #include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/TxMeta.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/server/LoadFeeTrack.h>
@@ -51,6 +53,7 @@
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -116,19 +119,60 @@ preflight0(PreflightContext const& ctx, std::uint32_t flagMask)
 namespace detail {
 
 /**
- * Checks the validity of the transactor signing key.
+ * Checks the validity of the transactor signing keys.
  *
  * Normally called from preflight1.
  */
 NotTEC
-preflightCheckSigningKey(STObject const& sigObject, Rules const& rules, beast::Journal j)
+preflightCheckSigningKeys(
+    STObject const& sigObject,
+    Rules const& rules,
+    beast::Journal j,
+    bool innerSigObject)
 {
-    if (auto const spk = sigObject.getFieldVL(sfSigningPubKey);
-        !spk.empty() && !enabledPublicKeyType(makeSlice(spk), rules))
+    auto const signingPubKey = sigObject.getFieldVL(sfSigningPubKey);
+
+    if (innerSigObject && rules.enabled(fixCleanup3_5_0) && signingPubKey.empty() &&
+        sigObject.isFieldPresent(sfSigningPubKey) && sigObject.isFieldPresent(sfSigners))
     {
-        JLOG(j.debug()) << "preflightCheckSigningKey: invalid signing key";
+        JLOG(j.debug()) << "preflightCheckSigningKeys: empty SigningPubKey in inner signature";
         return temBAD_SIGNATURE;
     }
+
+    if (!signingPubKey.empty())
+    {
+        if (!pq::isSigningKey(makeSlice(signingPubKey), rules))
+        {
+            JLOG(j.debug()) << "preflightCheckSigningKeys: invalid signing key";
+            return temBAD_SIGNATURE;
+        }
+        if (rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(makeSlice(signingPubKey)))
+        {
+            JLOG(j.debug()) << "preflightCheckSigningKeys: weak Ed25519 signing key";
+            return temBAD_SIGNATURE;
+        }
+    }
+
+    if (sigObject.isFieldPresent(sfSigners))
+    {
+        for (auto const& signer : sigObject.getFieldArray(sfSigners))
+        {
+            auto const spk = signer.getFieldVL(sfSigningPubKey);
+            if (spk.empty())
+                continue;
+            if (!pq::isSigningKey(makeSlice(spk), rules))
+            {
+                JLOG(j.debug()) << "preflightCheckSigningKeys: invalid multi-sig signing key";
+                return temBAD_SIGNATURE;
+            }
+            if (rules.enabled(fixCleanup3_5_0) && isWeakEd25519Key(makeSlice(spk)))
+            {
+                JLOG(j.debug()) << "preflightCheckSigningKeys: weak Ed25519 multi-sig signing key";
+                return temBAD_SIGNATURE;
+            }
+        }
+    }
+
     return tesSUCCESS;
 }
 
@@ -161,7 +205,7 @@ preflightCheckSimulateKeys(ApplyFlags flags, STObject const& sigObject, beast::J
             }
         }
 
-        Slice const signingPubKey = sigObject[sfSigningPubKey];
+        auto const signingPubKey = sigObject.getFieldVL(sfSigningPubKey);
         if (!signingPubKey.empty())
         {
             // trying to single-sign _and_ multi-sign a transaction
@@ -223,6 +267,14 @@ preflight1Sponsor(PreflightContext const& ctx)
         return temMALFORMED;
     }
 
+    if (hasSponsorSig)
+    {
+        auto const sponsorSig = ctx.tx.getFieldObject(sfSponsorSignature);
+        if (auto const ret = detail::preflightCheckSigningKeys(
+                sponsorSig, ctx.rules, ctx.j, !ctx.tx.isFlag(tfInnerBatchTxn)))
+            return ret;
+    }
+
     return tesSUCCESS;
 }
 
@@ -269,7 +321,7 @@ Transactor::preflight1(PreflightContext const& ctx, std::uint32_t flagMask)
         return temBAD_FEE;
     }
 
-    if (auto const ret = detail::preflightCheckSigningKey(ctx.tx, ctx.rules, ctx.j))
+    if (auto const ret = detail::preflightCheckSigningKeys(ctx.tx, ctx.rules, ctx.j))
         return ret;
 
     // An AccountTxnID field constrains transaction ordering more than the
@@ -294,6 +346,15 @@ Transactor::preflight1(PreflightContext const& ctx, std::uint32_t flagMask)
     if (auto const ter = preflight1Sponsor(ctx); !isTesSuccess(ter))
         return ter;
 
+    if (ctx.rules.enabled(fixCleanup3_5_0))
+    {
+        if (std::string reason; !isArrayElementOkay(ctx.tx, reason))
+        {
+            JLOG(ctx.j.debug()) << "preflight1: " << reason;
+            return temMALFORMED;
+        }
+    }
+
     return tesSUCCESS;
 }
 
@@ -317,16 +378,22 @@ Transactor::preflight2(PreflightContext const& ctx)
     // batch.
     if (ctx.tx.isFlag(tfInnerBatchTxn))
     {
+        // LCOV_EXCL_START preflight1 returned for each of the two conditions
         if (!ctx.rules.enabled(featureBatchV1_1))
             return temINVALID_FLAG;
         if (!ctx.parentBatchId.has_value())
             return temINVALID_INNER_BATCH;
+        // LCOV_EXCL_STOP
         return tesSUCCESS;
     }
     // Do not add any checks after this point that are relevant for
     // batch inner transactions. They will be skipped.
 
-    auto const sigValid = checkValidity(ctx.registry.get().getHashRouter(), ctx.tx, ctx.rules);
+    auto const sigValid = checkValidity(
+        ctx.registry.get().getHashRouter(),
+        ctx.tx,
+        ctx.rules,
+        ctx.registry.get().getNetworkIDService().getNetworkID());
     if (sigValid.first == Validity::SigBad)
     {
         JLOG(ctx.j.debug()) << "preflight2: bad signature. " << sigValid.second;
@@ -734,7 +801,7 @@ Transactor::checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j
             return tefPAST_SEQ;
         }
     }
-    else if (tSeqProx.isTicket())
+    else if (tSeqProx.isTicket())  // LCOV_EXCL_LINE a SeqProxy is a sequence or a ticket
     {
         // Bypass the type comparison. Apples and oranges.
         if (aSeq.value() <= tSeqProx.value())
@@ -801,10 +868,30 @@ Transactor::checkPriorTxAndLastLedger(PreclaimContext const& ctx)
     return tesSUCCESS;
 }
 
+namespace {
+
+// A SetManifest is not signed by its Account, so it does not consume the
+// account's sequence and does not record itself in sfAccountTxnID.
+bool
+isUnsignedEnvelope(STTx const& tx)
+{
+    return tx.getTxnType() == ttMANIFEST_SET;
+}
+
+}  // namespace
+
 TER
 Transactor::consumeSeqProxy(SLE::pointer const& sleAccount)
 {
     XRPL_ASSERT(sleAccount, "xrpl::Transactor::consumeSeqProxy : non-null account");
+
+    // A SetManifest carries the sequence of its Account and does not consume
+    // it: the Account did not sign the transaction. Handling it here rather
+    // than in apply() also covers reset(), which consumes again on the tec
+    // and failed-invariant path.
+    if (isUnsignedEnvelope(ctx_.tx))
+        return tesSUCCESS;
+
     SeqProxy const seqProxy = ctx_.tx.getSeqProxy();
     if (seqProxy.isSeq())
     {
@@ -931,14 +1018,16 @@ Transactor::apply()
         preFeeBalance_ = STAmount{(*sle)[sfBalance]}.xrp();
 
         TER result = consumeSeqProxy(sle);
+        // LCOV_EXCL_START preclaim checked the same sequence in the same view
         if (!isTesSuccess(result))
             return result;
+        // LCOV_EXCL_STOP
 
         result = payFee();
         if (!isTesSuccess(result))
             return result;
 
-        if (sle->isFieldPresent(sfAccountTxnID))
+        if (sle->isFieldPresent(sfAccountTxnID) && !isUnsignedEnvelope(ctx_.tx))
             sle->setFieldH256(sfAccountTxnID, ctx_.tx.getTransactionID());
 
         view().update(sle);
@@ -946,6 +1035,53 @@ Transactor::apply()
 
     return doApply();
 }
+
+namespace {
+
+// Test that the PQPublicKey entry of each account reference of a transaction
+// exists in the view it is applied to, then take the verdict on its
+// signatures.
+//
+// A good verdict that checkValidity kept for the transaction ID stands: a key
+// id binds its key, so only the existence of the entry differs between the
+// ledger that screened the transaction and this view. With no kept verdict
+// the signatures are verified against this view.
+[[nodiscard]] NotTEC
+checkPQKeyReferences(PreclaimContext const& ctx)
+{
+    auto const& rules = ctx.view.rules();
+    if (!pq::isEnabled(rules))
+        return tesSUCCESS;
+
+    if (ctx.tx.pqKeyReferences().empty())
+        return tesSUCCESS;
+
+    if (hasUnresolvedPQKeyReference(ctx.tx, ctx.view))
+    {
+        JLOG(ctx.j.trace()) << "checkSign: a key reference has no PQPublicKey entry";
+        return terNO_PQ_KEY;
+    }
+
+    // A simulation carries no signatures.
+    if ((ctx.flags & TapDryRun) != 0u)
+        return tesSUCCESS;
+
+    auto const [validity, reason] = checkValidity(
+        ctx.registry.get().getHashRouter(),
+        ctx.tx,
+        rules,
+        ctx.registry.get().getNetworkIDService().getNetworkID(),
+        &ctx.view);
+    if (validity == Validity::SigBad)
+    {
+        JLOG(ctx.j.trace()) << "checkSign: " << reason;
+        return tefBAD_SIGNATURE;
+    }
+
+    return tesSUCCESS;
+}
+
+}  // namespace
 
 NotTEC
 Transactor::checkSign(
@@ -1016,14 +1152,15 @@ Transactor::checkSign(
     // Check Single Sign
     XRPL_ASSERT(!pkSigner.empty(), "xrpl::Transactor::checkSign : non-empty signer");
 
-    if (!enabledPublicKeyType(makeSlice(pkSigner), view.rules()))
+    auto const idSignerOpt = pq::signingKeyAccountID(makeSlice(pkSigner), view.rules());
+    if (!idSignerOpt)
     {
         JLOG(j.trace()) << "checkSign: signing public key type is unknown";
         return tefBAD_AUTH;  // FIXME: should be better error!
     }
 
     // Look up the account.
-    auto const idSigner = calcAccountID(PublicKey(makeSlice(pkSigner)));
+    auto const idSigner = *idSignerOpt;
     auto const sleAccount = view.read(keylet::account(idAccount));
     if (!sleAccount)
     {
@@ -1043,9 +1180,31 @@ Transactor::checkSign(
 NotTEC
 Transactor::checkSign(PreclaimContext const& ctx)
 {
-    auto const idAccount = ctx.tx.isFieldPresent(sfDelegate) ? ctx.tx.getAccountID(sfDelegate)
-                                                             : ctx.tx.getAccountID(sfAccount);
-    return checkSign(ctx.view, ctx.flags, ctx.parentBatchId, idAccount, ctx.tx, ctx.j);
+    // The signatures of a batch inner transaction are not checked.
+    if (!ctx.parentBatchId)
+    {
+        if (auto const ret = checkPQKeyReferences(ctx); !isTesSuccess(ret))
+            return ret;
+    }
+
+    return checkSign(ctx.view, ctx.flags, ctx.parentBatchId, ctx.tx.getInitiator(), ctx.tx, ctx.j);
+}
+
+NotTEC
+Transactor::checkSignerAuthorization(ReadView const& view, STTx const& tx, beast::Journal j)
+{
+    // checkValidity verified no signature whose account reference the view cannot resolve.
+    if (pq::isEnabled(view.rules()) && hasUnresolvedPQKeyReference(tx, view))
+        return terNO_PQ_KEY;
+
+    // `checkSign` asserts a signing key unless the transaction is multi-signed.
+    if (tx.getFieldVL(sfSigningPubKey).empty() && !tx.isFieldPresent(sfSigners))
+        return tefBAD_AUTH;
+
+    if (NotTEC const result = xrpl::invokeCheckPermission(view, tx); !isTesSuccess(result))
+        return result;
+
+    return checkSign(view, TapNone, std::nullopt, tx.getInitiator(), tx, j);
 }
 
 NotTEC
@@ -1148,18 +1307,18 @@ Transactor::checkMultiSign(
 
         // spk being non-empty in non-simulate is checked in
         // STTx::checkMultiSign
-        if (!spk.empty() && !enabledPublicKeyType(makeSlice(spk), view.rules()))
-        {
-            JLOG(j.trace()) << "checkMultiSign: signing public key type is unknown";
-            return tefBAD_SIGNATURE;
-        }
-
         XRPL_ASSERT(
             (flags & TapDryRun) || !spk.empty(),
             "xrpl::Transactor::checkMultiSign : non-empty signer or "
             "simulation");
-        AccountID const signingAcctIDFromPubKey =
-            spk.empty() ? txSignerAcctID : calcAccountID(PublicKey(makeSlice(spk)));
+        auto const fromPubKey =
+            spk.empty() ? txSignerAcctID : pq::signingKeyAccountID(makeSlice(spk), view.rules());
+        if (!fromPubKey)
+        {
+            JLOG(j.trace()) << "checkMultiSign: signing public key type is unknown";
+            return tefBAD_SIGNATURE;
+        }
+        AccountID const signingAcctIDFromPubKey = *fromPubKey;
 
         // Verify that the signingAcctID and the signingAcctIDFromPubKey
         // belong together.  Here are the rules:
@@ -1408,6 +1567,24 @@ Transactor::reset(XRPAmount fee)
     }
 
     return {ter, fee};
+}
+
+std::pair<TER, XRPAmount>
+Transactor::resetToFeeClaim(TER result, XRPAmount fee)
+{
+    auto const [resetResult, resetFee] = reset(fee);
+    if (!isTesSuccess(resetResult))
+        return {resetResult, resetFee};
+
+    // Re-check invariants against the post-reset (fee-claim only) state.
+    // The transaction's effects are gone, so the transaction-specific
+    // invariants no longer apply and only the protocol invariants are
+    // re-run. A failure here excludes the tx from the ledger, whatever the
+    // result being claimed was.
+    if (checkInvariants(result, resetFee, InvariantScope::ProtocolOnly) != result)
+        return {tefINVARIANT_FAILED, resetFee};
+
+    return {result, resetFee};
 }
 
 FeePayer
@@ -1680,21 +1857,8 @@ Transactor::operator()()
     if (result == tecINVARIANT_FAILED)
     {
         // Fee-claim reset: roll the transaction's effects back so that
-        // only the fee deduction remains. This is the reset referenced
-        // by InvariantScope::ProtocolOnly.
-        auto const resetResult = reset(fee);
-        if (!isTesSuccess(resetResult.first))
-            result = resetResult.first;
-
-        fee = resetResult.second;
-
-        // Re-check invariants against the post-reset (fee-claim only)
-        // state. The transaction's effects are gone, so the
-        // transaction-specific invariants no longer apply and only the
-        // protocol invariants are re-run. A failure here escalates to
-        // tefINVARIANT_FAILED and excludes the tx from the ledger.
-        if (isTesSuccess(result) || isTecClaim(result))
-            result = checkInvariants(result, fee, InvariantScope::ProtocolOnly);
+        // only the fee deduction remains.
+        std::tie(result, fee) = resetToFeeClaim(result, fee);
     }
 
     // We ran through the invariant checker, which can, in some cases,
@@ -1721,7 +1885,36 @@ Transactor::operator()()
         ctx_.destroyXRP(fee);
 
     // Once we call apply, we will no longer be able to look at view()
-    metadata = ctx_.apply(result);
+    auto outcome = ctx_.apply(result);
+
+    if (outcome.metaDataTooLarge)
+    {
+        // The metadata does not fit in a transaction entry, so nothing was
+        // written. Replace the result with a tecOVERSIZE fee claim from a
+        // plain reset.
+        //
+        // TapFailHard is not re-checked here. It is only ever set on the
+        // open-ledger submission path, and metadata is only built on a
+        // closed ledger or in a dry run, so this branch cannot run with it.
+        std::tie(result, fee) = resetToFeeClaim(tecOVERSIZE, fee);
+        if (result != tecOVERSIZE)
+            return logger(result, false);
+
+        // The reset discarded the fee destroyed above along with the view.
+        if (!view().open() && fee != beast::kZero)
+            ctx_.destroyXRP(fee);
+
+        outcome = ctx_.apply(result);
+        if (outcome.metaDataTooLarge)
+        {
+            // Fee claims also consume the Ticket and delete its proposal. If that
+            // metadata cannot fit, reject without charging or applying anything.
+            ctx_.discard();
+            return logger(tefTOO_BIG, false);
+        }
+    }
+
+    metadata = std::move(outcome.metadata);
 
     if ((ctx_.flags() & TapDryRun) != 0u)
         return logger(result, false, std::move(metadata));

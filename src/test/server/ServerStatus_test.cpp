@@ -1165,6 +1165,8 @@ class ServerStatus_test : public beast::unit_test::Suite, public beast::test::En
         using namespace test::jtx;
         Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
                     cfg->elbSupport = true;
+                    cfg->localLoadFeeUpdatesEnabled = false;
+
                     return cfg;
                 })};
 

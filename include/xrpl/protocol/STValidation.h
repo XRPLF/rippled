@@ -8,7 +8,8 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/instrumentation.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SOTemplate.h>
@@ -40,16 +41,18 @@ class STValidation final : public STObject, public CountedObject<STValidation>
 {
     bool trusted_ = false;
 
-    // Determines the validity of the signature in this validation; unseated
-    // optional if we haven't yet checked it, a boolean otherwise.
+    /**
+     * Determines the validity of the signature in this validation; unseated
+     * optional if we haven't yet checked it, a boolean otherwise.
+     */
     mutable std::optional<bool> valid_;
 
-    // The public key associated with the key used to sign this validation
+    /**
+     * The public key associated with the key used to sign this validation
+     */
     PublicKey const signingPubKey_;
 
-    // The ID of the validator that issued this validation. For validators
-    // that use manifests this will be derived from the master public key.
-    NodeID const nodeID_;
+    NodeID nodeID_;  ///< The ID of the validator that issued this validation; setNodeID updates it.
 
     NetClock::time_point seenTime_;
 
@@ -60,14 +63,10 @@ public:
 
      * @var DeserializeOptions::checkSignature
      * Whether to verify the data was signed properly
-     *
-     * @var DeserializeOptions::requireCanonicalOrder
-     * Whether to require the fields to be in canonical order
      */
     struct DeserializeOptions
     {
         bool checkSignature;
-        bool requireCanonicalOrder;
     };
 
     /**
@@ -82,10 +81,42 @@ public:
      *                     public key.
      * @param options Options controlling deserialization
      *
-     * @note Throws if the object is not valid
+     * @note Throws if the object is not valid. This includes fields that are
+     *       not in canonical order: xrpld always serializes validations in
+     *       canonical order, so other orders come only from a faulty or
+     *       malicious peer. Rejecting them also keeps a validation's raw bytes,
+     *       and so its suppression key, unique.
      */
     template <class LookupNodeID>
     STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, DeserializeOptions options);
+
+    /**
+     * Construct a STValidation from a peer from serialized data whose
+     * sfSigningPubKey may be a validator reference.
+     *
+     * The object keeps the reference in sfSigningPubKey, so the signing hash
+     * covers it. getSignerPublic() returns the signing key that the reference
+     * names, and the signature verifies with that key.
+     *
+     * @param sit Iterator over serialized data
+     * @param lookupNodeID As in the constructor above; called with the
+     *                     signing key, never with the reference
+     * @param resolveReference Invocable with signature
+     *                         std::optional<PublicKey>(PublicKey const&),
+     *                         called with a validator reference and
+     *                         returning the signing key it names, or
+     *                         std::nullopt when it names none
+     * @param options Options controlling deserialization
+     *
+     * @note Throws if the object is not valid, and if a validator reference
+     *       names no signing key
+     */
+    template <class LookupNodeID, class ResolveReference>
+    STValidation(
+        SerialIter& sit,
+        LookupNodeID&& lookupNodeID,
+        ResolveReference&& resolveReference,
+        DeserializeOptions options);
 
     /**
      * Construct, sign and trust a new STValidation issued by this node.
@@ -95,6 +126,8 @@ public:
      * @param secretKey The current signing secret key
      * @param nodeID ID corresponding to node's public master key
      * @param f callback function to "fill" the validation with necessary data
+     * @param reference validatorReference(pk), to write to sfSigningPubKey in
+     *                  place of pk; std::nullopt writes pk
      */
     template <typename F>
     STValidation(
@@ -102,7 +135,8 @@ public:
         PublicKey const& pk,
         SecretKey const& sk,
         NodeID const& nodeID,
-        F&& f);
+        F&& f,
+        std::optional<PublicKey> const& reference = std::nullopt);
 
     // Hash of the validated ledger
     [[nodiscard]] UInt256
@@ -152,6 +186,14 @@ public:
     void
     setSeen(NetClock::time_point s);
 
+    /**
+     * Set the NodeID the validation is stored under once its trust is decided.
+     *
+     * @param nodeID NodeID derived from the master public key a manifest maps the signer to
+     */
+    void
+    setNodeID(NodeID const& nodeID);
+
     [[nodiscard]] Blob
     getSerialized() const;
 
@@ -177,6 +219,18 @@ private:
     static SOTemplate const&
     validationFormat();
 
+    /**
+     * Deserializes a validation and applies the validation format to it.
+     *
+     * @param sit The serialized validation
+     * @return The deserialized object
+     *
+     * @note Throws if the object is not valid, including if its fields are not
+     *       in canonical order
+     */
+    static STObject
+    deserializeInCanonicalOrder(SerialIter& sit);
+
     STBase*
     copy(std::size_t n, void* buf) const override;
     STBase*
@@ -187,17 +241,34 @@ private:
 
 template <class LookupNodeID>
 STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, DeserializeOptions options)
-    : STObject(validationFormat(), sit, sfValidation, options.requireCanonicalOrder)
-    , signingPubKey_([this] {
+    : STValidation(
+          sit,
+          std::forward<LookupNodeID>(lookupNodeID),
+          [](PublicKey const&) { return std::optional<PublicKey>{}; },
+          options)
+{
+}
+
+template <class LookupNodeID, class ResolveReference>
+STValidation::STValidation(
+    SerialIter& sit,
+    LookupNodeID&& lookupNodeID,
+    ResolveReference&& resolveReference,
+    DeserializeOptions options)
+    : STObject(deserializeInCanonicalOrder(sit))
+    , signingPubKey_([this, &resolveReference] -> PublicKey {
         auto const spk = getFieldVL(sfSigningPubKey);
 
-        // Validations are signed with either the legacy secp256k1 key
-        // (pre-amendment) or the new dilithium key (post-amendment). Mixed
-        // sets are expected during the rolling upgrade. Ed25519 has never
-        // been valid for validations and is still rejected. verifyDigest()
-        // dispatches per keytype.
-        auto const kt = publicKeyType(makeSlice(spk));
-        if (kt != KeyType::Secp256k1 && kt != KeyType::Dilithium)
+        if (isValidatorReference(makeSlice(spk)))
+        {
+            auto const key = resolveReference(PublicKey{makeSlice(spk)});
+            if (!key ||
+                !isKeyAllowed(*key, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
+                Throw<std::runtime_error>("Unresolved validator reference in validation");
+            return *key;
+        }
+
+        if (!isKeyAllowed(makeSlice(spk), KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
             Throw<std::runtime_error>("Invalid public key in validation");
 
         return PublicKey{makeSlice(spk)};
@@ -222,6 +293,8 @@ STValidation::STValidation(SerialIter& sit, LookupNodeID&& lookupNodeID, Deseria
  * @param secretKey The current signing secret key
  * @param nodeID ID corresponding to node's public master key
  * @param f callback function to "fill" the validation with necessary data
+ * @param reference validatorReference(pk), to write to sfSigningPubKey in
+ *                  place of pk; std::nullopt writes pk
  */
 template <typename F>
 STValidation::STValidation(
@@ -229,7 +302,8 @@ STValidation::STValidation(
     PublicKey const& pk,
     SecretKey const& sk,
     NodeID const& nodeID,
-    F&& f)
+    F&& f,
+    std::optional<PublicKey> const& reference)
     : STObject(validationFormat(), sfValidation)
     , signingPubKey_(pk)
     , nodeID_(nodeID)
@@ -240,13 +314,14 @@ STValidation::STValidation(
         "xrpl::STValidation::STValidation(PublicKey, SecretKey) : nonzero "
         "node");
 
-    // First, set our own public key. Only secp256k1 (legacy) and dilithium
-    // (post-quantum) are valid for signing validations; Ed25519 has never
-    // been supported here.
-    if (auto const kt = publicKeyType(pk); kt != KeyType::Secp256k1 && kt != KeyType::Dilithium)
-        logicError("Validation signing requires secp256k1 or dilithium key");
+    // First, set our own public key:
+    if (!isKeyAllowed(pk, KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()))
+        logicError("The algorithm of this key cannot sign validations");
 
-    setFieldVL(sfSigningPubKey, pk.slice());
+    if (reference && reference != validatorReference(pk))
+        logicError("Validation reference does not name the signing key");
+
+    setFieldVL(sfSigningPubKey, reference ? reference->slice() : pk.slice());
     setFieldU32(sfSigningTime, signTime.time_since_epoch().count());
 
     // Perform additional initialization
@@ -302,6 +377,13 @@ inline void
 STValidation::setSeen(NetClock::time_point s)
 {
     seenTime_ = s;
+}
+
+inline void
+STValidation::setNodeID(NodeID const& nodeID)
+{
+    XRPL_ASSERT(nodeID.isNonZero(), "xrpl::STValidation::setNodeID : nonzero node");
+    nodeID_ = nodeID;
 }
 
 }  // namespace xrpl

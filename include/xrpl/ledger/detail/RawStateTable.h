@@ -1,6 +1,7 @@
 #pragma once
 
 #include <xrpl/basics/ByteUtilities.h>
+#include <xrpl/basics/Mutex.hpp>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/ledger/RawView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -42,6 +43,7 @@ public:
                   kInitialBufferSize),
           }
         , items_{rhs.items_, monotonicResource_.get()}
+        , erasedRuns_{std::make_unique<xrpl::Mutex<ErasedRuns>>(*rhs.erasedRuns_->lock())}
         , dropsDestroyed_{rhs.dropsDestroyed_} {};
 
     RawStateTable(RawStateTable&&) = default;
@@ -115,6 +117,20 @@ private:
     // easily moved.
     std::unique_ptr<boost::container::pmr::monotonic_buffer_resource> monotonicResource_;
     ItemsT items_;
+
+    // Memo of contiguous runs of erased base keys, so succ() stays linear
+    // instead of quadratic when transactions in one open ledger walk a
+    // directory that earlier transactions deleted from (e.g. payments consuming
+    // a deep order book). runs[a] = b means every key of `base` in (a, b] is
+    // erased in items_. Facts depend only on the immutable base and on erasures,
+    // so they stay valid until an erased key is re-inserted (insert() clears the
+    // memo). Unlike ApplyStateTable, a published OpenView is read by several
+    // threads at once and succ() writes the memo, so the map is wrapped in an
+    // xrpl::Mutex that makes it unreachable without holding the lock. Held by
+    // pointer so the table stays movable (xrpl::Mutex is not movable).
+    using ErasedRuns = std::map<key_type, key_type>;
+    std::unique_ptr<xrpl::Mutex<ErasedRuns>> erasedRuns_ =
+        std::make_unique<xrpl::Mutex<ErasedRuns>>();
 
     XRPAmount dropsDestroyed_{0};
 };

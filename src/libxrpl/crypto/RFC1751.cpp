@@ -306,7 +306,7 @@ RFC1751::standard(std::string& strWord)
     }
 }
 
-// Binary search of dictionary.
+// Binary search of dictionary over the half-open range [iMin, iMax).
 int
 RFC1751::wsrch(std::string_view strWord, int iMin, int iMax)
 {
@@ -359,7 +359,8 @@ RFC1751::etob(std::string& strData, std::vector<std::string> vsHuman)
 
         standard(strWord);
 
-        auto const v = wsrch(strWord, l < 4 ? 0 : 571, l < 4 ? 570 : 2048);
+        // Words of 1-3 letters are at [0, 571); 4-letter words at [571, 2048).
+        auto const v = wsrch(strWord, l < 4 ? 0 : 571, l < 4 ? 571 : 2048);
 
         if (v < 0)
             return 0;
