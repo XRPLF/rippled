@@ -7,8 +7,10 @@ extern "C" char const* __@name@_default_options()
     return R"xrpl(@options@)xrpl";
 }
 
+#if @has_suppressions@
 extern "C" char const* __@name@_default_suppressions();
 extern "C" char const* __@name@_default_suppressions()
 {
     return R"xrpl(@suppressions@)xrpl";
 }
+#endif

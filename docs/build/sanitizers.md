@@ -62,7 +62,7 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > so a system GCC needs the static runtime libraries installed.
    > Combining UBSan with ASan or TSan keeps the shared runtimes.
 
-4. Optionally, set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
+4. Optionally, set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `MSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
 
    > [!NOTE]
    > Every executable has the `runtime-*-options.txt` options and the `*.supp` suppressions of its sanitizers compiled in,
@@ -105,21 +105,24 @@ The options that are compiled into a binary decide what a finding that is not su
 | -------------------------- | -------------------- | -------------------- |
 | AddressSanitizer           | `halt_on_error=true` | stops with status 1  |
 | UndefinedBehaviorSanitizer | `halt_on_error=true` | stops with status 1  |
+| MemorySanitizer            | `halt_on_error=true` | stops with status 1  |
 | ThreadSanitizer            | `halt_on_error=true` | stops with status 66 |
 
 LeakSanitizer reports a leak when the process exits, and the AddressSanitizer option then makes
 the exit status 1.
 
-To continue after a finding, set `halt_on_error=false` in `ASAN_OPTIONS`, `UBSAN_OPTIONS` or
-`TSAN_OPTIONS`.
-AddressSanitizer can continue because the build has `-fsanitize-recover=address`.
+To continue after a finding, set `halt_on_error=false` in `ASAN_OPTIONS`, `MSAN_OPTIONS`,
+`UBSAN_OPTIONS` or `TSAN_OPTIONS`.
+AddressSanitizer and MemorySanitizer can continue because the builds have
+`-fsanitize-recover=address` and `-fsanitize-recover=memory`.
 A process that continues exits with status 0 if nothing else fails, so read its output.
-A ThreadSanitizer process that continues exits with status 66 at its end.
+A ThreadSanitizer process that continues exits with status 66 at its end, and a MemorySanitizer
+process with status 1.
 After a first AddressSanitizer finding, memory can be damaged, so a later report or failure of the
 same process can be a consequence of the first one.
 
 CI continues. The test steps of `reusable-build-test-config.yml` set `halt_on_error=0` in the
-three variables, so that one run shows every finding. `TSAN_OPTIONS` also has `exitcode=0`, so
+four variables, so that one run shows every finding. `TSAN_OPTIONS` also has `exitcode=0`, so
 that the later test steps run after a report, and `abort_on_error=1`, so that a crash still fails
 its test step. After the tests, `.github/scripts/report-sanitizer-findings.sh` counts the reports
 in the test logs by kind, and fails the job if there is one.
@@ -196,7 +199,7 @@ SANITIZERS=memory conan install .. --output-folder . \
     --build missing --settings build_type=Debug --profile:all sanitizers
 ```
 
-MSan has no runtime suppressions file and no compiled-in options, and stops at the first report. To skip instrumenting a file,
+MSan has no runtime suppressions file. To skip instrumenting a file,
 add it under a `[memory]` section of [`sanitizer-ignorelist.txt`](#sanitizer-ignorelisttxt).
 
 ```bash

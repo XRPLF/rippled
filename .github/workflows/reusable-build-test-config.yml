@@ -129,7 +129,8 @@ jobs:
       XRPLD_TESTS_LOG: xrpld-tests.log
       EMBEDDED_TESTS_LOG: embedded-tests.log
       # The binaries stop at a sanitizer finding. With this option the test steps
-      # continue, and the report step fails the job after them.
+      # continue, and the report step fails the job after them. An MSan process
+      # that had a finding exits with status 1, which fails its own step.
       SANITIZER_CONTINUE: halt_on_error=0
       # A ThreadSanitizer process that continues exits with status 66 after a
       # report, and exitcode=0 lets the later test steps run. It exits with the
@@ -350,6 +351,7 @@ jobs:
         working-directory: ${{ runner.os == 'Windows' && format('{0}/{1}', env.BUILD_DIR, inputs.build_type) || env.BUILD_DIR }}
         env:
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          MSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
@@ -361,6 +363,7 @@ jobs:
         working-directory: ${{ runner.os == 'Windows' && format('{0}/{1}', env.BUILD_DIR, inputs.build_type) || env.BUILD_DIR }}
         env:
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          MSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
@@ -373,6 +376,7 @@ jobs:
         env:
           BUILD_NPROC: ${{ steps.nproc.outputs.nproc }}
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          MSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
