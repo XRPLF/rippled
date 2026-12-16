@@ -38,6 +38,10 @@ The "Trivial" label means a PR needs one approval instead of two (see [CONTRIBUT
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the directory-by-directory map of the codebase.
 
+## Naming
+
+The project, the server, and its binary are named `xrpld`. Use `xrpld` in new code, comments, and docs.
+
 ## Keeping docs current
 
 When you add or change a convention, or touch a subsystem that has its own `AGENTS.md`, `README.md`, or `ARCHITECTURE.md`, update that documentation in the same change rather than leaving it stale.

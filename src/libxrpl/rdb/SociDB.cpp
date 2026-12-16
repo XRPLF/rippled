@@ -34,8 +34,6 @@
 
 namespace xrpl {
 
-static auto gCheckpointPageCount = 1000;
-
 namespace detail {
 
 std::string
@@ -348,7 +346,7 @@ protected:
     static int
     sqliteWALHook(void* cpId, sqlite3* conn, char const* dbName, int walSize)
     {
-        if (walSize >= gCheckpointPageCount)
+        if (walSize >= kCheckpointPageCount)
         {
             if (auto const checkpointer =
                     checkpointerFromId(reinterpret_cast<std::uintptr_t>(cpId)))

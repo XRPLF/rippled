@@ -87,6 +87,7 @@ set(test_modules
     nodestore
     peerfinder
     protocol
+    rdb
     resource
     shamap
     tx
