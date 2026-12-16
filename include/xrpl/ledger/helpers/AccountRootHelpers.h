@@ -317,10 +317,21 @@ getPseudoAccountFields();
  * Returns true if and only if sleAcct is a pseudo-account of any kind
  * (i.e. carries at least one field flagged with SField::kSmdPseudoAccount).
  *
- * Returns false if sleAcct is:
- * - NOT a pseudo-account OR
- * - NOT a ltACCOUNT_ROOT OR
- * - null pointer
+ * Takes an SLE, not an entry, for code that has no view-bound entry, such as the invariant checks
+ * that visit entries. isPseudoAccount(AccountRootEntryR) uses it.
+ *
+ * @param sleAcct The SLE to check
+ * @return False if sleAcct is not a pseudo-account, not a ltACCOUNT_ROOT, or a null pointer
+ */
+[[nodiscard]] bool
+isPseudoAccountSle(SLE::ConstRef sleAcct);
+
+/**
+ * Returns true if and only if sleAcct is a pseudo-account of any kind
+ * (i.e. carries at least one field flagged with SField::kSmdPseudoAccount).
+ *
+ * @param sleAcct The account entry to check
+ * @return False if the entry is not a pseudo-account, not a ltACCOUNT_ROOT, or does not exist
  */
 [[nodiscard]] bool
 isPseudoAccount(AccountRootEntryR const& sleAcct);
