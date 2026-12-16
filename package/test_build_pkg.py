@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cspell:words nostrip
 """
 Tests for build_pkg.py.
 
