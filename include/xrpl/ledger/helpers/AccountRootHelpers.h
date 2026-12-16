@@ -191,6 +191,7 @@ adjustLoanBrokerOwnerCount(
     std::int32_t delta,
     beast::Journal j);
 
+// TODO: Port the callers to AccountRootEntry::transferRate() and remove this shim.
 /**
  * Returns IOU issuer transfer fee as Rate. Rate specifies
  * the fee as fractions of 1 billion. For example, 1% transfer rate
