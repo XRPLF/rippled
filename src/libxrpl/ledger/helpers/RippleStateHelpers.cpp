@@ -763,8 +763,8 @@ removeEmptyHolding(
     if (line->isFlag(lsfLowReserve))
     {
         // Clear reserve for low account.
-        auto sleLowAccount =
-            AccountRootEntryW(line->getFieldAmount(sfLowLimit).getIssuer(), ctx.view, journal);
+        AccountRootEntryW sleLowAccount(
+            line->getFieldAmount(sfLowLimit).getIssuer(), ctx.view, journal);
         if (!sleLowAccount)
             return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -782,8 +782,8 @@ removeEmptyHolding(
     if (line->isFlag(lsfHighReserve))
     {
         // Clear reserve for high account.
-        auto sleHighAccount =
-            AccountRootEntryW(line->getFieldAmount(sfHighLimit).getIssuer(), ctx.view, journal);
+        AccountRootEntryW sleHighAccount(
+            line->getFieldAmount(sfHighLimit).getIssuer(), ctx.view, journal);
         if (!sleHighAccount)
             return tecINTERNAL;  // LCOV_EXCL_LINE
 

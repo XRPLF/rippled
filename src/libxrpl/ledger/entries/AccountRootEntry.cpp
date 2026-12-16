@@ -372,7 +372,7 @@ AccountRootEntry<ViewT>::decreaseOwnerCount(
 {
     XRPL_ASSERT(
         count != 0 && count <= std::numeric_limits<std::int32_t>::max(),
-        "xrpl::decreaseOwnerCount : count in signed delta range");
+        "xrpl::AccountRootEntry::decreaseOwnerCount : count in signed delta range");
     if (count == 0 || count > std::numeric_limits<std::int32_t>::max())
         return;  // LCOV_EXCL_LINE
 
