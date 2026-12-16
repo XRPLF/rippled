@@ -232,5 +232,7 @@ class Xrpl(ConanFile):
             "xxhash::xxhash",
             "zlib::zlib",
         ]
+        if self.options.jemalloc:
+            libxrpl.requires.append("jemalloc::jemalloc")
         if self.options.rocksdb:
             libxrpl.requires.append("rocksdb::librocksdb")
