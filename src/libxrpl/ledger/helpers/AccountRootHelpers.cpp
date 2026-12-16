@@ -390,7 +390,7 @@ decreaseOwnerCountForObject(
         return;  // LCOV_EXCL_LINE
 
     auto sponsorSle = getLedgerEntryReserveSponsor(view, objectSle, j);
-    decreaseOwnerCount(view, accountSle, sponsorSle ? &*sponsorSle : nullptr, count, j);
+    decreaseOwnerCount(view, accountSle, sponsorPtr(sponsorSle), count, j);
 }
 
 void
@@ -546,8 +546,8 @@ getPseudoAccountFields()
     return kPseudoFields;
 }
 
-[[nodiscard]] bool
-isPseudoAccount(AccountRootEntryR const& sleAcct)
+bool
+isPseudoAccountSle(SLE::ConstRef sleAcct)
 {
     // Intentionally use defensive coding here because it's cheap and makes the
     // semantics of true return value clean.
@@ -555,6 +555,12 @@ isPseudoAccount(AccountRootEntryR const& sleAcct)
         std::ranges::any_of(getPseudoAccountFields(), [&sleAcct](SField const* sf) {
                return sleAcct->isFieldPresent(*sf);
            });
+}
+
+bool
+isPseudoAccount(AccountRootEntryR const& sleAcct)
+{
+    return sleAcct && isPseudoAccountSle(sleAcct.rawSle());
 }
 
 std::expected<SLE::Pointer, TER>
