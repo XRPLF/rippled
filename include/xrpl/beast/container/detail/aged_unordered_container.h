@@ -268,7 +268,9 @@ private:
      * from it.
      *
      * The hash table copies the hash function and the key equality in each lookup, so a copy of
-     * them must be cheap. A copy of them may throw. A swap of them must not throw.
+     * them must be cheap. A copy of them may throw. A swap of them must not throw. A call of them
+     * must not throw: a rehash that fails in the middle removes elements from the hash table that
+     * the container still has in its age list.
      */
     class Table
     {
