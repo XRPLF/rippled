@@ -327,6 +327,9 @@ class InvariantsVaultLending_test : public InvariantsBase
             return [&, noRipple](Account const& a1, Account const& a2, Env& env) {
                 env.fund(XRP(1000), a3);
                 env(fset(a1, asfDefaultRipple));
+                // Closing replays a ledger's transactions in canonical order, not the order sent.
+                // Close here so the issuer has DefaultRipple before the holders' trust lines exist.
+                env.close();
                 PrettyAsset const usd = a1["USD"];
                 env(trust(a2, usd(1000)));
                 env(trust(a3, usd(1000)));
