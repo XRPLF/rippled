@@ -15,7 +15,6 @@
 #include <xrpl/protocol/STVector256.h>
 #include <xrpl/protocol/TER.h>
 
-#include <memory>
 #include <set>
 #include <utility>
 
