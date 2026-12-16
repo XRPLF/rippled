@@ -279,7 +279,9 @@ TEST_F(CommandsTest, dilithium_token)
     toFile.outFile = file("token.txt");
     ASSERT_EQ(run("create_token", {}, toFile).rc, EXIT_SUCCESS);
     auto const token = loadTokenFile(*toFile.outFile);
-    EXPECT_EQ(token.validationSecret.size(), SecretKey::kDilithiumSize);
+    // A Dilithium signing secret is the 2560-byte ML-DSA-44 secret key
+    constexpr std::size_t kDilithiumSecretKeySize = 2560;
+    EXPECT_EQ(token.validationSecret.size(), kDilithiumSecretKeySize);
     auto const m = required(deserializeManifest(base64Decode(token.manifest)));
     EXPECT_EQ(m.masterKey, keys(options_).publicKey());
     EXPECT_EQ(publicKeyType(m.masterKey), KeyType::Dilithium);
@@ -297,7 +299,7 @@ TEST_F(CommandsTest, dilithium_token)
     auto const domain = run("set_domain", {"validator.example.com"}, options_);
     EXPECT_EQ(domain.rc, EXIT_SUCCESS);
     auto const after = required(loadValidatorToken({blockBody(domain.out, "validator_token")}));
-    EXPECT_EQ(after.validationSecret.size(), SecretKey::kDilithiumSize);
+    EXPECT_EQ(after.validationSecret.size(), kDilithiumSecretKeySize);
     EXPECT_NE(domain.out.find("You also need to update the xrpld.cfg"), std::string::npos);
 }
 

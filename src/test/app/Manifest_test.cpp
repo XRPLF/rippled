@@ -13,6 +13,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -537,7 +538,7 @@ public:
             BEAST_EXPECT(domain.size() == 128);
             auto const serialized =
                 makeManifest(masterKey, sk, signing.first, signing.second, 1, domain);
-            BEAST_EXPECT(serialized.size() <= kMaxManifestBytes);
+            BEAST_EXPECT(serialized.size() <= maxManifestBytes(EnabledAlgorithms::compiled()));
             auto const m = deserializeManifest(serialized);
             BEAST_EXPECT(m.has_value());
             if (m)

@@ -11,6 +11,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -70,8 +71,8 @@ newSecretKey(KeyType type)
 bool
 secretFits(KeyType type, SecretKey const& secret)
 {
-    return secret.size() ==
-        (type == KeyType::Dilithium ? SecretKey::kDilithiumSize : SecretKey::kSize);
+    auto const* const algorithm = keyAlgorithm(type);
+    return algorithm != nullptr && secret.size() == algorithm->secretKeySize;
 }
 
 // The mode of each directory created for a key file: rwx for the owner only.

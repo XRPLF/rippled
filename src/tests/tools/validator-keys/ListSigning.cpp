@@ -6,6 +6,7 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -33,6 +34,10 @@ namespace xrpl::tools::test {
 namespace {
 
 std::string const kNotObject = "Not a JSON object";
+
+// The most base64 characters of a manifest that a server reads.
+constexpr std::size_t kMaxManifestBase64 =
+    base64::encodedSize(maxManifestBytes(EnabledAlgorithms::compiled()));
 
 class ListSigningTest : public ::testing::Test
 {

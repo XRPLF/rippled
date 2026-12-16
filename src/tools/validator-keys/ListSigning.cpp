@@ -9,6 +9,7 @@
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/jss.h>
@@ -39,6 +40,9 @@ constexpr std::size_t kMaxBlobs = 5;
 constexpr std::int64_t kMaxListInteger = 2147483647;
 constexpr std::size_t kMaxListBytes = 4 * 1024 * 1024;
 constexpr std::size_t kMaxKeyMaterialBytes = 64 * 1024;
+// The most base64 characters of a manifest that a server reads.
+constexpr std::size_t kMaxManifestBase64 =
+    base64::encodedSize(maxManifestBytes(EnabledAlgorithms::compiled()));
 
 std::string
 readFile(std::filesystem::path const& file, std::size_t maxSize)
