@@ -933,7 +933,7 @@ Transactor::ticketDelete(
     }
 
     // Update the Ticket owner's reserve.
-    decreaseOwnerCountForObject(view, sleAccount, sleTicket, 1);
+    decreaseOwnerCountForObject(sleAccount, sleTicket, 1);
 
     std::uint32_t const ticketSeq{(*sleTicket)[sfTicketSequence]};
 

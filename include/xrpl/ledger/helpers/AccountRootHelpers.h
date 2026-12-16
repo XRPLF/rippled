@@ -131,17 +131,13 @@ accountReserve(
  *
  * The sponsor entry logs to the journal of accountSle.
  *
- * @param view The apply view for making changes
- * @param accountSle The account's ledger entry
+ * @param accountSle The account's ledger entry. The sponsor lookup and the owner-count update use
+ * its view.
  * @param objectSle The object's ledger entry
  * @param count Amount to remove from the owner count
  */
 void
-decreaseOwnerCountForObject(
-    ApplyView& view,
-    AccountRootEntryW& accountSle,
-    SLE::Ref objectSle,
-    std::uint32_t count);
+decreaseOwnerCountForObject(AccountRootEntryW& accountSle, SLE::Ref objectSle, std::uint32_t count);
 
 /**
  * Convenience overload that accepts AccountID instead of account SLE reference.
@@ -161,7 +157,7 @@ decreaseOwnerCountForObject(
     beast::Journal j)
 {
     AccountRootEntryW accountSle(account, view, j);
-    decreaseOwnerCountForObject(view, accountSle, objectSle, count);
+    decreaseOwnerCountForObject(accountSle, objectSle, count);
 }
 
 /**

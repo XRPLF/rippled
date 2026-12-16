@@ -103,7 +103,7 @@ deleteSLE(ApplyView& view, SLE::Ref sleCredential, beast::Journal j, DeleteSLEOp
         }
 
         if (isOwner)
-            decreaseOwnerCountForObject(view, sleAccount, sleCredential, 1);
+            decreaseOwnerCountForObject(sleAccount, sleCredential, 1);
 
         return tesSUCCESS;
     };

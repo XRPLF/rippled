@@ -230,7 +230,7 @@ deleteSponsorship(ApplyView& view, SLE::Ref sle, beast::Journal j)
         // LCOV_EXCL_STOP
     }
 
-    decreaseOwnerCountForObject(view, sponsorAccSle, sle, 1);
+    decreaseOwnerCountForObject(sponsorAccSle, sle, 1);
 
     // Return any prefunded fee amount to the sponsor before erasing the object.
     if (sle->isFieldPresent(sfFeeAmount))
