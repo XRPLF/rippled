@@ -1,6 +1,5 @@
 #include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
-#include <test/jtx/TrustedPublisherServer.h>
 #include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/WSClient.h>
 #include <test/jtx/envconfig.h>
@@ -217,8 +216,8 @@ public:
             Config c;
             c.section(Sections::kValidatorToken)
                 .append(makeToken(
-                    TrustedPublisherServer::makeManifestString(
-                        master.first, master.second, signing.first, signing.second, 1),
+                    base64Encode(makeManifest(
+                        master.first, master.second, signing.first, signing.second, 1)),
                     signing.second));
             ValidatorKeys const k{c, journal};
 
