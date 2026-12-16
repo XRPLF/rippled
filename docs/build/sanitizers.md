@@ -98,26 +98,28 @@ Proceed with the rest of the build instructions as mentioned in [BUILD.md](../..
 
 The options that are compiled into a binary decide what a finding that is not suppressed does:
 
-| Sanitizer                  | Compiled-in option    | The process                         |
-| -------------------------- | --------------------- | ----------------------------------- |
-| AddressSanitizer           | `halt_on_error=true`  | stops with status 1                 |
-| UndefinedBehaviorSanitizer | `halt_on_error=true`  | stops with status 1                 |
-| ThreadSanitizer            | `halt_on_error=false` | continues, and exits with status 66 |
+| Sanitizer                  | Compiled-in option   | The process          |
+| -------------------------- | -------------------- | -------------------- |
+| AddressSanitizer           | `halt_on_error=true` | stops with status 1  |
+| UndefinedBehaviorSanitizer | `halt_on_error=true` | stops with status 1  |
+| ThreadSanitizer            | `halt_on_error=true` | stops with status 66 |
 
 LeakSanitizer reports a leak when the process exits, and the AddressSanitizer option then makes
 the exit status 1.
 
-To continue after a finding, set `halt_on_error=false` in `ASAN_OPTIONS` or `UBSAN_OPTIONS`.
+To continue after a finding, set `halt_on_error=false` in `ASAN_OPTIONS`, `UBSAN_OPTIONS` or
+`TSAN_OPTIONS`.
 AddressSanitizer can continue because the build has `-fsanitize-recover=address`.
 A process that continues exits with status 0 if nothing else fails, so read its output.
+A ThreadSanitizer process that continues exits with status 66 at its end.
 After a first AddressSanitizer finding, memory can be damaged, so a later report or failure of the
 same process can be a consequence of the first one.
 
-CI continues. The test steps of `reusable-build-test-config.yml` set `halt_on_error=0` in both
-variables, so that one run shows every finding. After the tests,
-`.github/scripts/report-sanitizer-findings.sh` counts the reports in the test logs by kind, and
-fails the job if there is one. ThreadSanitizer is the exception for now: its reports give a
-warning and do not fail the job, see [below](#threadsanitizer-tsan).
+CI continues. The test steps of `reusable-build-test-config.yml` set `halt_on_error=0` in the
+three variables, so that one run shows every finding. `TSAN_OPTIONS` also has `exitcode=0`, so
+that the later test steps run after a report, and `abort_on_error=1`, so that a crash still fails
+its test step. After the tests, `.github/scripts/report-sanitizer-findings.sh` counts the reports
+in the test logs by kind, and fails the job if there is one.
 
 ### AddressSanitizer (ASAN)
 
@@ -142,13 +144,9 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 > The `debian-clang-release-amd64-tsan` CI config lists only the `schedule`,
 > `tag` and `workflow_dispatch` events, so TSan runs on the Trigger workflow's
 > weekday schedule, on a manual run of it and in a tag build, not on a pull
-> request or in the merge queue. A finding cannot fail the job yet:
-> `halt_on_error=false` continues past it, and the workflow adds `exitcode=0`
-> to `TSAN_OPTIONS`. The job counts the findings into a warning annotation and
-> uploads the test logs as the `tsan-logs-<config>` artifact. A crash under TSan
-> does fail the job, since the workflow also sets `abort_on_error=1`. Once the
-> findings are known and stable, drop `exitcode=0` so a new one fails the job,
-> and suppress the rest.
+> request or in the merge queue. A finding that is not suppressed fails the
+> job, see [above](#what-a-finding-does). The job uploads the test logs as the
+> `tsan-logs-<config>` artifact, which has the complete reports.
 >
 > The other TSan configs run in the Weekly workflow and on a manual run of the Trigger workflow.
 
@@ -202,6 +200,8 @@ TSAN_OPTIONS=suppressions=/tmp/test.supp ./xrpld --sanitizer
 - UndefinedBehaviorSanitizer stops the process at its finding, and LeakSanitizer then reports
   nothing. A build with `address,undefinedbehavior` shows the leak only with
   `UBSAN_OPTIONS=halt_on_error=false`.
+- ThreadSanitizer stops the process at its finding. A build with `thread,undefinedbehavior`
+  shows the overflow only with `TSAN_OPTIONS=halt_on_error=false`.
 
 A sanitizer names a function or a file, and applies a suppression that names one, only with the
 debug info of the binary and a symbolizer on `PATH`. Without them, a frame of a report reads
@@ -246,6 +246,12 @@ debug info of the binary and a symbolizer on `PATH`. Without them, a frame of a 
 - **Purpose**: Suppress ThreadSanitizer warnings
 - **Format**: `<type>:<pattern>` where pattern matches function/file names, and
   type is `race`, `deadlock`, `signal`, `mutex` or `called_from_lib`
+- **Covers**: Findings in third-party libraries, and the data races and lock order inversions in
+  xrpld code that the tests report. Each `deadlock` entry names its lock pair, so remove the entry
+  with the fix
+- **Matching**: A `race` or `deadlock` pattern is a part of the function name, the source path or
+  the binary path of a frame, in the stack of an access or of a lock. The stack that created a
+  thread is not compared
 - **More info**: [ThreadSanitizer suppressions](https://github.com/google/sanitizers/wiki/ThreadSanitizerSuppressions)
 
 ### [`sanitizer-ignorelist.txt`](../../sanitizers/suppressions/sanitizer-ignorelist.txt)

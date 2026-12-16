@@ -53,8 +53,36 @@ race:ServerHandler
 race:crtstuff.c
 race:pipe
 
-# No `deadlock:` suppressions: the TSan job exists to find lock-order inversions
-# and cannot fail a build, so a suppression here only hides a finding.
+# Lock order inversions that the tests report. Each entry names the function
+# that takes the second lock of the pair, and each needs a fix in the code.
+
+# ManifestCache::mutex_ and ValidatorList::mutex_. save() calls a function of
+# ValidatorList with its lock held, and ValidatorList calls ManifestCache with
+# its lock held.
+deadlock:xrpl::ManifestCache::save
+
+# The mtx_ of LedgerReplayTask and of LedgerDeltaAcquire. tryAdvance() calls
+# tryBuild() with its lock held, and init() runs a callback into deltaReady()
+# with its lock held when the peer set answers inside sendRequest().
+deadlock:xrpl::LedgerDeltaAcquire::tryBuild
+
+# The master mutex and RCLConsensus::mutex_. The ledger_accept command holds
+# the master mutex for acceptLedger(), which takes the other one. Env::close()
+# of the tests does not, so doAccept() then takes the master mutex second.
+deadlock:xrpl::NetworkOPsImp::acceptLedger
+
+# The lock_ of a PropertyStream::Source and the lock_ of its parent. ~Source()
+# calls remove() of the parent with its lock held, and findOneDeep() takes the
+# locks from the parent to the child.
+deadlock:beast::PropertyStream::Source::remove
+
+# Data races that the tests report. Each needs a fix in the code.
+
+# The static kLastRet, which each caller reads and writes with no lock.
+race:xrpl::LedgerMaster::getValidatedLedgerAge
+
+# TimeoutCounter::failed_, which isFailed() reads without mtx_.
+race:xrpl::InboundLedger::isFailed
 
 signal:src/libxrpl/beast/utility/beast_Journal.cpp
 signal:src/libxrpl/core/detail/Workers.cpp
