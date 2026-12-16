@@ -23,6 +23,10 @@ is optionally specified when the suite is declared in the code with one of the
 other suites can choose to declare an integer priority value to make themselves
 execute before or after other suites based on their specified priority value.
 
+By default, every test account that does not name a key type has a secp256k1
+key; a build configured with the CMake argument `-DUNIT_TEST_KEY_TYPE=Ed25519`
+gives those accounts an Ed25519 key instead.
+
 By default, the framework will emit the name of each testcase/testsuite when it
 starts and any messages sent to the suite `log` stream. The `--quiet` option will
 suppress both types of messages, but combining `--unittest-log` with `--quiet`

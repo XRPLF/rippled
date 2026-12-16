@@ -99,6 +99,20 @@
       },
       {
         "compiler": ["gcc"],
+        "build_type": ["Release"],
+        "arch": ["arm64"],
+        "events": [
+          "ready_to_merge",
+          "merge_group",
+          "push",
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "suffix": "ed25519",
+        "extra_cmake_args": "-DUNIT_TEST_KEY_TYPE=Ed25519"
+      },
+      {
+        "compiler": ["gcc"],
         "build_type": ["Debug"],
         "arch": ["arm64"],
         "events": [

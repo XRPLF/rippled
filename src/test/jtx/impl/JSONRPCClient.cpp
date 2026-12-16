@@ -1,6 +1,7 @@
 #include <test/jtx/JSONRPCClient.h>
 
 #include <test/jtx/AbstractClient.h>
+#include <test/jtx/utility.h>
 
 #include <xrpld/core/Config.h>
 
@@ -172,7 +173,7 @@ public:
             if (params)
             {
                 json::Value& ja = jr[jss::params] = json::ValueType::Array;
-                ja.append(params);
+                jtx::nameDefaultKeyType(ja.append(params));
             }
             req.body() = to_string(jr);
         }

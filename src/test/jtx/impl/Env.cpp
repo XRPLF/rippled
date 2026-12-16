@@ -32,6 +32,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/core/ServiceRegistry.h>
+#include <xrpl/json/json_reader.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/net/HTTPClient.h>
 #include <xrpl/protocol/AccountID.h>
@@ -39,8 +40,10 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/MPTIssue.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
@@ -443,9 +446,14 @@ Env::signAndSubmit(JTx const& jt, json::Value params, std::source_location const
 {
     auto const account = lookup(jt.jv[jss::Account].asString());
     auto const& passphrase = account.name();
+    // With `secret` and no `key_type` the server makes a secp256k1 key from a
+    // passphrase, and it refuses `secret` with `key_type`. So an account of
+    // another key type sends `passphrase` and `key_type`: see nameDefaultKeyType.
+    auto const keyType = publicKeyType(account.pk());
+    bool const namesKeyType = keyType && *keyType != KeyType::Secp256k1;
 
     json::Value jr;
-    if (params.isNull())
+    if (params.isNull() && !namesKeyType)
     {
         // Use the command line interface
         auto const jv = to_string(jt.jv);
@@ -454,7 +462,10 @@ Env::signAndSubmit(JTx const& jt, json::Value params, std::source_location const
     else
     {
         // Use the provided parameters, and go straight
-        // to the (RPC) client.
+        // to the (RPC) client. The command line interface always sends
+        // `secret`, so it cannot name a key type.
+        if (params.isNull())
+            params = json::Value(json::ValueType::Object);
         assert(params.isObject());
         if (!params.isMember(jss::secret) && !params.isMember(jss::key_type) &&
             !params.isMember(jss::seed) && !params.isMember(jss::seed_hex) &&
@@ -692,14 +703,27 @@ Env::doRpc(
     std::vector<std::string> const& args,
     std::unordered_map<std::string, std::string> const& headers)
 {
-    auto response = rpcClient(args, app().config(), app().getLogs(), apiVersion, headers);
+    // The "json" form carries the parameters of the request as its last
+    // argument.
+    auto named = args;
+    if (named.size() == 3 && named[0] == "json")
+    {
+        json::Value params;
+        if (json::Reader{}.parse(named[2], params))
+        {
+            nameDefaultKeyType(params);
+            named[2] = to_string(params);
+        }
+    }
+
+    auto response = rpcClient(named, app().config(), app().getLogs(), apiVersion, headers);
 
     for (unsigned ctr = 0; (ctr < retries_) and (response.first == RpcInternal); ++ctr)
     {
         JLOG(journal.error()) << "Env::doRpc error, retrying, attempt #" << ctr + 1 << " ...";
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-        response = rpcClient(args, app().config(), app().getLogs(), apiVersion, headers);
+        response = rpcClient(named, app().config(), app().getLogs(), apiVersion, headers);
     }
 
     return response.second;

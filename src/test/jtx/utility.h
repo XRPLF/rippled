@@ -84,4 +84,19 @@ fillSeq(json::Value& jv, ReadView const& view);
  */
 json::Value
 cmdToJSONRPC(std::vector<std::string> const& args, beast::Journal j, unsigned int apiVersion);
+
+/**
+ * Name the default account key type in a signing request.
+ *
+ * A request with `secret` and no `key_type` makes a secp256k1 key on the
+ * server, and the server refuses `secret` with `key_type`. When the default
+ * account key type is another type, and the secret gives the account of the
+ * request with that type, this moves the secret to `passphrase` and adds
+ * `key_type`. Every other request stays as it is.
+ *
+ * @param params The parameters of the request.
+ */
+void
+nameDefaultKeyType(json::Value& params);
+
 }  // namespace xrpl::test::jtx

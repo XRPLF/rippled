@@ -13,17 +13,20 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STParsedJSON.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -129,4 +132,32 @@ cmdToJSONRPC(std::vector<std::string> const& args, beast::Journal j, unsigned in
         jv[jss::id] = paramsObj[jss::id];
     return jv;
 }
+
+void
+nameDefaultKeyType(json::Value& params)
+{
+    auto const type = defaultKeyType();
+    if (type == KeyType::Secp256k1 || !params.isObject() || !params.isMember(jss::secret) ||
+        !params[jss::secret].isString() || params.isMember(jss::key_type))
+        return;
+
+    // sign_for names the signer in `account`. The other signing requests
+    // sign for the account of the transaction.
+    json::Value const& request = params;
+    auto const& account = request.isMember(jss::account) ? request[jss::account]
+                                                         : request[jss::tx_json][jss::Account];
+    if (!account.isString())
+        return;
+
+    auto const secret = params[jss::secret].asString();
+    auto const id = parseBase58<AccountID>(account.asString());
+    auto const seed = parseGenericSeed(secret);
+    if (!id || !seed || calcAccountID(generateKeyPair(type, *seed).first) != *id)
+        return;
+
+    params.removeMember(jss::secret);
+    params[jss::passphrase] = secret;
+    params[jss::key_type] = to_string(type);
+}
+
 }  // namespace xrpl::test::jtx
