@@ -118,19 +118,34 @@ preflight0(PreflightContext const& ctx, std::uint32_t flagMask)
     return tesSUCCESS;
 }
 
-namespace detail {
+/**
+ * Whether `key` is a UOV form: an account or validator reference, or the key
+ * form. No row of the key algorithm table has one.
+ */
+static bool
+isUovForm(Slice const& key)
+{
+    return publicKeyType(key) == KeyType::UOV || pq::isInlineKey(key);
+}
 
 /**
- * Checks the validity of the transactor signing keys.
+ * Checks the signing keys of a signature object.
  *
- * Normally called from preflight1.
+ * @param sigObject The object that holds sfSigningPubKey and sfSigners.
+ * @param rules The rules in force.
+ * @param j The journal.
+ * @param innerSigObject Whether the object is inside the transaction.
+ * @param uovFormPasses Whether a UOV form as the single signing key is left
+ *        to the signature check, which refuses the transaction as invalid.
+ * @return temBAD_SIGNATURE for a key that is refused, else tesSUCCESS.
  */
-NotTEC
-preflightCheckSigningKeys(
+static NotTEC
+checkSigningKeys(
     STObject const& sigObject,
     Rules const& rules,
     beast::Journal j,
-    bool innerSigObject)
+    bool innerSigObject,
+    bool uovFormPasses)
 {
     auto const signingPubKey = sigObject.getFieldVL(sfSigningPubKey);
 
@@ -145,7 +160,8 @@ preflightCheckSigningKeys(
     {
         // A key of an enabled type, or a UOV account reference while UOV is
         // enabled.
-        if (!Transactor::signingKeyAccountID(makeSlice(signingPubKey), rules))
+        if (!Transactor::signingKeyAccountID(makeSlice(signingPubKey), rules) &&
+            !(uovFormPasses && isUovForm(makeSlice(signingPubKey))))
         {
             JLOG(j.debug()) << "preflightCheckSigningKeys: invalid signing key";
             return temBAD_SIGNATURE;
@@ -164,10 +180,10 @@ preflightCheckSigningKeys(
             auto const spk = signer.getFieldVL(sfSigningPubKey);
             if (spk.empty())
                 continue;
-            // A UOV reference is not a row of the table: checkSign and
-            // checkMultiSign decide on it.
+            // A UOV form is not a row of the table: the signature check,
+            // checkSign and checkMultiSign decide on it.
             if (!isKeyAllowed(makeSlice(spk), KeyRole::Account, rules) &&
-                publicKeyType(makeSlice(spk)) != KeyType::UOV)
+                !isUovForm(makeSlice(spk)))
             {
                 JLOG(j.debug()) << "preflightCheckSigningKeys: invalid multi-sig signing key";
                 return temBAD_SIGNATURE;
@@ -181,6 +197,23 @@ preflightCheckSigningKeys(
     }
 
     return tesSUCCESS;
+}
+
+namespace detail {
+
+/**
+ * Checks the validity of the transactor signing keys.
+ *
+ * Normally called from preflight1.
+ */
+NotTEC
+preflightCheckSigningKeys(
+    STObject const& sigObject,
+    Rules const& rules,
+    beast::Journal j,
+    bool innerSigObject)
+{
+    return checkSigningKeys(sigObject, rules, j, innerSigObject, false);
 }
 
 std::optional<NotTEC>
@@ -276,9 +309,11 @@ preflight1Sponsor(PreflightContext const& ctx)
 
     if (hasSponsorSig)
     {
+        // A UOV form as the sponsor's key is refused by the signature check
+        // of preflight2, with temINVALID.
         auto const sponsorSig = ctx.tx.getFieldObject(sfSponsorSignature);
-        if (auto const ret = detail::preflightCheckSigningKeys(
-                sponsorSig, ctx.rules, ctx.j, !ctx.tx.isFlag(tfInnerBatchTxn)))
+        if (auto const ret = checkSigningKeys(
+                sponsorSig, ctx.rules, ctx.j, !ctx.tx.isFlag(tfInnerBatchTxn), true))
             return ret;
     }
 
