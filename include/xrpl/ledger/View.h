@@ -7,6 +7,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
@@ -19,6 +20,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <map>
 #include <optional>
@@ -112,6 +114,36 @@ canTransferLPToken(
     AccountID const& from,
     AccountID const& to,
     AccountID const& lpTokenIssuer);
+
+/**
+ * Return the pool assets of the AMM whose LPToken is @p issue, so that callers
+ * checking many accounts against one LPToken read the AMM only once.
+ * @return The pool assets, std::nullopt if @p issue is not an AMM's LPToken, or
+ * tecINTERNAL if the issuer's AMM object is missing.
+ */
+[[nodiscard]] std::expected<std::optional<std::pair<Asset, Asset>>, TER>
+getLPTokenPoolAssets(ReadView const& view, Issue const& issue);
+
+/**
+ * Check whether @p account may hold @p issue when it is an AMM's LPToken: it
+ * must pass requireAuth for both pool assets, as AMMDeposit demands. Any other
+ * issue passes, including a pool-asset line of the AMM account; a missing IOU
+ * pool-asset issuer fails closed with tecNO_ISSUER.
+ * @return tesSUCCESS, tecNO_ISSUER, or the first failing requireAuth code.
+ */
+[[nodiscard]] TER
+checkLPTokenAuthorization(ReadView const& view, AccountID const& account, Issue const& issue);
+
+/**
+ * Check whether @p account passes requireAuth for both @p poolAssets of an
+ * AMM, failing closed with tecNO_ISSUER on a missing IOU pool-asset issuer.
+ * @return tesSUCCESS, tecNO_ISSUER, or the first failing requireAuth code.
+ */
+[[nodiscard]] TER
+checkLPTokenAuthorization(
+    ReadView const& view,
+    AccountID const& account,
+    std::pair<Asset, Asset> const& poolAssets);
 
 // Return the list of enabled amendments
 [[nodiscard]] std::set<UInt256>

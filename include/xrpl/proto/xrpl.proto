@@ -1,6 +1,14 @@
 syntax = "proto2";
 package protocol;
 
+// Peers check each message against MessageLimits (src/xrpld/overlay/detail/MessageLimits.h)
+// before parsing it. A new field needs more than a change here if it is sent more than
+// kMaxUnknownFields times in one message, is added to TMManifest, or is a singular message field:
+// see kMaxUnknownFields, MessageLimits<TMManifests> and kMaxNestedUnknownFields there. A repeated
+// field must be in its message's kRepeated (TMCluster's are exempt), only a message type no other
+// message holds may have one, and none may be a scalar or enum (packable); ProtocolMessage_test
+// checks all three.
+
 enum MessageType {
   // Previously used - don't reuse.
   reserved 0 to 1, 4, 6 to 14, 16 to 29, 36 to 40, 43 to 54, 61 to 62;

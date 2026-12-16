@@ -3,6 +3,7 @@
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/RawView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -42,6 +43,16 @@ private:
     ItemsT items_;
     XRPAmount dropsDestroyed_{0};
 
+    // Memo of contiguous runs of erased base keys, so succ() stays linear
+    // instead of quadratic when a single transaction walks a directory it is
+    // deleting from (e.g. a payment consuming a deep order book).
+    // erasedRuns_[a] = b means every key of `base` in (a, b] is erased in
+    // items_. Facts depend only on the immutable base and on erasures, so they
+    // stay valid until an erased key is re-inserted (insert() clears the memo).
+    // Like items_, it is touched only by the single thread applying the
+    // transaction that owns this table, so it needs no synchronization.
+    mutable std::map<key_type, key_type> erasedRuns_;
+
 public:
     ApplyStateTable() = default;
     ApplyStateTable(ApplyStateTable&&) = default;
@@ -55,7 +66,15 @@ public:
     void
     apply(RawView& to) const;
 
-    std::optional<TxMeta>
+    /**
+     * Writes the transaction and its changes to the base view.
+     *
+     * On a closed ledger or in a dry run the metadata is built first. If its
+     * serialized form is larger than a transaction entry can hold, nothing is
+     * written, not even the owner entries threaded while building it, and
+     * the outcome says so.
+     */
+    [[nodiscard]] ApplyOutcome
     apply(
         OpenView& to,
         STTx const& tx,

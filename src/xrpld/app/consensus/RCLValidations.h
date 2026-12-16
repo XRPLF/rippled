@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/Journal.h>
@@ -270,18 +271,45 @@ using RCLValidations = Validations<RCLValidationsAdaptor>;
  * Handle a new validation
  *
  * Also sets the trust status of a validation based on the validating node's
- * public key and this node's current UNL.
+ * public key and this node's current UNL, and sets its NodeID to the one it
+ * is stored under, from the master key a manifest now maps its signer to. A
+ * validation this node signed is marked untrusted when a manifest has since
+ * revoked or replaced the signing key it was signed with.
+ *
+ * A validation whose signer is neither trusted nor listed is not added.
  *
  * @param app Application object containing validations and ledgerMaster
  * @param val The validation to add
- * @param source Name associated with validation used in logging
+ * @param source Where the validation came from. Unused.
+ * @param j Journal for the messages this function logs
+ * @param bypassAccept Yes to skip `LedgerMaster::checkAccept` for a current
+ *        trusted validation
+ *
+ * @return The outcome of adding the validation to this node's validations,
+ *         or unset when its signer is neither trusted nor listed
  */
-void
+std::optional<ValStatus>
 handleNewValidation(
     Application& app,
     std::shared_ptr<STValidation> const& val,
     std::string const& source,
-    BypassAccept const bypassAccept = BypassAccept::No,
-    std::optional<beast::Journal> j = std::nullopt);
+    beast::Journal j,
+    BypassAccept const bypassAccept = BypassAccept::No);
+
+/**
+ * Calculate the key that identifies a serialized validation, such as in the
+ * HashRouter.
+ *
+ * The bytes are hashed after HashPrefix::Validation. A peer chooses the bytes
+ * it sends, but not the prefix. So it cannot make the key of a validation
+ * equal a transaction ID, which is hashed after its own prefix. An unprefixed
+ * key, such as a proposal's, can be matched only when the data it hashes
+ * starts with this prefix.
+ *
+ * @param serialized The validation's bytes, as sent between peers
+ * @return The validation's key
+ */
+UInt256
+validationUniqueId(Slice const& serialized);
 
 }  // namespace xrpl

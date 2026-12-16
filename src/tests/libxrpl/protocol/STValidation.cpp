@@ -57,7 +57,7 @@ makeRoundTrippedValidation(KeyType keyType = KeyType::Secp256k1)
     return std::make_unique<STValidation>(
         std::ref(sit),
         [](PublicKey const& pk) { return calcNodeID(pk); },
-        STValidation::DeserializeOptions{.checkSignature = false, .requireCanonicalOrder = false});
+        STValidation::DeserializeOptions{.checkSignature = false});
 }
 
 }  // namespace

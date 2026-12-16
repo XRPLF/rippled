@@ -11,8 +11,8 @@
 
 #include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/detail/b58_utils.h>
-#include <xrpl/protocol/detail/falcon.h>
 #include <xrpl/protocol/detail/token_errors.h>
 #include <xrpl/protocol/digest.h>
 
@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
@@ -165,6 +166,21 @@ digest2(Args const&... args)
 // The longest text the fast decoder reads: a 38-byte value, log(2^(38*8), 58) ~= 51.9 characters.
 static constexpr std::size_t kMaxFastDecodeChars = 52;
 
+// The longest value the fast codec takes: a type byte, a 33-byte payload and a 4-byte checksum.
+static constexpr std::size_t kMaxFastCodecBytes = 38;
+
+// The largest number of Base58 characters that a value of `bytes` bytes has:
+// bytes * log(256) / log(58), rounded up.
+[[nodiscard]] static constexpr std::size_t
+tokenChars(std::size_t bytes)
+{
+    return ((bytes * 1'365'659) + 999'999) / 1'000'000;
+}
+
+static_assert(tokenChars(kMaxFastCodecBytes) == kMaxFastDecodeChars);
+static_assert(tokenChars(1'317) == 1'799);
+static_assert(tokenChars(2'565) == 3'503);
+
 /**
  * Calculate a 4-byte checksum of the data
  *
@@ -267,10 +283,16 @@ decodeBase58(std::string const& s)
         --remain;
     }
 
-    // Cap input length to bound CPU (decode loop is O(n^2)) and memory. The largest legitimate
-    // token is a Falcon NodePrivate or AccountSecret: 1 type byte + 1281 key bytes + 4 checksum
-    // bytes = 1286 bytes, at most 1757 base58 characters.
-    if (remain > maxTokenChars(TokenType::AccountSecret))
+    // The cap bounds the work of the decode loop, which is O(n^2), and its memory. It is the
+    // longest text of a key token, and 64 characters or more.
+    static std::size_t const kMaxChars = std::max({
+        std::size_t{64},
+        maxTokenChars(TokenType::NodePublic),
+        maxTokenChars(TokenType::AccountPublic),
+        maxTokenChars(TokenType::NodePrivate),
+        maxTokenChars(TokenType::AccountSecret),
+    });
+    if (remain > kMaxChars)
         return {};
 
     // Allocate enough space in big-endian base256 representation.
@@ -305,14 +327,27 @@ decodeBase58(std::string const& s)
 std::size_t
 maxTokenPayload(TokenType type)
 {
+    auto const largestPublicKey = [](KeyRole roles) {
+        std::size_t result = 0;
+        for (auto const& algorithm : kKeyAlgorithms)
+        {
+            if (intersects(algorithm.roles, roles))
+                result = std::max(result, algorithm.publicKeySize);
+        }
+        return result;
+    };
+
     switch (type)
     {
         case TokenType::NodePublic:
+            return largestPublicKey(
+                KeyRole::ValidatorMaster | KeyRole::ValidatorSigning | KeyRole::PublisherKey |
+                KeyRole::NodeIdentity);
         case TokenType::AccountPublic:
-            return XRPL_FALCON_PUBLIC_KEY_BYTES;
+            return largestPublicKey(KeyRole::Account);
         case TokenType::NodePrivate:
         case TokenType::AccountSecret:
-            return XRPL_FALCON_SECRET_KEY_BYTES;
+            return std::ranges::max(kKeyAlgorithms, {}, &KeyAlgorithm::secretKeySize).secretKeySize;
         default:
             return 0;
     }
@@ -321,31 +356,23 @@ maxTokenPayload(TokenType type)
 std::size_t
 maxTokenChars(TokenType type)
 {
-    switch (type)
-    {
-        case TokenType::NodePublic:
-        case TokenType::AccountPublic:
-            // 1 type byte + 897 key bytes + 4 checksum bytes, as base58
-            return 1232;
-        case TokenType::NodePrivate:
-        case TokenType::AccountSecret:
-            // 1 type byte + 1281 key bytes + 4 checksum bytes, as base58
-            return 1757;
-        default:
-            return 0;
-    }
+    auto const payload = maxTokenPayload(type);
+    // The token has a type byte before the payload and a 4-byte checksum after it.
+    return payload == 0 ? 0 : tokenChars(payload + 5);
 }
 
 bool
 decodeFallbackAllowed(TokenType type, std::error_code const& error, std::size_t chars)
 {
-    return error == TokenCodecErrc::InputTooLarge && chars <= maxTokenChars(type);
+    return error == TokenCodecErrc::InputTooLarge &&
+        maxTokenPayload(type) + 5 > kMaxFastCodecBytes && chars <= maxTokenChars(type);
 }
 
 bool
 encodeFallbackAllowed(TokenType type, std::error_code const& error, std::size_t bytes)
 {
-    return error == TokenCodecErrc::InputTooLarge && bytes <= maxTokenPayload(type);
+    return error == TokenCodecErrc::InputTooLarge &&
+        maxTokenPayload(type) + 5 > kMaxFastCodecBytes && bytes <= maxTokenPayload(type);
 }
 
 }  // namespace detail
@@ -413,7 +440,7 @@ b256ToB58Be(std::span<std::uint8_t const> input, std::span<std::uint8_t> out)
 {
     // Max valid input is 38 bytes:
     // (33 bytes for nodepublic + 1 byte token + 4 bytes checksum)
-    if (input.size() > 38)
+    if (input.size() > kMaxFastCodecBytes)
     {
         return std::unexpected(TokenCodecErrc::InputTooLarge);
     };

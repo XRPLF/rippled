@@ -327,7 +327,8 @@ public:
      * @return A pair with the `TER` and a `bool` indicating
      *         whether or not the transaction was applied to
      *         the open ledger. If the transaction is queued,
-     *         will return `{ terQUEUED, false }`.
+     *         will return `{ terQUEUED, false }`. If an exception
+     *         is thrown, returns `{ tefEXCEPTION, false }`.
      */
     ApplyResult
     apply(

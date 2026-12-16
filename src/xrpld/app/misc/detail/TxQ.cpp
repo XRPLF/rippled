@@ -4,6 +4,7 @@
 #include <xrpld/app/main/Application.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/mulDiv.h>
@@ -27,7 +28,9 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SeqProxy.h>
+#include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/Units.h>
 #include <xrpl/protocol/XRPAmount.h>
@@ -41,6 +44,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <expected>
 #include <functional>
 #include <iterator>
@@ -61,11 +65,15 @@ namespace xrpl {
 
 /**
  * Compute the fee level that a transaction pays.
- * @return The fee level paid, or the error reported by `calculateBaseFee`.
+ * @return The fee level paid, or `temBAD_FEE` if `tx`'s `Fee` is not a native (XRP) amount, or the
+ * error reported by `calculateBaseFee`.
  */
 static std::expected<FeeLevel64, TER>
 getFeeLevelPaid(ReadView const& view, STTx const& tx)
 {
+    if (!tx[sfFee].native())
+        return std::unexpected(temBAD_FEE);
+
     auto const computedBaseFee = calculateBaseFee(view, tx);
     if (!computedBaseFee)
         return std::unexpected(computedBaseFee.error());
@@ -92,6 +100,80 @@ getFeeLevelPaid(ReadView const& view, STTx const& tx)
 
     return mulDiv(effectiveFeePaid, TxQ::kBaseLevel, baseFee)
         .value_or(FeeLevel64(std::numeric_limits<std::uint64_t>::max()));
+}
+
+/**
+ * Collect the fee level paid by each transaction in `view`. Each applied inner Batch transaction
+ * is sampled at its parent Batch's fee level.
+ * Transactions whose fee level can't be computed are logged and left out.
+ * @param expectedCount Number of transactions in `view`, used to size the result.
+ */
+static std::vector<FeeLevel64>
+collectFeeLevels(ReadView const& view, std::size_t expectedCount, beast::Journal j)
+{
+    std::vector<FeeLevel64> feeLevels;
+    feeLevels.reserve(expectedCount);
+
+    // Ledger order is by ID, so inners are resolved after the loop.
+    HashMap<uint256, FeeLevel64> batchFeeLevels;
+    HashMap<uint256, std::size_t> parentBatches;
+
+    // *it parses the leaf and can throw, e.g. on a ledger acquired from peers. Guard each leaf
+    // so one bad one doesn't abort the whole update.
+    auto const txEnd = view.txs.end();
+    for (auto it = view.txs.begin(); it != txEnd; ++it)
+    {
+        try
+        {
+            auto const& [tx, meta] = *it;
+            if (tx->isFlag(tfInnerBatchTxn))
+            {
+                if (meta && meta->isFieldPresent(sfParentBatchID))
+                    ++parentBatches[meta->getFieldH256(sfParentBatchID)];
+                continue;
+            }
+
+            auto const maybeFeeLevel = getFeeLevelPaid(view, *tx);
+            if (maybeFeeLevel.has_value())
+            {
+                feeLevels.push_back(*maybeFeeLevel);
+                if (tx->getTxnType() == ttBATCH)
+                    batchFeeLevels.emplace(tx->getTransactionID(), *maybeFeeLevel);
+            }
+            else
+            {
+                JLOG(j.debug()) << "Unable to compute the fee level for a validated transaction "
+                                << tx->getTransactionID() << " in ledger " << view.header().seq
+                                << ": " << transToken(maybeFeeLevel.error());
+            }
+        }
+        catch (std::exception const& e)
+        {
+            JLOG(j.debug()) << "Unable to parse a transaction leaf in ledger " << view.header().seq
+                            << ": " << e.what();
+        }
+        catch (...)
+        {
+            JLOG(j.debug()) << "Unable to parse a transaction leaf in ledger " << view.header().seq
+                            << ": unknown exception";
+        }
+    }
+
+    std::ranges::for_each(parentBatches, [&](auto const& pair) {
+        if (auto const it = batchFeeLevels.find(pair.first); it != batchFeeLevels.end())
+        {
+            for (std::size_t i = 0; i < pair.second; ++i)
+                feeLevels.push_back(it->second);
+        }
+        else
+        {
+            // The outer Batch was skipped above, so its inners can't be sampled either.
+            JLOG(j.debug()) << "Unable to find the outer batch " << pair.first << " in ledger "
+                            << view.header().seq;
+        }
+    });
+
+    return feeLevels;
 }
 
 static std::optional<LedgerIndex>
@@ -487,7 +569,8 @@ TxQApplyImpl::calcSpendAndFee() const
         if (seq != txSeq_)
         {
             totalFee += tx.consequences().fee();
-            potentialSpend += tx.consequences().potentialSpend();
+            potentialSpend =
+                std::min(potentialSpend + tx.consequences().potentialSpend(), kInitialXrp);
         }
         else if (std::next(iter) != end)
         {
@@ -495,7 +578,8 @@ TxQApplyImpl::calcSpendAndFee() const
             // counted if it's replacing a transaction in the middle
             // of the queue.
             totalFee += preflightRes_.consequences.fee();
-            potentialSpend += preflightRes_.consequences.potentialSpend();
+            potentialSpend =
+                std::min(potentialSpend + preflightRes_.consequences.potentialSpend(), kInitialXrp);
         }
     }
 
@@ -821,25 +905,8 @@ TxQ::FeeMetrics::update(
     bool timeLeap,
     TxQ::Setup const& setup)
 {
-    std::vector<FeeLevel64> feeLevels;
-    auto const txBegin = view.txs.begin();
-    auto const txEnd = view.txs.end();
-    auto const size = std::distance(txBegin, txEnd);
-    feeLevels.reserve(size);
-    std::for_each(txBegin, txEnd, [&](auto const& tx) {
-        auto const maybeFeeLevel = getFeeLevelPaid(view, *tx.first);
-        if (maybeFeeLevel.has_value())
-        {
-            feeLevels.push_back(*maybeFeeLevel);
-        }
-        else
-        {
-            // Excluded from the median sample below.
-            JLOG(j_.warn()) << "Unable to compute the fee level for a validated transaction "
-                            << tx.first->getTransactionID() << " in ledger " << view.header().seq
-                            << ": " << transToken(maybeFeeLevel.error());
-        }
-    });
+    auto const size = std::distance(view.txs.begin(), view.txs.end());
+    auto feeLevels = collectFeeLevels(view, size, j_);
     std::ranges::sort(feeLevels);
 
     JLOG((timeLeap ? j_.warn() : j_.debug()))
@@ -1473,8 +1540,22 @@ TxQ::apply(
     ApplyFlags flags,
     beast::Journal j)
 {
-    TxQApplyImpl impl(*this, app, view, tx, flags, j);
-    return impl.apply();
+    try
+    {
+        TxQApplyImpl impl(*this, app, view, tx, flags, j);
+        return impl.apply();
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(j.warn()) << "TxQ::apply: transaction " << tx->getTransactionID() << ": " << e.what();
+        return {tefEXCEPTION, false};
+    }
+    catch (...)
+    {
+        JLOG(j.warn()) << "TxQ::apply: transaction " << tx->getTransactionID()
+                       << ": unknown exception";
+        return {tefEXCEPTION, false};
+    }
 }
 
 ApplyResult

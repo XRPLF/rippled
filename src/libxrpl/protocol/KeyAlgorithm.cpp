@@ -36,7 +36,7 @@ keyAlgorithmOf(Slice const& publicKey)
 
     auto const iter = std::ranges::find_if(kKeyAlgorithms, [&publicKey](auto const& algorithm) {
         return publicKey.size() == algorithm.publicKeySize &&
-            std::ranges::contains(algorithm.headers, publicKey[0]);
+            (algorithm.headers.empty() || std::ranges::contains(algorithm.headers, publicKey[0]));
     });
     return iter == kKeyAlgorithms.end() ? nullptr : &*iter;
 }

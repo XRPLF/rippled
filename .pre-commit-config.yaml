@@ -9,6 +9,7 @@
 # - `pre-commit run <hook_id> --all-files`
 # To run the hooks against only the staged files, use:
 # - `pre-commit run`
+
 # nodeenv<1.12 resolves the default `latest` to Node pre-releases and crashes parsing them.
 default_language_version:
   node: lts

@@ -147,6 +147,17 @@ def parse_sfields_macro(sfields_path):
             "typeData": type_data,
         }
 
+    # Parse ARRAY_SFIELD entries
+    # Format: ARRAY_SFIELD(sfName, fieldValue, sfElement, ...)
+    array_pattern = r"ARRAY_SFIELD\s*\(\s*(\w+)\s*,"
+    for match in re.finditer(array_pattern, content):
+        field_name = match.group(1)
+        field_info[field_name] = {
+            "typed": False,
+            "stiSuffix": "ARRAY",
+            "typeData": UNTYPED_TYPE_MAP["ARRAY"],
+        }
+
     return field_info
 
 

@@ -62,31 +62,35 @@ verifyFalcon(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexc
 
 // A digest is signed as a 32-byte message.
 Buffer
-signDigest(SecretKey const& sk, UInt256 const& digest)
+falconSignDigest(SecretKey const& sk, UInt256 const& digest)
 {
     return signFalcon(sk, Slice{digest.data(), digest.size()});
 }
 
 bool
-verifyDigest(PublicKey const& publicKey, UInt256 const& digest, Slice const& sig, bool) noexcept
+falconVerifyDigest(
+    PublicKey const& publicKey,
+    UInt256 const& digest,
+    Slice const& sig,
+    bool) noexcept
 {
     return verifyFalcon(publicKey, Slice{digest.data(), digest.size()}, sig);
 }
 
 Buffer
-signMessage(PublicKey const&, SecretKey const& sk, Slice const& m)
+falconSignMessage(PublicKey const&, SecretKey const& sk, Slice const& m)
 {
     return signFalcon(sk, m);
 }
 
 bool
-verifyMessage(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
+falconVerifyMessage(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
 {
     return verifyFalcon(publicKey, m, sig);
 }
 
 PublicKey
-derivePublic(SecretKey const& sk)
+falconDerivePublic(SecretKey const& sk)
 {
     if (sk.size() != SecretKey::kFalconSize)
         Throw<std::invalid_argument>("derivePublicKey: a Falcon key needs a 1281-byte secret key");
@@ -100,11 +104,11 @@ derivePublic(SecretKey const& sk)
 }  // namespace
 
 constinit KeyOperations const kFalconOperations{
-    .signDigest = &signDigest,
-    .verifyDigest = &verifyDigest,
-    .signMessage = &signMessage,
-    .verifyMessage = &verifyMessage,
-    .derivePublic = &derivePublic,
+    .signDigest = &falconSignDigest,
+    .verifyDigest = &falconVerifyDigest,
+    .signMessage = &falconSignMessage,
+    .verifyMessage = &falconVerifyMessage,
+    .derivePublic = &falconDerivePublic,
 };
 
 }  // namespace xrpl::detail

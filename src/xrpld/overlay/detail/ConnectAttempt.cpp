@@ -54,7 +54,8 @@ ConnectAttempt::ConnectAttempt(
     Peer::ID id,
     std::shared_ptr<peer_finder::Slot> const& slot,
     beast::Journal journal,
-    OverlayImpl& overlay)
+    OverlayImpl& overlay,
+    std::chrono::milliseconds readTimeout)
     : Child(overlay)
     , app_(app)
     , id_(id)
@@ -64,6 +65,7 @@ ConnectAttempt::ConnectAttempt(
     , usage_(usage)
     , strand_(boost::asio::make_strand(ioContext))
     , timer_(ioContext)
+    , readTimeout_(readTimeout)
     , streamPtr_(
           std::make_unique<StreamType>(
               SocketType(std::forward<boost::asio::io_context&>(ioContext)),
@@ -89,6 +91,8 @@ ConnectAttempt::stop()
         boost::asio::post(strand_, [self = shared_from_this()] { self->stop(); });
         return;
     }
+    if (!streamPtr_)
+        return;
     if (socket_.is_open())
     {
         JLOG(journal_.debug()) << "Stop";
@@ -114,7 +118,8 @@ ConnectAttempt::close()
 {
     XRPL_ASSERT(
         strand_.running_in_this_thread(), "xrpl::ConnectAttempt::close : strand in this thread");
-    if (!socket_.is_open())
+    // Once processResponse() hands the stream to PeerImp, socket_ refers to the peer's socket.
+    if (!streamPtr_ || !socket_.is_open())
         return;
 
     try
@@ -145,11 +150,11 @@ ConnectAttempt::fail(std::string const& name, ErrorCode ec)
 }
 
 void
-ConnectAttempt::setTimer()
+ConnectAttempt::setTimer(std::chrono::milliseconds timeout)
 {
     try
     {
-        timer_.expires_after(std::chrono::seconds(15));
+        timer_.expires_after(timeout);
     }
     catch (boost::system::system_error const& e)
     {
@@ -178,7 +183,7 @@ ConnectAttempt::cancelTimer()
 void
 ConnectAttempt::onTimer(ErrorCode ec)
 {
-    if (!socket_.is_open())
+    if (!streamPtr_ || !socket_.is_open())
         return;
 
     if (ec)
@@ -307,6 +312,7 @@ ConnectAttempt::onWrite(ErrorCode ec)
         return;
     }
 
+    setTimer(readTimeout_);
     boost::beast::http::async_read(
         stream_,
         readBuf_,

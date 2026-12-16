@@ -10,6 +10,7 @@
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/AmountConversions.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/IOUAmount.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
@@ -899,6 +900,24 @@ DirectStepI<TDerived>::check(StrandContext const& ctx) const
             JLOG(j_.debug()) << "DirectStepI: loop detected: Index: " << ctx.strandSize << ' '
                              << *this;
             return temBAD_PATH_LOOP;
+        }
+    }
+
+    // As in the offer stream, an unauthorized holder may neither receive the
+    // LPToken from the AMM nor give it back through the AMM.
+    if (ctx.view.rules().enabled(fixCleanup3_5_0))
+    {
+        bool const fromAmm = sleSrc->isFieldPresent(sfAMMID);
+        auto const& holder = fromAmm ? dst_ : src_;
+        auto const& lpTokenIssuer = fromAmm ? src_ : dst_;
+        if (auto const ter =
+                checkLPTokenAuthorization(ctx.view, holder, Issue{currency_, lpTokenIssuer});
+            !isTesSuccess(ter))
+        {
+            JLOG(j_.debug()) << "DirectStepI: cannot move an LPToken for an account not "
+                                "authorized for the AMM's assets. holder: "
+                             << holder;
+            return ter;
         }
     }
 

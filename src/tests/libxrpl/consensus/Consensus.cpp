@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/scope.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/consensus/ConsensusParms.h>
 #include <xrpl/consensus/ConsensusTypes.h>
@@ -26,7 +27,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <iostream>
+#include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -926,6 +930,83 @@ TEST(ConsensusTest, fork)
             EXPECT_TRUE(sim.branches() <= 3);
         }
     }
+}
+
+TEST(ConsensusTest, failed_round_log)
+{
+    using namespace csf;
+    using namespace std::chrono;
+
+    // The fork test's setup with one peer in both UNLs: that peer cannot
+    // reach consensus with either clique.
+    ConsensusParms const parms{};
+    Sim sim;
+    sim.sink.threshold(beast::Severity::Error);
+
+    PeerGroup const common = sim.createGroup(1);
+    PeerGroup a = sim.createGroup(4) + common;
+    PeerGroup b = sim.createGroup(5) + common;
+    SimDuration const delay = round<milliseconds>(0.2 * parms.ledgerGRANULARITY);
+    a.trustAndConnect(a, delay);
+    b.trustAndConnect(b, delay);
+
+    std::stringstream out;
+    {
+        auto* const oldBuf = std::cout.rdbuf(out.rdbuf());
+        ScopeExit const restoreCout{[oldBuf] noexcept { std::cout.rdbuf(oldBuf); }};
+        sim.run(1);
+        for (Peer* peer : a + b)
+        {
+            peer->openTxs.insert(Tx{static_cast<std::uint32_t>(peer->id)});
+            for (Peer const* to : sim.trustGraph.trustedPeers(peer))
+                peer->openTxs.insert(Tx{static_cast<std::uint32_t>(to->id)});
+        }
+        sim.run(1);
+    }
+
+    // Keyed by "Peer N: ... ledger S": the rounds with a reason line, and how
+    // many full-state summaries each round logged.
+    std::set<std::string> failedRounds;
+    std::map<std::string, int> summaries;
+    std::size_t details = 0;
+    auto const roundKey = [](std::string const& line, std::size_t seqPos) {
+        auto const peerPos = line.find("Peer ");
+        auto const seqEnd = line.find_first_not_of("0123456789", seqPos);
+        return line.substr(peerPos, line.find(':', peerPos) - peerPos) + " ledger " +
+            line.substr(seqPos, seqEnd - seqPos);
+    };
+    std::string line;
+    while (std::getline(out, line))
+    {
+        EXPECT_LT(line.size(), 12 * 1024u);
+        static std::string const kState = "Consensus state for ledger ";
+        if (auto const pos = line.find(kState); pos != std::string::npos)
+        {
+            if (!line.contains(" summary "))
+            {
+                ++details;
+                continue;
+            }
+            ++summaries[roundKey(line, pos + kState.size())];
+            // The summary leaves out the per-entry collections.
+            EXPECT_EQ(line.find("\"disputes\""), std::string::npos);
+            EXPECT_EQ(line.find("\"peer_positions\""), std::string::npos);
+            continue;
+        }
+        for (std::string const reason :
+             {"Consensus expired for ledger ", "Unable to reach consensus for ledger "})
+        {
+            if (auto const pos = line.find(reason); pos != std::string::npos)
+                failedRounds.insert(roundKey(line, pos + reason.size()));
+        }
+    }
+
+    EXPECT_FALSE(failedRounds.empty());
+    EXPECT_GT(details, 0u);
+    // Each failed round logs its full state once.
+    for (auto const& key : failedRounds)
+        EXPECT_EQ(summaries[key], 1) << key;
+    EXPECT_EQ(summaries.size(), failedRounds.size());
 }
 
 TEST(ConsensusTest, hub_network)

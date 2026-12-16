@@ -288,9 +288,10 @@ public:
      *        fields. The transaction and account hashes are recomputed from the
      *        maps too, but only the first time.
      * @return false if either map is Invalid, leaving the immutable flag as it
-     *         was and the header untouched. A map invalidated partway through can
-     *         still leave the other one immutable, so a false return means the
-     *         ledger must be discarded rather than retried.
+     *         was and the header untouched, or if setup() fails after both are
+     *         set. A map invalidated partway through can still leave the other
+     *         one immutable, so a false return means the ledger must be
+     *         discarded rather than retried.
      */
     [[nodiscard]] bool
     setImmutable(bool rehash = true);

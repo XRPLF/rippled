@@ -13,6 +13,8 @@
 #include <xrpl/server/InfoSub.h>
 #include <xrpl/server/NetworkOPs.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <string>
 
 namespace xrpl {
@@ -98,6 +100,9 @@ doUnsubscribe(rpc::JsonContext& context)
         }
     }
 
+    // Accounts and MPT issuances named so far, charged before each list is parsed.
+    std::size_t entryCount{};
+
     auto const accountsProposed = context.params.isMember(jss::accounts_proposed)
         ? jss::accounts_proposed
         : jss::rt_accounts;  // DEPRECATED
@@ -106,6 +111,8 @@ doUnsubscribe(rpc::JsonContext& context)
         if (!context.params[accountsProposed].isArray())
             return rpcError(RpcInvalidParams);
 
+        entryCount += context.params[accountsProposed].size();
+        context.loadType = std::max(context.loadType, rpc::subscriptionListCharge(entryCount));
         auto const ids = rpc::parseAccountIds(context.params[accountsProposed]);
         if (ids.empty())
             return rpcError(RpcActMalformed);
@@ -117,6 +124,8 @@ doUnsubscribe(rpc::JsonContext& context)
         if (!context.params[jss::accounts].isArray())
             return rpcError(RpcInvalidParams);
 
+        entryCount += context.params[jss::accounts].size();
+        context.loadType = std::max(context.loadType, rpc::subscriptionListCharge(entryCount));
         auto const ids = rpc::parseAccountIds(context.params[jss::accounts]);
         if (ids.empty())
             return rpcError(RpcActMalformed);
@@ -211,6 +220,8 @@ doUnsubscribe(rpc::JsonContext& context)
         if (!context.params[jss::mpt_issuances].isArray())
             return rpcError(RpcInvalidParams);
 
+        entryCount += context.params[jss::mpt_issuances].size();
+        context.loadType = std::max(context.loadType, rpc::subscriptionListCharge(entryCount));
         auto const ids = rpc::parseMPTIssuanceIDs(context.params[jss::mpt_issuances]);
         if (ids.empty())
             return rpcError(RpcInvalidParams);

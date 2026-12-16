@@ -24,6 +24,9 @@ constexpr std::uint32_t kAuctionSlotDiscountedFeeFraction = 10;
 constexpr std::uint32_t kAuctionSlotMinFeeFraction = 25;
 constexpr std::uint32_t kAuctionSlotIntervalDuration =
     kTotalTimeSlotSecs / kAuctionSlotTimeIntervals;
+// A bid can't leave the LPToken balance below sqrt(amount * amount2) / this divisor.
+// At AMM creation the LPToken balance equals sqrt(amount * amount2).
+constexpr std::uint32_t kLPTokenFloorDivisor = 10'000;
 
 // Votes
 constexpr std::uint16_t kVoteMaxSlots = 8;

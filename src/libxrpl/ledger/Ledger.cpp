@@ -159,7 +159,7 @@ Ledger::Ledger(
     , stateMap_(SHAMapType::STATE, family)
     , fees_(fees)
     , rules_(std::move(rules))
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.seq = 1;
     header_.drops = kInitialXrp;
@@ -270,7 +270,7 @@ Ledger::Ledger(Ledger const& prevLedger, NetClock::time_point closeTime)
     , stateMap_(prevLedger.stateMap_, true)
     , fees_(prevLedger.fees_)
     , rules_(prevLedger.rules_)
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(prevLedger.j_)
 {
     header_.seq = prevLedger.header_.seq + 1;
     header_.parentCloseTime = prevLedger.header_.closeTime;
@@ -297,7 +297,7 @@ Ledger::Ledger(LedgerHeader const& info, Rules rules, Family& family)
     , stateMap_(SHAMapType::STATE, info.accountHash, family)
     , rules_(std::move(rules))
     , header_(info)
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.hash = calculateLedgerHash(header_);
 }
@@ -313,7 +313,7 @@ Ledger::Ledger(
     , stateMap_(SHAMapType::STATE, family)
     , fees_(fees)
     , rules_(std::move(rules))
-    , j_(beast::Journal(beast::Journal::getNullSink()))
+    , j_(family.journal())
 {
     header_.seq = ledgerSeq;
     header_.closeTime = closeTime;
@@ -360,7 +360,19 @@ Ledger::setImmutable(bool rehash)
 
     // Set last, so isImmutable() reports only a ledger whose maps are both immutable.
     immutable_ = true;
-    setup();
+
+    // The maps are already immutable and the header may have been rehashed, so a failure
+    // here cannot be undone; every caller discards the ledger on false, which is why the
+    // state it is left in does not matter.
+    try
+    {
+        setup();
+    }
+    catch (std::exception const& ex)
+    {
+        JLOG(j_.error()) << "Ledger " << header_.seq << " setup failed: " << ex.what();
+        return false;
+    }
     return true;
 }
 
@@ -598,9 +610,8 @@ Ledger::setup()
     {
         ret = false;
     }
-    catch (std::exception const& ex)
+    catch (std::exception const&)
     {
-        JLOG(j_.error()) << "Exception in " << __func__ << ": " << ex.what();
         rethrow();
     }
 
@@ -676,9 +687,8 @@ Ledger::setup()
     {
         ret = false;
     }
-    catch (std::exception const& ex)
+    catch (std::exception const&)
     {
-        JLOG(j_.error()) << "Exception in " << __func__ << ": " << ex.what();
         rethrow();
     }
 

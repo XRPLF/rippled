@@ -39,7 +39,6 @@ class Xrpl(ConanFile):
         "nudb/2.0.9",
         "openssl/3.6.3",
         "soci/4.0.3",
-        "xrpl-rpc-spec/0.1.29",
         "zlib/1.3.2",
     ]
 
@@ -135,6 +134,9 @@ class Xrpl(ConanFile):
             self.requires("rocksdb/10.5.1")
         self.requires("secp256k1/0.7.1", transitive_headers=True)
         self.requires("sqlite3/3.53.0", force=True)
+        # Only the xrpld executable uses it, not libxrpl. Keep it private, so
+        # libxrpl consumers neither get it nor conflict with their own version.
+        self.requires("xrpl-rpc-spec/0.1.29", visible=False)
         self.requires("xxhash/0.8.3", transitive_headers=True)
 
     exports_sources = (

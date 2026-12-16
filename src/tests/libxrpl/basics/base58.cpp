@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 #ifndef _MSC_VER
 
@@ -472,6 +473,70 @@ TEST_F(Base58FastMatchesRefTest, random_data)
         auto const [tokType, b256Data] = randomB256TestData(b256DataBuf);
         testIt(tokType, b256Data);
     }
+}
+
+TEST(Base58Test, key_token_caps_are_the_sizes_of_the_key_algorithm_table)
+{
+    using namespace xrpl::b58_ref::detail;
+    using xrpl::TokenCodecErrc;
+    using xrpl::TokenType;
+
+    // The Falcon row has the largest keys: a public key of 897 bytes and a secret key of 1281.
+    EXPECT_EQ(maxTokenPayload(TokenType::NodePublic), 897u);
+    EXPECT_EQ(maxTokenPayload(TokenType::AccountPublic), 897u);
+    EXPECT_EQ(maxTokenPayload(TokenType::NodePrivate), 1281u);
+    EXPECT_EQ(maxTokenPayload(TokenType::AccountSecret), 1281u);
+    EXPECT_EQ(maxTokenPayload(TokenType::FamilySeed), 0u);
+    EXPECT_EQ(maxTokenChars(TokenType::NodePublic), 1232u);
+    EXPECT_EQ(maxTokenChars(TokenType::AccountPublic), 1232u);
+    EXPECT_EQ(maxTokenChars(TokenType::NodePrivate), 1757u);
+    EXPECT_EQ(maxTokenChars(TokenType::AccountSecret), 1757u);
+    EXPECT_EQ(maxTokenChars(TokenType::FamilySeed), 0u);
+
+    // A Falcon key is larger than the fast codec takes, so the reference codec takes over a key
+    // token up to the caps of its type.
+    auto const tooLarge = TokenCodecErrc::InputTooLarge;
+    for (auto const type : {
+             TokenType::NodePublic,
+             TokenType::AccountPublic,
+             TokenType::NodePrivate,
+             TokenType::AccountSecret,
+         })
+    {
+        SCOPED_TRACE(static_cast<int>(type));
+        EXPECT_TRUE(decodeFallbackAllowed(type, tooLarge, maxTokenChars(type)));
+        EXPECT_FALSE(decodeFallbackAllowed(type, tooLarge, maxTokenChars(type) + 1));
+        EXPECT_TRUE(encodeFallbackAllowed(type, tooLarge, maxTokenPayload(type)));
+        EXPECT_FALSE(encodeFallbackAllowed(type, tooLarge, maxTokenPayload(type) + 1));
+    }
+
+    // The reference codec takes over no token that is not a key.
+    EXPECT_FALSE(decodeFallbackAllowed(TokenType::FamilySeed, tooLarge, 0));
+    EXPECT_FALSE(decodeFallbackAllowed(TokenType::FamilySeed, tooLarge, 53));
+    EXPECT_FALSE(encodeFallbackAllowed(TokenType::FamilySeed, tooLarge, 0));
+    EXPECT_FALSE(encodeFallbackAllowed(TokenType::FamilySeed, tooLarge, 34));
+
+    // The largest key of each kind makes the round trip.
+    for (auto const& [type, size] :
+         {std::pair{TokenType::NodePublic, 897uz}, std::pair{TokenType::NodePrivate, 1281uz}})
+    {
+        SCOPED_TRACE(static_cast<int>(type));
+        std::string const payload(size, '\xAB');
+        auto const encoded = xrpl::encodeBase58Token(type, payload.data(), payload.size());
+        ASSERT_FALSE(encoded.empty());
+        EXPECT_LE(encoded.size(), maxTokenChars(type));
+        EXPECT_EQ(xrpl::decodeBase58Token(encoded, type), payload);
+    }
+
+    // A payload of one byte more is not encoded, and its text is not decoded by either codec.
+    std::string const payload(898, '\xAB');
+    EXPECT_TRUE(
+        xrpl::encodeBase58Token(TokenType::NodePublic, payload.data(), payload.size()).empty());
+    auto const text =
+        xrpl::b58_ref::encodeBase58Token(TokenType::NodePublic, payload.data(), payload.size());
+    EXPECT_GT(text.size(), maxTokenChars(TokenType::NodePublic));
+    EXPECT_TRUE(xrpl::b58_ref::decodeBase58Token(text, TokenType::NodePublic).empty());
+    EXPECT_TRUE(xrpl::decodeBase58Token(text, TokenType::NodePublic).empty());
 }
 
 }  // namespace xrpl::test

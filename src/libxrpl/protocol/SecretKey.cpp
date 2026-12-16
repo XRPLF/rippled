@@ -12,6 +12,7 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/SecretKeyBytes.h>
 #include <xrpl/protocol/detail/falcon.h>
 #include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/digest.h>
@@ -26,7 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <iterator>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -60,88 +61,94 @@ xrpl_falcon_randombytes(std::uint8_t* output, std::size_t n)
 
 namespace xrpl {
 
-void
-SecretKey::SecureDelete::operator()(std::uint8_t* p) const noexcept
+namespace detail {
+
+SecretKeyBytes::SecretKeyBytes(Slice const& bytes) : size_(bytes.size())
 {
-    secureErase(p, kFalconSize);
-    delete[] p;
+    if (size_ <= kInlineSize)
+    {
+        // The data pointer of an empty slice can be null.
+        if (!bytes.empty())
+            std::memcpy(inline_, bytes.data(), size_);
+        return;
+    }
+
+    heap_ = std::make_unique_for_overwrite<std::uint8_t[]>(size_);
+    std::memcpy(heap_.get(), bytes.data(), size_);
 }
 
-SecretKey::FalconBytes
-SecretKey::makeFalcon(std::uint8_t const* bytes)
+SecretKeyBytes::SecretKeyBytes(SecretKeyBytes const& other)
+    : SecretKeyBytes(Slice{other.data(), other.size()})
 {
-    FalconBytes result(new std::uint8_t[kFalconSize]);
-    std::memcpy(result.get(), bytes, kFalconSize);
-    return result;
 }
+
+SecretKeyBytes&
+SecretKeyBytes::operator=(SecretKeyBytes const& other)
+{
+    if (this != &other)
+    {
+        // The copy is made first: if it throws, this object keeps its bytes.
+        SecretKeyBytes copy{other};
+        *this = std::move(copy);
+    }
+    return *this;
+}
+
+SecretKeyBytes::SecretKeyBytes(SecretKeyBytes&& other) noexcept
+    : heap_(std::move(other.heap_)), size_(other.size_)
+{
+    std::memcpy(inline_, other.inline_, kInlineSize);
+    secureErase(other.inline_, kInlineSize);
+    other.size_ = kInlineSize;
+}
+
+SecretKeyBytes&
+SecretKeyBytes::operator=(SecretKeyBytes&& other) noexcept
+{
+    if (this != &other)
+    {
+        if (heap_)
+            secureErase(heap_.get(), size_);
+        heap_ = std::move(other.heap_);
+        size_ = other.size_;
+        std::memcpy(inline_, other.inline_, kInlineSize);
+        secureErase(other.inline_, kInlineSize);
+        other.size_ = kInlineSize;
+    }
+    return *this;
+}
+
+SecretKeyBytes::~SecretKeyBytes()
+{
+    if (heap_)
+        secureErase(heap_.get(), size_);
+    secureErase(inline_, kInlineSize);
+}
+
+}  // namespace detail
 
 SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
+    : bytes_(Slice{key.data(), key.size()})
 {
-    std::memcpy(buf_, key.data(), key.size());
 }
 
-SecretKey::SecretKey(Slice const& slice)
+// Refuse a slice that is not a secret key before its bytes are copied.
+static Slice
+checkedSecretKey(Slice const& slice)
 {
-    if (slice.size() == kSize)
-    {
-        std::memcpy(buf_, slice.data(), kSize);
-    }
-    else if (slice.size() == kFalconSize)
-    {
-        falcon_ = makeFalcon(slice.data());
-    }
-    else
-    {
+    if (!isSecretKeySize(slice.size()))
         logicError("SecretKey::SecretKey: invalid size");
-    }
+    return slice;
 }
 
-SecretKey::~SecretKey()
+SecretKey::SecretKey(Slice const& slice) : bytes_(checkedSecretKey(slice))
 {
-    secureErase(buf_, sizeof(buf_));
-}
-
-SecretKey::SecretKey(SecretKey const& other)
-    : falcon_(other.falcon_ ? makeFalcon(other.falcon_.get()) : nullptr)
-{
-    std::memcpy(buf_, other.buf_, kSize);
-}
-
-SecretKey&
-SecretKey::operator=(SecretKey const& other)
-{
-    // The copy is made first, so a failed allocation leaves this key unchanged.
-    SecretKey copy(other);
-    swap(copy);
-    return *this;
-}
-
-SecretKey::SecretKey(SecretKey&& other) noexcept : falcon_(std::move(other.falcon_))
-{
-    std::memcpy(buf_, other.buf_, kSize);
-    secureErase(other.buf_, kSize);
-}
-
-SecretKey&
-SecretKey::operator=(SecretKey&& other) noexcept
-{
-    if (this == &other)
-        return *this;
-
-    // The unique_ptr assignment frees the old Falcon block through SecureDelete and leaves
-    // other.falcon_ null.
-    falcon_ = std::move(other.falcon_);
-    secureErase(buf_, kSize);
-    std::memcpy(buf_, other.buf_, kSize);
-    secureErase(other.buf_, kSize);
-    return *this;
 }
 
 void
 SecretKey::swap(SecretKey& other) noexcept
 {
-    falcon_.swap(other.falcon_);
-    std::swap_ranges(std::begin(buf_), std::end(buf_), std::begin(other.buf_));
+    std::swap(bytes_, other.bytes_);
 }
 
 std::string
@@ -306,7 +313,7 @@ signDigest(PublicKey const& pk, SecretKey const& sk, UInt256 const& digest)
 {
     auto const* const algorithm = keyAlgorithmOf(pk);
     if (algorithm == nullptr || algorithm->operations->signDigest == nullptr)
-        logicError("sign: secp256k1 required for digest signing");
+        logicError("signDigest: the algorithm of this key cannot sign a digest");
 
     return algorithm->operations->signDigest(sk, digest);
 }
@@ -462,7 +469,7 @@ parseBase58(TokenType type, std::string const& s)
     auto result = decodeBase58Token(s, type);
     if (result.empty())
         return std::nullopt;
-    if (result.size() != SecretKey::kSize && result.size() != SecretKey::kFalconSize)
+    if (!isSecretKeySize(result.size()))
     {
         secureErase(result.data(), result.size());
         return std::nullopt;

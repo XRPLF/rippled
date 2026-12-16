@@ -6,12 +6,12 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/SecretKeyBytes.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <array>
 #include <cstdint>
 #include <cstring>
-#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -30,59 +30,23 @@ public:
     static constexpr std::size_t kFalconSize = 1281;
 
 private:
-    // Erases the kFalconSize bytes of a Falcon key, then frees them.
-    struct SecureDelete
-    {
-        void
-        operator()(std::uint8_t* p) const noexcept;
-    };
-
-    using FalconBytes = std::unique_ptr<std::uint8_t[], SecureDelete>;
-
-    // The bytes of a Falcon key, owned by this key alone, or null for a 32-byte key. They are on
-    // the heap so that a SecretKey stays small on the stack.
-    FalconBytes falcon_;
-    // The bytes of a secp256k1 or Ed25519 key; all zero for a Falcon key and after a move.
-    std::uint8_t buf_[kSize]{};
+    detail::SecretKeyBytes bytes_;
 
 public:
     using const_iterator = std::uint8_t const*;
 
     SecretKey() = delete;
-
-    SecretKey(std::array<std::uint8_t, kSize> const& data);
-    SecretKey(Slice const& slice);
-
-    ~SecretKey();
-
-    SecretKey(SecretKey const& other);
+    SecretKey(SecretKey const&) = default;
     SecretKey&
-    operator=(SecretKey const& other);
-
-    /**
-     * Move a key, leaving the source as 32 zero bytes.
-     *
-     * A moved-from key may only be assigned to or destroyed.
-     *
-     * @param other the key to move from
-     */
-    SecretKey(SecretKey&& other) noexcept;
-
-    /**
-     * Move-assign a key, leaving the source as 32 zero bytes.
-     *
-     * The old bytes of this key are erased. Assigning a key to itself does nothing.
-     *
-     * @param other the key to move from
-     * @return this key
-     */
-    SecretKey&
-    operator=(SecretKey&& other) noexcept;
+    operator=(SecretKey const&) = default;
 
     bool
     operator==(SecretKey const&) = delete;
     bool
     operator!=(SecretKey const&) = delete;
+
+    SecretKey(std::array<std::uint8_t, kSize> const& data);
+    SecretKey(Slice const& slice);
 
     /**
      * Exchange the bytes of two keys.
@@ -95,13 +59,13 @@ public:
     [[nodiscard]] std::uint8_t const*
     data() const
     {
-        return falcon_ ? falcon_.get() : buf_;
+        return bytes_.data();
     }
 
     [[nodiscard]] std::size_t
     size() const
     {
-        return falcon_ ? kFalconSize : kSize;
+        return bytes_.size();
     }
 
     /**
@@ -116,35 +80,27 @@ public:
     [[nodiscard]] const_iterator
     begin() const noexcept
     {
-        return data();
+        return bytes_.data();
     }
 
     [[nodiscard]] const_iterator
     cbegin() const noexcept
     {
-        return data();
+        return bytes_.data();
     }
 
     [[nodiscard]] const_iterator
     end() const noexcept
     {
-        return data() + size();
+        return bytes_.data() + bytes_.size();
     }
 
     [[nodiscard]] const_iterator
     cend() const noexcept
     {
-        return data() + size();
+        return bytes_.data() + bytes_.size();
     }
-
-private:
-    // Copies kFalconSize bytes into a new heap block.
-    static FalconBytes
-    makeFalcon(std::uint8_t const* bytes);
 };
-
-// A SecretKey of any type is a pointer and 32 bytes.
-static_assert(sizeof(SecretKey) <= 48, "SecretKey must stay small");
 
 bool
 operator==(SecretKey const& lhs, SecretKey const& rhs) = delete;

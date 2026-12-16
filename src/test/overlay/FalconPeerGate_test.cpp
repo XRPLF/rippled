@@ -6,6 +6,7 @@
 #include <test/overlay/CapturePeer.h>
 
 #include <xrpld/app/consensus/RCLCxPeerPos.h>
+#include <xrpld/app/consensus/RCLValidations.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
@@ -35,9 +36,9 @@
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
-#include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/rdb/DatabaseCon.h>
+#include <xrpl/resource/Fees.h>
 #include <xrpl/server/Manifest.h>
 #include <xrpl/server/Wallet.h>
 
@@ -192,7 +193,10 @@ class FalconPeerGate_test : public beast::unit_test::Suite
             m->set_validation(s.data(), s.size());
             peer->onMessage(m);
 
-            BEAST_EXPECT(suppressed(env, sha512Half(s.slice())) == falcon);
+            // The handler records the bytes of each validation before it parses them, so the
+            // record does not show the gate. The charge shows it.
+            BEAST_EXPECT(suppressed(env, validationUniqueId(s.slice())));
+            BEAST_EXPECT((peer->feeCharge() == resource::kFeeInvalidData) != falcon);
         }
     }
 
@@ -210,7 +214,9 @@ class FalconPeerGate_test : public beast::unit_test::Suite
             auto const send = [&](std::string const& manifest) {
                 auto const m = std::make_shared<protocol::TMManifests>();
                 m->add_list()->set_stobject(manifest);
-                overlay.onManifests(m, peer);
+                // The overlay queues the message and a job applies it.
+                overlay.enqueueManifests(m, peer, m->SpaceUsedLong());
+                env.app().getJobQueue().rendezvous();
             };
 
             // a secp256k1 master key with a Falcon signing key

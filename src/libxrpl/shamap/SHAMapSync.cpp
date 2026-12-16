@@ -587,8 +587,8 @@ SHAMap::addRootNode(
 
         if (root_->getHash() != hash)
         {
-            JLOG(journal_.warn()) << "Root node offered under hash " << hash
-                                  << ", but the map holds " << root_->getHash();
+            JLOG(journal_.debug()) << "Root node offered under hash " << hash
+                                   << ", but the map holds " << root_->getHash();
             return SHAMapAddNode::invalid();
         }
 
@@ -597,8 +597,8 @@ SHAMap::addRootNode(
 
     if (rootNode->getHash() != hash)
     {
-        JLOG(journal_.warn()) << "Corrupt root node received: expected hash " << hash << ", got "
-                              << rootNode->getHash();
+        JLOG(journal_.debug()) << "Corrupt root node received: expected hash " << hash << ", got "
+                               << rootNode->getHash();
         return SHAMapAddNode::invalid();
     }
 
@@ -652,8 +652,8 @@ SHAMap::addKnownNode(
         auto inner = safeDowncast<SHAMapInnerNode*>(currNode);
         if (inner->isEmptyBranch(branch))
         {
-            JLOG(journal_.warn()) << "Add known node " << nodeID << " for empty branch " << branch
-                                  << " at " << currNodeID;
+            JLOG(journal_.debug()) << "Add known node " << nodeID << " for empty branch " << branch
+                                   << " at " << currNodeID;
             return SHAMapAddNode::invalid();
         }
 
@@ -677,8 +677,8 @@ SHAMap::addKnownNode(
 
         if (childHash != treeNode->getHash())
         {
-            JLOG(journal_.warn()) << "Corrupt node " << nodeID << " received: expected hash "
-                                  << childHash << ", got " << treeNode->getHash();
+            JLOG(journal_.debug()) << "Corrupt node " << nodeID << " received: expected hash "
+                                   << childHash << ", got " << treeNode->getHash();
             return SHAMapAddNode::invalid();
         }
 
@@ -705,8 +705,8 @@ SHAMap::addKnownNode(
         SOMETIMES(badPosition, "xrpl::SHAMap::addKnownNode : node ID does not match its position");
         if (badPosition)
         {
-            JLOG(journal_.warn()) << "Unable to hook node " << nodeID << ", stuck at "
-                                  << currNodeID;
+            JLOG(journal_.debug())
+                << "Unable to hook node " << nodeID << ", stuck at " << currNodeID;
             return SHAMapAddNode::invalid();
         }
 

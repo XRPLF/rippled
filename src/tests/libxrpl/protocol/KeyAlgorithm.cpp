@@ -14,12 +14,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 using namespace xrpl;
@@ -130,6 +132,34 @@ TEST(KeyAlgorithm, row_data)
     EXPECT_EQ(falcon->minSignatureSize, 666u);
     EXPECT_EQ(falcon->maxSignatureSize, 666u);
     EXPECT_EQ(falcon->amendment, &featureQuantumFalcon);
+
+    // A SecretKey of the Falcon row holds 1281 bytes. A SecretKey of each other row holds 32.
+    for (auto const& row : kKeyAlgorithms)
+    {
+        SCOPED_TRACE(to_string(row.type));
+        std::size_t const expected = row.type == KeyType::Falcon ? 1281u : 32u;
+        EXPECT_EQ(row.secretKeySize, expected);
+        EXPECT_EQ(
+            generateKeyPair(row.type, generateSeed("masterpassphrase")).second.size(), expected);
+    }
+    EXPECT_EQ(randomSecretKey().size(), 32u);
+    static_assert(isSecretKeySize(32));
+    static_assert(isSecretKeySize(1281));
+    static_assert(!isSecretKeySize(0));
+    static_assert(!isSecretKeySize(31));
+    static_assert(!isSecretKeySize(33));
+
+    // A move of a SecretKey is a copy: the source keeps its bytes.
+    {
+        auto const expected = randomSecretKey();
+        // NOLINTNEXTLINE(misc-const-correctness) a const source cannot show a move
+        SecretKey source = expected;
+        // NOLINTNEXTLINE(performance-move-const-arg) the test shows that a move is a copy
+        SecretKey const target = std::move(source);
+        // NOLINTNEXTLINE(bugprone-use-after-move): the source keeps its bytes
+        EXPECT_EQ(source.toString(), expected.toString());
+        EXPECT_EQ(target.toString(), expected.toString());
+    }
 
     EXPECT_EQ(keyAlgorithm(static_cast<KeyType>(99)), nullptr);
 }
@@ -336,6 +366,7 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
         bool const deterministic = row.type == KeyType::Secp256k1 || row.type == KeyType::Ed25519;
 
         auto const sig = operations.signMessage(pk, sk, message);
+        ASSERT_FALSE(sig.empty());
         EXPECT_GE(sig.size(), row.minSignatureSize);
         EXPECT_LE(sig.size(), row.maxSignatureSize);
         if (deterministic)
@@ -375,4 +406,72 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
     EXPECT_NE(keyAlgorithm(KeyType::Secp256k1)->operations->signDigest, nullptr);
     EXPECT_EQ(keyAlgorithm(KeyType::Ed25519)->operations->signDigest, nullptr);
     EXPECT_NE(keyAlgorithm(KeyType::Falcon)->operations->signDigest, nullptr);
+}
+
+TEST(KeyAlgorithm, public_key_holds_a_key_of_each_row)
+{
+    static_assert(minPublicKeySize() == 33);
+
+    for (auto const& row : kKeyAlgorithms)
+    {
+        SCOPED_TRACE(to_string(row.type));
+        for (auto const header : row.headers)
+        {
+            std::vector<std::uint8_t> bytes(row.publicKeySize);
+            for (std::size_t i = 0; i != bytes.size(); ++i)
+                bytes[i] = static_cast<std::uint8_t>(1 + (i * 7));
+            bytes[0] = header;
+            auto const input = makeSlice(bytes);
+
+            PublicKey const pk{input};
+            EXPECT_EQ(pk.size(), row.publicKeySize);
+            EXPECT_EQ(pk.slice(), input);
+
+            PublicKey const same{input};
+            EXPECT_EQ(pk, same);
+            EXPECT_EQ(beast::Uhash<>{}(pk), beast::Uhash<>{}(same));
+
+            // NOLINTNEXTLINE(misc-const-correctness) a const source cannot show a move
+            PublicKey movedFrom{input};
+            // NOLINTNEXTLINE(performance-move-const-arg) the test shows that a move is a copy
+            PublicKey const moved{std::move(movedFrom)};
+            EXPECT_EQ(moved.slice(), input);
+            // NOLINTNEXTLINE(bugprone-use-after-move) the test reads the source of the move
+            EXPECT_EQ(movedFrom.slice(), input);
+        }
+    }
+}
+
+TEST(KeyAlgorithm, public_key_order_is_the_order_of_the_bytes)
+{
+    // Two keys for each header of each row: they differ in the last byte.
+    std::vector<std::vector<std::uint8_t>> keys;
+    for (auto const& row : kKeyAlgorithms)
+    {
+        for (auto const header : row.headers)
+        {
+            for (auto const last : {std::uint8_t{0x00}, std::uint8_t{0x01}})
+            {
+                std::vector<std::uint8_t> bytes(row.publicKeySize, 0);
+                bytes.front() = header;
+                bytes.back() = last;
+                keys.push_back(std::move(bytes));
+            }
+        }
+    }
+
+    for (std::size_t i = 0; i != keys.size(); ++i)
+    {
+        for (std::size_t j = 0; j != keys.size(); ++j)
+        {
+            SCOPED_TRACE("keys " + std::to_string(i) + " and " + std::to_string(j));
+            PublicKey const lhs{makeSlice(keys[i])};
+            PublicKey const rhs{makeSlice(keys[j])};
+            EXPECT_EQ(
+                lhs < rhs,
+                std::lexicographical_compare(
+                    keys[i].begin(), keys[i].end(), keys[j].begin(), keys[j].end()));
+            EXPECT_EQ(lhs == rhs, keys[i] == keys[j]);
+        }
+    }
 }

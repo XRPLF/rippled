@@ -4,6 +4,7 @@
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Seed.h>
+#include <xrpl/protocol/detail/secp256k1.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <algorithm>

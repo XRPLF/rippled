@@ -1,6 +1,7 @@
 #pragma once
 
 #include <xrpld/app/ledger/AbstractFetchPackContainer.h>
+#include <xrpld/app/ledger/HeldTransactions.h>
 #include <xrpld/app/ledger/InboundLedger.h>
 #include <xrpld/app/ledger/LedgerHistory.h>
 #include <xrpld/app/ledger/LedgerHolder.h>
@@ -9,7 +10,9 @@
 #include <xrpld/core/TimeKeeper.h>
 
 #include <xrpl/basics/Blob.h>
+#include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/basics/RangeSet.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UptimeClock.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -18,7 +21,6 @@
 #include <xrpl/beast/insight/Hook.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_value.h>
-#include <xrpl/ledger/CanonicalTXSet.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Protocol.h>
@@ -41,7 +43,6 @@
 namespace xrpl {
 
 class Peer;
-class Transaction;
 
 /**
  * Tracks the current ledger and any ledgers in the process of closing.
@@ -450,10 +451,20 @@ public:
     /**
      * Defers a transaction to the next open ledger.
      *
-     * @param trans Transaction to hold.
+     * @param transaction Transaction to hold.
+     * @param local Whether a client of this server submitted it.
+     * @param openLedger The current open ledger.
+     * @return False if it was not held because its account is at the limit.
+     * @see HeldTransactions::tryInsert
      */
-    void
-    addHeldTransaction(std::shared_ptr<Transaction> const& trans);
+    [[nodiscard]] bool
+    addHeldTransaction(SignerCheckedTx const& transaction, bool local, ReadView const& openLedger);
+
+    /**
+     * @return How many transactions are held for the next open ledger.
+     */
+    [[nodiscard]] std::size_t
+    getHeldTransactionCount() const;
 
     /**
      * Walks back from a ledger, dropping every resident ledger it cannot confirm
@@ -672,13 +683,15 @@ public:
     gotFetchPack();
 
     /**
-     * Caches one fetch-pack node received from a peer.
+     * Caches one fetch-pack node received from a peer. A node larger than
+     * kFetchPackMaxNodeBytes, or one that would take the cache past
+     * kFetchPackCacheBytes, is not cached.
      *
      * @param hash Hash of the node, which is its key.
      * @param data Serialized node.
      */
     void
-    addFetchPack(UInt256 const& hash, std::shared_ptr<Blob> data);
+    addFetchPack(UInt256 const& hash, Slice data);
 
     /**
      * Consumes one cached fetch-pack node.
@@ -690,6 +703,55 @@ public:
      */
     std::optional<Blob>
     getFetchPack(UInt256 const& hash) override;
+
+    /**
+     * The most state map nodes makeFetchPack adds for one ledger.
+     */
+    static constexpr std::uint32_t kFetchPackStateNodes{16'384};
+
+    /**
+     * The most transaction map nodes makeFetchPack adds for one ledger.
+     */
+    static constexpr std::uint32_t kFetchPackTxNodes{512};
+
+    /**
+     * makeFetchPack stops adding ledgers once a pack holds this many objects.
+     */
+    static constexpr std::uint32_t kFetchPackTargetObjects{512};
+
+    /**
+     * The most objects a fetch pack built by makeFetchPack can hold: fewer
+     * than kFetchPackTargetObjects from earlier ledgers, then one more
+     * ledger's header, state nodes and transaction nodes.
+     *
+     * @note A fetch pack holding more is rejected. Peers on older versions
+     *       build packs up to this size, so lowering it, or any value it is
+     *       built from, needs a peer protocol version bump.
+     */
+    static constexpr std::size_t kFetchPackMaxObjects =
+        (kFetchPackTargetObjects - 1) + 1 + kFetchPackStateNodes + kFetchPackTxNodes;
+
+    /**
+     * The largest node the fetch-pack cache holds. A transaction map leaf holds
+     * a transaction of up to kTxMaxSizeBytes and its metadata, which has no
+     * size limit, so a rare leaf can be larger. Such a node is not cached, and
+     * the ledger that needs it is acquired from peers instead.
+     */
+    static constexpr std::size_t kFetchPackMaxNodeBytes{megabytes(2)};
+
+    /**
+     * The most node data the fetch-pack cache holds, shared by fetch packs and
+     * replies to by-hash queries. Nodes past it are not cached, and a ledger
+     * that needs them is acquired from peers instead.
+     */
+    static constexpr std::size_t kFetchPackCacheBytes{megabytes(64)};
+
+    static_assert(
+        kFetchPackMaxNodeBytes > kTxMaxSizeBytes,
+        "the largest node cached must be larger than the largest transaction");
+    static_assert(
+        kFetchPackMaxNodeBytes <= kFetchPackCacheBytes,
+        "the largest node must fit the fetch-pack cache");
 
     /**
      * Builds a fetch pack of the ledgers preceding the one a peer says it has,
@@ -714,6 +776,12 @@ public:
      */
     std::size_t
     getFetchPackCacheSize() const;
+
+    /**
+     * @return Bytes of node data currently held in the fetch-pack cache.
+     */
+    std::size_t
+    getFetchPackCacheBytes() const;
 
     /**
      * Whether we have ever fully validated a ledger.
@@ -930,7 +998,7 @@ private:
      * Transactions deferred to the next open ledger, in canonical order. One
      * can leave earlier, when the account's previous transaction applies.
      */
-    CanonicalTXSet heldTransactions_{UInt256()};
+    HeldTransactions heldTransactions_;
 
     /**
      * A set of transactions to replay during the next close.
@@ -1027,6 +1095,13 @@ private:
      * Cap on ledgers acquired in one publication or prefetch pass.
      */
     std::uint32_t const ledgerFetchSize_;
+
+    /**
+     * Bytes of node data held by fetch-pack nodes. Each node's deleter
+     * subtracts its size. Declared before fetchPacks_, so it outlives the
+     * nodes.
+     */
+    std::atomic<std::size_t> fetchPackBytes_;
 
     /**
      * Fetch-pack nodes keyed by node hash. A node is removed once read; unread
