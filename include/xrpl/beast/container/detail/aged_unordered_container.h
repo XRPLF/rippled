@@ -442,6 +442,7 @@ private:
         /**
          * Replace the buckets of an empty container with new ones.
          *
+         * @tparam Container The type of the container.
          * @param alloc The allocator of the new buckets.
          * @param c The container, which refers to the new buckets on return.
          */

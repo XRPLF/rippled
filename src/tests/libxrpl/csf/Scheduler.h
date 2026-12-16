@@ -3,10 +3,10 @@
 #include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/beast/clock/manual_clock.h>
 
-#include <boost/container/pmr/monotonic_buffer_resource.hpp>
 #include <boost/intrusive/set.hpp>
 
 #include <chrono>
+#include <memory_resource>
 #include <type_traits>
 #include <utility>
 
@@ -57,7 +57,7 @@ private:
          * @param resource The resource that allocated this event.
          */
         virtual void
-        destroy(boost::container::pmr::monotonic_buffer_resource& resource) = 0;
+        destroy(std::pmr::monotonic_buffer_resource& resource) = 0;
 
         Event(TimePoint when) : when(when)
         {
@@ -94,7 +94,7 @@ private:
         }
 
         void
-        destroy(boost::container::pmr::monotonic_buffer_resource& resource) override
+        destroy(std::pmr::monotonic_buffer_resource& resource) override
         {
             this->~EventImpl();
             resource.deallocate(this, sizeof(EventImpl));
@@ -107,7 +107,7 @@ private:
         using ByWhenSet = boost::intrusive::
             make_multiset<Event, boost::intrusive::constant_time_size<false>>::type;
         // alloc_ is owned by the scheduler
-        boost::container::pmr::monotonic_buffer_resource* alloc_;
+        std::pmr::monotonic_buffer_resource* alloc_;
         ByWhenSet byWhen_;
 
     public:
@@ -117,7 +117,7 @@ private:
         QueueType&
         operator=(QueueType const&) = delete;
 
-        explicit QueueType(boost::container::pmr::monotonic_buffer_resource* alloc);
+        explicit QueueType(std::pmr::monotonic_buffer_resource* alloc);
 
         /**
          * Destroy every event in the queue.
@@ -141,7 +141,7 @@ private:
         erase(Iterator iter);
     };
 
-    boost::container::pmr::monotonic_buffer_resource alloc_{kilobytes(256)};
+    std::pmr::monotonic_buffer_resource alloc_{kilobytes(256)};
     QueueType queue_;
 
     // Aged containers that rely on this clock take a non-const reference =(
@@ -282,8 +282,7 @@ public:
 
 //------------------------------------------------------------------------------
 
-inline Scheduler::QueueType::QueueType(boost::container::pmr::monotonic_buffer_resource* alloc)
-    : alloc_(alloc)
+inline Scheduler::QueueType::QueueType(std::pmr::monotonic_buffer_resource* alloc) : alloc_(alloc)
 {
 }
 
