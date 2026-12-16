@@ -1230,8 +1230,10 @@ public:
         auto const master = randomKeyPair(KeyType::Secp256k1);
         auto const signing = jtx::randomUOVValidatorKey();
         BEAST_EXPECT(!pq::isExpansionCached(makeSlice(signing.keyForm)));
+        // The cache holds the manifest of a new unlisted key in probation.
         BEAST_EXPECT(
-            apply(jtx::uovValidatorManifest(master, signing, 1)) == ManifestDisposition::Accepted);
+            apply(jtx::uovValidatorManifest(master, signing, 1)) ==
+            ManifestDisposition::AcceptedProbation);
         BEAST_EXPECT(pq::isExpansionCached(makeSlice(signing.keyForm)));
 
         // A manifest whose uov signature does not verify caches nothing.
