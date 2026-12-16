@@ -1,4 +1,4 @@
-<!-- cspell:words conffiles seccomp -->
+<!-- cspell:words conffiles nostrip seccomp -->
 
 # Linux Packaging
 
