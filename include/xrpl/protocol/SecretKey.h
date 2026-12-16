@@ -119,16 +119,44 @@ SecretKey
 randomSecretKey();
 
 /**
+ * Create a secret key using secure random numbers.
+ */
+SecretKey
+randomSecretKey(KeyType type);
+
+/**
  * Generate a new secret key deterministically.
+ *
+ * A Dilithium key takes its 32-byte ML-DSA seed from the SHA-512 half of the
+ * 16-byte Seed, so it has at most 128 bits of seed entropy: NIST category 1
+ * against Grover search, below the category 2 of ML-DSA-44. A key from
+ * randomSecretKey(KeyType::Dilithium) has the full 256 bits.
+ *
+ * @param type the type of key to generate
+ * @param seed the seed the key is derived from
+ * @return the secret key
  */
 SecretKey
 generateSecretKey(KeyType type, Seed const& seed);
 
 /**
  * Derive the public key from a secret key.
+ *
+ * @throws std::invalid_argument for a Dilithium secret key that is not 2560 bytes, or whose tr
+ *     is not H(pk, 64).
  */
 PublicKey
 derivePublicKey(KeyType type, SecretKey const& sk);
+
+/**
+ * Derive the public key from a secret key that was read from configuration or storage.
+ *
+ * @param type The key type.
+ * @param sk The secret key.
+ * @return The public key, or nullopt for a secret key derivePublicKey refuses.
+ */
+[[nodiscard]] std::optional<PublicKey>
+tryDerivePublicKey(KeyType type, SecretKey const& sk);
 
 /**
  * Generate a key pair deterministically.
@@ -153,6 +181,8 @@ randomKeyPair(KeyType type);
  * This can only be used with secp256k1 since Ed25519's
  * security properties come, in part, from how the message
  * is hashed.
+ *
+ * @throws std::invalid_argument for a Dilithium key with a secret key that is not 2560 bytes.
  */
 /** @{ */
 Buffer
@@ -169,6 +199,8 @@ signDigest(KeyType type, SecretKey const& sk, UInt256 const& digest)
  * Generate a signature for a message.
  * With secp256k1 signatures, the data is first hashed with
  * SHA512-Half, and the resulting digest is signed.
+ *
+ * @throws std::invalid_argument for a Dilithium key with a secret key that is not 2560 bytes.
  */
 /** @{ */
 Buffer

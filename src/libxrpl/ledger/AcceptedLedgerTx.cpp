@@ -37,6 +37,8 @@ AcceptedLedgerTx::AcceptedLedgerTx(
 
     json_ = json::ValueType::Object;
     json_[jss::transaction] = txn_->getJson(JsonOptions::Values::None);
+    if (signaturesOmitted(*txn_))
+        json_[jss::signatures_omitted] = true;
 
     json_[jss::meta] = meta_.getJson(JsonOptions::Values::None);
     json_[jss::raw_meta] = strHex(rawMeta_);

@@ -7,6 +7,7 @@
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
@@ -25,12 +26,13 @@ convertBlobsToTxResult(
     RelationalDatabase::AccountTxs& to,
     std::uint32_t ledgerIndex,
     std::string const& status,
+    UInt256 const& transID,
     Blob const& rawTxn,
     Blob const& rawMeta,
     Application& app)
 {
     SerialIter it(makeSlice(rawTxn));
-    auto const txn = std::make_shared<STTx const>(it);
+    auto const txn = std::make_shared<STTx const>(it, transID);
     std::string reason;
 
     auto tr = std::make_shared<Transaction>(txn, reason, app);

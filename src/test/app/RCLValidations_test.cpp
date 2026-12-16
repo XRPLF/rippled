@@ -1,8 +1,13 @@
 
+#include <test/jtx/Account.h>
+#include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/envconfig.h>
+#include <test/jtx/manifest.h>
+#include <test/unit_test/SuiteJournal.h>
 
 #include <xrpld/app/consensus/RCLValidations.h>
+#include <xrpld/app/main/Application.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/core/Config.h>
 
@@ -12,6 +17,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/consensus/LedgerTrie.h>
 #include <xrpl/json/json_value.h>
@@ -573,6 +579,230 @@ class RCLValidations_test : public beast::unit_test::Suite
         BEAST_EXPECT(trie.branchSupport(ledg259) == 4);
     }
 
+    // A full validation of ledger `hash` with sequence `seq`, signed by
+    // `signer` at `signTime`, as a peer sends it. `cookie` is the cookie of
+    // the server that signed it.
+    static std::shared_ptr<STValidation>
+    peerValidation(
+        jtx::Account const& signer,
+        NetClock::time_point signTime,
+        UInt256 const& hash,
+        std::uint32_t seq,
+        std::optional<std::uint64_t> cookie = std::nullopt)
+    {
+        auto val = std::make_shared<STValidation>(
+            signTime, signer.pk(), signer.sk(), calcNodeID(signer.pk()), [&](STValidation& v) {
+                v.setFieldH256(sfLedgerHash, hash);
+                v.setFieldU32(sfLedgerSequence, seq);
+                if (cookie)
+                    v.setFieldU64(sfCookie, *cookie);
+                v.setFlag(kVfFullValidation);
+            });
+        // The constructor trusts the validation, and a validation from a
+        // peer is not trusted until the handler finds its key trusted.
+        val->setUntrusted();
+        return val;
+    }
+
+    // The number of times that `text` is in `logs`.
+    static std::size_t
+    count(std::string const& logs, std::string const& text)
+    {
+        std::size_t found = 0;
+        for (auto at = logs.find(text); at != std::string::npos;
+             at = logs.find(text, at + text.size()))
+            ++found;
+        return found;
+    }
+
+    void
+    testHandleNewValidationTrusted()
+    {
+        testcase("handleNewValidation reports the faults of a trusted validator");
+        using namespace jtx;
+        using namespace std::chrono_literals;
+
+        // A validation is signed with a secp256k1 key only.
+        Account const master{"master", KeyType::Ed25519};
+        Account const ephemeral{"ephemeral", KeyType::Secp256k1};
+        Account const plain{"plain", KeyType::Secp256k1};
+        Account const stranger{"stranger", KeyType::Secp256k1};
+        auto const keyText = [](Account const& account) {
+            return toBase58(TokenType::NodePublic, account.pk());
+        };
+
+        std::string logs;
+        std::string seqText;
+        std::string hashText;
+        {
+            // The log is captured at error severity, which is the severity of
+            // a report about a trusted validator.
+            Env env{
+                *this,
+                envconfig(),
+                testableAmendments(),
+                std::make_unique<CaptureLogs>(&logs),
+                beast::Severity::Error};
+
+            // The server trusts `master`, which signs with `ephemeral`, and
+            // `plain`, which signs with its master key. The keys are in the
+            // trusted set after the round of the close.
+            BEAST_EXPECT(env.app().getValidators().load(
+                std::nullopt, {keyText(master), keyText(plain)}, {}));
+            auto manifest = deserializeManifest(jtx::makeManifest(master, ephemeral, 1));
+            if (!BEAST_EXPECT(manifest))
+                return;
+            auto const disposition = env.app().getValidatorManifests().applyManifest(
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
+                std::move(*manifest),
+                ManifestRateLimitCapPolicy::Uncapped);
+            BEAST_EXPECTS(disposition == ManifestDisposition::Accepted, to_string(disposition));
+            env.close();
+
+            auto const now = env.timeKeeper().now();
+            auto const hash = env.closed()->header().hash;
+            auto const seq = env.closed()->header().seq;
+            UInt256 const otherHash{1};
+            seqText = std::to_string(seq);
+            hashText = to_string(hash);
+            auto& validations = env.app().getValidations();
+
+            // A current validation of a trusted validator is kept. With
+            // BypassAccept::Yes the handler logs that it does not check the
+            // ledger for acceptance.
+            {
+                test::StreamSink sink{beast::Severity::Trace};
+                handleNewValidation(
+                    env.app(),
+                    peerValidation(ephemeral, now, hash, seq),
+                    "test",
+                    beast::Journal{sink},
+                    BypassAccept::Yes);
+                auto const trusted = validations.numTrustedForLedger(hash);
+                BEAST_EXPECTS(trusted == 1, std::to_string(trusted));
+                auto const text = sink.messages().str();
+                BEAST_EXPECTS(
+                    text == "Bypassing checkAccept for validation " + hashText + "\n", text);
+            }
+
+            // Another ledger with the same sequence.
+            handleNewValidation(
+                env.app(), peerValidation(ephemeral, now, otherHash, seq), "test", env.journal);
+
+            // The same ledger from a server with another cookie.
+            handleNewValidation(
+                env.app(), peerValidation(ephemeral, now, hash, seq, 7), "test", env.journal);
+
+            // A validation that was signed one hour ago is stale, and the
+            // handler reports no fault for it.
+            handleNewValidation(
+                env.app(),
+                peerValidation(ephemeral, now - 1h, otherHash, seq + 1),
+                "test",
+                env.journal);
+
+            // A trusted validator that signs with its master key.
+            handleNewValidation(
+                env.app(), peerValidation(plain, now, hash, seq), "test", env.journal);
+            handleNewValidation(
+                env.app(), peerValidation(plain, now, otherHash, seq), "test", env.journal);
+            {
+                auto const trusted = validations.numTrustedForLedger(hash);
+                BEAST_EXPECTS(trusted == 2, std::to_string(trusted));
+            }
+
+            // A report about a validator that is not trusted has info
+            // severity, so this server writes none.
+            handleNewValidation(
+                env.app(), peerValidation(stranger, now, hash, seq), "test", env.journal);
+            handleNewValidation(
+                env.app(), peerValidation(stranger, now, otherHash, seq), "test", env.journal);
+        }
+
+        std::string const detector{"Byzantine Behavior Detector: "};
+        auto const signedByEphemeral =
+            detector + "trusted " + keyText(ephemeral) + ":" + keyText(master) + ": ";
+        BEAST_EXPECTS(
+            count(logs, signedByEphemeral + "Conflicting validation for " + seqText + "!") == 1,
+            logs);
+        BEAST_EXPECTS(
+            count(
+                logs,
+                signedByEphemeral + "Multiple validations for " + seqText + "/" + hashText + "!") ==
+                1,
+            logs);
+        BEAST_EXPECTS(
+            count(
+                logs,
+                detector + "trusted " + keyText(plain) + ": Conflicting validation for " + seqText +
+                    "!") == 1,
+            logs);
+        BEAST_EXPECTS(count(logs, detector) == 3, logs);
+    }
+
+    void
+    testHandleNewValidationUntrusted()
+    {
+        testcase("handleNewValidation reports the faults of a validator that is not trusted");
+        using namespace jtx;
+
+        Account const stranger{"stranger", KeyType::Secp256k1};
+        auto const key = toBase58(TokenType::NodePublic, stranger.pk());
+
+        std::string logs;
+        std::string seqText;
+        std::string hashText;
+        {
+            // The log is captured at info severity, which is the severity of
+            // a report about a validator that is not trusted.
+            Env env{
+                *this,
+                envconfig(),
+                testableAmendments(),
+                std::make_unique<CaptureLogs>(&logs),
+                beast::Severity::Info};
+            env.close();
+
+            // The validator is listed, but it is not trusted until the round of the next close.
+            // A validator that is not listed has no master key, so its validations are not kept.
+            BEAST_EXPECT(env.app().getValidators().load(std::nullopt, {key}, {}));
+
+            auto const now = env.timeKeeper().now();
+            auto const hash = env.closed()->header().hash;
+            auto const seq = env.closed()->header().seq;
+            seqText = std::to_string(seq);
+            hashText = to_string(hash);
+
+            handleNewValidation(
+                env.app(), peerValidation(stranger, now, hash, seq), "test", env.journal);
+            auto const trusted = env.app().getValidations().numTrustedForLedger(hash);
+            BEAST_EXPECTS(trusted == 0, std::to_string(trusted));
+
+            // Another ledger with the same sequence.
+            handleNewValidation(
+                env.app(), peerValidation(stranger, now, UInt256{1}, seq), "test", env.journal);
+
+            // The same ledger from a server with another cookie.
+            handleNewValidation(
+                env.app(), peerValidation(stranger, now, hash, seq, 7), "test", env.journal);
+        }
+
+        std::string const detector{"Byzantine Behavior Detector: "};
+        BEAST_EXPECTS(
+            count(
+                logs,
+                detector + "untrusted " + key + ": Conflicting validation for " + seqText + "!") ==
+                1,
+            logs);
+        BEAST_EXPECTS(
+            count(
+                logs,
+                detector + "untrusted " + key + ": Multiple validations for " + seqText + "/" +
+                    hashText + "!") == 1,
+            logs);
+        BEAST_EXPECTS(count(logs, detector) == 2, logs);
+    }
+
 public:
     void
     run() override
@@ -584,6 +814,8 @@ public:
         testUnlistedValidationNotesKeyUse();
         testRCLValidatedLedger();
         testLedgerTrieRCLValidatedLedger();
+        testHandleNewValidationTrusted();
+        testHandleNewValidationUntrusted();
     }
 };
 

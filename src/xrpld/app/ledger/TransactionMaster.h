@@ -41,6 +41,10 @@ public:
     /**
      * Fetch transaction from the cache or database.
      *
+     * A transaction loaded without its signing fields (signaturesOmitted) is
+     * not cached: the cached full transaction of the same ID is returned in
+     * its place, or the loaded copy when there is none.
+     *
      * @return A std::variant that contains either a
      *         pair of shared_pointer to the retrieved transaction
      *         and its metadata or an enum indicating whether or not
@@ -64,6 +68,14 @@ public:
         std::optional<uint32_t> tseq,
         std::optional<uint32_t> netID);
 
+    /**
+     * Replace `*pTransaction` with the cached transaction of the same ID, or
+     * cache it when there is none. A transaction without its signing fields
+     * (signaturesOmitted) is never cached; it is replaced only by a cached
+     * full transaction.
+     *
+     * @param pTransaction The transaction; may be changed to the cached one.
+     */
     void
     canonicalize(std::shared_ptr<Transaction>* pTransaction);
 

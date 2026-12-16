@@ -17,6 +17,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Mutex.hpp>
 #include <xrpl/basics/Number.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
 #include <xrpl/basics/base_uint.h>
@@ -74,6 +75,18 @@ namespace xrpl {
 
 struct ValidatorBlobInfo;
 class SHAMap;
+class Rules;
+
+namespace detail {
+
+/**
+ * Whether a proposal's node key and signature have a shape the rules accept: a key of a row that
+ * the rules enable, with a signature of the row's minSignatureSize to maxSignatureSize bytes.
+ */
+[[nodiscard]] bool
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules);
+
+}  // namespace detail
 
 class PeerImp : public Peer, public std::enable_shared_from_this<PeerImp>, public OverlayImpl::Child
 {
@@ -632,7 +645,7 @@ public:
     maxManifestsMessageSize() const
     {
         return maximumManifestsMessageSize(
-            EnabledAlgorithms::alwaysEnabled(),
+            EnabledAlgorithms::compiled(),
             trustedManifestCount(app_.config().maxTrustedCount),
             untrustedManifestCount(app_.config().maxUntrustedCount));
     }
@@ -644,6 +657,13 @@ public:
     }
 
 private:
+    /**
+     * Raise the socket's send and receive buffers for the larger Dilithium proposals and
+     * validations; a failure is logged and the connection goes on with the buffers it has.
+     */
+    void
+    raiseSocketBuffers();
+
     /**
      * Reserve `bytes` on the send queue in one atomic step, so concurrent senders cannot all pass
      * the check.
@@ -1127,6 +1147,8 @@ private:
      * Each call first logs one line at trace. So a test can count the parses.
      * When the bytes do not parse, it flags their key as bad. It also charges
      * this peer. Copies found later are then charged without a second parse.
+     * A validator reference that names no signing key is neither flagged nor
+     * charged: its manifest may not have reached this server.
      *
      * The signer's trust status and node id come from the same trusted key
      * lookup, so they always agree.
@@ -1526,6 +1548,7 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    raiseSocketBuffers();
     readBuffer_.commit(
         boost::asio::buffer_copy(readBuffer_.prepare(boost::asio::buffer_size(buffers)), buffers));
     JLOG(journal_.info())

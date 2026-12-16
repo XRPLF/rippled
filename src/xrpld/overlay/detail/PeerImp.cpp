@@ -6,7 +6,9 @@
 #include <xrpld/app/ledger/InboundTransactions.h>
 #include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/ledger/LedgerNodeHelpers.h>
+#include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/ledger/TransactionMaster.h>
+#include <xrpld/app/misc/OnChainManifests.h>
 #include <xrpld/app/misc/Transaction.h>
 #include <xrpld/app/misc/ValidatorList.h>
 #include <xrpld/overlay/Cluster.h>
@@ -56,9 +58,11 @@
 #include <xrpl/peerfinder/Types.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
@@ -79,6 +83,7 @@
 #include <xrpl/shamap/SHAMap.h>
 #include <xrpl/shamap/SHAMapNodeID.h>
 #include <xrpl/tx/apply.h>
+#include <xrpl/tx/transactors/system/SetManifest.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio/bind_executor.hpp>
@@ -126,6 +131,18 @@
 using namespace std::chrono_literals;
 
 namespace xrpl {
+
+namespace detail {
+
+bool
+proposalKeyAndSignatureValid(Slice const& nodePubKey, Slice const& sig, Rules const& rules)
+{
+    auto const* const algorithm = keyAlgorithmFor(nodePubKey, KeyRole::ValidatorSigning, rules);
+    return algorithm != nullptr && sig.size() >= algorithm->minSignatureSize &&
+        sig.size() <= algorithm->maxSignatureSize;
+}
+
+}  // namespace detail
 
 // MessageLimits caps these types without the app headers that hold their limits.
 static_assert(
@@ -229,11 +246,31 @@ PeerImp::PeerImp(
           peerFeatureEnabled(headers_, kFeatureLedgerReplay, app_.config().ledgerReplay))
     , ledgerReplayMsgHandler_(app, app.getLedgerReplayer())
 {
+    raiseSocketBuffers();
+
     JLOG(journal_.info())
         << "compression enabled " << (compressionEnabled_ == Compressed::On)
         << " vp reduce-relay base squelch enabled "
         << peerFeatureEnabled(headers_, kFeatureVprr, app_.config().vpReduceRelayBaseSquelchEnable)
         << " tx reduce-relay enabled " << txReduceRelayEnabled_;
+}
+
+void
+PeerImp::raiseSocketBuffers()
+{
+    // Increase TCP buffer sizes for quantum signature support
+    // Default macOS buffers are only 128KB, which can cause "stream truncated"
+    // errors when multiple validators send large quantum signatures simultaneously
+    try
+    {
+        constexpr int kBufferSize = 1024 * 1024;  // 1 MB
+        socket_.set_option(boost::asio::socket_base::send_buffer_size(kBufferSize));
+        socket_.set_option(boost::asio::socket_base::receive_buffer_size(kBufferSize));
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(journal_.warn()) << "Failed to set socket buffer sizes: " << e.what();
+    }
 }
 
 PeerImp::~PeerImp()
@@ -2570,17 +2607,30 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
     protocol::TMProposeSet const& set = *m;
 
     auto const sig = makeSlice(set.signature());
+    auto const nodePubKey = makeSlice(set.nodepubkey());
 
-    // Preliminary check for the validity of the signature: A DER encoded
-    // signature can't be longer than 72 bytes.
-    if ((std::clamp<std::size_t>(sig.size(), 64, 72) != sig.size()) ||
-        (!isKeyAllowed(
-            makeSlice(set.nodepubkey()),
-            KeyRole::ValidatorSigning,
-            EnabledAlgorithms::alwaysEnabled())))
+    // A validator reference names the ML-DSA-44 signing key of a manifest
+    // this server holds; every step below uses that key. The packet keeps the
+    // reference and is relayed as it came. A reference that names no key is
+    // dropped without a charge: its manifest may not have reached this server.
+    std::optional<PublicKey> referencedKey;
+    if (isValidatorReference(nodePubKey))
+    {
+        referencedKey = app_.getValidatorManifests().getSigningKeyForm(PublicKey{nodePubKey});
+        if (!referencedKey)
+        {
+            JLOG(pJournal_.debug()) << "Proposal: no manifest for the validator reference";
+            return;
+        }
+    }
+
+    if (!detail::proposalKeyAndSignatureValid(
+            referencedKey ? referencedKey->slice() : nodePubKey,
+            sig,
+            app_.getLedgerMaster().getValidatedRules()))
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
-        fee_.update(resource::kFeeInvalidSignature, " signature can't be longer than 72 bytes");
+        fee_.update(resource::kFeeInvalidSignature, " invalid signature size for key type");
         return;
     }
 
@@ -2596,7 +2646,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
     // RH TODO: when isTrusted = false we should probably also cache a key
     // suppression for 30 seconds to avoid doing a relatively expensive lookup
     // every time a spam packet is received
-    PublicKey const publicKey{makeSlice(set.nodepubkey())};
+    PublicKey const publicKey = referencedKey ? *referencedKey : PublicKey{nodePubKey};
     // The signer's master key if the signer is trusted, unset otherwise.
     auto const trustedMaster = app_.getValidators().getTrustedKey(publicKey);
     bool const isTrusted = trustedMaster.has_value();
@@ -2935,12 +2985,11 @@ PeerImp::onValidatorListMessage(
     }
 
     // Reject oversized manifests before hashing or applying the message.
-    if (manifest.size() >
-            base64::encodedSize(maxManifestBytes(EnabledAlgorithms::alwaysEnabled())) ||
+    if (manifest.size() > base64::encodedSize(maxManifestBytes(EnabledAlgorithms::compiled())) ||
         std::ranges::any_of(blobs, [](ValidatorBlobInfo const& b) {
             return b.manifest &&
                 b.manifest->size() >
-                base64::encodedSize(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()));
+                base64::encodedSize(maxManifestBytes(EnabledAlgorithms::compiled()));
         }))
     {
         JLOG(pJournal_.warn()) << "Ignored " << messageType << " with oversized manifest";
@@ -2963,6 +3012,7 @@ PeerImp::onValidatorListMessage(
     }
 
     auto const applyResult = app_.getValidators().applyListsAndBroadcast(
+        app_.getLedgerMaster().getValidatedRules(),
         manifest,
         version,
         blobs,
@@ -3184,7 +3234,9 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& packet)
         auto const key = validationUniqueId(makeSlice(packet->validation()));
         auto const [added, relayed] = app_.getHashRouter().addSuppressionPeerWithStatus(key, id_);
 
-        if (!added)
+        // A copy of a validation whose reference named no key is parsed again: its manifest can
+        // have arrived since.
+        if (!added && !any(app_.getHashRouter().getFlags(key) & HashRouterFlags::UNRESOLVED))
         {
             onDuplicateValidation(*packet, key, relayed);
             return;
@@ -3193,12 +3245,24 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMValidation> const& packet)
         auto const closeTime = app_.getTimeKeeper().closeTime();
         auto const parsed = deserializeValidation(*packet, key);
 
-        // deserializeValidation already flagged the key and charged this peer.
+        // deserializeValidation already flagged the key and charged this peer, or
+        // dropped a validation whose validator reference names no signing key.
         if (!parsed)
             return;
+        app_.getHashRouter().clearFlags(key, HashRouterFlags::UNRESOLVED);
 
         auto const& val = parsed->validation;
         val->setSeen(closeTime);
+
+        if (!isKeyAllowed(
+                val->getSignerPublic(),
+                KeyRole::ValidatorSigning,
+                app_.getLedgerMaster().getValidatedRules()))
+        {
+            JLOG(pJournal_.debug()) << "Validation: Dilithium key before featureQuantum";
+            fee_.update(resource::kFeeInvalidData, "dilithium validation");
+            return;
+        }
 
         // Not flagged bad: whether a validation is current depends on the
         // time, not on its bytes.
@@ -3248,6 +3312,10 @@ PeerImp::deserializeValidation(protocol::TMValidation const& packet, UInt256 con
 {
     JLOG(pJournal_.trace()) << "Validation: parsing";
 
+    // Set when a validator reference names no signing key. Its manifest may
+    // not have reached this server, so the validation is dropped without a
+    // charge and is not relayed.
+    bool unresolved = false;
     try
     {
         ParsedValidation parsed;
@@ -3260,11 +3328,22 @@ PeerImp::deserializeValidation(protocol::TMValidation const& packet, UInt256 con
                     return app_.getValidatorManifests().getMasterKey(signer);
                 });
             },
+            [this, &unresolved](PublicKey const& reference) {
+                auto key = app_.getValidatorManifests().getSigningKeyForm(reference);
+                unresolved = !key;
+                return key;
+            },
             STValidation::DeserializeOptions{.checkSignature = false});
         return parsed;
     }
     catch (std::exception const& ex)
     {
+        if (unresolved)
+        {
+            app_.getHashRouter().setFlags(key, HashRouterFlags::UNRESOLVED);
+            JLOG(pJournal_.debug()) << "Validation: no manifest for the validator reference";
+            return std::nullopt;
+        }
         // The flag lets copies found later be charged without a second
         // parse.
         app_.getHashRouter().setFlags(key, HashRouterFlags::BAD);
@@ -3877,7 +3956,7 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
         if (!isKeyAllowed(
                 slice,
                 KeyRole::ValidatorMaster | KeyRole::ValidatorSigning,
-                EnabledAlgorithms::alwaysEnabled()))
+                EnabledAlgorithms::compiled()))
         {
             self->fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
             return;
@@ -4103,7 +4182,10 @@ PeerImp::checkTransaction(
                 tx->getStatus() == TransStatus::NEW,
                 "xrpl::PeerImp::checkTransaction Transaction created "
                 "correctly");
+            // LCOV_EXCL_START getTransactionID() returns a member and does not
+            // throw, so the status is NEW
             if (tx->getStatus() == TransStatus::NEW)
+            // LCOV_EXCL_STOP
             {
                 JLOG(pJournal_.debug()) << "Processing " << (batch ? "batch" : "unsolicited")
                                         << " pseudo-transaction tx " << tx->getID();
@@ -4120,17 +4202,47 @@ PeerImp::checkTransaction(
             }
         }
 
-        if (checkSignature)
+        // No verdict is forced for a SetManifest: only checkValidity() verifies
+        // the signatures of its manifest.
+        if (checkSignature || hasManifestAuthorityMarkers(*stx))
         {
-            // Check the signature before handing off to the job queue.
             auto const& validatedRules = app_.getLedgerMaster().getValidatedRules();
-            if (auto [valid, validReason] =
-                    checkValidity(app_.getHashRouter(), *stx, validatedRules);
+            // Account references resolve against the open ledger, which holds a key published
+            // since the last validated ledger.
+            auto const open = app_.getOpenLedger().current();
+
+            // Check the signature before handing off to the job queue.
+            if (auto const [valid, validReason, refusal] =
+                    checkIngressValidity(app_, *stx, validatedRules, open.get());
                 valid != Validity::Valid)
             {
+                // LCOV_EXCL_START each result that is not valid has a reason
                 if (!validReason.empty())
+                // LCOV_EXCL_STOP
                 {
                     JLOG(pJournal_.debug()) << "Exception checking transaction: " << validReason;
+                }
+
+                // Only IngressRefusal::Invalid is final. The same transaction
+                // ID can be valid on another server, or on this server later,
+                // for each other refusal, so none of them marks it bad.
+                // LCOV_EXCL_START the arc not taken is the default of the switch:
+                // refusal is always an IngressRefusal value
+                switch (refusal)
+                // LCOV_EXCL_STOP
+                {
+                    case IngressRefusal::NoTrustedFee:
+                        // The cause is the state of this server.
+                        return;
+                    case IngressRefusal::FeeMismatch:
+                        charge(resource::kFeeUselessData, "manifest fee miss");
+                        return;
+                    case IngressRefusal::BeforeActivation:
+                        charge(resource::kFeeUselessData, "manifest before activation");
+                        return;
+                    case IngressRefusal::None:
+                    case IngressRefusal::Invalid:
+                        break;
                 }
 
                 // For a role-signature transaction, only cache BAD once
@@ -4140,14 +4252,27 @@ PeerImp::checkTransaction(
                 // era-scoped cache handles the repeat lookups; setting BAD
                 // would block a correctly new-prefix-signed transaction until
                 // the router entry ages out. Remove the guard together with
-                // the amendment.
-                if (validatedRules.enabled(fixCleanup3_4_0) ||
-                    (!stx->isFieldPresent(sfSponsorSignature) &&
-                     !stx->isFieldPresent(sfCounterpartySignature)))
+                // the amendment. A verdict quantumGatesSignature names flips
+                // when featureQuantum is enabled, so it is never cached.
+                if (!quantumGatesSignature(*stx, validatedRules) &&
+                    (validatedRules.enabled(fixCleanup3_4_0) ||
+                     (!stx->isFieldPresent(sfSponsorSignature) &&
+                      !stx->isFieldPresent(sfCounterpartySignature))))
                 {
                     app_.getHashRouter().setFlags(stx->getTransactionID(), HashRouterFlags::BAD);
                 }
                 charge(resource::kFeeInvalidSignature, "check transaction signature failure");
+                return;
+            }
+
+            // A signature by a key reference that the open ledger cannot resolve was not
+            // verified, and checkValidity kept no verdict. The transaction is not processed, so
+            // this server neither applies nor relays it.
+            if (hasUnresolvedPQKeyReference(*stx, *open))
+            {
+                JLOG(pJournal_.debug()) << "Transaction " << stx->getTransactionID()
+                                        << " signs by an unresolved key reference";
+                charge(resource::kFeeUselessData, "unresolved key reference");
                 return;
             }
         }
@@ -4159,6 +4284,8 @@ PeerImp::checkTransaction(
         std::string reason;
         auto tx = std::make_shared<Transaction>(stx, reason, app_);
 
+        // LCOV_EXCL_START getTransactionID() returns a member and does not
+        // throw, so the status is NEW
         if (tx->getStatus() == TransStatus::INVALID)
         {
             if (!reason.empty())
@@ -4169,6 +4296,7 @@ PeerImp::checkTransaction(
             charge(resource::kFeeInvalidSignature, "tx (impossible)");
             return;
         }
+        // LCOV_EXCL_STOP
 
         bool const trusted = any(flags & HashRouterFlags::TRUSTED);
         app_.getOPs().processTransaction(tx, trusted, false, NetworkOPs::FailHard::No);

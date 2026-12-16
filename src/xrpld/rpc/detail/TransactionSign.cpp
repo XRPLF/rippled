@@ -732,11 +732,14 @@ transactionConstructImpl(
     {
         std::string reason;
         tpTrans = std::make_shared<Transaction>(stTx, reason, app);
+        // LCOV_EXCL_START getTransactionID() returns a member and does not
+        // throw, so the status is NEW
         if (tpTrans->getStatus() != TransStatus::NEW)
         {
             ret.first = rpc::makeError(RpcInternal, "Unable to construct transaction: " + reason);
             return ret;
         }
+        // LCOV_EXCL_STOP
     }
     try
     {
@@ -757,7 +760,21 @@ transactionConstructImpl(
                 forceValidity(
                     app.getHashRouter(), sttxNew->getTransactionID(), Validity::SigGoodOnly);
             }
-            if (checkValidity(app.getHashRouter(), *sttxNew, rules).first != Validity::Valid)
+            // Signing is outside consensus. Without featureQuantum, checkValidity refuses a
+            // Dilithium signature because the amendment is disabled, not because the signature is
+            // bad, so the signed transaction is still returned; submitting it is refused until
+            // the amendment is enabled.
+            // A signature by an account reference is verified with the key that the open
+            // ledger holds for it.
+            auto const openLedger = app.getOpenLedger().current();
+            if (!quantumGatesSignature(*sttxNew, rules) &&
+                checkValidity(
+                    app.getHashRouter(),
+                    *sttxNew,
+                    rules,
+                    app.getNetworkIDService().getNetworkID(),
+                    openLedger.get())
+                        .first != Validity::Valid)
             {
                 ret.first = rpc::makeError(RpcInternal, "Invalid signature.");
                 return ret;
@@ -776,7 +793,7 @@ transactionConstructImpl(
             }
         }
     }
-    catch (std::exception&)
+    catch (std::exception&)  // LCOV_EXCL_LINE each throw here is a std::exception
     {
         // Assume that any exceptions are related to transaction sterilization.
         tpTrans.reset();

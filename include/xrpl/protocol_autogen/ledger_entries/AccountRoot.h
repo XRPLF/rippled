@@ -590,6 +590,30 @@ public:
     {
         return this->sle_->isFieldPresent(sfLoanBrokerID);
     }
+
+    /**
+     * @brief Get sfManifestID (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT256::type::value_type>
+    getManifestID() const
+    {
+        if (hasManifestID())
+            return this->sle_->at(sfManifestID);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfManifestID is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasManifestID() const
+    {
+        return this->sle_->isFieldPresent(sfManifestID);
+    }
 };
 
 /**
@@ -923,6 +947,17 @@ public:
     setLoanBrokerID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
     {
         object_[sfLoanBrokerID] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfManifestID (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    AccountRootBuilder&
+    setManifestID(std::decay_t<typename SF_UINT256::type::value_type> const& value)
+    {
+        object_[sfManifestID] = value;
         return *this;
     }
 

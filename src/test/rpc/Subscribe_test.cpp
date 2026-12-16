@@ -8,6 +8,8 @@
 #include <test/jtx/escrow.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/mpt.h>
+#include <test/jtx/multisign.h>
+#include <test/jtx/noop.h>
 #include <test/jtx/offer.h>
 #include <test/jtx/owners.h>  // IWYU pragma: keep
 #include <test/jtx/paths.h>
@@ -358,7 +360,7 @@ public:
                     == "2000-01-01T00:00:10Z" &&
                     jv[jss::validated] == true &&  //
                     jv[jss::ledger_hash] ==
-                    "5CC95BD8BA54A009A4F5BA437867BBFCF18F5A9CFB7F68FE7816258D164C1516" &&  //
+                    "AB830B4201F1E108B1EA1392B5E44FA2C0FD673C5B63BD3AC04FAED4CED88495" &&  //
                     !jv[jss::inLedger] &&
                     jv[jss::ledger_index] == 3 &&           //
                     jv[jss::tx_json][jss::TransactionType]  //
@@ -388,6 +390,55 @@ public:
                 BEAST_EXPECT(jv.isMember(jss::id) && jv[jss::id] == 5);
             }
             BEAST_EXPECT(jv[jss::status] == "success");
+        }
+    }
+
+    void
+    testSignaturesOmitted()
+    {
+        testcase("transactions and accounts streams mark omitted signatures");
+
+        using namespace std::chrono_literals;
+        using namespace jtx;
+
+        for (bool const witnessSeparation : {true, false})
+        {
+            auto const all = testableAmendments();
+            Env env(
+                *this,
+                singleThreadIo(envconfig()),
+                witnessSeparation ? all : all - featureWitnessSeparation);
+            Account const alice{"alice"};
+            Account const bob{"bob"};
+            Account const carol{"carol"};
+            env.fund(XRP(10'000), alice, bob, carol);
+            env.close();
+            env(signers(alice, 2, {{bob, 1}, {carol, 1}}));
+            env.close();
+
+            auto wsc = makeWSClient(env.app().config());
+            json::Value stream{json::ValueType::Object};
+            stream[jss::streams] = json::ValueType::Array;
+            stream[jss::streams].append("transactions");
+            stream[jss::accounts] = json::ValueType::Array;
+            stream[jss::accounts].append(alice.human());
+            BEAST_EXPECT(wsc->invoke("subscribe", stream)[jss::status] == "success");
+
+            env(noop(alice), Msig(bob, carol), Fee(drops(env.current()->fees().base * 3)));
+            auto const id = to_string(env.tx()->getTransactionID());
+            BEAST_EXPECT(env.syncClose());
+
+            // One message from each stream, both from the closed ledger's leaf.
+            auto const isMarked = [&](json::Value const& jv) {
+                return jv[jss::type] == "transaction" && jv[jss::validated] == true &&
+                    jv[jss::transaction][jss::hash] == id &&
+                    jv.isMember(jss::signatures_omitted) == witnessSeparation &&
+                    jv[jss::transaction].isMember(sfSigners.jsonName) == !witnessSeparation;
+            };
+            BEAST_EXPECT(wsc->findMsg(5s, isMarked));
+            BEAST_EXPECT(wsc->findMsg(5s, isMarked));
+
+            BEAST_EXPECT(wsc->invoke("unsubscribe", stream)[jss::status] == "success");
         }
     }
 
@@ -427,6 +478,12 @@ public:
     {
         using namespace jtx;
 
+        // The validator signs with a dilithium key derived from the seed.
+        auto const dilithiumValidator = [](std::unique_ptr<Config> cfg) {
+            cfg = validator(std::move(cfg), "");
+            cfg->section(Sections::kValidatorKeyType).append("dilithium");
+            return cfg;
+        };
         // doValidation only writes a fee field when its target differs from the
         // ledger's current value, so a node with nothing to change emits
         // nothing. Vote for limits other than the ones already in force, so
@@ -439,7 +496,8 @@ public:
 
             return cfg;
         };
-        Env env{*this, singleThreadIo(voteDifferentLimits(envconfig(validator, ""))), features};
+        Env env{
+            *this, singleThreadIo(voteDifferentLimits(envconfig(dilithiumValidator))), features};
         auto& cfg = env.app().config();
         if (!BEAST_EXPECT(cfg.section(Sections::kValidationSeed).empty()))
             return;
@@ -451,7 +509,7 @@ public:
         std::string const valPublicKey = toBase58(
             TokenType::NodePublic,
             derivePublicKey(
-                KeyType::Secp256k1, generateSecretKey(KeyType::Secp256k1, *parsedseed)));
+                KeyType::Dilithium, generateSecretKey(KeyType::Dilithium, *parsedseed)));
 
         auto wsc = makeWSClient(env.app().config());
         json::Value stream;
@@ -2521,6 +2579,7 @@ public:
         testLedger();
         testTransactionsAPIv1();
         testTransactionsAPIv2();
+        testSignaturesOmitted();
         testManifests();
         testValidations(all - featureSmartEscrow);
         testValidations(all);

@@ -101,7 +101,9 @@ public:
 
     using AccountTx = std::pair<std::shared_ptr<Transaction>, std::shared_ptr<TxMeta>>;
     using AccountTxs = std::vector<AccountTx>;
-    using TxnMetaLedgerType = std::tuple<Blob, Blob, std::uint32_t>;
+    // The transaction, its metadata, its ledger sequence and its ID. The ID comes from the
+    // TransID column, since the transaction of a WitnessSeparation ledger has no signing fields.
+    using TxnMetaLedgerType = std::tuple<Blob, Blob, std::uint32_t, UInt256>;
     using MetaTxsList = std::vector<TxnMetaLedgerType>;
 
     struct AccountTxResult

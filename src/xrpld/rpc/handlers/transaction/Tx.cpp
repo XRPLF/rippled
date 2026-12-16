@@ -22,6 +22,7 @@
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STBase.h>
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TxSearched.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/rdb/RelationalDatabase.h>
@@ -240,6 +241,9 @@ populateJsonResponse(
             if (!args.binary)
                 rpc::insertDeliverMax(response, sttx->getTxnType(), context.apiVersion);
         }
+
+        if (!args.binary && signaturesOmitted(*sttx))
+            response[jss::signatures_omitted] = true;
 
         // populate binary metadata
         if (auto blob = std::get_if<Blob>(&result.meta))

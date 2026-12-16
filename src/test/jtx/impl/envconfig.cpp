@@ -125,6 +125,13 @@ validator(std::unique_ptr<Config> cfg, std::string const& seed)
 }
 
 std::unique_ptr<Config>
+networkID(std::unique_ptr<Config> cfg, std::uint32_t id)
+{
+    cfg->networkId = id;
+    return cfg;
+}
+
+std::unique_ptr<Config>
 addGrpcConfig(std::unique_ptr<Config> cfg)
 {
     (*cfg)[Sections::kPortGrpc].set(Keys::kIp, getEnvLocalhostAddr());

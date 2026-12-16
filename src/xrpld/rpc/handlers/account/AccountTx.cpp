@@ -22,6 +22,7 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/RPCErr.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/rdb/RelationalDatabase.h>
 #include <xrpl/resource/Fees.h>
@@ -391,6 +392,8 @@ populateJsonResponse(
 
                     auto const& sttx = txn->getSTransaction();
                     rpc::insertDeliverMax(jvObj[jsonTx], sttx->getTxnType(), context.apiVersion);
+                    if (signaturesOmitted(*sttx))
+                        jvObj[jss::signatures_omitted] = true;
                     if (txnMeta)
                     {
                         jvObj[jss::meta] = txnMeta->getJson(JsonOptions::Values::IncludeDate);
@@ -416,6 +419,8 @@ populateJsonResponse(
                 json::Value& jvObj = jvTxns.append(json::ValueType::Object);
 
                 jvObj[jss::tx_blob] = strHex(std::get<0>(binaryData));
+                // A blob without signing fields does not hash to the transaction ID.
+                jvObj[jss::hash] = to_string(std::get<3>(binaryData));
                 auto const jsonMeta = (context.apiVersion > 1 ? jss::meta_blob : jss::meta);
                 jvObj[jsonMeta] = strHex(std::get<1>(binaryData));
                 jvObj[jss::ledger_index] = std::get<2>(binaryData);

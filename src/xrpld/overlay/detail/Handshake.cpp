@@ -285,14 +285,17 @@ verifyHandshake(
             throw std::runtime_error("Peer clock is too far off");
     }
 
-    PublicKey const publicKey = [&headers] {
+    PublicKey const publicKey = [&headers, &app] {
         if (auto const iter = headers.find("Public-Key"); iter != headers.end())
         {
             auto pk = parseBase58<PublicKey>(TokenType::NodePublic, iter->value());
 
             if (pk)
             {
-                if (!isKeyAllowed(*pk, KeyRole::NodeIdentity, EnabledAlgorithms::alwaysEnabled()))
+                // A node key of an algorithm that needs an amendment waits for the validated
+                // ledger to enable it.
+                if (!isKeyAllowed(
+                        *pk, KeyRole::NodeIdentity, app.getLedgerMaster().getValidatedRules()))
                     throw std::runtime_error("Unsupported public key type");
 
                 return *pk;
@@ -316,7 +319,7 @@ verifyHandshake(
 
         auto const sig = base64Decode(iter->value());
 
-        if (!verifyDigest(publicKey, sharedValue, makeSlice(sig), false))
+        if (!xrpl::verifyDigest(publicKey, sharedValue, makeSlice(sig), false))
             throw std::runtime_error("Failed to verify session");
     }
 

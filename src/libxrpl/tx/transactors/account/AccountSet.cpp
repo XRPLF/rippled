@@ -11,6 +11,7 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -250,18 +251,7 @@ AccountSet::doApply()
     bool const bClearDisallowXRP{tx.isFlag(tfAllowXRP) || (uClearFlag == asfDisallowXRP)};
 
     bool const sigWithMaster{
-        [&tx, &acct = accountID_, &rules = view().rules()] {
-            auto const spk = tx.getSigningPubKey();
-
-            if (isKeyAllowed(makeSlice(spk), KeyRole::Account, rules))
-            {
-                PublicKey const signingPubKey(makeSlice(spk));
-
-                if (calcAccountID(signingPubKey) == acct)
-                    return true;
-            }
-            return false;
-        }(),
+        pq::signingKeyAccountID(makeSlice(tx.getSigningPubKey()), view().rules()) == accountID_,
     };
 
     //

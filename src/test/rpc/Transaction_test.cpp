@@ -2,12 +2,15 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
+#include <test/jtx/fee.h>
 #include <test/jtx/multisign.h>
 #include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/seq.h>
 #include <test/jtx/ter.h>
 
+#include <xrpld/app/ledger/TransactionMaster.h>
+#include <xrpld/app/main/Application.h>
 #include <xrpld/app/rdb/backend/SQLiteDatabase.h>
 #include <xrpld/rpc/CTID.h>
 
@@ -24,6 +27,7 @@
 #include <xrpl/protocol/STBase.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/serialize.h>
@@ -816,7 +820,7 @@ class Transaction_test : public beast::unit_test::Suite
             BEAST_EXPECT(result[jss::result][jss::ledger_index] == 4);
             BEAST_EXPECT(
                 result[jss::result][jss::ledger_hash] ==
-                "CBA44903F72735C7BC0803388C319299E7AF09DEE2CDD6E454512DC4382EB1ED");
+                "7583F2BB6E9AB2993CE2B7A37854ACC49DCE0B1A3C0065695011FDF73439B2D5");
         }
 
         for (auto memberIt = expected.begin(); memberIt != expected.end(); memberIt++)
@@ -887,7 +891,7 @@ class Transaction_test : public beast::unit_test::Suite
                 BEAST_EXPECT(result[jss::result][jss::meta_blob] == expectedMetaBlob);
                 BEAST_EXPECT(
                     result[jss::result][jss::ledger_hash] ==
-                    "3DAA1AD2334EA6F69EEEB0454E52FC64CA9209E8EF86BE72CF1D54A2ABC6BA05");
+                    "27549D6B56F6769F3D1C77C8C197EA734260D6AF124F58D29E987581D8973228");
                 BEAST_EXPECT(result[jss::result][jss::close_time_iso] == "2000-01-01T00:00:10Z");
             }
             else
@@ -895,6 +899,80 @@ class Transaction_test : public beast::unit_test::Suite
                 BEAST_EXPECT(result[jss::result][jss::tx] == expectedTxBlob);
                 BEAST_EXPECT(result[jss::result][jss::meta] == expectedMetaBlob);
                 BEAST_EXPECT(result[jss::result][jss::date] == 10);
+            }
+        }
+    }
+
+    void
+    testSignaturesOmitted(unsigned apiVersion)
+    {
+        testcase("signatures_omitted API version " + std::to_string(apiVersion));
+
+        using namespace test::jtx;
+        using std::to_string;
+
+        for (bool const witnessSeparation : {true, false})
+        {
+            auto const all = testableAmendments();
+            Env env{*this, witnessSeparation ? all : all - featureWitnessSeparation};
+            Account const alice{"alice"};
+            Account const bob{"bob"};
+            Account const carol{"carol"};
+            env.fund(XRP(10'000), alice, bob, carol);
+            env.close();
+            env(signers(alice, 2, {{bob, 1}, {carol, 1}}));
+            env.close();
+
+            auto const base = env.current()->fees().base;
+            env(pay(bob, carol, XRP(1)));
+            auto const single = env.tx();
+            env(noop(alice), Msig(bob, carol), Fee(drops(base * 3)));
+            auto const multi = env.tx();
+            env.close();
+
+            // Read the transactions back from transaction.db, which holds the ledger's leaves.
+            env.app().getMasterTransaction().getCache().clear();
+
+            for (auto const& txn : {single, multi})
+            {
+                auto const id = to_string(txn->getTransactionID());
+                auto const request = [&](bool binary) {
+                    json::Value params{json::ValueType::Object};
+                    params[jss::transaction] = id;
+                    params[jss::binary] = binary;
+                    params[jss::api_version] = apiVersion;
+                    return env.client().invoke("tx", params)[jss::result];
+                };
+
+                auto const result = request(false);
+                BEAST_EXPECT(result[jss::status] == jss::success);
+                BEAST_EXPECT(result.isMember(jss::signatures_omitted) == witnessSeparation);
+                if (witnessSeparation)
+                    BEAST_EXPECT(result[jss::signatures_omitted] == true);
+                auto const& txJson = apiVersion > 1 ? result[jss::tx_json] : result;
+                BEAST_EXPECT(
+                    txJson.isMember(sfTxnSignature.jsonName) ==
+                    (!witnessSeparation && txn->isFieldPresent(sfTxnSignature)));
+                BEAST_EXPECT(
+                    txJson.isMember(sfSigners.jsonName) ==
+                    (!witnessSeparation && txn->isFieldPresent(sfSigners)));
+                BEAST_EXPECT((apiVersion > 1 ? result[jss::hash] : txJson[jss::hash]) == id);
+
+                // The blob of a stripped leaf does not hash to the ID, so the response names it.
+                auto const binary = request(true);
+                BEAST_EXPECT(binary[jss::hash] == id);
+                BEAST_EXPECT(!binary.isMember(jss::signatures_omitted));
+                Serializer expected;
+                if (witnessSeparation)
+                {
+                    txn->addWithoutSigningFields(expected);
+                }
+                else
+                {
+                    txn->add(expected);
+                }
+                auto const blob = apiVersion > 1 ? binary[jss::tx_blob] : binary[jss::tx];
+                BEAST_EXPECT(blob == strHex(expected.peekData()));
             }
         }
     }
@@ -1028,6 +1106,7 @@ public:
     {
         using namespace test::jtx;
         forAllApiVersions([this](unsigned apiVersion) { testBinaryRequest(apiVersion); });
+        forAllApiVersions([this](unsigned apiVersion) { testSignaturesOmitted(apiVersion); });
 
         FeatureBitset const all{testableAmendments()};
         testWithFeats(all);

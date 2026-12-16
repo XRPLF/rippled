@@ -103,6 +103,25 @@ getFeeLevelPaid(ReadView const& view, STTx const& tx)
 }
 
 /**
+ * Whether the base fee of a transaction read from a ledger leaf depends on a signing field that the
+ * leaf left out under WitnessSeparation, so that the fee level computed again from the leaf is
+ * wrong.
+ *
+ * True for a stripped leaf of a multi-signed transaction (empty SigningPubKey: each signer adds a
+ * base fee), a sponsored one (the sponsor's signers), a Batch (its batch signers) or a LoanSet
+ * (the counterparty's signature).
+ */
+static bool
+feeReadsOmittedField(STTx const& tx)
+{
+    if (!signaturesOmitted(tx))
+        return false;
+    auto const type = tx.getTxnType();
+    return tx.getSigningPubKey().empty() || tx.isFieldPresent(sfSponsor) || type == ttBATCH ||
+        type == ttLOAN_SET;
+}
+
+/**
  * Collect the fee level paid by each transaction in `view`. Each applied inner Batch transaction
  * is sampled at its parent Batch's fee level.
  * Transactions whose fee level can't be computed are logged and left out.
@@ -132,6 +151,10 @@ collectFeeLevels(ReadView const& view, std::size_t expectedCount, beast::Journal
                     ++parentBatches[meta->getFieldH256(sfParentBatchID)];
                 continue;
             }
+
+            // Left out of the median sample: the level would be computed without its signers.
+            if (feeReadsOmittedField(*tx))
+                continue;
 
             auto const maybeFeeLevel = getFeeLevelPaid(view, *tx);
             if (maybeFeeLevel.has_value())
@@ -2060,6 +2083,13 @@ TxQ::tryDirectApply(
     auto const account = (*tx)[sfAccount];
     auto const sleAccount = view.read(keylet::account(account));
 
+    // A SetManifest carries the account sequence and does not consume it, so
+    // it has no place among the queued transactions of its account. It is
+    // always applied directly, and the transaction engine gives the result
+    // for a sequence that is not the account sequence. A SetManifest is
+    // exempt from fee escalation: requiredFeeLevel is not read for it.
+    bool const isManifest = tx->getTxnType() == ttMANIFEST_SET;
+
     // Don't attempt to direct apply if the account is not in the ledger.
     if (!sleAccount)
         return {};
@@ -2069,10 +2099,10 @@ TxQ::tryDirectApply(
 
     // Can only directly apply if the transaction sequence matches the account
     // sequence or if the transaction uses a ticket.
-    if (txSeqProx.isSeq() && txSeqProx != acctSeqProx)
+    if (!isManifest && txSeqProx.isSeq() && txSeqProx != acctSeqProx)
         return {};
 
-    FeeLevel64 const requiredFeeLevel = [this, &view, flags] {
+    FeeLevel64 const requiredFeeLevel = isManifest ? FeeLevel64{0} : [this, &view, flags] {
         std::scoped_lock const lock(mutex_);
         return getRequiredFeeLevel(view, flags, feeMetrics_.getSnapshot(), lock);
     }();
@@ -2100,7 +2130,9 @@ TxQ::tryDirectApply(
                          << (didApply ? " applied successfully with " : " failed with ")
                          << transToken(txnResult);
 
-        if (didApply)
+        // A SetManifest did not consume its sequence, so a queued transaction
+        // of the account with that sequence can still apply.
+        if (didApply && !isManifest)
         {
             // If the applied transaction replaced a transaction in the
             // queue then remove the replaced transaction.

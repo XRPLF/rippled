@@ -10,6 +10,7 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/SField.h>
@@ -315,6 +316,24 @@ LedgerReplayMsgHandler::processReplayDeltaResponse(
                 JLOG(journal_.debug()) << "ReplayDeltaResponse: malformed (tx deserialize)";
                 return ReplayMsgStatus::Malformed;
             }
+            // A transaction without its signing fields does not hash to its key, so the tree
+            // cannot be checked. A ledger stores its transactions so only when its parent has
+            // WitnessSeparation enabled; LedgerDeltaAcquire::tryBuild acquires such a ledger from
+            // InboundLedgers. When the parent is local and does not have it, the peer sent data
+            // no honest peer sends. Otherwise the delta gets the checked header alone, marked,
+            // and tryBuild decides from the parent's rules.
+            if (signaturesOmitted(*tx))
+            {
+                auto const parent = app_.getLedgerMaster().getLedgerByHash(info.parentHash);
+                if (parent && !parent->rules().enabled(featureWitnessSeparation))
+                {
+                    JLOG(journal_.debug()) << "ReplayDeltaResponse: malformed (stripped tx)";
+                    return ReplayMsgStatus::Malformed;
+                }
+                JLOG(journal_.debug()) << "ReplayDeltaResponse: stripped transactions";
+                replayer_.gotReplayDelta(info, {}, true);
+                return ReplayMsgStatus::Ok;
+            }
             auto const tid = tx->getTransactionID();
             STObject meta(metaSit, sfMetadata);
             orderedTxns.emplace(meta[sfTransactionIndex], std::move(tx));
@@ -340,7 +359,7 @@ LedgerReplayMsgHandler::processReplayDeltaResponse(
         return ReplayMsgStatus::Malformed;
     }
 
-    replayer_.gotReplayDelta(info, std::move(orderedTxns));
+    replayer_.gotReplayDelta(info, std::move(orderedTxns), false);
     return ReplayMsgStatus::Ok;
 }
 

@@ -327,11 +327,13 @@ decodeBase58(std::string const& s)
 std::size_t
 maxTokenPayload(TokenType type)
 {
+    // A key that a signed object carries by reference only is never in a token.
     auto const largestPublicKey = [](KeyRole roles) {
         std::size_t result = 0;
         for (auto const& algorithm : kKeyAlgorithms)
         {
-            if (intersects(algorithm.roles, roles))
+            if (algorithm.carriage != KeyCarriage::ReferenceRequired &&
+                intersects(algorithm.roles, roles))
                 result = std::max(result, algorithm.publicKeySize);
         }
         return result;
@@ -403,6 +405,11 @@ encodeBase58Token(TokenType type, void const* token, std::size_t size)
 std::string
 decodeBase58Token(std::string const& s, TokenType type)
 {
+    // The bounds of b58_fast, so a text decodes alike on every platform: a token of the four key
+    // types up to its longest key text, any other token up to the fast decoder's limit.
+    if (s.size() > std::max(detail::maxTokenChars(type), kMaxFastDecodeChars))
+        return {};
+
     std::string const ret = detail::decodeBase58(s);
 
     // Reject zero length tokens

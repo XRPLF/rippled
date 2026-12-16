@@ -5,6 +5,7 @@
 #include <test/jtx/batch.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
+#include <test/jtx/manifest.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/seq.h>
 #include <test/jtx/sig.h>
@@ -33,10 +34,17 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ApplyView.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
+#include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TxFormats.h>
+#include <xrpl/protocol/jss.h>
 #include <xrpl/server/Handoff.h>
 #include <xrpl/shamap/SHAMapItem.h>
 
@@ -138,7 +146,13 @@ struct LedgerReplay_test : public beast::unit_test::Suite
 enum class InboundLedgersBehavior {
     Good,
     DropAll,
+    // Provides no ledger until kLateDelay after its construction.
+    Late,
 };
+
+// More than the kSubTaskMaxTimeouts + 1 timeouts of kSubTaskTimeout after which a
+// LedgerDeltaAcquire fails.
+constexpr auto kLateDelay = std::chrono::seconds{3};
 
 /**
  * Simulate a network InboundLedgers.
@@ -161,6 +175,9 @@ public:
     acquire(UInt256 const& hash, std::uint32_t seq, InboundLedger::Reason) override
     {
         if (bhvr == InboundLedgersBehavior::DropAll)
+            return {};
+        if (bhvr == InboundLedgersBehavior::Late &&
+            std::chrono::steady_clock::now() - created < kLateDelay)
             return {};
         if (auto l = ledgerSource.getLedgerByHash(hash); l)
         {
@@ -247,6 +264,7 @@ public:
     LedgerMaster& ledgerSource;
     LedgerMaster& ledgerSink;
     InboundLedgersBehavior bhvr;
+    std::chrono::steady_clock::time_point const created = std::chrono::steady_clock::now();
 };
 
 enum class PeerFeature {
@@ -294,7 +312,32 @@ enum class PeerSetBehavior {
     DropSkipListReply,
     DropLedgerDeltaReply,
     Repeat,
+    // The first ledger delta reply to each subtask has no signing fields.
+    StripFirstDeltaReply,
 };
+
+namespace {
+
+// Removes the signing fields of each transaction of a ledger delta reply.
+void
+stripSigningFields(protocol::TMReplayDeltaResponse& reply)
+{
+    for (int i = 0; i < reply.transaction_size(); ++i)
+    {
+        SerialIter sit(makeSlice(reply.transaction(i)));
+        auto const txBlob = sit.getVL();
+        auto const metaBlob = sit.getVL();
+        SerialIter txSit(makeSlice(txBlob));
+        Serializer stripped;
+        STTx(txSit).addWithoutSigningFields(stripped);
+        Serializer leaf;
+        leaf.addVL(stripped.peekData());
+        leaf.addVL(metaBlob);
+        reply.set_transaction(i, leaf.data(), leaf.size());
+    }
+}
+
+}  // namespace
 
 /**
  * Simulate a peerSet that supplies peers to ledger replay subtasks.
@@ -363,6 +406,8 @@ struct TestPeerSet : public PeerSet
                     dynamic_cast<protocol::TMReplayDeltaRequest const&>(msg));
                 auto const reply = std::make_shared<protocol::TMReplayDeltaResponse>(
                     remote.processReplayDeltaRequest(request));
+                if (behavior == PeerSetBehavior::StripFirstDeltaReply && sendCount++ == 0)
+                    stripSigningFields(*reply);
                 local.processReplayDeltaResponse(reply);
                 if (behavior == PeerSetBehavior::Repeat)
                     local.processReplayDeltaResponse(reply);
@@ -431,10 +476,12 @@ struct LedgerServer
         int initAmount = 1'000'000;
         int numTxPerLedger = 10;
         int txAmount = 10;
+        // Without WitnessSeparation by default: a ledger whose parent has it cannot be replayed.
+        FeatureBitset features = jtx::testableAmendments() - featureWitnessSeparation;
     };
 
     LedgerServer(beast::unit_test::Suite& suite, Parameter const& p)
-        : env(suite)
+        : env(suite, p.features)
         , app(env.app())
         , ledgerMaster(env.app().getLedgerMaster())
         , msgHandler(env.app(), env.app().getLedgerReplayer())
@@ -638,6 +685,28 @@ public:
         if (i == replayer.tasks_.end())
             return {};
         return *i;
+    }
+
+    // Whether the task has deltas and every one of them fell back to InboundLedgers.
+    bool
+    allDeltasFellBack(UInt256 const& hash, int totalReplay)
+    {
+        auto const task = findTask(hash, totalReplay);
+        if (!task || task->deltas_.empty())
+            return false;
+        return std::ranges::all_of(
+            task->deltas_, [](auto const& delta) { return delta->fallBack_; });
+    }
+
+    // Whether the task has deltas and none of them fell back to InboundLedgers.
+    bool
+    noDeltaFellBack(UInt256 const& hash, int totalReplay)
+    {
+        auto const task = findTask(hash, totalReplay);
+        if (!task || task->deltas_.empty())
+            return false;
+        return std::ranges::none_of(
+            task->deltas_, [](auto const& delta) { return delta->fallBack_; });
     }
 
     std::size_t
@@ -1321,6 +1390,165 @@ struct LedgerReplayer_test : public beast::unit_test::Suite
     }
 
     void
+    testWitnessSeparation(int totalReplay = 4)
+    {
+        testcase("WitnessSeparation ledgers acquired from InboundLedgers");
+        NetworkOfTwo net(
+            *this,
+            {.initLedgers = totalReplay + 1, .features = jtx::testableAmendments()},
+            PeerSetBehavior::Good,
+            InboundLedgersBehavior::Good,
+            PeerFeature::LedgerReplayEnabled);
+
+        // A ledger whose only transaction is a SetManifest, inside the replayed range.
+        auto& env = net.server.env;
+        jtx::Account const master{"replayMaster", KeyType::Ed25519};
+        jtx::Account const ephemeral{"replayEphemeral", KeyType::Ed25519};
+        env.fund(jtx::XRP(1'000), master);
+        env.close();
+        auto const result = jtx::submitManifest(env, jtx::makeManifest(master, ephemeral, 1));
+        BEAST_EXPECTS(
+            result[jss::engine_result] == "tesSUCCESS", result[jss::engine_result].asString());
+        env.close();
+        {
+            auto const manifestLedger = net.server.ledgerMaster.getClosedLedger();
+            std::size_t count = 0;
+            for (auto const& [tx, meta] : manifestLedger->txs)
+            {
+                ++count;
+                BEAST_EXPECT(tx->getTxnType() == ttMANIFEST_SET);
+                BEAST_EXPECT(!tx->isFieldPresent(sfTxnSignature));
+                BEAST_EXPECT(signaturesOmitted(*tx));
+            }
+            BEAST_EXPECTS(count == 1, std::to_string(count));
+        }
+        net.server.sendPayments(net.server.param.numTxPerLedger);
+
+        auto l = net.server.ledgerMaster.getClosedLedger();
+        UInt256 const finalHash = l->header().hash;
+
+        {
+            // A stripped delta whose parent has WitnessSeparation is not charged.
+            auto const request = std::make_shared<protocol::TMReplayDeltaRequest>();
+            request->set_ledgerhash(finalHash.data(), finalHash.size());
+            auto const reply = std::make_shared<protocol::TMReplayDeltaResponse>(
+                net.server.msgHandler.processReplayDeltaRequest(request));
+            BEAST_EXPECT(!reply->has_error());
+            BEAST_EXPECT(reply->transaction_size() > 0);
+            BEAST_EXPECT(
+                net.server.msgHandler.processReplayDeltaResponse(reply) == ReplayMsgStatus::Ok);
+        }
+
+        for (int i = 0; i < totalReplay - 1; ++i)
+        {
+            l = net.server.ledgerMaster.getLedgerByHash(l->header().parentHash);
+        }
+        net.client.ledgerMaster.storeLedger(l);
+
+        net.client.replayer.replay(InboundLedger::Reason::GENERIC, finalHash, totalReplay);
+
+        std::vector<TaskStatus> const deltaStatuses(totalReplay - 1, TaskStatus::Completed);
+        BEAST_EXPECT(net.client.waitAndCheckStatus(
+            finalHash, totalReplay, TaskStatus::Completed, TaskStatus::Completed, deltaStatuses));
+        BEAST_EXPECT(net.client.waitForLedgers(finalHash, totalReplay));
+
+        // Every delta fell back to InboundLedgers instead of replaying the stripped leaves.
+        BEAST_EXPECT(net.client.allDeltasFellBack(finalHash, totalReplay));
+
+        auto const last = net.client.ledgerMaster.getLedgerByHash(finalHash);
+        if (BEAST_EXPECT(last))
+        {
+            BEAST_EXPECT(last->header().hash == finalHash);
+            BEAST_EXPECT(
+                last->header().txHash ==
+                net.server.ledgerMaster.getLedgerByHash(finalHash)->header().txHash);
+        }
+    }
+
+    void
+    testStrippedDeltaRefused(int totalReplay = 4)
+    {
+        testcase("A stripped delta of a ledger whose parent lacks WitnessSeparation is refused");
+        NetworkOfTwo net(
+            *this,
+            {.initLedgers = totalReplay + 1},
+            PeerSetBehavior::Good,
+            InboundLedgersBehavior::Good,
+            PeerFeature::LedgerReplayEnabled);
+
+        auto l = net.server.ledgerMaster.getClosedLedger();
+        UInt256 const finalHash = l->header().hash;
+        std::shared_ptr<Ledger const> child;
+        for (int i = 0; i < totalReplay - 1; ++i)
+        {
+            child = l;
+            l = net.server.ledgerMaster.getLedgerByHash(l->header().parentHash);
+        }
+        net.client.ledgerMaster.storeLedger(l);
+        if (!BEAST_EXPECT(child))
+            return;
+
+        // The server's delta of the start ledger's child, with the signing fields of each
+        // transaction removed: what a peer sends to force the fallback.
+        auto const childHash = child->header().hash;
+        auto const request = std::make_shared<protocol::TMReplayDeltaRequest>();
+        request->set_ledgerhash(childHash.data(), childHash.size());
+        auto const reply = std::make_shared<protocol::TMReplayDeltaResponse>(
+            net.server.msgHandler.processReplayDeltaRequest(request));
+        BEAST_EXPECT(!reply->has_error());
+        BEAST_EXPECT(reply->transaction_size() > 0);
+        stripSigningFields(*reply);
+        BEAST_EXPECT(
+            net.client.clientMsgHandler.processReplayDeltaResponse(reply) ==
+            ReplayMsgStatus::Malformed);
+
+        net.client.replayer.replay(InboundLedger::Reason::GENERIC, finalHash, totalReplay);
+        std::vector<TaskStatus> const deltaStatuses(totalReplay - 1, TaskStatus::Completed);
+        BEAST_EXPECT(net.client.waitAndCheckStatus(
+            finalHash, totalReplay, TaskStatus::Completed, TaskStatus::Completed, deltaStatuses));
+        BEAST_EXPECT(net.client.waitForLedgers(finalHash, totalReplay));
+
+        // Every delta was replayed: none fell back to InboundLedgers.
+        BEAST_EXPECT(net.client.noDeltaFellBack(finalHash, totalReplay));
+        auto const last = net.client.ledgerMaster.getLedgerByHash(finalHash);
+        if (BEAST_EXPECT(last))
+            BEAST_EXPECT(last->header().hash == finalHash);
+    }
+
+    void
+    testStrippedDeltaDelays(int totalReplay = 4)
+    {
+        testcase(
+            "A stripped delta of a ledger whose parent lacks WitnessSeparation only delays it");
+        NetworkOfTwo net(
+            *this,
+            {.initLedgers = totalReplay + 1},
+            PeerSetBehavior::StripFirstDeltaReply,
+            InboundLedgersBehavior::Good,
+            PeerFeature::LedgerReplayEnabled);
+
+        auto l = net.server.ledgerMaster.getClosedLedger();
+        UInt256 const finalHash = l->header().hash;
+        for (int i = 0; i < totalReplay - 1; ++i)
+            l = net.server.ledgerMaster.getLedgerByHash(l->header().parentHash);
+        net.client.ledgerMaster.storeLedger(l);
+
+        // Each delta's first reply has no signing fields. The start ledger's child refuses it;
+        // each later delta gets it while its parent is not local, waits for the parent, and then
+        // asks peers again.
+        net.client.replayer.replay(InboundLedger::Reason::GENERIC, finalHash, totalReplay);
+        std::vector<TaskStatus> const deltaStatuses(totalReplay - 1, TaskStatus::Completed);
+        BEAST_EXPECT(net.client.waitAndCheckStatus(
+            finalHash, totalReplay, TaskStatus::Completed, TaskStatus::Completed, deltaStatuses));
+        BEAST_EXPECT(net.client.waitForLedgers(finalHash, totalReplay));
+
+        BEAST_EXPECT(net.client.noDeltaFellBack(finalHash, totalReplay));
+        auto const last = net.client.ledgerMaster.getLedgerByHash(finalHash);
+        if (BEAST_EXPECT(last))
+            BEAST_EXPECT(last->header().hash == finalHash);
+    }
+
+    void
     testStop()
     {
         testcase("stop before timeout");
@@ -1398,7 +1626,8 @@ struct LedgerReplayer_test : public beast::unit_test::Suite
         auto const delta = net.client.findLedgerDeltaAcquire(l->header().parentHash);
         delta->processData(
             l->header(),  // wrong ledger info
-            std::map<std::uint32_t, std::shared_ptr<STTx const>>());
+            std::map<std::uint32_t, std::shared_ptr<STTx const>>(),
+            false);
         BEAST_EXPECT(net.client.taskStatus(delta) == TaskStatus::Failed);
         BEAST_EXPECT(
             net.client.taskStatus(net.client.findTask(finalHash, totalReplay)) ==
@@ -1500,6 +1729,9 @@ struct LedgerReplayer_test : public beast::unit_test::Suite
         testPeerSetBehavior(PeerSetBehavior::Good);
         testPeerSetBehavior(PeerSetBehavior::DropAlternate);
         testPeerSetBehavior(PeerSetBehavior::Repeat);
+        testWitnessSeparation();
+        testStrippedDeltaRefused();
+        testStrippedDeltaDelays();
         testStop();
         testSkipListBadReply();
         testLedgerDeltaBadReply();
@@ -1564,10 +1796,43 @@ struct LedgerReplayerTimeout_test : public beast::unit_test::Suite
     }
 
     void
+    testWitnessSeparationLate(int totalReplay = 8)
+    {
+        testcase("WitnessSeparation ledgers while InboundLedgers delivers late");
+        NetworkOfTwo net(
+            *this,
+            {.initLedgers = totalReplay + 1, .features = jtx::testableAmendments()},
+            PeerSetBehavior::Good,
+            InboundLedgersBehavior::Late,
+            PeerFeature::LedgerReplayEnabled);
+
+        auto l = net.server.ledgerMaster.getClosedLedger();
+        UInt256 const finalHash = l->header().hash;
+        for (int i = 0; i < totalReplay - 1; ++i)
+            l = net.server.ledgerMaster.getLedgerByHash(l->header().parentHash);
+        net.client.ledgerMaster.storeLedger(l);
+
+        // Every delta gets its peer's stripped reply at once, before its parent is local. The
+        // parent of the second delta arrives after kLateDelay, when a delta that counts its
+        // timeouts has failed.
+        net.client.replayer.replay(InboundLedger::Reason::GENERIC, finalHash, totalReplay);
+        std::vector<TaskStatus> const deltaStatuses(totalReplay - 1, TaskStatus::Completed);
+        BEAST_EXPECT(net.client.waitAndCheckStatus(
+            finalHash, totalReplay, TaskStatus::Completed, TaskStatus::Completed, deltaStatuses));
+        BEAST_EXPECT(net.client.waitForLedgers(finalHash, totalReplay));
+
+        BEAST_EXPECT(net.client.allDeltasFellBack(finalHash, totalReplay));
+        auto const last = net.client.ledgerMaster.getLedgerByHash(finalHash);
+        if (BEAST_EXPECT(last))
+            BEAST_EXPECT(last->header().hash == finalHash);
+    }
+
+    void
     run() override
     {
         testSkipListTimeout();
         testLedgerDeltaTimeout();
+        testWitnessSeparationLate();
     }
 };
 

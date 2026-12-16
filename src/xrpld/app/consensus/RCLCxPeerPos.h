@@ -7,6 +7,7 @@
 #include <xrpl/consensus/ConsensusProposal.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/UintTypes.h>
 
@@ -101,7 +102,8 @@ private:
     PublicKey publicKey_;
     UInt256 suppression_;
     Proposal proposal_;
-    boost::container::static_vector<std::uint8_t, 72> signature_;
+    boost::container::static_vector<std::uint8_t, maxSignatureSize(EnabledAlgorithms::compiled())>
+        signature_;
 
     template <class Hasher>
     void

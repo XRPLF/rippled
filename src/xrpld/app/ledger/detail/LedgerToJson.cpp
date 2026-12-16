@@ -147,8 +147,8 @@ fillJsonTx(
     if (bBinary)
     {
         txJson[jss::tx_blob] = serializeHex(*txn);
-        if (fill.context->apiVersion > 1)
-            txJson[jss::hash] = to_string(txn->getTransactionID());
+        // Every version: a blob without signing fields does not hash to the transaction ID.
+        txJson[jss::hash] = to_string(txn->getTransactionID());
 
         auto const jsonMeta = (fill.context->apiVersion > 1 ? jss::meta_blob : jss::meta);
         if (stMeta)
@@ -201,6 +201,9 @@ fillJsonTx(
                 {txn->getTransactionID(), fill.ledger.seq(), *stMeta});
         }
     }
+
+    if (!bBinary && signaturesOmitted(*txn))
+        txJson[jss::signatures_omitted] = true;
 
     // compute outgoing CTID
     if (stMeta && stMeta->isFieldPresent(sfTransactionIndex))

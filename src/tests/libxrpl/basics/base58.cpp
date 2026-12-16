@@ -475,63 +475,122 @@ TEST_F(Base58FastMatchesRefTest, random_data)
     }
 }
 
+TEST(Base58Test, length_ceiling)
+{
+    // Regression: the reference base58 decoder must reject pathological
+    // inputs to bound the O(n^2) decode loop. The ceiling has to be
+    // large enough for the longest legitimate token (a dilithium
+    // NodePrivate or AccountSecret: 2565 binary bytes, 3503 base58 chars)
+    // but reject anything that could be used as a CPU/memory amplification vector.
+
+    // 'p' is a nonzero base58 digit; 'r' is the zero digit, which the
+    // decoder strips as a leading zero before the ceiling applies.
+
+    // A 1-MB base58 input must be rejected (DoS guard).
+    std::string const huge(1u << 20, 'p');
+    EXPECT_TRUE(xrpl::b58_ref::detail::decodeBase58(huge).empty());
+
+    // Length just above the ceiling is rejected.
+    std::string const overCeiling(5000, 'p');
+    EXPECT_TRUE(xrpl::b58_ref::detail::decodeBase58(overCeiling).empty());
+
+    // A dilithium-sized token (~1806 chars) must still decode.
+    // We don't care about the exact bytes — only that the decoder
+    // produced non-empty output for an input in the legitimate range.
+    std::string const dilithiumSized(1806, 'p');
+    EXPECT_FALSE(xrpl::b58_ref::detail::decodeBase58(dilithiumSized).empty());
+
+    // A short token (the legacy 33-byte NodePublic at ~44 chars) still works.
+    std::string const legacySized(44, 'p');
+    EXPECT_FALSE(xrpl::b58_ref::detail::decodeBase58(legacySized).empty());
+}
+
 TEST(Base58Test, key_token_caps_are_the_sizes_of_the_key_algorithm_table)
 {
     using namespace xrpl::b58_ref::detail;
     using xrpl::TokenCodecErrc;
     using xrpl::TokenType;
 
-    EXPECT_EQ(maxTokenPayload(TokenType::NodePublic), 33u);
-    EXPECT_EQ(maxTokenPayload(TokenType::AccountPublic), 33u);
-    EXPECT_EQ(maxTokenPayload(TokenType::NodePrivate), 32u);
-    EXPECT_EQ(maxTokenPayload(TokenType::AccountSecret), 32u);
+    EXPECT_EQ(maxTokenPayload(TokenType::NodePublic), 1312u);
+    EXPECT_EQ(maxTokenPayload(TokenType::AccountPublic), 1312u);
+    EXPECT_EQ(maxTokenPayload(TokenType::NodePrivate), 2560u);
+    EXPECT_EQ(maxTokenPayload(TokenType::AccountSecret), 2560u);
+    EXPECT_EQ(maxTokenPayload(TokenType::AccountID), 0u);
     EXPECT_EQ(maxTokenPayload(TokenType::FamilySeed), 0u);
-    EXPECT_EQ(maxTokenChars(TokenType::NodePublic), 52u);
-    EXPECT_EQ(maxTokenChars(TokenType::AccountPublic), 52u);
-    EXPECT_EQ(maxTokenChars(TokenType::NodePrivate), 51u);
-    EXPECT_EQ(maxTokenChars(TokenType::AccountSecret), 51u);
-    EXPECT_EQ(maxTokenChars(TokenType::FamilySeed), 0u);
+    EXPECT_EQ(maxTokenChars(TokenType::NodePublic), 1799u);
+    EXPECT_EQ(maxTokenChars(TokenType::AccountPublic), 1799u);
+    EXPECT_EQ(maxTokenChars(TokenType::NodePrivate), 3503u);
+    EXPECT_EQ(maxTokenChars(TokenType::AccountSecret), 3503u);
+    EXPECT_EQ(maxTokenChars(TokenType::AccountID), 0u);
 
-    // No key is larger than the fast codec takes, so the reference codec takes over no token.
     auto const tooLarge = TokenCodecErrc::InputTooLarge;
-    for (auto const type : {
-             TokenType::NodePublic,
-             TokenType::AccountPublic,
-             TokenType::NodePrivate,
-             TokenType::AccountSecret,
-             TokenType::FamilySeed,
-         })
-    {
-        SCOPED_TRACE(static_cast<int>(type));
-        EXPECT_FALSE(decodeFallbackAllowed(type, tooLarge, maxTokenChars(type)));
-        EXPECT_FALSE(decodeFallbackAllowed(type, tooLarge, 53));
-        EXPECT_FALSE(encodeFallbackAllowed(type, tooLarge, maxTokenPayload(type)));
-        EXPECT_FALSE(encodeFallbackAllowed(type, tooLarge, 34));
-    }
+    EXPECT_TRUE(decodeFallbackAllowed(TokenType::NodePublic, tooLarge, 1799));
+    EXPECT_FALSE(decodeFallbackAllowed(TokenType::NodePublic, tooLarge, 1800));
+    EXPECT_TRUE(decodeFallbackAllowed(TokenType::NodePrivate, tooLarge, 3503));
+    EXPECT_FALSE(decodeFallbackAllowed(TokenType::NodePrivate, tooLarge, 3504));
+    EXPECT_FALSE(decodeFallbackAllowed(TokenType::AccountID, tooLarge, 60));
+    EXPECT_FALSE(decodeFallbackAllowed(TokenType::FamilySeed, tooLarge, 60));
+    EXPECT_FALSE(
+        decodeFallbackAllowed(TokenType::NodePublic, TokenCodecErrc::MismatchedChecksum, 1799));
+    EXPECT_FALSE(
+        decodeFallbackAllowed(TokenType::NodePublic, TokenCodecErrc::MismatchedTokenType, 1799));
+    EXPECT_TRUE(encodeFallbackAllowed(TokenType::NodePublic, tooLarge, 1312));
+    EXPECT_FALSE(encodeFallbackAllowed(TokenType::NodePublic, tooLarge, 1313));
+    EXPECT_TRUE(encodeFallbackAllowed(TokenType::AccountSecret, tooLarge, 2560));
+    EXPECT_FALSE(encodeFallbackAllowed(TokenType::AccountSecret, tooLarge, 2561));
+    EXPECT_FALSE(encodeFallbackAllowed(TokenType::AccountID, tooLarge, 20));
+    EXPECT_FALSE(encodeFallbackAllowed(TokenType::NodePublic, TokenCodecErrc::InputTooSmall, 0));
 
-    // The largest key of each kind makes the round trip.
+    // Dilithium-sized payloads round-trip through the public codec.
     for (auto const& [type, size] :
-         {std::pair{TokenType::NodePublic, 33uz}, std::pair{TokenType::NodePrivate, 32uz}})
+         {std::pair{TokenType::NodePublic, 1312uz}, std::pair{TokenType::NodePrivate, 2560uz}})
     {
-        SCOPED_TRACE(static_cast<int>(type));
         std::string const payload(size, '\xAB');
         auto const encoded = xrpl::encodeBase58Token(type, payload.data(), payload.size());
-        ASSERT_FALSE(encoded.empty());
-        EXPECT_LE(encoded.size(), maxTokenChars(type));
+        EXPECT_EQ(encoded.size(), maxTokenChars(type));
         EXPECT_EQ(xrpl::decodeBase58Token(encoded, type), payload);
     }
-
-    // A payload of one byte more is not encoded, and its text is not decoded.
-    std::string const payload(34, '\xAB');
-    EXPECT_TRUE(
-        xrpl::encodeBase58Token(TokenType::NodePublic, payload.data(), payload.size()).empty());
-    auto const text =
-        xrpl::b58_ref::encodeBase58Token(TokenType::NodePublic, payload.data(), payload.size());
-    EXPECT_EQ(text.size(), 53u);
-    EXPECT_EQ(xrpl::b58_ref::decodeBase58Token(text, TokenType::NodePublic), payload);
-    EXPECT_TRUE(xrpl::decodeBase58Token(text, TokenType::NodePublic).empty());
 }
 
 }  // namespace xrpl::test
+
+TEST(Base58Test, encode_refused)
+{
+    using xrpl::TokenType;
+
+    // An empty payload, a payload past its type's largest token, and an oversized payload of a
+    // type with no reference fallback all encode to nothing.
+    std::string const payload(1313, '\xAB');
+    EXPECT_TRUE(xrpl::encodeBase58Token(TokenType::NodePublic, payload.data(), 0).empty());
+    EXPECT_TRUE(xrpl::encodeBase58Token(TokenType::NodePublic, payload.data(), 1313).empty());
+    EXPECT_FALSE(xrpl::encodeBase58Token(TokenType::NodePublic, payload.data(), 1312).empty());
+    EXPECT_TRUE(xrpl::encodeBase58Token(TokenType::AccountID, payload.data(), 200).empty());
+}
+
+TEST(Base58Test, reference_decode_bound)
+{
+    using xrpl::TokenType;
+
+    // The reference decoder refuses what the fast codec refuses: a key token longer than its
+    // type's longest text, and a token of another type longer than the fast codec's 52 characters.
+    std::string const overKey(1313, '\xAB');
+    auto const longKey =
+        xrpl::b58_ref::encodeBase58Token(TokenType::NodePublic, overKey.data(), overKey.size());
+    EXPECT_EQ(longKey.size(), 1800u);
+    EXPECT_TRUE(xrpl::b58_ref::decodeBase58Token(longKey, TokenType::NodePublic).empty());
+
+    std::string const overSeed(40, '\xAB');
+    auto const longSeed =
+        xrpl::b58_ref::encodeBase58Token(TokenType::FamilySeed, overSeed.data(), overSeed.size());
+    EXPECT_EQ(longSeed.size(), 61u);
+    EXPECT_TRUE(xrpl::b58_ref::decodeBase58Token(longSeed, TokenType::FamilySeed).empty());
+
+    // The longest key token still decodes.
+    std::string const key(1312, '\xAB');
+    auto const longest =
+        xrpl::b58_ref::encodeBase58Token(TokenType::NodePublic, key.data(), key.size());
+    EXPECT_EQ(longest.size(), 1799u);
+    EXPECT_EQ(xrpl::b58_ref::decodeBase58Token(longest, TokenType::NodePublic), key);
+}
 
 #endif  // _MSC_VER

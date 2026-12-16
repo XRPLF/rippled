@@ -8,7 +8,9 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Serializer.h>
 
 #include <atomic>
 #include <chrono>
@@ -16,6 +18,7 @@
 #include <cstdint>
 #include <functional>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -25,6 +28,10 @@
 #include <vector>
 
 namespace xrpl {
+
+struct Keylet;
+class STLedgerEntry;
+class STObject;
 
 /*
     Validator key manifests
@@ -175,15 +182,35 @@ struct Manifest
 std::string
 to_string(Manifest const& m);
 
+namespace detail {
+
+/**
+ * The size of the length prefix of a variable-length field.
+ *
+ * @param bodyBytes The size of the field body.
+ * @return The size of the prefix in bytes.
+ */
+[[nodiscard]] constexpr std::size_t
+lengthPrefixBytes(std::size_t bodyBytes)
+{
+    if (bodyBytes <= Serializer::kMaxValueOfLengthFor1ByteHeader)
+        return 1;
+    if (bodyBytes <= Serializer::kMaxValueOfLengthFor2ByteHeader)
+        return 2;
+    return 3;
+}
+
+}  // namespace detail
+
 /**
  * Largest a valid manifest can be, in decoded bytes.
  *
  *   A manifest has a fixed set of fields. Each is serialized as a field header
- *   (1-2 bytes), an optional length prefix (1 byte for these sizes), and the
- *   field body. Taking every field at its largest gives the maximum, so
- *   anything larger cannot be a valid manifest. The largest public key and the
- *   largest signature are those of the algorithms in `enabled`. With the
- *   algorithms that need no amendment:
+ *   (1-2 bytes), an optional length prefix (1 byte up to 192 bytes of body,
+ *   2 bytes up to 12480), and the field body. Taking every field at its
+ *   largest gives the maximum, so anything larger cannot be a valid manifest.
+ *   The largest public key and the largest signature are those of the
+ *   algorithms in `enabled`. With the algorithms that need no amendment:
  *
  *       Field                 header + length + body = bytes
  *       sfVersion   (U16)        2          0     2     4
@@ -196,6 +223,20 @@ to_string(Manifest const& m);
  *                                                    -----
  *                                                      358
  *
+ *   With every algorithm of this build, a dilithium master and signing key
+ *   (1312 bytes each) with dilithium signatures (2420 bytes each):
+ *
+ *       Field                    header + length + body = bytes
+ *       sfVersion   (U16)           2          0      2      4
+ *       sfSequence  (U32)           1          0      4      5
+ *       sfPublicKey (1312)          1          2   1312   1315
+ *       sfSigningPubKey (1312)      1          2   1312   1315
+ *       sfSignature (2420)          1          2   2420   2423
+ *       sfMasterSignature (2420)    2          2   2420   2424
+ *       sfDomain    (128)           1          1    128    130
+ *                                                        -----
+ *                                                         7616
+ *
  * @param enabled The algorithms a key of the manifest can have.
  * @return The size in bytes.
  */
@@ -204,15 +245,14 @@ maxManifestBytes(EnabledAlgorithms enabled)
 {
     auto const publicKey = maxPublicKeySize(enabled);
     auto const signature = maxSignatureSize(enabled);
-    return 4 + 5 + (2 * (2 + publicKey)) + (2 + signature) + (3 + signature) + 130;
+    auto const publicKeyField = 1 + detail::lengthPrefixBytes(publicKey) + publicKey;
+    auto const signaturePrefix = detail::lengthPrefixBytes(signature);
+    return 4 + 5 + (2 * publicKeyField) + (1 + signaturePrefix + signature) +
+        (2 + signaturePrefix + signature) + 130;
 }
 
 static_assert(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()) == 358);
-
-// A length prefix is 1 byte for a body of 192 bytes or fewer.
-static_assert(
-    maxPublicKeySize(EnabledAlgorithms::compiled()) <= 192 &&
-    maxSignatureSize(EnabledAlgorithms::compiled()) <= 192);
+static_assert(maxManifestBytes(EnabledAlgorithms::compiled()) == 7616);
 
 /**
  * Default number of live untrusted manifests to store in cache and allowed
@@ -348,6 +388,19 @@ deserializeManifest(
 {
     return deserializeManifest(makeSlice(v), journal);
 }
+
+/**
+ * Constructs Manifest from an STObject holding its fields.
+ *
+ * @param st The manifest object, as carried in sfManifest
+ * @param journal Journal for logging
+ *
+ * @return `std::nullopt` if the object is not a valid manifest
+ */
+std::optional<Manifest>
+deserializeManifest(
+    STObject const& st,
+    beast::Journal journal = beast::Journal(beast::Journal::getNullSink()));
 /** @} */
 
 inline bool
@@ -439,6 +492,32 @@ enum class ManifestRateLimitCapPolicy : std::uint8_t {
 class DatabaseCon;
 
 /**
+ * Reads one ledger entry by keylet.
+ *
+ * ManifestCache reads manifests stored in the ledger through this function,
+ * so this module does not depend on the ledger module. A caller passes a
+ * function that calls ReadView::read on the ledger it means.
+ */
+using ManifestLedgerReader = std::function<std::shared_ptr<STLedgerEntry const>(Keylet const&)>;
+
+/**
+ * What ManifestCache::applyLedger found for the master keys it read.
+ */
+struct LedgerManifests
+{
+    /**
+     * The number of ledger manifests that the cache newly accepted.
+     */
+    std::size_t accepted = 0;
+
+    /**
+     * The master keys given to applyLedger for which the cache holds a
+     * manifest with a higher sequence than the ledger does.
+     */
+    std::vector<PublicKey> heldNewer;
+};
+
+/**
  * Remembers manifests with the highest sequence number.
  */
 class ManifestCache
@@ -456,6 +535,12 @@ private:
      * Master public keys stored by current ephemeral public key.
      */
     HashMap<PublicKey, PublicKey> signingToMasterKeys_;
+
+    /**
+     * Current ML-DSA-44 signing keys stored by their validator reference
+     * (validatorReference()). A key of another type has no entry.
+     */
+    HashMap<PublicKey, PublicKey> referenceToSigningKey_;
 
     std::atomic<std::uint32_t> seq_{0};
 
@@ -543,6 +628,33 @@ private:
      * @see untrustedRejectCount_
      */
     static constexpr std::uint64_t kUntrustedRejectCount = 10000;
+
+    /**
+     * Ephemeral keys already probed against the ledger, and at which ledger.
+     *
+     * Bounds the reads driven by incoming validations to one per key per
+     * ledger. A key that resolves does not come back here: the mapping then
+     * lives in signingToMasterKeys_ and applyLedgerSigningKey() answers from
+     * it before reaching this map.
+     *
+     * The keys come from peers, so the map has a hardened hash.
+     *
+     * Guarded by probedMutex_.
+     */
+    HardenedHashMap<PublicKey, std::uint32_t> probed_;
+    std::mutex mutable probedMutex_;
+
+    /**
+     * The sequence of the ledger manifest that applyManifest() last refused
+     * for a master key that applyLedger() read.
+     *
+     * A ledger manifest with that sequence is not verified again. The keys
+     * are the master keys given to applyLedger() and the master keys of
+     * map_.
+     *
+     * Guarded by mutex_.
+     */
+    HashMap<PublicKey, std::uint32_t> declined_;
 
     /**
      * When the live tier was last swept. Guarded by the unique lock.
@@ -645,6 +757,14 @@ private:
 
 public:
     /**
+     * Ceiling on remembered ephemeral key probes before they are dropped.
+     *
+     * A cache of negatives, so dropping it costs at most one extra ledger
+     * read per key.
+     */
+    static constexpr std::size_t kProbeLimit = 4096;
+
+    /**
      * @param j Journal for logging.
      *
      * @param maxUntrustedCount Untrusted master keys to keep per tier. Pass
@@ -734,6 +854,23 @@ public:
      */
     PublicKey
     getMasterKey(PublicKey const& pk) const;
+
+    /**
+     * Returns the signing key that a validator reference names.
+     *
+     * @param reference A validator reference, as a proposal or a validation
+     *     carries it in place of its signing key
+     *
+     * @return the ML-DSA-44 signing key of a current manifest whose
+     *     validatorReference() is `reference`, or std::nullopt when no
+     *     current manifest has it
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    [[nodiscard]] std::optional<PublicKey>
+    getSigningKeyForm(PublicKey const& reference) const;
 
     /**
      * Returns master key's current manifest sequence.
@@ -846,11 +983,141 @@ public:
     promoteToTrusted(PublicKey const& pk);
 
     /**
+     * Returns the sequence and serialized form of a held manifest.
+     *
+     * Unlike getManifest() and getSequence(), a revoked master key is
+     * reported rather than skipped. Those two answer "what should I trust",
+     * for which a revocation is correctly nothing; a caller republishing what
+     * it holds needs the revocation most of all.
+     *
+     * @param pk Master public key
+     *
+     * @return the sequence and the serialized manifest, or nullopt if no
+     *     manifest is held for `pk`
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    std::optional<std::pair<std::uint32_t, std::string>>
+    getRawManifest(PublicKey const& pk) const;
+
+    /**
+     * Ingest manifests published on-ledger.
+     *
+     * Reads keylet::manifest() for each supplied master key and for each
+     * master key the cache holds a manifest of, reconstructs any manifest
+     * found and feeds it through applyManifest(), so an on-chain manifest is
+     * subject to exactly the same staleness, revocation and
+     * key-reuse rules -- and the same signature check -- as one arriving by
+     * peer gossip or in a published list. It is a third source of manifests,
+     * not a more trusted one.
+     *
+     * Probes a known key set rather than scanning the ledger's transactions:
+     * this costs one SHAMap read per key, and picks up manifests published in
+     * ledgers this node never saw.
+     *
+     * The supplied keys are the caller's trusted master keys, so their
+     * manifests are applied `Uncapped`. A manifest of a key that only the
+     * cache holds is applied `Capped`, so the key stays counted against the
+     * untrusted cap, and the key is not reported as held newer.
+     *
+     * Each entry is read once. A manifest that is not newer than the one
+     * held, that is stored under a key that is not its master key, or that
+     * applyManifest() refused at the same sequence before, is not verified.
+     *
+     * @param read Reads an entry from the ledger to probe
+     * @param masterKeys Trusted master public keys to probe for, besides the
+     *     master keys the cache holds
+     *
+     * @return the number of manifests newly accepted, and the keys of
+     *     `masterKeys` for which the cache holds a newer manifest than the
+     *     ledger
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    LedgerManifests
+    applyLedger(ManifestLedgerReader const& read, HashSet<PublicKey> const& masterKeys);
+
+    /**
+     * Add a manifest received from a peer, unless the ledger holds a manifest
+     * of the same master key that is not older.
+     *
+     * The ledger is read at most one time, and only for a manifest that is
+     * newer than the one held for its master key, or that is `Uncapped` and
+     * of a master key that the cache holds no manifest of. A `Capped`
+     * manifest of a master key that the cache holds no manifest of gets no
+     * read: applyLedger() reads the entry of that key after the cache holds
+     * the key.
+     *
+     * When the ledger is read and the manifest at keylet::manifest() of the
+     * master key of `m` has that master key, other bytes than `m` and a
+     * sequence that is not below that of `m`, the ledger's manifest goes
+     * through applyManifest() before `m`. When the result is `Accepted` or
+     * `Stale`, `m` is not applied. So a revocation or a rotation that the
+     * ledger holds is not replaced by an older manifest from a peer. In each
+     * other case `m` goes through applyManifest().
+     *
+     * @param read Reads an entry from the ledger to check against
+     * @param m Manifest received
+     * @param policy The cap policy for `m` and for the ledger's manifest; see
+     *     applyManifest()
+     *
+     * @return `Stale` if the cache now holds the ledger's manifest or a
+     *     newer one, else the result of applyManifest() for `m`
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    [[nodiscard]] ManifestDisposition
+    applyGossip(ManifestLedgerReader const& read, Manifest&& m, ManifestRateLimitCapPolicy policy);
+
+    /**
+     * Resolve an ephemeral signing key against a manifest published on-ledger.
+     *
+     * applyLedger() probes a known master key set, which cannot help a key
+     * this node has no manifest for: the master key is exactly what is
+     * missing. SetManifest writes a second copy of every manifest keyed by
+     * its ephemeral key, so that case is one read rather than a search.
+     *
+     * Anything found is fed through applyManifest() `Capped`, so an on-chain
+     * manifest faces the same signature check, the same staleness,
+     * revocation and key-reuse rules, and the same untrusted cap as one
+     * arriving by gossip. The ledger is a transport here, not an authority:
+     * the answer is read back out of the cache rather than taken from the
+     * ledger object, because applyManifest() may decline it.
+     *
+     * A key is probed at most once per ledger, and a key that resolves is
+     * answered from the cache thereafter without any ledger read.
+     *
+     * @param read Reads an entry from the ledger to probe
+     * @param ledgerSeq Sequence of the ledger `read` reads
+     * @param signingKey Ephemeral public key to resolve
+     *
+     * @return the master key now associated with signingKey, if any
+     *
+     * @par Thread Safety
+     *
+     * May be called concurrently
+     */
+    std::optional<PublicKey>
+    applyLedgerSigningKey(
+        ManifestLedgerReader const& read,
+        std::uint32_t ledgerSeq,
+        PublicKey const& signingKey);
+
+    /**
      * Populate manifest cache with manifests in database and config.
      *
      * @param dbCon Database connection with dbTable
      *
      * @param dbTable Database table
+     *
+     * @param rules The rules in force: a stored manifest is applied only when its keys are enabled
+     *     under them
      *
      * @param configManifest Base64 encoded manifest for local node's
      *     validator keys
@@ -866,6 +1133,7 @@ public:
     load(
         DatabaseCon& dbCon,
         std::string const& dbTable,
+        Rules const& rules,
         std::string const& configManifest,
         std::vector<std::string> const& configRevocation);
 
@@ -876,12 +1144,15 @@ public:
      *
      * @param dbTable Database table
      *
+     * @param rules The rules in force: a stored manifest is applied only when its keys are enabled
+     *     under them
+     *
      * @par Thread Safety
      *
      * May be called concurrently
      */
     void
-    load(DatabaseCon& dbCon, std::string const& dbTable);
+    load(DatabaseCon& dbCon, std::string const& dbTable, Rules const& rules);
 
     /**
      * Save cached manifests to database.

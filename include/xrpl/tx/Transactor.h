@@ -247,7 +247,8 @@ public:
      *
      * Signatures are not verified; `STTx::checkSign` does that.
      *
-     * @return tesSUCCESS if the signer is authorized, otherwise why not.
+     * @return tesSUCCESS if the signer is authorized, otherwise why not: terNO_PQ_KEY while an
+     *     account reference of a signature names no PQPublicKey entry in @p view.
      */
     static NotTEC
     checkSignerAuthorization(ReadView const& view, STTx const& tx, beast::Journal j);
@@ -271,6 +272,19 @@ public:
     static TER
     checkFee(PreclaimContext const& ctx, XRPAmount baseFee);
 
+    /**
+     * Check that the transaction's signers may sign for its accounts.
+     *
+     * The account references the transaction signs with are resolved
+     * against ctx.view, and their signatures are verified there when
+     * checkValidity kept no good verdict for the transaction. The other
+     * signatures are verified by checkValidity before this is called.
+     *
+     * @param ctx The preclaim context.
+     * @return terNO_PQ_KEY when a reference has no PQPublicKey entry,
+     *         tefBAD_SIGNATURE when a reference's signature does not verify,
+     *         otherwise the result of the signer checks.
+     */
     static NotTEC
     checkSign(PreclaimContext const& ctx);
 

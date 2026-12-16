@@ -10,6 +10,7 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/xor_shift_engine.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
+#include <xrpl/protocol/KeyForm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
@@ -23,7 +24,10 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace xrpl {
@@ -356,6 +360,51 @@ public:
         }
     }
 
+    // Regression: STValidation must accept both legacy secp256k1 keys and
+    // post-quantum dilithium keys (mixed validator set during rolling
+    // upgrade). A prior revision of the quantum branch hard-coded
+    // dilithium-only, which would have halted consensus the moment a
+    // single non-upgraded validator was in the UNL.
+    //
+    // We exercise the full sign -> serialize -> deserialize -> isValid()
+    // round trip, which goes through the keytype dispatch in both the
+    // construction path and the verification path.
+    void
+    testMultiKeytypeAcceptance()
+    {
+        testcase("multi_keytype_acceptance");
+
+        auto const roundTrip = [&](KeyType kt) {
+            auto const seed = randomSeed();
+            auto const sk = generateSecretKey(kt, seed);
+            auto const pk = derivePublicKey(kt, sk);
+            auto const nodeID = calcNodeID(pk);
+            auto const signTime = NetClock::time_point{NetClock::duration{1}};
+
+            auto const signedValidation =
+                std::make_shared<STValidation>(signTime, pk, sk, nodeID, [](STValidation& v) {
+                    v.setFieldU32(sfLedgerSequence, 1);
+                    v.setFieldH256(sfLedgerHash, uint256{});
+                });
+
+            Serializer s;
+            signedValidation->add(s);
+
+            SerialIter sit{s.slice()};
+            auto const parsed = std::make_shared<STValidation>(
+                sit,
+                [](PublicKey const& parsedPk) { return calcNodeID(parsedPk); },
+                STValidation::DeserializeOptions{.checkSignature = true});
+
+            BEAST_EXPECT(parsed);
+            BEAST_EXPECT(parsed->isValid());
+            BEAST_EXPECT(publicKeyType(parsed->getSignerPublic()) == kt);
+        };
+
+        roundTrip(KeyType::Secp256k1);
+        roundTrip(KeyType::Dilithium);
+    }
+
     void
     testSigningVector()
     {
@@ -407,11 +456,104 @@ public:
     }
 
     void
+    testValidatorReference()
+    {
+        testcase("Validator reference in place of the signing key");
+
+        auto const [pk, sk] = randomKeyPair(KeyType::Dilithium);
+        auto const reference = validatorReference(pk);
+        if (!BEAST_EXPECT(reference))
+            return;
+        // NOLINTBEGIN(bugprone-unchecked-optional-access) BEAST_EXPECT checked it
+
+        auto const fill = [](STValidation& v) {
+            v.setFieldH256(sfLedgerHash, UInt256{1});
+            v.setFieldU32(sfLedgerSequence, 1'000);
+        };
+        auto const signTime = NetClock::time_point{NetClock::duration{800'000'000}};
+
+        STValidation const local{signTime, pk, sk, calcNodeID(pk), fill, reference};
+        BEAST_EXPECT(local.getSignerPublic() == pk);
+        BEAST_EXPECT(makeSlice(local.getFieldVL(sfSigningPubKey)) == reference->slice());
+        BEAST_EXPECT(local.isValid());
+
+        auto const blob = local.getSerialized();
+        auto const receive = [&blob](auto&& resolve) {
+            SerialIter sit{makeSlice(blob)};
+            return STValidation{
+                sit,
+                [](PublicKey const& key) { return calcNodeID(key); },
+                std::forward<decltype(resolve)>(resolve),
+                STValidation::DeserializeOptions{.checkSignature = false},
+            };
+        };
+
+        // The resolved key is the signer, and it verifies the signature over
+        // bytes that hold the reference.
+        {
+            auto const received = receive([&](PublicKey const& ref) -> std::optional<PublicKey> {
+                BEAST_EXPECT(ref == *reference);
+                return pk;
+            });
+            BEAST_EXPECT(received.getSignerPublic() == pk);
+            BEAST_EXPECT(received.getNodeID() == calcNodeID(pk));
+            BEAST_EXPECT(received.isValid());
+            BEAST_EXPECT(received.getSerialized() == blob);
+        }
+
+        // Another key does not verify the signature.
+        {
+            auto const other = randomKeyPair(KeyType::Dilithium).first;
+            auto const received =
+                receive([&other](PublicKey const&) -> std::optional<PublicKey> { return other; });
+            BEAST_EXPECT(!received.isValid());
+        }
+
+        // A reference that names no key throws, and so does one read without a resolver.
+        bool threw = false;
+        try
+        {
+            std::ignore = receive([](PublicKey const&) { return std::optional<PublicKey>{}; });
+        }
+        catch (std::exception const&)
+        {
+            threw = true;
+        }
+        BEAST_EXPECT(threw);
+
+        threw = false;
+        try
+        {
+            SerialIter sit{makeSlice(blob)};
+            STValidation const unresolved{
+                sit,
+                [](PublicKey const& key) { return calcNodeID(key); },
+                STValidation::DeserializeOptions{.checkSignature = false}};
+        }
+        catch (std::exception const&)
+        {
+            threw = true;
+        }
+        BEAST_EXPECT(threw);
+
+        // Without the argument the full key is written. The key and its
+        // two-byte length prefix replace the reference and its one-byte prefix.
+        STValidation const full{signTime, pk, sk, calcNodeID(pk), fill};
+        BEAST_EXPECT(makeSlice(full.getFieldVL(sfSigningPubKey)) == pk.slice());
+        auto const saved = full.getSerialized().size() - blob.size();
+        BEAST_EXPECTS(
+            saved == pk.size() + 2 - (kValidatorReferenceBytes + 1), std::to_string(saved));
+        // NOLINTEND(bugprone-unchecked-optional-access)
+    }
+
+    void
     run() override
     {
         testDeserialization();
+        testMultiKeytypeAcceptance();
         testCanonicalOrder();
         testSigningVector();
+        testValidatorReference();
     }
 };
 

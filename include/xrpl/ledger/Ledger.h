@@ -243,6 +243,12 @@ public:
     // TxsRawView
     //
 
+    /**
+     * Add a transaction and its metadata to the tx map under `key`.
+     *
+     * With WitnessSeparation enabled in this ledger's rules, the leaf holds the transaction
+     * without its top-level signing fields; `key` stays the ID of the full transaction.
+     */
     void
     rawTxInsert(
         UInt256 const& key,
@@ -443,7 +449,9 @@ private:
     /**
      * @brief Deserialize a SHAMapItem containing STTx + STObject metadata.
      *
-     * The SHAMapItem must contain two variable length serialization objects.
+     * The SHAMapItem must contain two variable length serialization objects. The transaction's
+     * ID is the item's key, not a hash of the bytes, because a leaf written under
+     * WitnessSeparation holds the transaction without its signing fields.
      *
      * @param item The SHAMapItem to deserialize.
      * @return A pair containing shared pointers to the deserialized transaction
