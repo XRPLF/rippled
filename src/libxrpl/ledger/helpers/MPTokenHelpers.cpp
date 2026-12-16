@@ -232,7 +232,7 @@ authorizeMPToken(
                     keylet::ownerDir(account), (*sleMpt)[sfOwnerNode], sleMpt->key(), false))
                 return tecINTERNAL;  // LCOV_EXCL_LINE
 
-            decreaseOwnerCountForObject(ctx.view, sleAcct, sleMpt, 1);
+            decreaseOwnerCountForObject(sleAcct, sleMpt, 1);
 
             ctx.view.erase(sleMpt);
             return tesSUCCESS;

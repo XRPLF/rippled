@@ -1155,7 +1155,8 @@ struct Credentials_test : public beast::unit_test::Suite
         credHashes.pushBack(credKeylet.key);
         beast::Journal const j{beast::Journal::getNullSink()};
 
-        auto const dpTer = xrpl::verifyDepositPreauth(*stx, av, subject, becky, {}, j);
+        auto const dpTer =
+            xrpl::verifyDepositPreauth(*stx, av, subject, becky, AccountRootEntryR(becky, av), j);
         auto sleCredAfter = av.read(credKeylet);
         BEAST_EXPECT(sleCredAfter && sleCredAfter->isFlag(lsfAccepted));
 
