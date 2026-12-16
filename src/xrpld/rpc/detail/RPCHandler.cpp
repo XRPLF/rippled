@@ -19,6 +19,7 @@
 
 #include <rpcspec/Errors.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -145,6 +146,10 @@ fillHandler(JsonContext& context, Handler const*& result)
     if (handler->role == Role::ADMIN && context.role != Role::ADMIN)
         return RpcNoPermission;
 
+    if (context.role != Role::ADMIN &&
+        context.app.config().disabledPublicRpcs().contains(handler->name))
+        return RpcNotSupported;
+
     ErrorCodeI const res = conditionMet(handler->condition, context);
     if (res != RpcSuccess)
     {
@@ -181,8 +186,7 @@ callMethod(JsonContext& context, Handler::Method method, std::string_view name, 
         perfLog.rpcError(name, curId);
         JLOG(context.j.info()) << "Caught throw: " << e.what();
 
-        if (context.loadType == resource::kFeeReferenceRpc)
-            context.loadType = resource::kFeeExceptionRpc;
+        context.loadType = std::max(context.loadType, resource::kFeeExceptionRpc);
 
         injectError(RpcInternal, result);
         return RpcInternal;

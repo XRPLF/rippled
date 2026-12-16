@@ -109,7 +109,9 @@ PathRequestManager::updateAll(std::shared_ptr<ReadView const> const& inLedger)
                     // indicates that this request is no longer relevant.
                     return (bool)getSubscriber(request);
                 };
-                if (!request->needsUpdate(newRequests, cache->getLedger()->seq()))
+
+                if (auto const& updateLedger = cache->getLedger();
+                    !request->needsUpdate(newRequests, updateLedger->seq(), updateLedger->open()))
                 {
                     remove = false;
                 }
@@ -204,6 +206,18 @@ PathRequestManager::updateAll(std::shared_ptr<ReadView const> const& inLedger)
 
     JLOG(journal_.debug()) << "updateAll complete: " << processed << " processed and " << removed
                            << " removed";
+}
+
+void
+PathRequestManager::forceUpdateAll()
+{
+    std::scoped_lock const sl(lock_);
+
+    for (auto const& wr : requests_)
+    {
+        if (auto const request = wr.lock())
+            request->forceUpdate();
+    }
 }
 
 bool

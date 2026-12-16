@@ -34,10 +34,12 @@
 #include <xrpl/resource/Consumer.h>
 #include <xrpl/server/InfoSub.h>
 #include <xrpl/server/LoadFeeTrack.h>
+#include <xrpl/shamap/SHAMapMissingNode.h>
 #include <xrpl/tx/paths/RippleCalc.h>
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -128,7 +130,7 @@ PathRequest::isNew()
 }
 
 bool
-PathRequest::needsUpdate(bool newOnly, LedgerIndex index)
+PathRequest::needsUpdate(bool newOnly, LedgerIndex index, bool isOpenView)
 {
     std::scoped_lock const sl(indexLock_);
 
@@ -144,13 +146,37 @@ PathRequest::needsUpdate(bool newOnly, LedgerIndex index)
         return false;
     }
 
-    if (lastIndex_ >= index)
+    if (!forceUpdate_ && lastIndex_ > index)
     {
         return false;
     }
 
+    // A request serviced from an open view must be serviced once more
+    // when that ledger validates, because the validated transaction set
+    // may differ from the open snapshot.
+    if (!forceUpdate_ && lastIndex_ == index && (!lastIndexWasOpen_ || isOpenView))
+    {
+        return false;
+    }
+
+    // Record the ledger we are servicing, so this request is not serviced
+    // again until the ledger advances or the serviced open view validates.
+    // A forced update may run on an older ledger than the one already
+    // serviced, so never move lastIndex_ back.
+    if (lastIndex_ <= index)
+        lastIndexWasOpen_ = isOpenView;
+    lastIndex_ = std::max(lastIndex_, index);
+    forceUpdate_ = false;
     inProgress_ = true;
     return true;
+}
+
+void
+PathRequest::forceUpdate()
+{
+    std::scoped_lock const sl(indexLock_);
+
+    forceUpdate_ = true;
 }
 
 bool
@@ -797,7 +823,23 @@ PathRequest::doUpdate(
     JLOG(journal_.debug()) << iIdentifier_ << " processing at level " << iLevel_;
 
     json::Value jvArray = json::ValueType::Array;
-    if (findPaths(cache, iLevel_, jvArray, continueCallback))
+    bool foundPaths = false;
+    try
+    {
+        foundPaths = findPaths(cache, iLevel_, jvArray, continueCallback);
+    }
+    catch (SHAMapMissingNode const&)
+    {
+        // LedgerMaster::updatePaths acquires the missing ledger and retries.
+        throw;
+    }
+    catch (std::exception const& e)
+    {
+        JLOG(journal_.error()) << iIdentifier_ << " pathfinding failed: " << e.what();
+        foundPaths = false;
+    }
+
+    if (foundPaths)
     {
         bLastSuccess_ = jvArray.size() != 0;
         newStatus[jss::alternatives] = std::move(jvArray);

@@ -11,6 +11,7 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
@@ -28,6 +29,8 @@
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/protocol/tokens.h>
+#include <xrpl/resource/Charge.h>
+#include <xrpl/resource/Fees.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -36,11 +39,13 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <format>
 #include <functional>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <tuple>
@@ -93,6 +98,72 @@ isOwnerDirNodeField(SField const& field)
     return std::ranges::contains(kOwnerDirNodeFields, &field);
 }
 
+bool
+isOnOwnerDirPage(
+    ReadView const& ledger,
+    AccountID const& accountID,
+    UInt256 const& key,
+    std::uint64_t page)
+{
+    auto const dir = keylet::ownerDir(accountID);
+    auto const pageKeylet = keylet::page(dir, page);
+    if (auto const sle = ledger.read(pageKeylet))
+        return std::ranges::contains(sle->getFieldV256(sfIndexes), key);
+    return false;
+}
+
+namespace {
+
+// The page of the account's owner directory holding the entry, or nothing if no page a node field
+// names holds it. getStartHint's page is tried first: it is usually the one, and it is page 0 for
+// an entry whose node field is absent, such as a RippleState without LowNode or HighNode. At most
+// kOwnerDirNodeFields.size() + 1 page reads.
+std::optional<std::uint64_t>
+findOwnerDirPage(ReadView const& ledger, SLE::ConstRef sle, AccountID const& accountID)
+{
+    auto const hint = getStartHint(sle, accountID);
+    if (isOnOwnerDirPage(ledger, accountID, sle->key(), hint))
+        return hint;
+
+    for (auto const* field : kOwnerDirNodeFields)
+    {
+        if (!sle->isFieldPresent(*field))
+            continue;
+
+        auto const page = sle->getFieldU64(*field);
+        if (page != hint && isOnOwnerDirPage(ledger, accountID, sle->key(), page))
+            return page;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+std::uint64_t
+getOwnerDirPage(ReadView const& ledger, SLE::ConstRef sle, AccountID const& accountID)
+{
+    if (auto const page = findOwnerDirPage(ledger, sle, accountID))
+        return *page;
+
+    // LCOV_EXCL_START
+    UNREACHABLE("xrpl::rpc::getOwnerDirPage : entry is not in the owner directory");
+    return 0;
+    // LCOV_EXCL_STOP
+}
+
+resource::Charge
+ownerDirWalkCharge(std::size_t entries)
+{
+    return entries <= tuning::kOwnerDirWalkMediumEntries ? resource::kFeeMediumBurdenRpc
+                                                         : resource::kFeeHeavyBurdenRpc;
+}
+
+std::string
+formatAccountMarker(UInt256 const& key, std::uint64_t page)
+{
+    return std::format("{},{}", to_string(key), page);
+}
+
 std::optional<std::pair<uint256, std::uint64_t>>
 parseAccountMarker(std::string_view marker)
 {
@@ -121,50 +192,47 @@ bool
 isRelatedToAccount(ReadView const& ledger, SLE::ConstRef sle, AccountID const& accountID)
 {
     // Marker validator for account_lines / account_offers / account_channels
-    // pagination: probes each owner-directory page-hint field on `sle` and
-    // returns true iff `sle`'s key is present on that page in `accountID`'s
-    // owner directory. Bounded by kOwnerDirNodeFields.size() ledger reads.
-    auto const ownerDir = keylet::ownerDir(accountID);
-
-    auto const pageContainsKey = [&](std::uint64_t node) {
-        auto const page = ledger.read(keylet::page(ownerDir, node));
-        return page && std::ranges::contains(page->getFieldV256(sfIndexes), sle->key());
-    };
-
-    return std::ranges::any_of(kOwnerDirNodeFields, [&](SField const* field) {
-        return sle->isFieldPresent(*field) && pageContainsKey(sle->getFieldU64(*field));
-    });
+    // pagination. It finds the page as getOwnerDirPage does, so a marker built
+    // from an entry whose node field is absent is accepted.
+    return findOwnerDirPage(ledger, sle, accountID).has_value();
 }
 
-HashSet<AccountID>
+HardenedHashSet<AccountID>
 parseAccountIds(json::Value const& jvArray)
 {
-    HashSet<AccountID> result;
+    HardenedHashSet<AccountID> result;
     for (auto const& jv : jvArray)
     {
         if (!jv.isString())
-            return HashSet<AccountID>();
+            return HardenedHashSet<AccountID>();
         auto const id = parseBase58<AccountID>(jv.asString());
         if (!id)
-            return HashSet<AccountID>();
+            return HardenedHashSet<AccountID>();
         result.insert(*id);
     }
     return result;
 }
 
-HashSet<MPTID>
+resource::Charge
+subscriptionListCharge(std::size_t entryCount)
+{
+    auto const units = 1 + (entryCount / tuning::kSubscriptionsPerReferenceFee);
+    return resource::kFeeReferenceRpc * static_cast<resource::Charge::value_type>(units);
+}
+
+HardenedHashSet<MPTID>
 parseMPTIssuanceIDs(json::Value const& jvArray)
 {
-    HashSet<MPTID> result;
+    HardenedHashSet<MPTID> result;
     for (auto const& jv : jvArray)
     {
         if (!jv.isString())
-            return HashSet<MPTID>();
+            return HardenedHashSet<MPTID>();
 
         auto const mptIssuanceIdStr = jv.asString();
         MPTID mptIssuanceID;
         if (!mptIssuanceID.parseHex(mptIssuanceIdStr))
-            return HashSet<MPTID>();
+            return HardenedHashSet<MPTID>();
 
         result.insert(mptIssuanceID);
     }
@@ -495,7 +563,7 @@ parseSubUnsubJson(
     {
         Issue issue = xrpIssue();
         // Parse mandatory currency.
-        if (!jv.isMember(jss::currency) ||
+        if (!jv[jss::currency].isString() ||
             !toCurrency(issue.currency, jv[jss::currency].asString()))
         {
             JLOG(j.info()) << std::format("Bad {} currency.", name.cStr());
@@ -516,7 +584,8 @@ parseSubUnsubJson(
     else if (jv.isMember(jss::mpt_issuance_id))
     {
         MPTID mptid;
-        if (!mptid.parseHex(jv[jss::mpt_issuance_id].asString()))
+        if (!jv[jss::mpt_issuance_id].isString() ||
+            !mptid.parseHex(jv[jss::mpt_issuance_id].asString()))
             return assetError;
         asset = mptid;
     }

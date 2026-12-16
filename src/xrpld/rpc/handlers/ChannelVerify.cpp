@@ -61,6 +61,9 @@ doChannelVerify(rpc::JsonContext& context)
             return rpcError(RpcPublicMalformed);
     }
 
+    if (isWeakEd25519Key(pk->slice()))
+        return rpcError(RpcPublicMalformed);
+
     if (!params[jss::channel_id].isString())
         return rpcError(RpcInvalidParams);
     UInt256 channelId;

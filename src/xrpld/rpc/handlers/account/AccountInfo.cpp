@@ -23,12 +23,14 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/SeqProxy.h>
+#include <xrpl/protocol/SystemParameters.h>
 #include <xrpl/protocol/Units.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 
 #include <rpcspec/Errors.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <expected>
@@ -206,9 +208,10 @@ queueDataJson(std::vector<TxQ::TxDetails> const& txs)
             jvTx[jss::LastLedgerSequence] = *tx.lastValid;
 
         jvTx[jss::fee] = to_string(tx.consequences.fee());
-        auto const spend = tx.consequences.potentialSpend() + tx.consequences.fee();
+        auto const spend =
+            std::min(tx.consequences.potentialSpend() + tx.consequences.fee(), kInitialXrp);
         jvTx[jss::max_spend_drops] = to_string(spend);
-        totalSpend += spend;
+        totalSpend = std::min(totalSpend + spend, kInitialXrp);
         bool const authChanged = tx.consequences.isBlocker();
         if (authChanged)
             anyAuthChanged = authChanged;

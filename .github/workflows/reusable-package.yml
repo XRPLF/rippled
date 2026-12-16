@@ -2,7 +2,7 @@
 # validator-keys artifacts, in these stages:
 #
 #   - 'package' builds and signs one format per config that carries a "package"
-#     map in linux.json; that map names the container image and the format
+#     map in linux.json; its distro picks the container image and the format
 #   - 'test-install-deb' and 'test-install-rpm' call
 #     reusable-package-test-install.yml to install what was built on a range of
 #     distros and run the binaries there, so a package that cannot be installed

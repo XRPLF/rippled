@@ -99,26 +99,44 @@ class SeqEnforcer
 
 public:
     /**
+     * Tells whether the largest observed sequence has expired.
+     *
+     * @param cutoff The current time less the expiry window
+     *
+     * @return true when the largest sequence was last advanced before
+     *         `cutoff`
+     */
+    [[nodiscard]] bool
+    expired(time_point cutoff) const
+    {
+        return when_ < cutoff;
+    }
+
+    /**
      * Try advancing the largest observed validation ledger sequence
      *
      * Try setting the largest validation sequence observed, but return false
      * if it violates the invariant that a validation must be larger than all
      * unexpired validation sequence numbers.
      *
+     * If the largest sequence has expired, it is reset to zero before
+     * comparing. The times come from a steady clock, so an expired sequence
+     * stays expired until this operator advances it.
+     *
      * @param now The current time
-     * @param s The sequence number we want to validate
-     * @param p Validation parameters
+     * @param seq The sequence number we want to validate
+     * @param params Validation parameters, which give the expiry window
      *
      * @return Whether the validation satisfies the invariant
      */
     bool
-    operator()(time_point now, Seq s, ValidationParms const& p)
+    operator()(time_point now, Seq seq, ValidationParms const& params)
     {
-        if (now > (when_ + p.validationSetExpires))
+        if (expired(now - params.validationSetExpires))
             seq_ = Seq{0};
-        if (s <= seq_)
+        if (seq <= seq_)
             return false;
-        seq_ = s;
+        seq_ = seq;
         when_ = now;
         return true;
     }
@@ -236,7 +254,6 @@ to_string(ValStatus m)
  * struct Validation
  * {
  *     using NodeID = ...;
- *     using NodeKey = ...;
  *
  *     // Ledger ID associated with this validation
  *     Ledger::ID ledgerID() const;
@@ -249,9 +266,6 @@ to_string(ValStatus m)
  *
  *     // When the validation was first observed by this node
  *     NetClock::time_point seenTime() const;
- *
- *     // Signing key of node that published the validation
- *     NodeKey key() const;
  *
  *     // Whether the publishing node was trusted at the time the validation
  *     // arrived
@@ -303,21 +317,29 @@ class Validations
     using ID = Ledger::ID;
     using Seq = Ledger::Seq;
     using NodeID = Validation::NodeID;
-    using NodeKey = Validation::NodeKey;
 
     using WrappedValidationType =
         std::decay_t<std::invoke_result_t<decltype(&Validation::unwrap), Validation>>;
 
-    // Manages concurrent access to members
+    /**
+     * Manages concurrent access to members
+     */
     mutable Mutex mutex_;
 
-    // Validations from currently listed and trusted nodes (partial and full)
+    /**
+     * Validations from currently listed and trusted nodes (partial and full)
+     */
     HashMap<NodeID, Validation> current_;
 
-    // Used to enforce the largest validation invariant for the local node
+    /**
+     * Used to enforce the largest validation invariant for the local node
+     */
     SeqEnforcer<Seq> localSeqEnforcer_;
 
-    // Sequence of the largest validation received from each node
+    /**
+     * Sequence of the largest validation received from each node. add()
+     * advances an entry; expire() erases it once it has expired.
+     */
     HashMap<NodeID, SeqEnforcer<Seq>> seqEnforcers_;
 
     /**
@@ -327,7 +349,9 @@ class Validations
         AgedUnorderedMap<ID, HashMap<NodeID, Validation>, std::chrono::steady_clock, beast::Uhash<>>
             byLedger_;
 
-    // Partial and full validations indexed by sequence
+    /**
+     * Partial and full validations indexed by sequence
+     */
     beast::AgedUnorderedMap<
         Seq,
         HashMap<NodeID, Validation>,
@@ -335,7 +359,9 @@ class Validations
         beast::Uhash<>>
         bySequence_;
 
-    // A range [low_, high_) of validations to keep from expire
+    /**
+     * A range [low_, high_) of validations to keep from expire
+     */
     struct KeepRange
     {
         Seq low;
@@ -343,21 +369,30 @@ class Validations
     };
     std::optional<KeepRange> toKeep_;
 
-    // Represents the ancestry of validated ledgers
+    /**
+     * Represents the ancestry of validated ledgers
+     */
     LedgerTrie<Ledger> trie_;
 
-    // Last (validated) ledger successfully acquired. If in this map, it is
-    // accounted for in the trie.
+    /**
+     * Last (validated) ledger successfully acquired. If in this map, it is
+     * accounted for in the trie.
+     */
     HashMap<NodeID, Ledger> lastLedger_;
 
-    // Set of ledgers being acquired from the network
+    /**
+     * Set of ledgers being acquired from the network
+     */
     HashMap<std::pair<Seq, ID>, HashSet<NodeID>> acquiring_;
 
-    // Parameters to determine validation staleness
+    /**
+     * Parameters to determine validation staleness
+     */
     ValidationParms const parms_;
 
-    // Adaptor instance
-    // Is NOT managed by the mutex_ above
+    /**
+     * Adaptor instance. Is NOT managed by the mutex_ above.
+     */
     Adaptor adaptor_;
 
 private:
@@ -727,11 +762,14 @@ public:
     /**
      * Expire old validation sets
      *
-     * Remove validation sets that were accessed more than
-     * validationSET_EXPIRES ago and were not asked to keep.
+     * Remove validation sets that were accessed at least
+     * `validationSetExpires` ago and were not asked to keep. Also erase the
+     * sequence state of every node whose largest sequence has expired.
+     *
+     * @param journal Journal for the debug message with the sweep's duration
      */
     void
-    expire(beast::Journal const& j)
+    expire(beast::Journal const& journal)
     {
         auto const start = std::chrono::steady_clock::now();
         {
@@ -747,24 +785,24 @@ public:
                     // time from now.
                     kRefreshTime = now + parms_.validationSetExpires - parms_.validationFRESHNESS;
 
-                    for (auto i = byLedger_.begin(); i != byLedger_.end(); ++i)
+                    for (auto it = byLedger_.begin(); it != byLedger_.end(); ++it)
                     {
-                        auto const& validationMap = i->second;
+                        auto const& validationMap = it->second;
                         if (!validationMap.empty())
                         {
                             auto const seq = validationMap.begin()->second.seq();
                             if (toKeep_->low <= seq && seq < toKeep_->high)
                             {
-                                byLedger_.touch(i);
+                                byLedger_.touch(it);
                             }
                         }
                     }
 
-                    for (auto i = bySequence_.begin(); i != bySequence_.end(); ++i)
+                    for (auto it = bySequence_.begin(); it != bySequence_.end(); ++it)
                     {
-                        if (toKeep_->low <= i->first && i->first < toKeep_->high)
+                        if (toKeep_->low <= it->first && it->first < toKeep_->high)
                         {
-                            bySequence_.touch(i);
+                            bySequence_.touch(it);
                         }
                     }
                 }
@@ -772,12 +810,18 @@ public:
 
             beast::expire(byLedger_, parms_.validationSetExpires);
             beast::expire(bySequence_, parms_.validationSetExpires);
+
+            // An expired entry would reset on its next use in add(), so
+            // erasing it leaves every result of add() unchanged.
+            std::erase_if(
+                seqEnforcers_,
+                [cutoff = byLedger_.clock().now() - parms_.validationSetExpires](
+                    auto const& entry) { return entry.second.expired(cutoff); });
         }
-        JLOG(j.debug()) << "Validations sets sweep lock duration "
-                        << std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::steady_clock::now() - start)
-                               .count()
-                        << "ms";
+        auto const duration = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start);
+        JLOG(journal.debug()) << "Validations sets sweep lock duration " << duration.count()
+                              << "ms";
     }
 
     /**
@@ -1120,22 +1164,22 @@ public:
      *  redundant by checking the list of proposers.
      *
      * @param seq Our current sequence number.
-     * @param trustedKeys Public keys of trusted proposers.
+     * @param trustedNodes NodeIDs of trusted proposers.
      * @return Quantity of laggards.
      */
     std::size_t
-    laggards(Seq const seq, HashSet<NodeKey>& trustedKeys)
+    laggards(Seq const seq, HashSet<NodeID>& trustedNodes)
     {
         std::size_t laggards = 0;
 
         current(
             std::scoped_lock{mutex_},
             [](std::size_t) {},
-            [&](NodeID const&, Validation const& v) {
+            [&](NodeID const& node, Validation const& v) {
                 if (adaptor_.now() < v.seenTime() + parms_.validationFRESHNESS &&
-                    trustedKeys.find(v.key()) != trustedKeys.end())
+                    trustedNodes.contains(node))
                 {
-                    trustedKeys.erase(v.key());
+                    trustedNodes.erase(node);
                     if (seq > v.seq())
                         ++laggards;
                 }

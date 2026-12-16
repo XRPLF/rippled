@@ -3,6 +3,7 @@
 #include <xrpld/app/ledger/LedgerReplay.h>
 #include <xrpld/app/ledger/OpenLedger.h>
 #include <xrpld/app/main/Application.h>
+#include <xrpld/core/Config.h>
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/chrono.h>
@@ -10,6 +11,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/BuildReadView.h>
 #include <xrpl/ledger/CanonicalTXSet.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/OpenView.h>
@@ -57,7 +59,16 @@ buildLedgerImpl(
     //   perform updates, extract changes
 
     {
-        OpenView accum(&*built);
+        auto accum = [&] {
+            auto const maxEntries = app.config().ledgerBuildEntryCacheMaxEntries.value_or(
+                BuildReadView::kDefaultMaxEntries);
+            if (maxEntries == 0)
+                return OpenView(built.get());
+
+            auto const cached = std::make_shared<BuildReadView const>(*built, maxEntries);
+            return OpenView(cached.get(), cached);
+        }();
+
         XRPL_ASSERT(!accum.open(), "xrpl::buildLedgerImpl : valid ledger state");
         applyTxs(accum, built);
         accum.apply(*built);

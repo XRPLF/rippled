@@ -1,8 +1,10 @@
 #pragma once
 
 #include <xrpld/overlay/Compression.h>
+#include <xrpld/overlay/detail/TrafficCount.h>
 
 #include <xrpl/basics/ByteUtilities.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/server/Manifest.h>
 
@@ -47,18 +49,26 @@ static_assert(kMaxManifestBytes + kManifestFramingBytes <= kMaxManifestsMessageB
  * not enabled, as on develop: both counts' worth of manifests with no uov key,
  * plus framing per entry.
  *
+ * @param enabled The algorithms a key of a manifest can have.
+ *
  * @param trustedCount Trusted manifests per message.
  * @param untrustedCount Untrusted manifests per message.
  * @return The bound in bytes.
  */
 constexpr std::size_t
-maximumManifestsMessageSize(std::size_t const trustedCount, std::size_t const untrustedCount)
+maximumManifestsMessageSize(
+    EnabledAlgorithms const enabled,
+    std::size_t const trustedCount,
+    std::size_t const untrustedCount)
 {
-    return (trustedCount + untrustedCount) * (kMaxClassicalManifestBytes + kManifestFramingBytes);
+    return (trustedCount + untrustedCount) * (maxManifestBytes(enabled) + kManifestFramingBytes);
 }
 
 static_assert(
-    maximumManifestsMessageSize(kMaxTrustedCount, kMaxUntrustedCount) < kMaximumMessageSize);
+    maximumManifestsMessageSize(
+        EnabledAlgorithms::compiled(),
+        kMaxTrustedCount,
+        kMaxUntrustedCount) < kMaximumMessageSize);
 
 // VFALCO NOTE If we forward declare Message and write out shared_ptr
 //             instead of using the in-class type alias, we can remove the
@@ -80,11 +90,15 @@ class Message : public std::enable_shared_from_this<Message>
 
 public:
     /**
-     * Constructor
+     * Builds a message that is counted under the traffic category of its type
+     * each time it is sent. A payload too large to frame is not serialized
+     * (see oversized()).
+     *
      * @param message Protocol message to serialize
      * @param type Protocol message type
-     * @param validator Public Key of the source validator for Validation or
-     * Proposal message. Used to check if the message should be squelched.
+     * @param validator Public key of the source validator for a validation or
+     *     proposal. It is used to check whether the message should be
+     *     squelched.
      */
     Message(
         ::google::protobuf::Message const& message,
@@ -92,10 +106,38 @@ public:
         std::optional<PublicKey> const& validator = {});
 
     /**
+     * Builds a message that is counted under the given traffic category each
+     * time it is sent, rather than under the category of its type.
+     *
+     * @param message Protocol message to serialize
+     * @param type Protocol message type
+     * @param validator Public key of the source validator for a validation or
+     *     proposal. It is used to check whether the message should be
+     *     squelched.
+     * @param category Traffic category the message counts under each time it
+     *     is sent
+     */
+    Message(
+        ::google::protobuf::Message const& message,
+        protocol::MessageType type,
+        std::optional<PublicKey> const& validator,
+        TrafficCount::Category category);
+
+    /**
      * Retrieve the size of the packed but uncompressed message data.
      */
-    std::size_t
-    getBufferSize();
+    [[nodiscard]] std::size_t
+    getBufferSize() const;
+
+    /**
+     * Whether the payload is too large for a frame header, so the message was
+     * not serialized and its buffer is empty.
+     */
+    [[nodiscard]] bool
+    oversized() const
+    {
+        return oversized_;
+    }
 
     static std::size_t
     messageSize(::google::protobuf::Message const& message);
@@ -137,6 +179,9 @@ private:
     std::size_t category_;
     std::once_flag onceFlag_;
     std::optional<PublicKey> validatorKey_;
+
+    // Whether the payload was too large to frame, so buffer_ was left empty.
+    bool oversized_{};
 
     /**
      * Set the payload header

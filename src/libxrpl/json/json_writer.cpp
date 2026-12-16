@@ -1,7 +1,6 @@
 #include <xrpl/json/json_writer.h>
 
 #include <xrpl/beast/utility/instrumentation.h>
-#include <xrpl/json/Secret.h>
 #include <xrpl/json/json_forwards.h>
 #include <xrpl/json/json_value.h>
 
@@ -187,12 +186,6 @@ FastWriter::write(Value const& root)
 void
 FastWriter::writeValue(Value const& value)
 {
-    if (detail::isMasked(value, policy_))
-    {
-        document_ += detail::kQuotedSecretMask;
-        return;
-    }
-
     switch (value.type())
     {
         case ValueType::Null:
@@ -260,9 +253,7 @@ FastWriter::writeValue(Value const& value)
 // Class StyledWriter
 // //////////////////////////////////////////////////////////////////
 
-StyledWriter::StyledWriter(SecretPolicy policy) : policy_(policy)
-{
-}
+StyledWriter::StyledWriter() = default;
 
 std::string
 StyledWriter::write(Value const& root)
@@ -278,12 +269,6 @@ StyledWriter::write(Value const& root)
 void
 StyledWriter::writeValue(Value const& value)
 {
-    if (detail::isMasked(value, policy_))
-    {
-        pushValue(std::string{detail::kQuotedSecretMask});
-        return;
-    }
-
     switch (value.type())
     {
         case ValueType::Null:
@@ -422,11 +407,8 @@ StyledWriter::isMultilineArray(Value const& value)
     for (int index = 0; index < size && !isMultiLine; ++index)
     {
         Value const& childValue = value[index];
-        // A masked child is written as one string, whatever it holds.
-        bool const isMaskedChild = detail::isMasked(childValue, policy_);
-        bool const isContainer = childValue.isArray() || childValue.isObject();
-        bool const hasChildren = isContainer && childValue.size() > 0;
-        isMultiLine = !isMaskedChild && hasChildren;
+        isMultiLine = isMultiLine ||
+            ((childValue.isArray() || childValue.isObject()) && childValue.size() > 0);
     }
 
     if (!isMultiLine)  // check if line length > max line length
@@ -522,12 +504,6 @@ StyledStreamWriter::write(std::ostream& out, Value const& root)
 void
 StyledStreamWriter::writeValue(Value const& value)
 {
-    if (detail::isMasked(value, SecretPolicy::Mask))
-    {
-        pushValue(std::string{detail::kQuotedSecretMask});
-        return;
-    }
-
     switch (value.type())
     {
         case ValueType::Null:
@@ -666,11 +642,8 @@ StyledStreamWriter::isMultilineArray(Value const& value)
     for (int index = 0; index < size && !isMultiLine; ++index)
     {
         Value const& childValue = value[index];
-        // A masked child is written as one string, whatever it holds.
-        bool const isMaskedChild = detail::isMasked(childValue, SecretPolicy::Mask);
-        bool const isContainer = childValue.isArray() || childValue.isObject();
-        bool const hasChildren = isContainer && childValue.size() > 0;
-        isMultiLine = !isMaskedChild && hasChildren;
+        isMultiLine = isMultiLine ||
+            ((childValue.isArray() || childValue.isObject()) && childValue.size() > 0);
     }
 
     if (!isMultiLine)  // check if line length > max line length

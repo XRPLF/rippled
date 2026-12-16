@@ -44,6 +44,19 @@ constexpr auto kIncreaseLedgerTimeResolutionEvery = 8;
 constexpr auto kDecreaseLedgerTimeResolutionEvery = 1;
 
 /**
+ * Whether a close time resolution is one of the protocol's permitted bins.
+ *
+ * @param resolution The close time resolution to check
+ *
+ * @return Whether @b resolution is one of @ref kLedgerPossibleTimeResolutions
+ */
+[[nodiscard]] constexpr bool
+isValidTimeResolution(std::chrono::seconds resolution)
+{
+    return std::ranges::contains(kLedgerPossibleTimeResolutions, resolution);
+}
+
+/**
  * Calculates the close time resolution for the specified ledger.
  *
  * The XRPL protocol uses binning to represent time intervals using only one
@@ -64,6 +77,10 @@ constexpr auto kDecreaseLedgerTimeResolutionEvery = 1;
  * ledger
  * @param ledgerSeq the sequence number of the new ledger
  *
+ * @return The resolution to use for the new ledger, or
+ *         @ref kLedgerDefaultTimeResolution if @b previousResolution is not a
+ *         valid bin.
+ *
  * @pre previousResolution must be a valid bin
  *      from @ref kLedgerPossibleTimeResolutions
  */
@@ -76,25 +93,16 @@ getNextLedgerTimeResolution(
 {
     XRPL_ASSERT(ledgerSeq != Seq{0}, "xrpl::getNextLedgerTimeResolution : valid ledger sequence");
 
-    using namespace std::chrono;
     // Find the current resolution:
-    auto iter = std::find(
-        std::begin(kLedgerPossibleTimeResolutions),
-        std::end(kLedgerPossibleTimeResolutions),
-        previousResolution);
-    XRPL_ASSERT(
-        iter != std::end(kLedgerPossibleTimeResolutions),
-        "xrpl::getNextLedgerTimeResolution : found time resolution");
-
-    // This should never happen, but just as a precaution
-    if (iter == std::end(kLedgerPossibleTimeResolutions))
-        return previousResolution;
+    auto iter = std::ranges::find(kLedgerPossibleTimeResolutions, previousResolution);
+    if (iter == std::ranges::end(kLedgerPossibleTimeResolutions))
+        return kLedgerDefaultTimeResolution;
 
     // If we did not previously agree, we try to decrease the resolution to
     // improve the chance that we will agree now.
     if (!previousAgree && (ledgerSeq % Seq{kDecreaseLedgerTimeResolutionEvery} == Seq{0}))
     {
-        if (++iter != std::end(kLedgerPossibleTimeResolutions))
+        if (++iter != std::ranges::end(kLedgerPossibleTimeResolutions))
             return *iter;
     }
 
@@ -102,7 +110,7 @@ getNextLedgerTimeResolution(
     // if we can continue to agree.
     if (previousAgree && (ledgerSeq % Seq{kIncreaseLedgerTimeResolutionEvery} == Seq{0}))
     {
-        if (iter-- != std::begin(kLedgerPossibleTimeResolutions))
+        if (iter-- != std::ranges::begin(kLedgerPossibleTimeResolutions))
             return *iter;
     }
 
@@ -112,10 +120,19 @@ getNextLedgerTimeResolution(
 /**
  * Calculates the close time for a ledger, given a close time resolution.
  *
+ * @tparam Clock The clock of the time point being rounded
+ * @tparam Duration The duration of the time point being rounded
+ * @tparam Rep Type representing number of ticks in std::chrono::duration
+ * @tparam Period An std::ratio representing tick period in
+ *                std::chrono::duration
+ *
  * @param closeTime The time to be rounded
  * @param closeResolution The resolution
+ *
  * @return @b closeTime rounded to the nearest multiple of @b closeResolution.
  * Rounds up if @b closeTime is midway between multiples of @b closeResolution.
+ * Returns @b closeTime unchanged if it is the epoch or @b closeResolution is
+ * zero.
  */
 template <class Clock, class Duration, class Rep, class Period>
 std::chrono::time_point<Clock, Duration>
@@ -124,7 +141,7 @@ roundCloseTime(
     std::chrono::duration<Rep, Period> closeResolution)
 {
     using time_point = decltype(closeTime);
-    if (closeTime == time_point{})
+    if (closeTime == time_point{} || closeResolution.count() == 0)
         return closeTime;
 
     closeTime += (closeResolution / 2);
@@ -137,9 +154,19 @@ roundCloseTime(
  * After adjusting the ledger close time based on the current resolution, also
  * ensure it is sufficiently separated from the prior close time.
  *
+ * @tparam Clock The clock of the time points involved
+ * @tparam Duration The duration of the time points involved
+ * @tparam Rep Type representing number of ticks in std::chrono::duration
+ * @tparam Period An std::ratio representing tick period in
+ *                std::chrono::duration
+ *
  * @param closeTime The raw ledger close time
  * @param resolution The current close time resolution
  * @param priorCloseTime The close time of the prior ledger
+ *
+ * @return @b closeTime rounded by @ref roundCloseTime and separated from
+ *         @b priorCloseTime by at least one second, or the epoch if
+ *         @b closeTime is the epoch.
  */
 template <class Clock, class Duration, class Rep, class Period>
 std::chrono::time_point<Clock, Duration>

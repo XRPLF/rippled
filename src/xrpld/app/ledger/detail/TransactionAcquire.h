@@ -48,28 +48,76 @@ public:
         std::chrono::milliseconds retryInterval = kRetryInterval);
     ~TransactionAcquire() override = default;
 
+    /**
+     * Take nodes a peer sent for this set.
+     *
+     * @param data The nodes.
+     * @param peer The peer that sent them.
+     * @param requested Whether they answer a request this node made of `peer`;
+     *        only then is `peer` asked for more.
+     * @return Useful if any node was added, duplicate if none was, invalid if
+     *         any was invalid, or empty if the set is done.
+     */
     SHAMapAddNode
     takeNodes(
         std::vector<std::pair<SHAMapNodeID, SHAMapTreeNodePtr>> data,
-        std::shared_ptr<Peer> const& peer);
+        std::shared_ptr<Peer> const& peer,
+        bool requested);
+
+    /**
+     * Whether takeNodes() would use nodes for this set now, as a best-effort check before
+     * parsing: takeNodes() checks again under the lock.
+     *
+     * A failed set uses none until stillNeed() revives it.
+     *
+     * @return false if the set is complete or has failed; true while another thread holds the
+     *         set's lock, rather than waiting for it.
+     */
+    [[nodiscard]] bool
+    wantsNodes() const;
 
     void
     init(int startPeers);
 
+    /**
+     * Resume a timed-out acquisition, or leave a running one alone.
+     *
+     * Always clamps the timeout count. An acquisition that failed has its timer
+     * chain stopped, so this also clears the failed flag and restarts the timer;
+     * one that is still running already has a timer pending.
+     */
     void
     stillNeed();
 
 protected:
-    // Kept protected so a test subclass can read the map's state.
+    // Kept protected so a test subclass can read the map's state and drive the timer.
     // Production callers reach a set through InboundTransactions.
     std::shared_ptr<SHAMap> map_;
 
-private:
-    bool haveRoot_{false};
-    std::unique_ptr<PeerSet> peerSet_;
-
+    /**
+     * Give up after too many timeouts. Otherwise ask every peer after progress
+     * no peer was asked for, on the first tick without progress after a reply
+     * that added nothing, or after kNormTimeouts timeouts. Then add a peer, or
+     * the starting number of peers if none is tracked.
+     * Call under mtx_.
+     *
+     * @param progress Whether data made progress since the last call.
+     * @param sl The held lock.
+     */
     void
     onTimer(bool progress, ScopedLockType& sl) override;
+
+private:
+    bool haveRoot_{false};
+    // Whether data no peer was asked for added nodes since the last timer tick, so that tick asks
+    // every peer for the rest. A reply that asks its sender for the rest clears it.
+    bool askOnTimer_{false};
+    // Whether a reply added no node, so the next tick without progress asks every peer. Only such
+    // a tick clears it, so a later reply that asks its own sender does not cancel it. It covers a
+    // peer that stops; one that keeps sending a node per tick holds it off.
+    bool askAfterDuplicate_{false};
+    std::unique_ptr<PeerSet> peerSet_;
+    std::size_t startPeers_{1};
 
     /**
      * Settle the acquired set and hand it on, or report the failure. Call under
@@ -79,11 +127,24 @@ private:
     void
     done();
 
+    /**
+     * Add peers to ask for the set, and ask them.
+     *
+     * @param limit The most peers to add.
+     * @param candidates Only peers that announced the set, or any peer, ranked
+     *        by a score that favors announcers.
+     */
     void
-    addPeers(std::size_t limit);
+    addPeers(std::size_t limit, PeerSet::Candidates candidates);
 
+    /**
+     * Ask for the nodes still missing, or settle the set once none are.
+     *
+     * @param peer The peer to ask, or nullptr to ask every peer being tracked.
+     * @param ask Whether to ask. If not, the set is only settled if complete.
+     */
     void
-    trigger(std::shared_ptr<Peer> const&);
+    trigger(std::shared_ptr<Peer> const& peer, bool ask = true);
     std::weak_ptr<TimeoutCounter>
     pmDowncast() override;
 };

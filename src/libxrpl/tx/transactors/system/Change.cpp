@@ -13,9 +13,9 @@
 #include <xrpl/ledger/entries/NegativeUNLEntry.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Fees.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/Protocol.h>
-#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -322,7 +322,8 @@ Change::applyUNLModify()
     }
 
     Blob const validator = ctx_.tx.getFieldVL(sfUNLModifyValidator);
-    if (!validatorMasterKeyEnabled(makeSlice(validator), pq::isEnabled(view().rules())))
+    if (!isKeyAllowed(makeSlice(validator), KeyRole::ValidatorMaster, view().rules()) &&
+        !(pq::isEnabled(view().rules()) && pq::isValidatorReference(makeSlice(validator))))
     {
         JLOG(j_.warn()) << "N-UNL: applyUNLModify, bad validator key";
         return tefFAILURE;

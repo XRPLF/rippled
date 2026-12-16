@@ -93,6 +93,7 @@ LedgerDeltaAcquire::trigger(std::size_t limit, ScopedLockType& sl)
                 return peer->supportsFeature(ProtocolFeature::LedgerReplay) &&
                     peer->hasLedger(hash_, ledgerSeq_);
             },
+            PeerSet::Candidates::Any,
             [this](auto peer) {
                 if (peer->supportsFeature(ProtocolFeature::LedgerReplay))
                 {

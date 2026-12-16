@@ -649,8 +649,18 @@ Config::loadFromString(std::string const& fileContents)
     if (getSingleSection(secConfig, Sections::kSigningSupport, strTemp, j_))
         signingEnabled_ = beast::lexicalCastThrow<bool>(strTemp);
 
+    if (auto const s = getIniFileSection(secConfig, Sections::kDisabledPublicRpcs))
+        disabledPublicRpcs_.insert_range(*s);
+
     if (getSingleSection(secConfig, Sections::kElbSupport, strTemp, j_))
         elbSupport = beast::lexicalCastThrow<bool>(strTemp);
+
+    if (getSingleSection(secConfig, Sections::kLocalLoadFeeUpdates, strTemp, j_) &&
+        !beast::lexicalCastChecked(localLoadFeeUpdatesEnabled, strTemp))
+    {
+        Throw<std::runtime_error>(std::format(
+            "Invalid value in [{}]: must be 0, 1, true or false.", Sections::kLocalLoadFeeUpdates));
+    }
 
     getSingleSection(secConfig, Sections::kSslVerifyFile, sslVerifyFile, j_);
     getSingleSection(secConfig, Sections::kSslVerifyDir, sslVerifyDir, j_);
@@ -821,6 +831,36 @@ Config::loadFromString(std::string const& fileContents)
 
     if (getSingleSection(secConfig, Sections::kLedgerReplay, strTemp, j_))
         ledgerReplay = beast::lexicalCastThrow<bool>(strTemp);
+
+    if (exists(Sections::kLedgerBuild))
+    {
+        auto const sec = section(Sections::kLedgerBuild);
+
+        try
+        {
+            if (auto val = sec.get(Keys::kMaxCachedItems))
+                ledgerBuildEntryCacheMaxEntries = beast::lexicalCastThrow<std::size_t>(*val);
+        }
+        catch (...)
+        {
+            Throw<std::runtime_error>(std::format(
+                "Invalid value '{}' in {}: must be of the form '<number>' representing a count "
+                "of ledger entries.",
+                Keys::kMaxCachedItems,
+                Sections::kLedgerBuild));
+        }
+
+        if (ledgerBuildEntryCacheMaxEntries &&
+            *ledgerBuildEntryCacheMaxEntries > kMaxLedgerBuildEntryCacheMaxEntries)
+        {
+            Throw<std::runtime_error>(std::format(
+                "Invalid value '{}' in {}: the count must be between 0 and {}, inclusive. 0 "
+                "turns the cache off.",
+                Keys::kMaxCachedItems,
+                Sections::kLedgerBuild,
+                kMaxLedgerBuildEntryCacheMaxEntries));
+        }
+    }
 
     if (exists(Sections::kReduceRelay))
     {

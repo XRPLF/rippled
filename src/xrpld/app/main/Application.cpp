@@ -70,6 +70,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/AmendmentTable.h>
 #include <xrpl/ledger/Ledger.h>
+#include <xrpl/ledger/LedgerTiming.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/PendingSaves.h>
 #include <xrpl/ledger/entries/FeeSettingsEntry.h>
@@ -459,7 +460,11 @@ public:
         , feeTrack_(std::make_unique<LoadFeeTrack>(logs_->journal("LoadManager")))
         , hashRouter_(std::make_unique<HashRouter>(setupHashRouter(*config_), stopwatch()))
         , validations_(ValidationParms(), stopwatch(), *this, logs_->journal("Validations"))
-        , loadManager_(makeLoadManager(*this, logs_->journal("LoadManager")))
+        , loadManager_(makeLoadManager(
+              *this,
+              logs_->journal("LoadManager"),
+              stopwatch(),
+              LoadManager::kTickInterval))
         , txQ_(std::make_unique<TxQ>(setupTxQ(*config_), logs_->journal("TxQ")))
         , sweepTimer_(getIoContext())
         , entropyTimer_(getIoContext())
@@ -1402,6 +1407,7 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
         try
         {
             auto logStream = beast::LogStream{journal_.error()};
+            checkDisabledPublicRpcs(*config_, logStream);
             auto setup = setupServerHandler(*config_, logStream);
             setup.makeContexts();
             serverHandler_->setup(setup, journal_);
@@ -1602,7 +1608,7 @@ ApplicationImp::run()
     });
 
     publisherManifests_->save(getWalletDB(), "PublisherManifests", [this](PublicKey const& pubKey) {
-        return getValidators().trustedPublisher(pubKey);
+        return getValidators().isConfiguredPublisher(pubKey);
     });
 
     // The order of these stop calls is delicate.
@@ -1823,10 +1829,17 @@ ApplicationImp::loadLedgerFromFile(std::string const& name)
                 using D = Tp::duration;
                 closeTime = Tp{D{ledger.get()["close_time"].asUInt()}};
             }
-            if (ledger.get().isMember("close_time_resolution"))
+            if (ledger.get().isMember(jss::close_time_resolution))
             {
                 using namespace std::chrono;
-                closeTimeResolution = seconds{ledger.get()["close_time_resolution"].asUInt()};
+                auto const res = seconds{ledger.get()[jss::close_time_resolution].asUInt()};
+                if (!isValidTimeResolution(res))
+                {
+                    JLOG(journal_.fatal())
+                        << "Ledger file has an invalid close_time_resolution: " << res.count();
+                    return nullptr;
+                }
+                closeTimeResolution = res;
             }
             if (ledger.get().isMember("close_time_estimated"))
             {

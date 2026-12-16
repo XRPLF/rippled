@@ -7,6 +7,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>  // IWYU pragma: keep
 #include <xrpl/protocol/PQPublicKey.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -32,6 +33,16 @@ STBase*
 STValidation::move(std::size_t n, void* buf)
 {
     return emplace(n, buf, std::move(*this));
+}
+
+STObject
+STValidation::deserializeInCanonicalOrder(SerialIter& sit)
+{
+    STObject obj{sfValidation};
+    obj.reserve(validationFormat().size());
+    obj.set(sit, 0, /* requireCanonicalOrder */ true);
+    obj.applyTemplate(validationFormat());  // May throw
+    return obj;
 }
 
 SOTemplate const&
@@ -104,7 +115,8 @@ STValidation::isValid() const noexcept
     if (!valid_)
     {
         XRPL_ASSERT(
-            (publicKeyType(getSignerPublic()) == KeyType::Secp256k1 ||
+            (isKeyAllowed(
+                 getSignerPublic(), KeyRole::ValidatorSigning, EnabledAlgorithms::compiled()) ||
              pq::isValidatorReference(getSignerPublic().slice())),
             "xrpl::STValidation::isValid : valid key type");
 

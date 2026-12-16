@@ -12,10 +12,13 @@
 #include <xrpl/protocol/STBlob.h>
 #include <xrpl/protocol/STExchange.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/detail/KeyBytes.h>
 #include <xrpl/protocol/json_get_or_throw.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -37,35 +40,19 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing three systems are supported:
+ * The size of a key, and its first byte when the row has header bytes,
+ * select its row of key_algorithms.macro; no two rows accept one key.
  *
- *     secp256k1
- *     ed25519
- *     uov
- *
- * secp256k1 public keys consist of a 33 byte
- * compressed public key, with the lead byte equal
- * to 0x02 or 0x03.
- *
- * The ed25519 public keys consist of a 1 byte
- * prefix constant 0xED, followed by 32 bytes of
- * public key data.
- *
- * A uov public key has 46,591 bytes, so a PublicKey never holds it. It
- * holds one of the two references to the key's 46,593-byte key form (see
- * PQPublicKey.h): a 21 byte account reference, 0xF1 followed by the key id,
- * or a 33 byte validator reference, 0xF2 followed by the key hash.
+ * A uov key is not a row. A uov public key has 46,591 bytes, and a PublicKey
+ * never holds it. It holds one of the two references to the key's
+ * 46,593-byte key form (see PQPublicKey.h): a 21 byte account reference,
+ * 0xF1 followed by the key id, or a 33 byte validator reference, 0xF2
+ * followed by the key hash.
  */
 class PublicKey
 {
-protected:
-    // Size of a secp256k1 or Ed25519 public key, and of a uov validator
-    // reference. The only smaller key is the 21 byte uov account reference.
-    static constexpr std::size_t kSize = 33;
-    // The bytes of the key; a 21 byte uov account reference fills the first 21.
-    std::uint8_t buf_[kSize]{};
-    // The length of the key in buf_: kSize, or 21 for a uov account reference.
-    std::uint8_t size_ = kSize;
+private:
+    detail::KeyBytes bytes_;
 
 public:
     using const_iterator = std::uint8_t const*;
@@ -73,9 +60,10 @@ public:
 public:
     PublicKey() = delete;
 
-    PublicKey(PublicKey const& other) noexcept = default;
+    // A copy shares the bytes of a long key, so a move is a copy.
+    PublicKey(PublicKey const&) noexcept = default;
     PublicKey&
-    operator=(PublicKey const& other) noexcept = default;
+    operator=(PublicKey const&) noexcept = default;
 
     /**
      * Create a public key.
@@ -88,43 +76,43 @@ public:
     [[nodiscard]] std::uint8_t const*
     data() const noexcept
     {
-        return buf_;
+        return bytes_.data();
     }
 
     [[nodiscard]] std::size_t
     size() const noexcept
     {
-        return size_;
+        return bytes_.size();
     }
 
     [[nodiscard]] const_iterator
     begin() const noexcept
     {
-        return data();
+        return bytes_.data();
     }
 
     [[nodiscard]] const_iterator
     cbegin() const noexcept
     {
-        return data();
+        return bytes_.data();
     }
 
     [[nodiscard]] const_iterator
     end() const noexcept
     {
-        return data() + size();
+        return bytes_.data() + bytes_.size();
     }
 
     [[nodiscard]] const_iterator
     cend() const noexcept
     {
-        return data() + size();
+        return bytes_.data() + bytes_.size();
     }
 
     [[nodiscard]] Slice
     slice() const noexcept
     {
-        return {data(), size()};
+        return {bytes_.data(), bytes_.size()};
     }
 
     operator Slice() const noexcept
@@ -133,7 +121,7 @@ public:
     }
 };
 
-// A PublicKey of any type is 33 bytes and a length, and a copy cannot throw.
+// A PublicKey of any type stays small, and a copy cannot throw.
 static_assert(sizeof(PublicKey) <= 64, "PublicKey must stay small");
 static_assert(std::is_nothrow_copy_constructible_v<PublicKey>, "PublicKey copy must not throw");
 
@@ -146,7 +134,7 @@ operator<<(std::ostream& os, PublicKey const& pk);
 inline bool
 operator==(PublicKey const& lhs, PublicKey const& rhs)
 {
-    return lhs.size() == rhs.size() && std::memcmp(lhs.data(), rhs.data(), rhs.size()) == 0;
+    return lhs.size() == rhs.size() && std::memcmp(lhs.data(), rhs.data(), lhs.size()) == 0;
 }
 
 inline bool
@@ -216,37 +204,6 @@ template <>
 std::optional<PublicKey>
 parseBase58(TokenType type, std::string const& s);
 
-enum class ECDSACanonicality { Canonical, FullyCanonical };
-
-/**
- * Determines the canonicality of a signature.
- *
- * A canonical signature is in its most reduced form.
- * For example the R and S components do not contain
- * additional leading zeroes. However, even in
- * canonical form, (R,S) and (R,G-S) are both
- * valid signatures for message M.
- *
- * Therefore, to prevent malleability attacks we
- * define a fully canonical signature as one where:
- *
- *     R < G - S
- *
- * where G is the curve order.
- *
- * This routine returns std::nullopt if the format
- * of the signature is invalid (for example, the
- * points are encoded incorrectly).
- *
- * @return std::nullopt if the signature fails
- *         validity checks.
- *
- * @note Only the format of the signature is checked,
- *       no verification cryptography is performed.
- */
-std::optional<ECDSACanonicality>
-ecdsaCanonicality(Slice const& sig);
-
 /**
  * Returns the type of public key.
  *
@@ -292,7 +249,24 @@ enabledPublicKeyType(Slice const& slice);
 validatorMasterKeyEnabled(Slice const& slice, bool uovEnabled);
 
 /**
- * Verify a secp256k1 signature on the digest of a message.
+ * Returns true if the Ed25519 key encoding is one of the known invalid
+ * encodings rejected under the fixCleanup3_5_0 amendment.
+ * Returns false for non-Ed25519 keys (wrong prefix or size).
+ */
+[[nodiscard]] bool
+isWeakEd25519Key(Slice const keyData);
+
+/**
+ * Verify a signature on the digest of a message.
+ *
+ * @param publicKey The key of the signer.
+ * @param digest The digest that was signed.
+ * @param sig The signature.
+ * @param mustBeFullyCanonical `true` to refuse a signature that is valid but
+ *        not in the one form that the algorithm calls fully canonical.
+ * @return `true` if `sig` is a signature of `digest` by the key. `false` if
+ *         the algorithm of the key cannot verify a digest, and for a uov
+ *         reference.
  */
 [[nodiscard]] bool
 verifyDigest(
@@ -303,10 +277,16 @@ verifyDigest(
 
 /**
  * Verify a signature on a message.
- * With secp256k1 signatures, the data is first hashed with
- * SHA512-Half, and the resulting digest is signed.
+ *
  * A uov reference verifies nothing: pq::verify verifies with the key form
  * the reference resolves to.
+ *
+ * @param publicKey The key of the signer.
+ * @param m The message that was signed.
+ * @param sig The signature.
+ * @return `true` if `sig` is a signature of `m` by the key. `false` if the
+ *         algorithm of the key cannot verify a message, and for a uov
+ *         reference.
  */
 [[nodiscard]] bool
 verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;
@@ -344,6 +324,62 @@ getFingerprint(
     }
     return ss.str();
 }
+// Known invalid Ed25519 key encodings rejected by isWeakEd25519Key().
+// Each entry is a 33-byte key (0xED prefix + 32-byte y-coordinate).
+using Ed25519EncodedPoint = std::array<std::uint8_t, 33>;
+inline constexpr auto kEd25519SmallOrderPoints = std::to_array<Ed25519EncodedPoint>({
+    {
+        0xED, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    },
+    {
+        0xED, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+    },
+    {
+        0xED, 0xEC, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F,
+    },
+    {
+        0xED, 0xEC, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    },
+    {
+        0xED, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    },
+    {
+        0xED, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+    },
+    {
+        0xED, 0x26, 0xE8, 0x95, 0x8F, 0xC2, 0xB2, 0x27, 0xB0, 0x45, 0xC3,
+        0xF4, 0x89, 0xF2, 0xEF, 0x98, 0xF0, 0xD5, 0xDF, 0xAC, 0x05, 0xD3,
+        0xC6, 0x33, 0x39, 0xB1, 0x38, 0x02, 0x88, 0x6D, 0x53, 0xFC, 0x05,
+    },
+    {
+        0xED, 0xC7, 0x17, 0x6A, 0x70, 0x3D, 0x4D, 0xD8, 0x4F, 0xBA, 0x3C,
+        0x0B, 0x76, 0x0D, 0x10, 0x67, 0x0F, 0x2A, 0x20, 0x53, 0xFA, 0x2C,
+        0x39, 0xCC, 0xC6, 0x4E, 0xC7, 0xFD, 0x77, 0x92, 0xAC, 0x03, 0x7A,
+    },
+    {
+        0xED, 0x26, 0xE8, 0x95, 0x8F, 0xC2, 0xB2, 0x27, 0xB0, 0x45, 0xC3,
+        0xF4, 0x89, 0xF2, 0xEF, 0x98, 0xF0, 0xD5, 0xDF, 0xAC, 0x05, 0xD3,
+        0xC6, 0x33, 0x39, 0xB1, 0x38, 0x02, 0x88, 0x6D, 0x53, 0xFC, 0x85,
+    },
+    {
+        0xED, 0xC7, 0x17, 0x6A, 0x70, 0x3D, 0x4D, 0xD8, 0x4F, 0xBA, 0x3C,
+        0x0B, 0x76, 0x0D, 0x10, 0x67, 0x0F, 0x2A, 0x20, 0x53, 0xFA, 0x2C,
+        0x39, 0xCC, 0xC6, 0x4E, 0xC7, 0xFD, 0x77, 0x92, 0xAC, 0x03, 0xFA,
+    },
+});
+
 }  // namespace xrpl
 
 //------------------------------------------------------------------------------

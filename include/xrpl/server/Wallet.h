@@ -61,7 +61,8 @@ getManifests(
  * @brief saveManifests Saves all given manifests to the database.
  * @param session Session with the database.
  * @param dbTable Name of the database table that will store the manifest.
- * @param isTrusted Callback that returns true if the key is trusted.
+ * @param shouldSave Callback that returns true if the manifest for this
+ *        master key should be saved.
  * @param map Maps public keys to manifests.
  * @param j Journal.
  */
@@ -69,7 +70,7 @@ void
 saveManifests(
     soci::session& session,
     std::string const& dbTable,
-    std::function<bool(PublicKey const&)> const& isTrusted,
+    std::function<bool(PublicKey const&)> const& shouldSave,
     HashMap<PublicKey, Manifest> const& map,
     beast::Journal j);
 
@@ -81,6 +82,15 @@ saveManifests(
  */
 void
 addValidatorManifest(soci::session& session, std::string const& serialized);
+
+/**
+ * @brief addPublisherManifest Saves the manifest of a validator list
+ *        publisher to the database.
+ * @param session Session with the database.
+ * @param serialized Manifest of the publisher in raw format.
+ */
+void
+addPublisherManifest(soci::session& session, std::string const& serialized);
 
 /**
  * Delete any saved public/private key associated with this node.

@@ -83,6 +83,7 @@ words:
   - clawbacks
   - clippy
   - cmaketoolchain
+  - cofactor
   - coeffs
   - coldwallet
   - compr
@@ -237,6 +238,7 @@ words:
   - ostr
   - otool
   - oxalica
+  - packable
   - pargs
   - partitioner
   - paychan

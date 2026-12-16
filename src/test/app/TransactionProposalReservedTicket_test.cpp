@@ -1749,10 +1749,12 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
         testOtherAccountsSameNumberedTicket(all);
         testProposerIsTarget(all);
         testBatchProposal(all);
+        testBatchProposal(all - fixCleanup3_5_0);
         testMultiAccountBatchCompletes(all);
         testCounterpartySignatureMatches(all);
         testSponsorSignatureMatches(all);
         testInnerBatchSpendBlocked(all);
+        testInnerBatchSpendBlocked(all - fixCleanup3_5_0);
         testTerminalStillReservesTicket(all);
         testSponsoredReserveAutoDelete(all);
         testTargetAccountDeleted(all);
