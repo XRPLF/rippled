@@ -1,6 +1,7 @@
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/hardened_hash.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/clock/manual_clock.h>
 #include <xrpl/beast/container/aged_container_utility.h>
 #include <xrpl/beast/container/aged_map.h>
@@ -13,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -53,7 +55,10 @@ keys(std::size_t count)
         for (auto& key : result)
         {
             for (auto& byte : key)
-                byte = static_cast<std::uint8_t>(engine());
+            {
+                byte =
+                    unsafeCast<std::uint8_t>(engine() & std::numeric_limits<std::uint8_t>::max());
+            }
         }
     }
     return result;

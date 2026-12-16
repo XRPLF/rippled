@@ -2645,12 +2645,18 @@ namespace {
 constexpr int kTargetId = 1;
 constexpr int kSourceId = 2;
 
+// The allocator tags of the two containers of an assignment.
+constexpr int kTargetTag = 10;
+constexpr int kSourceTag = 20;
+
 // The numbers of elements of the two containers of an assignment.
 constexpr int kTargetSize = 7;
 constexpr int kSourceSize = 5;
 
 /**
  * A TrackingAllocator that states whether it goes along in an assignment of a container.
+ *
+ * Two allocators with the same identifier are equal, also if their tags are different.
  *
  * @tparam T The type to allocate.
  * @tparam OnCopy true if the allocator propagates on a copy assignment of a container.
@@ -2676,21 +2682,26 @@ struct PropagatingAllocator : TrackingAllocator<T>
     };
     // NOLINTEND(readability-identifier-naming)
 
+    // State that the comparison of two allocators ignores.
+    int tag;
+
     /**
      * @param log The record of the storage, which must exist for longer than the allocator.
      * @param id The identifier of the allocator.
+     * @param tag The tag of the allocator.
      */
-    PropagatingAllocator(TrackingLog& log, int id) : TrackingAllocator<T>(log, id)
+    PropagatingAllocator(TrackingLog& log, int id, int tag)
+        : TrackingAllocator<T>(log, id), tag(tag)
     {
     }
 
     /**
      * @tparam U The type that the other allocator allocates.
-     * @param other The allocator to take the identifier and the record of.
+     * @param other The allocator to take the identifier, the tag and the record of.
      */
     template <class U>
     PropagatingAllocator(PropagatingAllocator<U, OnCopy, OnMove> const& other) noexcept
-        : TrackingAllocator<T>(other)
+        : TrackingAllocator<T>(other), tag(other.tag)
     {
     }
 };
@@ -2801,12 +2812,13 @@ struct AgedContainerAllocator : ::testing::Test
      *
      * @param id The identifier of the allocator of the container.
      * @param count The number of keys.
+     * @param tag The tag of the allocator of the container.
      * @return The container.
      */
     Cont
-    make(int id, int count)
+    make(int id, int count, int tag = kTargetTag)
     {
-        Cont c(clock, typename Cont::AllocatorType(log, id));
+        Cont c(clock, typename Cont::AllocatorType(log, id, tag));
         for (auto i = 0; i < count; ++i)
             c.insert(i);
         return c;
@@ -2902,6 +2914,46 @@ TYPED_TEST(AgedContainerAllocator, assignment_with_equal_allocators_keeps_the_al
         target = this->make(kTargetId, kTargetSize);
         EXPECT_EQ(target.getAllocator().id, kTargetId);
         ASSERT_NO_FATAL_FAILURE(this->expectKeys(target, kTargetSize));
+    }
+    this->expectAllFreedByTheirAllocator();
+}
+
+TYPED_TEST(AgedContainerAllocator, copy_assignment_takes_an_equal_allocator_only_if_it_propagates)
+{
+    using Allocator = TypeParam::AllocatorType;
+    {
+        auto target = this->make(kTargetId, kTargetSize, kTargetTag);
+        auto const source = this->make(kTargetId, kSourceSize, kSourceTag);
+        ASSERT_TRUE(target.getAllocator() == source.getAllocator());
+
+        target = source;
+
+        EXPECT_EQ(
+            target.getAllocator().tag,
+            Allocator::propagate_on_container_copy_assignment::value ? kSourceTag : kTargetTag);
+        EXPECT_EQ(source.getAllocator().tag, kSourceTag);
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(target, kSourceSize));
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(source, kSourceSize));
+    }
+    this->expectAllFreedByTheirAllocator();
+}
+
+TYPED_TEST(AgedContainerAllocator, move_assignment_takes_an_equal_allocator_only_if_it_propagates)
+{
+    using Allocator = TypeParam::AllocatorType;
+    {
+        auto target = this->make(kTargetId, kTargetSize, kTargetTag);
+        auto source = this->make(kTargetId, kSourceSize, kSourceTag);
+
+        target = std::move(source);
+
+        EXPECT_EQ(
+            target.getAllocator().tag,
+            Allocator::propagate_on_container_move_assignment::value ? kSourceTag : kTargetTag);
+        // NOLINTNEXTLINE(bugprone-use-after-move)
+        EXPECT_EQ(source.getAllocator().tag, kSourceTag);
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(target, kSourceSize));
+        EXPECT_TRUE(source.empty());
     }
     this->expectAllFreedByTheirAllocator();
 }
@@ -3102,7 +3154,9 @@ TEST(AgedOrderedContainer, lookup_converts_a_key_of_another_type_one_time)
     std::size_t conversions = 0;
     CountedKey const present{.key = kKeyCount / 2, .conversions = &conversions};
 
-    EXPECT_EQ(*set.find(present), present.key);
+    auto const found = set.find(present);
+    ASSERT_NE(found, set.end());
+    EXPECT_EQ(*found, present.key);
     EXPECT_EQ(conversions, 1u);
     EXPECT_EQ(set.count(present), 1u);
     EXPECT_EQ(conversions, 2u);

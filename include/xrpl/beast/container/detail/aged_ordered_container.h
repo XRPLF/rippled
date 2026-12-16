@@ -280,7 +280,8 @@ public:
         {
             assignCopies(
                 other,
-                std::allocator_traits<Allocator>::propagate_on_container_copy_assignment::value);
+                PropagateAllocator{std::allocator_traits<
+                    Allocator>::propagate_on_container_copy_assignment::value});
         }
         return *this;
     }
@@ -304,7 +305,8 @@ public:
         {
             assignCopies(
                 other,
-                std::allocator_traits<Allocator>::propagate_on_container_move_assignment::value);
+                PropagateAllocator{std::allocator_traits<
+                    Allocator>::propagate_on_container_move_assignment::value});
             other.clear();
         }
         return *this;
@@ -647,15 +649,17 @@ private:
      * Replace the elements with copies of the elements of another container.
      *
      * @param other The container to copy from.
-     * @param propagate true if this container takes the allocator of the other container.
+     * @param propagate Yes if this container takes the allocator of the other container.
      */
     void
-    assignCopies(AgedOrderedContainer const& other, bool propagate)
+    assignCopies(AgedOrderedContainer const& other, PropagateAllocator propagate)
     {
         // The container is empty and usable if the copy throws.
         this->clear();
-        AgedOrderedContainer copy(other, propagate ? other.getAllocator() : this->getAllocator());
-        Base::assign(copy);
+        AgedOrderedContainer copy(
+            other,
+            propagate == PropagateAllocator::Yes ? other.getAllocator() : this->getAllocator());
+        Base::assign(copy, propagate);
     }
 
     /**

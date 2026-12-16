@@ -112,6 +112,11 @@ constexpr bool kTakesOtherKeys<Index> = requires {
 };
 
 /**
+ * States whether the target of an assignment takes the allocator of the other container.
+ */
+enum class PropagateAllocator : bool { No = false, Yes };
+
+/**
  * The part of an aged container that does not depend on the kind of its key index.
  *
  * The elements are in a Boost.MultiIndex container with two indices: a sequence in the order of
@@ -1034,15 +1039,18 @@ protected:
      *
      * @param other The temporary container. Its allocator is the allocator that this container
      *              must have after the assignment.
+     * @param propagate No if the allocator of the temporary container is a copy of the allocator
+     *                  of this container.
      */
     void
-    assign(AgedContainerBase& other)
+    assign(AgedContainerBase& other, PropagateAllocator propagate)
     {
         using Traits = std::allocator_traits<typename ContType::allocator_type>;
         // A move assignment of Boost.MultiIndex takes the allocator only if the allocator
-        // propagates on a move. A copy assignment takes an allocator that propagates on a copy.
+        // propagates on a move. A copy assignment takes an allocator that propagates on a copy,
+        // which is the only other allocator that this container must take.
         if (Traits::propagate_on_container_move_assignment::value ||
-            cont().get_allocator() == other.cont().get_allocator())
+            propagate == PropagateAllocator::No)
         {
             cont() = std::move(other.cont());
         }
@@ -1168,7 +1176,7 @@ private:
      */
     template <class IndexIterator>
     void
-    touch(IndexIterator const& pos, TimePoint const& now)
+    touch(IndexIterator pos, TimePoint const& now)
     {
         auto const iter = cont().template project<kAgeIndex>(pos);
         iter->when = now;

@@ -2,11 +2,13 @@
 
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/safe_cast.h>
 
 #include <benchmark/benchmark.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -34,7 +36,10 @@ keys()
         for (auto& key : result)
         {
             for (auto& byte : key)
-                byte = static_cast<std::uint8_t>(engine());
+            {
+                byte =
+                    unsafeCast<std::uint8_t>(engine() & std::numeric_limits<std::uint8_t>::max());
+            }
         }
         return result;
     }();
