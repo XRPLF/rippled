@@ -287,6 +287,7 @@ See [Sanitizers docs](./docs/build/sanitizers.md) for more details.
 | ---------------- | ------------- | ----------------------------------------------------------------------------- |
 | `assert`         | OFF           | Force enabling assertions.                                                    |
 | `coverage`       | OFF           | Prepare the coverage report.                                                  |
+| `jemalloc`       | OFF           | Use `jemalloc` instead of the system memory allocator.                        |
 | `rust`           | OFF           | Build the Rust crates and the C++ code that depends on them.                  |
 | `tests`          | OFF           | Build tests.                                                                  |
 | `unity`          | OFF           | Configure a unity build.                                                      |
@@ -299,6 +300,12 @@ See [Sanitizers docs](./docs/build/sanitizers.md) for more details.
 memory) since they concatenate sources into fewer translation units. Non-unity
 builds may be faster for incremental builds, and can be helpful for detecting
 `#include` omissions.
+
+### jemalloc
+
+To use [`jemalloc`](https://jemalloc.net) instead of the system memory
+allocator, enable the `jemalloc` option when running `conan install`, as
+described in the [Allocator doc](./docs/Allocator.md).
 
 ### Rust crates
 
