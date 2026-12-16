@@ -103,6 +103,10 @@ if [[ "${found}" == false ]]; then
 fi
 
 if [[ -z "${type}" ]]; then
+    # No suppression run follows that fails if the self-test crashed.
+    if ! grep -E 'MemorySanitizer: use-of-uninitialized-value' "${work}/report.log" >/dev/null; then
+        fail "The report is not a use of an uninitialized value." "${work}/report.log"
+    fi
     exit 0
 fi
 
