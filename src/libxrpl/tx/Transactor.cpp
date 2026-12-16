@@ -937,7 +937,6 @@ Transactor::ticketDelete(
 
     std::uint32_t const ticketSeq{ticket->at(sfTicketSequence)};
 
-    // Remove Ticket from ledger.
     ticket.eraseFromView();
 
     // Once the Ticket is gone, a TransactionProposal keyed to it can never
