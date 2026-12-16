@@ -6,6 +6,9 @@ on:
   schedule:
     - cron: "6 5 * * 0"
 
+  # Run when manually triggered via the GitHub UI or API.
+  workflow_dispatch:
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

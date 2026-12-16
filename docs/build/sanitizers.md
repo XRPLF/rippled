@@ -306,8 +306,6 @@ rm -rf .build
 # Then follow the build instructions above
 ```
 
-Then review the log files: `asan.log.*`, `ubsan.log.*`, `tsan.log.*`
-
 ## References
 
 - [AddressSanitizer Wiki](https://github.com/google/sanitizers/wiki/AddressSanitizer)
