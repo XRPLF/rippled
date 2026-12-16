@@ -267,7 +267,8 @@ PaymentChannelClaim::doApply()
                         src,
                         dst,
                         createAsset,
-                        j_);
+                        j_,
+                        chanBalance);
                 });
                 !isTesSuccess(ret))
                 return ret;

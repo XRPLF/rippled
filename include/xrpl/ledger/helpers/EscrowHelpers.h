@@ -16,6 +16,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstdint>
+#include <optional>
 
 namespace xrpl {
 
@@ -110,6 +111,11 @@ escrowUnlockPreclaimHelper<MPTIssue>(
 
 //------------------------------------------------------------------------------
 
+// Releases locked tokens to the receiver, less any transfer fee. For a
+// payment channel claim, paidBefore is the channel's balance before the
+// claim: an MPT claim then delivers the amount the whole balance delivers
+// less the amount the old balance delivered, so the total delivered does not
+// depend on how the claims are split. IOU unlocks ignore it.
 template <ValidIssueType T>
 TER
 escrowUnlockApplyHelper(
@@ -122,7 +128,8 @@ escrowUnlockApplyHelper(
     AccountID const& sender,
     AccountID const& receiver,
     bool createAsset,
-    beast::Journal journal);
+    beast::Journal journal,
+    std::optional<STAmount> const& paidBefore = std::nullopt);
 
 template <>
 TER
@@ -136,7 +143,8 @@ escrowUnlockApplyHelper<Issue>(
     AccountID const& sender,
     AccountID const& receiver,
     bool createAsset,
-    beast::Journal journal);
+    beast::Journal journal,
+    std::optional<STAmount> const& paidBefore);
 
 template <>
 TER
@@ -150,7 +158,8 @@ escrowUnlockApplyHelper<MPTIssue>(
     AccountID const& sender,
     AccountID const& receiver,
     bool createAsset,
-    beast::Journal journal);
+    beast::Journal journal,
+    std::optional<STAmount> const& paidBefore);
 
 /**
  * Smart escrow kill switches, driven by the voted FeeSettings.

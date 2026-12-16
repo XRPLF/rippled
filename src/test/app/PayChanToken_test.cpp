@@ -51,6 +51,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace xrpl::test {
 struct PayChanToken_test : public beast::unit_test::Suite
@@ -5741,6 +5742,102 @@ struct PayChanToken_test : public beast::unit_test::Suite
     }
 
     void
+    testMPTClaimSplitDeliversSame(FeatureBitset features)
+    {
+        testcase("MPT Claim Split Delivers Same");
+        using namespace test::jtx;
+        using namespace std::literals;
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const gw = Account{"gateway"};
+
+        // Creates alice's channel to bob for 10 MPT with the given transfer
+        // fee, then has alice make each claim in steps. Each step is the
+        // claim size and the amount bob must receive for it. At the end the
+        // channel balance is 10, the issuance's locked amount fell by 10 and
+        // its outstanding amount fell by the fee.
+        struct Step
+        {
+            std::int64_t claim;
+            std::int64_t bobReceives;
+            std::optional<std::uint16_t> newTransferFee = std::nullopt;
+        };
+        auto const run = [&](FeatureBitset feats,
+                             std::uint16_t transferFee,
+                             std::vector<Step> const& steps) {
+            Env env{*this, feats};
+            MPTTester mptGw(env, gw, {.holders = {alice, bob}});
+            mptGw.create({
+                .transferFee = transferFee,
+                .ownerCount = 1,
+                .holderCount = 0,
+                .flags = tfMPTCanEscrow | tfMPTCanTransfer,
+            });
+            mptGw.authorize({.account = alice});
+            mptGw.authorize({.account = bob});
+            auto const mpt = mptGw["MPT"];
+            env(pay(gw, alice, mpt(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, mpt(10), 100s, alice.pk()));
+            env.close();
+
+            auto const issuance = keylet::mptokenIssuance(mpt.mpt());
+            auto const preOutstanding = env.le(issuance)->at(sfOutstandingAmount);
+            auto const preLocked = env.le(issuance)->at(~sfLockedAmount).value_or(0);
+            auto const preBob = env.balance(bob, mpt);
+
+            std::int64_t claimed = 0;
+            std::int64_t delivered = 0;
+            for (auto const& step : steps)
+            {
+                if (step.newTransferFee)
+                {
+                    mptGw.set({.account = gw, .transferFee = *step.newTransferFee});
+                    env.close();
+                }
+                claimed += step.claim;
+                delivered += step.bobReceives;
+                auto const before = env.balance(bob, mpt);
+                env(paychan::claim(alice, chan, mpt(claimed), mpt(claimed)));
+                env.close();
+                BEAST_EXPECTS(
+                    env.balance(bob, mpt) - before == mpt(step.bobReceives),
+                    to_string((env.balance(bob, mpt) - before).getJson()));
+            }
+
+            BEAST_EXPECT(env.balance(bob, mpt) - preBob == mpt(delivered));
+            BEAST_EXPECT(paychan::channelBalance(*env.current(), chan) == mpt(claimed));
+            auto const lockedFall = static_cast<std::int64_t>(
+                preLocked - env.le(issuance)->at(~sfLockedAmount).value_or(0));
+            BEAST_EXPECTS(lockedFall == claimed, std::to_string(lockedFall));
+            auto const outstandingFall = static_cast<std::int64_t>(
+                preOutstanding - env.le(issuance)->at(sfOutstandingAmount));
+            BEAST_EXPECTS(outstandingFall == claimed - delivered, std::to_string(outstandingFall));
+        };
+
+        // With a 25% fee, 10 MPT delivers 8 however alice splits the claims.
+        // Without a fee each claim delivers its full amount.
+        auto const runSplits = [&](FeatureBitset feats) {
+            run(feats, 25'000, {{10, 8}});
+            run(feats, 25'000, {{2, 1}, {2, 2}, {2, 1}, {2, 2}, {2, 2}});
+            run(feats,
+                25'000,
+                {{1, 0}, {1, 1}, {1, 1}, {1, 1}, {1, 1}, {1, 0}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+            run(feats, 0, {{1, 1}, {9, 9}});
+        };
+        runSplits(features);
+
+        // The issuer lowers the fee from 25% to 10% after a claim of 3. The
+        // first claim delivers floor(3 / 1.25) = 2. The second delivers
+        // floor(10 / 1.1) - floor(3 / 1.1) = 9 - 2 = 7. The total, 9, is
+        // within 1 unit of the exact 3 / 1.25 + 7 / 1.1 = 8.76.
+        run(features, 25'000, {{3, 2}, {7, 7, 10'000}});
+    }
+
+    void
     testClaimAuthorizationSerialization()
     {
         testcase("Claim Authorization Serialization");
@@ -5959,6 +6056,7 @@ public:
         testClaimAuthorizationSerialization();
         testTokenFixesRequired(testableAmendments());
         testAccountChannelsAmounts(testableAmendments());
+        testMPTClaimSplitDeliversSame(testableAmendments());
 
         FeatureBitset const all{testableAmendments()};
         for (FeatureBitset const& feats :
