@@ -198,24 +198,14 @@ public:
      * Delete the AMM account if lpTokenBalance is zero. Otherwise, or if
      * not all trust lines could be deleted, set LPTokenBalance of the AMM
      * to lpTokenBalance.
-     * @param sb sandbox to delete the AMM from
      * @param ammEntry AMM ledger entry
      * @param lpTokenBalance new AMM LPT balance
-     * @param asset1 first asset of the AMM pool
-     * @param asset2 second asset of the AMM pool
-     * @param journal journal for logging
      * @return The result code and true on success: tesSUCCESS, or
      *         tecINCOMPLETE if trust lines remain. On another error from
-     *         deleteAMMAccount, that error and false.
+     *         AMMEntry::deleteAccount, that error and false.
      */
     static std::pair<TER, bool>
-    deleteAMMAccountIfEmpty(
-        Sandbox& sb,
-        AMMEntryW& ammEntry,
-        STAmount const& lpTokenBalance,
-        Asset const& asset1,
-        Asset const& asset2,
-        beast::Journal const& journal);
+    deleteAMMAccountIfEmpty(AMMEntryW& ammEntry, STAmount const& lpTokenBalance);
 
 private:
     /**
