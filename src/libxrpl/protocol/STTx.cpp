@@ -442,6 +442,9 @@ singleSignHelper(STObject const& sigObject, Slice const& data)
     try
     {
         auto const spk = sigObject.getFieldVL(sfSigningPubKey);
+        // checkValidity() keeps its verdict in the HashRouter by transaction
+        // ID, and later calls use it under other rules. This lookup and the
+        // one for each multi-signature key therefore read no rules.
         if (publicKeyType(makeSlice(spk)))
         {
             Blob const signature = sigObject.getFieldVL(sfTxnSignature);

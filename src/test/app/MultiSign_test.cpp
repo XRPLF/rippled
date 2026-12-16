@@ -31,6 +31,7 @@
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -41,6 +42,8 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/tx/Transactor.h>
+#include <xrpl/tx/applySteps.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -914,6 +917,10 @@ public:
         // Add a signer list.
         env(signers(alice, 1, {{bogie_, 1}}), Sig(alice));
 
+        // A multi-signed transaction has no signing key of the account, so
+        // it cannot disable the master key.
+        env(fset(alice, asfDisableMaster), Msig(bogie_), Fee(2 * baseFee), Ter(tecNEED_MASTER_KEY));
+
         // M2: The master key can be disabled if there's a signer list.
         env(fset(alice, asfDisableMaster), Sig(alice));
 
@@ -1268,6 +1275,42 @@ public:
     }
 
     void
+    testSignerKeyOfNoAlgorithm(FeatureBitset features)
+    {
+        testcase("Signer key of no algorithm");
+
+        using namespace jtx;
+
+        Env env{*this, features};
+
+        Account const alice{"alice"};
+        env.fund(XRP(1000), alice);
+        env.close();
+        env(signers(alice, 1, {{bogie_, 1}}), Sig(alice));
+        env.close();
+
+        auto const baseFee = env.current()->fees().base;
+        JTx const tx = env.jt(noop(alice), Fee(2 * baseFee), Msig(bogie_));
+        STTx local = *tx.stx;
+        // The key has the size of a key, with a first byte that no algorithm has.
+        local.peekFieldArray(sfSigners).back().setFieldVL(sfSigningPubKey, Blob(33, 0x09));
+
+        // preflight checks the key of a single signer only, so its result
+        // comes from the signature check.
+        auto const result =
+            preflight(env.app(), env.current()->rules(), local, TapNone, env.journal);
+        BEAST_EXPECTS(result.ter == temINVALID, transToken(result.ter));
+
+        // A submitted transaction ends in preflight, so the authorization
+        // check is called directly. Bogie is on the signer list, so the
+        // result comes from the key and not from the account.
+        PreclaimContext const pctx{
+            env.app(), *env.current(), tesSUCCESS, local, TapNone, env.journal};
+        auto const authorized = Transactor::checkSign(pctx);
+        BEAST_EXPECTS(authorized == tefBAD_SIGNATURE, transToken(authorized));
+    }
+
+    void
     testNoMultiSigners(FeatureBitset features)
     {
         testcase("No Multisigners");
@@ -1597,6 +1640,7 @@ public:
         testRegKey(features);
         testTxTypes(features);
         testBadSignatureText(features);
+        testSignerKeyOfNoAlgorithm(features);
         testNoMultiSigners(features);
         testMultisigningMultisigner(features);
         testSignForHash(features);

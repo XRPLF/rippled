@@ -8,6 +8,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PayChan.h>
@@ -77,7 +78,7 @@ PaymentChannelClaim::preflight(PreflightContext const& ctx)
             return temBAD_AMOUNT;
 
         Keylet const k(ltPAYCHAN, ctx.tx[sfChannel]);
-        if (!publicKeyType(ctx.tx[sfPublicKey]))
+        if (!isKeyAllowed(ctx.tx[sfPublicKey], KeyRole::Account, ctx.rules))
             return temMALFORMED;
 
         PublicKey const pk(ctx.tx[sfPublicKey]);

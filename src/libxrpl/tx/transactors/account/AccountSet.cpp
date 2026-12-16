@@ -9,6 +9,7 @@
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/Protocol.h>
@@ -142,7 +143,7 @@ AccountSet::preflight(PreflightContext const& ctx)
 
     if (auto const mk = tx[~sfMessageKey])
     {
-        if (!mk->empty() && !publicKeyType({mk->data(), mk->size()}))
+        if (!mk->empty() && !isKeyAllowed(*mk, KeyRole::Account, ctx.rules))
         {
             JLOG(j.trace()) << "Invalid message key specified.";
             return telBAD_PUBLIC_KEY;
@@ -244,10 +245,10 @@ AccountSet::doApply()
     bool const bClearDisallowXRP{tx.isFlag(tfAllowXRP) || (uClearFlag == asfDisallowXRP)};
 
     bool const sigWithMaster{
-        [&tx, &acct = accountID_] {
+        [&tx, &acct = accountID_, &rules = view().rules()] {
             auto const spk = tx.getSigningPubKey();
 
-            if (publicKeyType(makeSlice(spk)))
+            if (isKeyAllowed(makeSlice(spk), KeyRole::Account, rules))
             {
                 PublicKey const signingPubKey(makeSlice(spk));
 
