@@ -252,6 +252,32 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
     ]
 
 
+def test_install_matrix_has_each_package_in_every_image_of_its_format() -> None:
+    package = linux_config(package={}, **WITH_VALIDATOR_KEYS)
+    configs = {"debian": [package], "rhel": [package]}
+
+    def installs(install: dict[str, list[str]]) -> list[tuple[object, object]]:
+        linux = g.LinuxFile(
+            image=dataclasses.replace(IMAGES, install=install), configs=configs
+        )
+        entries = g.expand_linux_packaging(linux, g.Event.PUSH)
+        return [
+            (i["package_type"], i["image"]) for i in g.install_matrix(linux, entries)
+        ]
+
+    assert installs({"deb": ["debian:old", "debian:new"], "rpm": ["rhel:tag"]}) == [
+        ("deb", "debian:old"),
+        ("deb", "debian:new"),
+        ("rpm", "rhel:tag"),
+    ]
+    # A format that no image installs would get no install test.
+    try:
+        installs({"deb": ["debian:tag"]})
+    except AssertionError:
+        return
+    raise AssertionError("a format without an install image is accepted.")
+
+
 def test_package_names_are_unique_per_format() -> None:
     asan = {"compiler": ["clang"], "build_type": ["Release"], "sanitizers": ["address"]}
     # The asserts and the suffix are not in a sanitizer package's name.
