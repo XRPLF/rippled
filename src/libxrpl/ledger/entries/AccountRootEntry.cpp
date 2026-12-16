@@ -15,7 +15,6 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 
-#include <algorithm>
 #include <cstdint>
 #include <limits>
 
@@ -182,12 +181,7 @@ template <typename ViewT>
 bool
 AccountRootEntry<ViewT>::isPseudoAccount() const
 {
-    // Intentionally use defensive coding here because it's cheap and makes the
-    // semantics of true return value clean.
-    return this->exists() &&
-        std::ranges::any_of(getPseudoAccountFields(), [this](SField const* sf) {
-               return this->sleRef().isFieldPresent(*sf);
-           });
+    return this->exists() && isPseudoAccountSle(this->rawSle());
 }
 
 template <typename ViewT>

@@ -724,7 +724,7 @@ TrustSet::doApply()
             accountID_,
             uDstAccountID,
             k.key,
-            sle.mutableRawSle(),
+            sle,
             bSetAuth,
             bSetNoRipple && !bClearNoRipple,
             bSetFreeze && !bClearFreeze,
@@ -733,7 +733,7 @@ TrustSet::doApply()
             saLimitAllow,  // Limit for who is being charged.
             uQualityIn,
             uQualityOut,
-            rawSleOrNull(sponsorSle),
+            sponsorPtr(sponsorSle),
             viewJ);
     }
 

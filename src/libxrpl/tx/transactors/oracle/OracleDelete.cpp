@@ -73,7 +73,7 @@ OracleDelete::deleteOracle(
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
     std::uint32_t const count = calculateOracleReserve(sle);
-    decreaseOwnerCountForObject(view, sleOwner, sle, count);
+    decreaseOwnerCountForObject(sleOwner, sle, count);
     view.erase(sle);
 
     return tesSUCCESS;
