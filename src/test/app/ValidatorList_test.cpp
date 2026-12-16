@@ -4589,6 +4589,21 @@ public:
             BEAST_EXPECTS(
                 sink.messages().str().contains("UNL collection manifest exceeds maximum size"),
                 sink.messages().str());
+
+            // The same bound holds for the manifest of a blob, under a collection manifest of
+            // the publisher.
+            BEAST_EXPECT(
+                trustedKeys
+                    .applyLists(
+                        env.current()->rules(),
+                        publisher.manifest,
+                        1,
+                        {{.blob = blob, .signature = publisher.sign(blob), .manifest = oversized}},
+                        "uov-publisher.test")
+                    .bestDisposition() == ListDisposition::Invalid);
+            BEAST_EXPECTS(
+                sink.messages().str().contains("UNL manifest exceeds maximum size"),
+                sink.messages().str());
         }
     }
 
@@ -4720,8 +4735,7 @@ public:
         }
         {
             // Copies of the newest list, each with its own manifest and another global
-            // manifest, do not push out the current list before it. A global manifest that
-            // is not a manifest of the publisher is refused, so no copy is kept.
+            // manifest, are one list: they do not push out the current list before it.
             ManifestCache manifests;
             auto const publisher = makeUovPublisher();
             auto const trustedKeys = makeValidatorList(manifests, publisher.master.reference);
@@ -4738,11 +4752,15 @@ public:
                 apply(*trustedKeys, publisher.manifest, nextBlob, nextSignature) ==
                 ListDisposition::Kept);
 
-            for (int i = 0; i < 5; ++i)
+            for (std::uint32_t i = 0; i < 5; ++i)
             {
+                // The global manifest must be a manifest of the publisher: each copy has one
+                // of the same keys with another sequence, so its bytes differ.
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access) the publisher's is uov
+                auto const& signing = *publisher.uovSigning;
                 auto const replay = trustedKeys->applyLists(
                     env.current()->rules(),
-                    "replay" + std::to_string(i),
+                    base64Encode(jtx::uovMasterManifest(publisher.master, signing, 2 + i)),
                     2,
                     {
                         {
@@ -4752,7 +4770,7 @@ public:
                         },
                     },
                     "uov-activation.test");
-                BEAST_EXPECT(replay.bestDisposition() == ListDisposition::Invalid);
+                BEAST_EXPECT(replay.bestDisposition() == ListDisposition::Kept);
             }
 
             updateTrusted(*trustedKeys, true);
