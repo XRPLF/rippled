@@ -198,20 +198,6 @@ publicKeyType(PublicKey const& publicKey)
 }
 /** @} */
 
-class Rules;
-
-/**
- * Returns the type of a public key that the rules of a ledger accept.
- *
- * @param slice The bytes of a public key.
- * @param rules The rules of the ledger.
- * @return std::nullopt if the public key does not represent a known type, if
- *         its row needs an amendment that `rules` does not enable, or if it
- *         is a reference.
- */
-[[nodiscard]] std::optional<KeyType>
-publicKeyType(Slice const& slice, Rules const& rules);
-
 /**
  * Returns true if the Ed25519 key encoding is one of the known invalid
  * encodings rejected under the fixCleanup3_5_0 amendment.

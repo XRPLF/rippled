@@ -301,10 +301,11 @@ TEST(PQPublicKeyTest, public_key_type_with_and_without_rules)
     // The rules of a ledger accept no reference, with or without Quantum.
     for (auto const* rules : {&quantumRules(), &noQuantumRules()})
     {
-        EXPECT_EQ(publicKeyType(makeSlice(account), *rules), std::nullopt);
-        EXPECT_EQ(publicKeyType(makeSlice(validator), *rules), std::nullopt);
+        EXPECT_FALSE(isKeyAllowed(makeSlice(account), KeyRole::Account, *rules));
+        EXPECT_FALSE(isKeyAllowed(makeSlice(validator), KeyRole::Account, *rules));
     }
-    EXPECT_EQ(publicKeyType(key.pk.slice(), quantumRules()), KeyType::Dilithium);
+    EXPECT_TRUE(isKeyAllowed(key.pk.slice(), KeyRole::Account, quantumRules()));
+    EXPECT_EQ(publicKeyType(key.pk.slice()), KeyType::Dilithium);
 }
 
 TEST(PQPublicKeyTest, signing_key_account_id)

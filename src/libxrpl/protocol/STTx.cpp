@@ -468,7 +468,7 @@ namespace {
 [[nodiscard]] bool
 verifyAnyKey(Slice const& key, Slice const& data, Slice const& signature, STTx::PQKeyContext& keys)
 {
-    if (publicKeyType(key, keys.rules))
+    if (isKeyAllowed(key, KeyRole::Account, keys.rules))
         return verify(PublicKey(key), data, signature);
 
     if (!pq::isEnabled(keys.rules) || !isAccountReference(key))

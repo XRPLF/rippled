@@ -321,7 +321,7 @@ TEST(KeyAlgorithm, gate_checks_role_and_set)
     }
 }
 
-TEST(KeyAlgorithm, public_key_type_takes_the_rules)
+TEST(KeyAlgorithm, account_key_check_takes_the_rules)
 {
     auto const seed = generateSeed("masterpassphrase");
     std::unordered_set<UInt256, beast::Uhash<>> const noPresets{};
@@ -335,22 +335,15 @@ TEST(KeyAlgorithm, public_key_type_takes_the_rules)
         auto const pk = generateKeyPair(type, seed).first;
 
         EXPECT_EQ(publicKeyType(pk), type);
-        EXPECT_EQ(publicKeyType(pk.slice(), quantumRules), type);
-        if (type == KeyType::Dilithium)
-        {
-            EXPECT_FALSE(publicKeyType(pk.slice(), noRules));
-        }
-        else
-        {
-            EXPECT_EQ(publicKeyType(pk.slice(), noRules), type);
-        }
+        EXPECT_TRUE(isKeyAllowed(pk.slice(), KeyRole::Account, quantumRules));
+        EXPECT_EQ(isKeyAllowed(pk.slice(), KeyRole::Account, noRules), type != KeyType::Dilithium);
     }
 
-    // Bytes that no row matches have no type under any rules.
+    // No rules allow bytes that no row matches.
     std::array<std::uint8_t, 33> const unknown{0x04};
-    EXPECT_FALSE(publicKeyType(makeSlice(unknown), noRules));
-    EXPECT_FALSE(publicKeyType(makeSlice(unknown), quantumRules));
-    EXPECT_FALSE(publicKeyType(Slice{}, quantumRules));
+    EXPECT_FALSE(isKeyAllowed(makeSlice(unknown), KeyRole::Account, noRules));
+    EXPECT_FALSE(isKeyAllowed(makeSlice(unknown), KeyRole::Account, quantumRules));
+    EXPECT_FALSE(isKeyAllowed(Slice{}, KeyRole::Account, quantumRules));
 }
 
 TEST(KeyAlgorithm, base58_round_trip_per_row)

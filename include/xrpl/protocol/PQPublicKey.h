@@ -28,8 +28,8 @@ isEnabled(Rules const& rules);
 
 /**
  * Whether a key may sign a transaction under the rules of a ledger: a key
- * that publicKeyType(key, rules) accepts, or, while featureQuantum is
- * enabled, an account reference.
+ * that isKeyAllowed(key, KeyRole::Account, rules) accepts, or, while
+ * featureQuantum is enabled, an account reference.
  *
  * @param key The signing key: SigningPubKey of a transaction or of a signer.
  * @param rules The rules of the ledger that the transaction applies to.
@@ -40,9 +40,9 @@ isSigningKey(Slice const& key, Rules const& rules);
 
 /**
  * The account that a transaction's signing key names: calcAccountID() of a
- * key that publicKeyType(key, rules) accepts, or, while featureQuantum is
- * enabled, the key id of an account reference. Any other key, a validator
- * reference among them, names none.
+ * key that isKeyAllowed(key, KeyRole::Account, rules) accepts, or, while
+ * featureQuantum is enabled, the key id of an account reference. Any other
+ * key, a validator reference among them, names none.
  *
  * @param key The signing key: SigningPubKey of a transaction or of a signer.
  * @param rules The rules of the ledger that the transaction applies to.
