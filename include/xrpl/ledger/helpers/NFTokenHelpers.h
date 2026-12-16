@@ -105,7 +105,6 @@ removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID);
 /**
  * Removes the token from the given page of the owner's token directory.
  *
- * @param view the ledger view to modify.
  * @param owner the account that owns the token.
  * @param nftokenID the ID of the token to remove.
  * @param page the page that is expected to hold the token.
@@ -113,11 +112,7 @@ removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID);
  * @throws std::runtime_error if a link between pages is broken.
  */
 TER
-removeToken(
-    ApplyView& view,
-    AccountID const& owner,
-    UInt256 const& nftokenID,
-    NFTokenPageEntryW& page);
+removeToken(AccountID const& owner, UInt256 const& nftokenID, NFTokenPageEntryW& page);
 
 /**
  * Options for deleteTokenOffer().
