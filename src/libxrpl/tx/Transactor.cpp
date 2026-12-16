@@ -22,6 +22,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/Protocol.h>
@@ -140,7 +141,7 @@ preflightCheckSigningKeys(
 
     if (!signingPubKey.empty())
     {
-        if (!publicKeyType(makeSlice(signingPubKey)))
+        if (!isKeyAllowed(makeSlice(signingPubKey), KeyRole::Account, rules))
         {
             JLOG(j.debug()) << "preflightCheckSigningKeys: invalid signing key";
             return temBAD_SIGNATURE;
@@ -159,7 +160,7 @@ preflightCheckSigningKeys(
             auto const spk = signer.getFieldVL(sfSigningPubKey);
             if (spk.empty())
                 continue;
-            if (!publicKeyType(makeSlice(spk)))
+            if (!isKeyAllowed(makeSlice(spk), KeyRole::Account, rules))
             {
                 JLOG(j.debug()) << "preflightCheckSigningKeys: invalid multi-sig signing key";
                 return temBAD_SIGNATURE;
@@ -1076,7 +1077,7 @@ Transactor::checkSign(
     // Check Single Sign
     XRPL_ASSERT(!pkSigner.empty(), "xrpl::Transactor::checkSign : non-empty signer");
 
-    if (!publicKeyType(makeSlice(pkSigner)))
+    if (!isKeyAllowed(makeSlice(pkSigner), KeyRole::Account, view.rules()))
     {
         JLOG(j.trace()) << "checkSign: signing public key type is unknown";
         return tefBAD_AUTH;  // FIXME: should be better error!
@@ -1219,7 +1220,7 @@ Transactor::checkMultiSign(
 
         // spk being non-empty in non-simulate is checked in
         // STTx::checkMultiSign
-        if (!spk.empty() && !publicKeyType(makeSlice(spk)))
+        if (!spk.empty() && !isKeyAllowed(makeSlice(spk), KeyRole::Account, view.rules()))
         {
             JLOG(j.trace()) << "checkMultiSign: signing public key type is unknown";
             return tefBAD_SIGNATURE;
