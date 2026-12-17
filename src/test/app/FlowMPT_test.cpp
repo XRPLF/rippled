@@ -381,8 +381,10 @@ struct FlowMPT_test : public beast::unit_test::Suite
                     for (auto const& o : flowResult.removableOffers)
                     {
                         if (OfferEntryW ok(o, sb, flowJournal); ok)
+                        {
                             // TODO: Handle the result of removeFromLedger.
                             std::ignore = ok.removeFromLedger();
+                        }
                     }
                     sb.apply(view);
                     return true;

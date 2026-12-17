@@ -36,7 +36,7 @@ OfferEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
     if (!view.dirRemove(keylet::ownerDir(owner), this->sleRef().at(sfOwnerNode), offerIndex, false))
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::OfferEntry::removeFromLedger : owner directory contains the offer");
+        UNREACHABLE("xrpl::OfferEntry::removeFromLedger : owner directory removal failed");
         return tefBAD_LEDGER;
         // LCOV_EXCL_STOP
     }
@@ -44,7 +44,7 @@ OfferEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
     if (!view.dirRemove(keylet::page(uDirectory), this->sleRef().at(sfBookNode), offerIndex, false))
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::OfferEntry::removeFromLedger : book directory contains the offer");
+        UNREACHABLE("xrpl::OfferEntry::removeFromLedger : book directory removal failed");
         return tefBAD_LEDGER;
         // LCOV_EXCL_STOP
     }
@@ -66,8 +66,8 @@ OfferEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
             {
                 // LCOV_EXCL_START
                 UNREACHABLE(
-                    "xrpl::OfferEntry::removeFromLedger : additional book directory contains the "
-                    "offer");
+                    "xrpl::OfferEntry::removeFromLedger : additional book directory removal "
+                    "failed");
                 return tefBAD_LEDGER;
                 // LCOV_EXCL_STOP
             }
