@@ -16,12 +16,13 @@ add_dependencies(tidy_prerequisites xrpl.crates)
 # On macOS, ld warns `ignoring duplicate libraries` when linking a crate.
 # Corrosion is the source of both duplicates it names:
 #
-# * The crate archive and its cxxbridge archive, because
-#   `corrosion_add_cxxbridge` makes the two depend on each other, and CMake
-#   repeats a static library cycle on the link line so single-pass linkers can
-#   resolve it. (LINK_INTERFACE_MULTIPLICITY can only raise that count.)
-# * `-lSystem`, which Corrosion copies from rustc's `native-static-libs` even
-#   though the compiler driver always links libSystem.
+# * The crate archive and its cxxbridge archive,
+#   because `corrosion_add_cxxbridge` makes the two depend on each other,
+#   and CMake repeats a static library cycle on the link line
+#   so single-pass linkers can resolve it.
+#   (LINK_INTERFACE_MULTIPLICITY can only raise that count.)
+# * `-lSystem`, which Corrosion copies from rustc's `native-static-libs`
+#   even though the compiler driver always links libSystem.
 #
 # ld needs neither:
 # it resolves the cycle from one copy of each archive and links libSystem once.
