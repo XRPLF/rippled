@@ -33,7 +33,7 @@ include(Linker)
 include(Sanitizers)
 
 include(Docs)
-if(only_docs)
+if(docs_only)
     return()
 endif()
 
