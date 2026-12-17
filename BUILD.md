@@ -282,8 +282,8 @@ See [Sanitizers docs](./docs/build/sanitizers.md) for more details.
 | `werr`           | OFF           | Treat compilation warnings as errors                                          |
 | `wextra`         | OFF           | Enable additional compilation warnings                                        |
 
-On Linux, the first available of `mold`, `gold` and `lld` is used as the
-linker, as allowed by the `use_*` options. `CMAKE_LINKER_TYPE` overrides the
+On Linux, the first available of `mold` and `lld` is used as the linker, as
+allowed by the `use_*` options. `CMAKE_LINKER_TYPE` overrides the
 choice on any platform.
 
 [Unity builds][unity-build] may be faster for the first build (at the cost of much more
