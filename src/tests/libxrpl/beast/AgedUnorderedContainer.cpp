@@ -1037,8 +1037,16 @@ TEST(AgedUnorderedContainer, transparent_functions_get_the_lookup_key_unchanged)
     ProbeKey const present{.key = 1, .conversions = &conversions};
     ProbeKey const absent{.key = kFew, .conversions = &conversions};
 
-    EXPECT_EQ(map.find(present)->second, present.key);
-    EXPECT_EQ(std::as_const(map).find(present)->second, present.key);
+    {
+        auto const found = map.find(present);
+        ASSERT_NE(found, map.end());
+        EXPECT_EQ(found->second, present.key);
+    }
+    {
+        auto const foundConst = std::as_const(map).find(present);
+        ASSERT_NE(foundConst, std::as_const(map).end());
+        EXPECT_EQ(foundConst->second, present.key);
+    }
     EXPECT_EQ(map.find(absent), map.end());
     EXPECT_EQ(map.count(present), 1u);
     EXPECT_EQ(map.equalRange(present).first, map.find(present));
@@ -1061,7 +1069,9 @@ TEST(AgedUnorderedContainer, other_functions_get_the_lookup_key_as_the_key_type)
         map.rehash(1);
         ASSERT_EQ(map.bucketCount(), 1u);
 
-        EXPECT_EQ(map.find(present)->second, present.key);
+        auto const found = map.find(present);
+        ASSERT_NE(found, map.end());
+        EXPECT_EQ(found->second, present.key);
         EXPECT_EQ(conversions, 1u);
         EXPECT_EQ(map.erase(present), 1u);
         EXPECT_EQ(conversions, 2u);
@@ -1071,7 +1081,9 @@ TEST(AgedUnorderedContainer, other_functions_get_the_lookup_key_as_the_key_type)
         fillRange(map, 0, kFew);
         ASSERT_NO_FATAL_FAILURE(expectRange(map, 0, kFew));
 
-        EXPECT_EQ(map.find(1)->second, 1u);
+        auto const found = map.find(1);
+        ASSERT_NE(found, map.end());
+        EXPECT_EQ(found->second, 1u);
         EXPECT_EQ(map.count(1), 1u);
         EXPECT_EQ(map.at(1), 1u);
         EXPECT_EQ(map.erase(1), 1u);
@@ -1160,6 +1172,8 @@ TEST(AgedUnorderedContainer, removal_does_not_copy_the_hash_function)
         fillRange(map, 0, kFew);
         auto const first = map.find(0);
         auto const second = map.find(1);
+        ASSERT_NE(first, map.end());
+        ASSERT_NE(second, map.end());
 
         // The destructor removes each element, so a removal must not throw.
         copies.fails = true;
