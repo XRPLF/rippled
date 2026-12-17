@@ -41,18 +41,19 @@ With this set, the hook will run as part of `git commit` alongside the other pre
 
 ### Manually
 
-Then run clang-tidy on your local changes:
+Then run clang-tidy on the whole project:
 
 ```
-run-clang-tidy -p build -allow-no-checks include src tests
+run-clang-tidy -p build -allow-no-checks
 ```
 
-This will check all source files in the `include`, `src` and `tests` directories using the compile commands from your `build` directory.
+This will check every file in the compile commands of your `build` directory.
+Generated sources in the build directory have their own `.clang-tidy` that turns the checks off.
 Headers are checked on their own, which requires the `verify_headers` CMake option (ON by default).
 If you wish to automatically fix whatever clang-tidy finds _and_ is capable of fixing, add `-fix -format` to the above command:
 
 ```
-run-clang-tidy -p build -quiet -fix -format -allow-no-checks include src tests
+run-clang-tidy -p build -quiet -fix -format -allow-no-checks
 ```
 
 `-format` reformats the fixed code with [`.clang-format`](../../.clang-format); without it the fixes are inserted in LLVM style and the `clang-format` hook rewrites them afterwards.

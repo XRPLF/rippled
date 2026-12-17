@@ -119,7 +119,7 @@ isWeakEd25519Key(Slice const keyData)
 }
 
 std::optional<KeyType>
-publicKeyType(Slice const& slice)
+publicKeyType(Slice const& slice) noexcept
 {
     if (auto const* const algorithm =
             keyAlgorithmFor(slice, KeyRole::Account, EnabledAlgorithms::compiled()))
@@ -132,7 +132,7 @@ bool
 verifyDigest(
     PublicKey const& publicKey,
     UInt256 const& digest,
-    Slice const& sig,
+    Slice sig,
     bool mustBeFullyCanonical) noexcept
 {
     auto const* const algorithm = keyAlgorithmOf(publicKey);
@@ -143,23 +143,23 @@ verifyDigest(
 }
 
 bool
-verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
+verify(PublicKey const& publicKey, Slice msg, Slice sig) noexcept
 {
     auto const* const algorithm = keyAlgorithmOf(publicKey);
     if (algorithm == nullptr || algorithm->operations->verifyMessage == nullptr)
         return false;
 
-    return algorithm->operations->verifyMessage(publicKey, m, sig);
+    return algorithm->operations->verifyMessage(publicKey, msg, sig);
 }
 
 NodeID
 calcNodeID(PublicKey const& pk)
 {
-    static_assert(NodeID::kBytes == sizeof(RipeshaHasher::result_type));
+    static_assert(NodeID::kBytes == sizeof(RipeshaHasher::ResultType));
 
     RipeshaHasher h;
     h(pk.data(), pk.size());
-    return NodeID::fromRaw(static_cast<RipeshaHasher::result_type>(h));
+    return NodeID::fromRaw(static_cast<RipeshaHasher::ResultType>(h));
 }
 
 }  // namespace xrpl

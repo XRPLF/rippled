@@ -48,7 +48,7 @@ private:
     detail::KeyBytes bytes_;
 
 public:
-    using const_iterator = std::uint8_t const*;
+    using ConstIterator = std::uint8_t const*;
 
 public:
     PublicKey() = delete;
@@ -78,25 +78,25 @@ public:
         return bytes_.size();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     begin() const noexcept
     {
         return bytes_.data();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cbegin() const noexcept
     {
         return bytes_.data();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     end() const noexcept
     {
         return bytes_.data() + bytes_.size();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cend() const noexcept
     {
         return bytes_.data() + bytes_.size();
@@ -145,10 +145,10 @@ struct STExchange<STBlob, PublicKey>
 {
     explicit STExchange() = default;
 
-    using value_type = PublicKey;
+    using ValueType = PublicKey;
 
     static void
-    get(std::optional<value_type>& t, STBlob const& u)
+    get(std::optional<ValueType>& t, STBlob const& u)
     {
         t.emplace(Slice(u.data(), u.size()));
     }
@@ -184,10 +184,10 @@ parseBase58(TokenType type, std::string const& s);
  */
 /** @{ */
 [[nodiscard]] std::optional<KeyType>
-publicKeyType(Slice const& slice);
+publicKeyType(Slice const& slice) noexcept;
 
 [[nodiscard]] inline std::optional<KeyType>
-publicKeyType(PublicKey const& publicKey)
+publicKeyType(PublicKey const& publicKey) noexcept
 {
     return publicKeyType(publicKey.slice());
 }
@@ -218,20 +218,20 @@ isWeakEd25519Key(Slice const keyData);
 verifyDigest(
     PublicKey const& publicKey,
     UInt256 const& digest,
-    Slice const& sig,
+    Slice sig,
     bool mustBeFullyCanonical = true) noexcept;
 
 /**
  * Verify a signature on a message.
  *
  * @param publicKey The key of the signer.
- * @param m The message that was signed.
+ * @param message The message that was signed.
  * @param sig The signature.
- * @return `true` if `sig` is a signature of `m` by the key. `false` if the
+ * @return `true` if `sig` is a signature of `message` by the key. `false` if the
  *         algorithm of the key cannot verify a message.
  */
 [[nodiscard]] bool
-verify(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept;
+verify(PublicKey const& publicKey, Slice message, Slice sig) noexcept;
 
 /**
  * Calculate the 160-bit node ID from a node public key.

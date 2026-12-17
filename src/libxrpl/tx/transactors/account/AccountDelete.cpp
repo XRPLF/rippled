@@ -9,7 +9,9 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/DelegateEntry.h>
 #include <xrpl/ledger/entries/DepositPreauthEntry.h>
+#include <xrpl/ledger/entries/OracleEntry.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
@@ -27,12 +29,11 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/transactors/account/SignerListSet.h>
-#include <xrpl/tx/transactors/delegate/DelegateSet.h>
 #include <xrpl/tx/transactors/did/DIDDelete.h>
-#include <xrpl/tx/transactors/oracle/OracleDelete.h>
 #include <xrpl/tx/transactors/payment/DepositPreauth.h>
 
 #include <cstdint>
+#include <map>
 #include <utility>
 
 namespace xrpl {
@@ -155,11 +156,11 @@ removeOracleFromLedger(
     ServiceRegistry&,
     ApplyView& view,
     AccountID const& account,
-    UInt256 const&,
-    SLE::Ref sleDel,
+    UInt256 const& delIndex,
+    SLE::Ref,
     beast::Journal j)
 {
-    return OracleDelete::deleteOracle(view, sleDel, account, j);
+    return OracleEntryW(Keylet(ltORACLE, delIndex), view, j).removeFromLedger();
 }
 
 TER
@@ -179,11 +180,12 @@ removeDelegateFromLedger(
     ServiceRegistry&,
     ApplyView& view,
     AccountID const&,
-    UInt256 const&,
-    SLE::Ref sleDel,
+    UInt256 const& delIndex,
+    SLE::Ref,
     beast::Journal j)
 {
-    return DelegateSet::deleteDelegate(view, sleDel, j);
+    DelegateEntryW entry(Keylet(ltDELEGATE, delIndex), view, j);
+    return entry.removeFromLedger();
 }
 
 // Return nullptr if the LedgerEntryType represents an obligation that can't
@@ -238,17 +240,14 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
         return err;
 
     // if credentials then postpone auth check to doApply, to check for expired
-    // credentials
-    if (!ctx.tx.isFieldPresent(sfCredentialIDs))
+    // credentials.
+    // Check whether the destination account requires deposit authorization.
+    // This also checks if destination is a pseudo-account, since pseudo-accounts have the
+    // lsfDepositAuth flag set by default
+    if (!ctx.tx.isFieldPresent(sfCredentialIDs) && sleDst->isFlag(lsfDepositAuth) &&
+        !DepositPreauthEntryR(dst, account, ctx.view))
     {
-        // Check whether the destination account requires deposit authorization.
-        // This also checks if destination is a pseudo-account, since pseudo-accounts have the
-        // lsfDepositAuth flag set by default
-        if (sleDst->isFlag(lsfDepositAuth))
-        {
-            if (!DepositPreauthEntryR(dst, account, ctx.view))
-                return tecNO_PERMISSION;
-        }
+        return tecNO_PERMISSION;
     }
 
     auto const sleAccount = ctx.view.read(keylet::account(account));
@@ -270,11 +269,8 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
     if (cp)
         return tecHAS_OBLIGATIONS;
 
-    if (sleAccount->isFieldPresent(sfSponsor))
-    {
-        if (dst != sleAccount->getAccountID(sfSponsor))
-            return tecNO_SPONSOR_PERMISSION;
-    }
+    if (sleAccount->isFieldPresent(sfSponsor) && dst != sleAccount->getAccountID(sfSponsor))
+        return tecNO_SPONSOR_PERMISSION;
     if (sleAccount->isFieldPresent(sfSponsoringOwnerCount) ||
         sleAccount->isFieldPresent(sfSponsoringAccountCount))
         return tecHAS_OBLIGATIONS;
@@ -311,7 +307,7 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
     if (dirIsEmpty(ctx.view, ownerDirKeylet))
         return tesSUCCESS;
 
-    SLE::const_pointer sleDirNode{};
+    SLE::ConstPointer sleDirNode{};
     unsigned int uDirEntry{0};
     UInt256 dirEntry{beast::kZero};
 
@@ -319,6 +315,18 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
     // by the dirIsEmpty() check earlier, but it's okay to catch it here.
     if (!cdirFirst(ctx.view, ownerDirKeylet.key, sleDirNode, uDirEntry, dirEntry))
         return tesSUCCESS;
+
+    static std::map<LedgerEntryType, DeletionBlocker> const kDeletionBlockerMap = {
+#pragma push_macro("LEDGER_ENTRY")
+#undef LEDGER_ENTRY
+
+#define LEDGER_ENTRY(tag, value, name, rpcName, deletionBlocker, ...) {tag, deletionBlocker},
+
+#include <xrpl/protocol/detail/ledger_entries.macro>
+
+#undef LEDGER_ENTRY
+#pragma pop_macro("LEDGER_ENTRY")
+    };
 
     std::uint32_t deletableDirEntryCount{0};
     do
@@ -338,8 +346,19 @@ AccountDelete::preclaim(PreclaimContext const& ctx)
 
         LedgerEntryType const nodeType{safeCast<LedgerEntryType>((*sleItem)[sfLedgerEntryType])};
 
-        if (nonObligationDeleter(nodeType) == nullptr)
+        if (auto const nodeDeletionBlocker = kDeletionBlockerMap.at(nodeType);
+            nodeDeletionBlocker != DeletionBlocker::No)
+        {
+            if (ctx.view.rules().enabled(fixCleanup3_6_0) &&
+                nodeDeletionBlocker == DeletionBlocker::Unowned)
+            {
+                // LCOV_EXCL_START
+                UNREACHABLE("xrpl::AccountDelete::preclaim : unowned object found");
+                return tecINTERNAL;
+                // LCOV_EXCL_STOP
+            }
             return tecHAS_OBLIGATIONS;
+        }
 
         // We found a deletable directory entry.  Count it.  If we find too
         // many deletable directory entries then bail out.
@@ -378,7 +397,7 @@ AccountDelete::doApply()
         ownerDirKeylet,
         [&](LedgerEntryType nodeType,
             UInt256 const& dirEntry,
-            SLE::pointer& sleItem) -> std::pair<TER, SkipEntry> {
+            SLE::Pointer& sleItem) -> std::pair<TER, SkipEntry> {
             if (auto deleter = nonObligationDeleter(nodeType))
             {
                 TER const result{deleter(ctx_.registry, view(), accountID_, dirEntry, sleItem, j_)};

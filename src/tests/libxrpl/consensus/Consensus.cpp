@@ -119,7 +119,6 @@ isStalled(
     return dispute.stalled(parms, proposing, peersUnchanged, journal(), clog);
 }
 
-// Helper collector for testPreferredByBranch
 // Invasively disconnects network at bad times to cause splits
 struct Disruptor
 {
@@ -167,7 +166,6 @@ struct Disruptor
     }
 };
 
-// Helper collector for testPauseForLaggards
 // This will remove the ledgerAccept delay used to
 // initially create the slow vs. fast validator groups.
 struct UndoDelay
@@ -821,18 +819,18 @@ TEST(ConsensusTest, consensus_close_time_rounding)
     // network delay settings, the round of consensus will take 5s, so
     // the next ledger's close time will
 
-    NetClock::duration when = network[0]->now().time_since_epoch();
+    NetClock::Duration when = network[0]->now().time_since_epoch();
 
     // Check we are before the 30s to 20s transition
-    NetClock::duration const resolution = network[0]->lastClosedLedger.closeTimeResolution();
-    EXPECT_TRUE(resolution == NetClock::duration{30s});
+    NetClock::Duration const resolution = network[0]->lastClosedLedger.closeTimeResolution();
+    EXPECT_TRUE(resolution == NetClock::Duration{30s});
 
-    while (((when % NetClock::duration{30s}) != NetClock::duration{15s}) ||
-           ((when % NetClock::duration{20s}) != NetClock::duration{15s}))
+    while (((when % NetClock::Duration{30s}) != NetClock::Duration{15s}) ||
+           ((when % NetClock::Duration{20s}) != NetClock::Duration{15s}))
         when += 1s;
     // Advance the clock without consensus running (IS THIS WHAT
     // PREVENTS IT IN PRACTICE?)
-    sim.scheduler.stepFor(NetClock::time_point{when} - network[0]->now());
+    sim.scheduler.stepFor(NetClock::TimePoint{when} - network[0]->now());
 
     // Run one more ledger with 30s resolution
     sim.run(1);
@@ -1573,15 +1571,15 @@ TEST(ConsensusTest, median_close_offset)
     SCOPED_TRACE("median close offset");
 
     // 815_000_000 seconds past the XRPL epoch (2000-01-01) lands in late 2025.
-    constexpr NetClock::rep baseSec = 815'000'000;
+    constexpr NetClock::Rep baseSec = 815'000'000;
     auto const tp = [&](std::int64_t deltaSec) {
         auto const v = static_cast<std::int64_t>(baseSec) + deltaSec;
-        return NetClock::time_point{NetClock::duration{static_cast<NetClock::rep>(v)}};
+        return NetClock::TimePoint{NetClock::Duration{static_cast<NetClock::Rep>(v)}};
     };
     auto const base = tp(0);
 
-    auto const make = [](NetClock::time_point self,
-                         std::initializer_list<std::pair<NetClock::time_point, int>> peers) {
+    auto const make = [](NetClock::TimePoint self,
+                         std::initializer_list<std::pair<NetClock::TimePoint, int>> peers) {
         ConsensusCloseTimes c;
         c.self = self;
         for (auto const& [t, w] : peers)
@@ -1598,7 +1596,7 @@ TEST(ConsensusTest, median_close_offset)
     // Empty peers map: self alone -> 0s.
     EXPECT_EQ(medianCloseOffset(make(base, {})), 0s);
 
-    // Negative offset round-trips correctly through unsigned NetClock::duration.
+    // Negative offset round-trips correctly through unsigned NetClock::Duration.
     EXPECT_EQ(medianCloseOffset(make(plusHour, {{base, 5}})), -1h);
 
     // Smallest non-trivial sample: self + 1 peer (total=2, halfway=1).
@@ -1748,7 +1746,7 @@ TEST(ConsensusTest, byzantine_close_time_no_quorum)
     }
     ASSERT_TRUE(runBounded(sim, network, 2, 2 * kLedgerTimeLimit));
 
-    NetClock::time_point const before = h->lastClosedLedger.closeTime();
+    NetClock::TimePoint const before = h->lastClosedLedger.closeTime();
 
     for (Peer* peer : byzantine)
         peer->clockSkew = 24h;

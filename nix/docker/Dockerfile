@@ -1,3 +1,4 @@
+# cspell:words errexit
 ARG BASE_IMAGE=nixos/nix:latest
 
 # Nix builder
@@ -9,7 +10,9 @@ RUN mkdir -p ~/.config/nix && \
 # Copy our source and setup our working dir.
 COPY nix/ci-env.nix /tmp/build/nix/ci-env.nix
 COPY nix/linux.nix /tmp/build/nix/linux.nix
+COPY nix/msan-libcxx.nix /tmp/build/nix/msan-libcxx.nix
 COPY nix/packages.nix /tmp/build/nix/packages.nix
+COPY nix/patches/ /tmp/build/nix/patches/
 COPY nix/rust-nightly.sh /tmp/build/nix/rust-nightly.sh
 COPY nix/rust.nix /tmp/build/nix/rust.nix
 COPY nix/utils.nix /tmp/build/nix/utils.nix
@@ -83,6 +86,9 @@ RUN /tmp/check-tools.sh
 # Sanity-check that the g++/clang++ are able to build binaries, including sanitizer-instrumented ones.
 COPY nix/docker/test_files/cpp/ /tmp/test_files/cpp/
 RUN /tmp/test_files/cpp/compile-sources.sh /tmp/test_files/cpp/sources /tmp/cpp-bins
+
+# Sanity-check that a sanitizer report names its function and source line.
+RUN /tmp/test_files/cpp/check-reports.sh /tmp/test_files/cpp/sources
 
 # Sanity-check that rustc is able to build binaries, including ones that rely on
 # the runtime overflow check.

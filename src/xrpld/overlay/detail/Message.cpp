@@ -51,8 +51,16 @@ Message::Message(
 
     setHeader(buffer_.data(), messageBytes, type, Algorithm::None, 0);
 
-    if (messageBytes != 0)
-        message.SerializeToArray(buffer_.data() + kHeaderBytes, messageBytes);
+    if (messageBytes != 0 && !message.SerializeToArray(buffer_.data() + kHeaderBytes, messageBytes))
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::Message::Message : message not serialized");
+        // Serialization fails only when the payload does not fit, so the message is not sent.
+        buffer_.clear();
+        oversized_ = true;
+        return;
+        // LCOV_EXCL_STOP
+    }
 
     XRPL_ASSERT(
         getBufferSize() == totalSize(message),
@@ -92,7 +100,6 @@ Message::compress()
         if (messageBytes <= 70)
             return false;
 
-        // NOLINTNEXTLINE(bugprone-switch-missing-default-case)
         switch (type)
         {
             case protocol::mtMANIFESTS:
@@ -115,6 +122,7 @@ Message::compress()
             case protocol::mtPROOF_PATH_RESPONSE:
             case protocol::mtREPLAY_DELTA_REQ:
             case protocol::mtHAVE_TRANSACTIONS:
+            default:
                 break;
         }
         return false;
