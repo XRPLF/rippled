@@ -320,7 +320,6 @@ cargo test --manifest-path crates/Cargo.toml --workspace
 | `static`         | ON      | Link `libstdc++` statically (Linux).   |
 | `verify_headers` | ON      | Add the `verify-headers` target.       |
 | `use_mold`       | ON      | Use `mold` if available (Linux).       |
-| `use_gold`       | ON      | Use `gold` if available (Linux, GCC).  |
 | `use_lld`        | ON      | Use `lld` if available (Linux, Clang). |
 
 On Linux, the first available enabled linker is used.
