@@ -19,18 +19,15 @@
 //   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 //   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-#ifndef XRPL_DIGEST_RUST
-// Without the Rust kernels, SHA-256 and SHA-512 use the low-level OpenSSL functions. These are
-// deprecated, but the EVP replacements are slower for the small inputs hashed here. This define
-// must come before the first OpenSSL header.
-#define OPENSSL_SUPPRESS_DEPRECATED
-#endif
-
 #include <xrpl/protocol/digest.h>
 
 #include <boost/endian/conversion.hpp>
 
 #ifndef XRPL_DIGEST_RUST
+// Without the Rust kernels, SHA-256 and SHA-512 use the low-level OpenSSL functions. These are
+// deprecated, but the EVP replacements are slower for the small inputs hashed here. This define
+// must come before the first OpenSSL header.
+#define OPENSSL_SUPPRESS_DEPRECATED
 #include <openssl/sha.h>
 #endif
 
