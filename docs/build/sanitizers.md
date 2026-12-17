@@ -8,6 +8,8 @@ Corresponding suppression files are located in the `sanitizers/suppressions` dir
 > [!CAUTION]
 > Do not mix Address and Thread sanitizers - they are incompatible.
 > Also, we don't yet support MSVC sanitizers, so this is only for Clang/GCC builds.
+> Sanitizer builds use the system allocator, so they cannot enable the
+> [`jemalloc`](../../BUILD.md#jemalloc) option.
 
 - [Sanitizer Configuration for Xrpld](#sanitizer-configuration-for-xrpld)
   - [Building with Sanitizers](#building-with-sanitizers)
@@ -47,6 +49,10 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > [!NOTE]
    > The profile adds `-O1` ahead of the build type's own flags, so a build type
    > that sets its own optimization level keeps it.
+
+   > [!NOTE]
+   > With Clang, UBSan builds also get the `unsigned-integer-overflow` check, which reports defined behavior.
+   > Only xrpld is compiled with it. The Conan packages are compiled without it.
 
    > [!NOTE]
    > With GCC, a single sanitizer links its runtime statically (`-static-libasan` and friends),
@@ -170,7 +176,7 @@ More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html)
 
 - **Purpose**: Suppress undefinedbehaviorSanitizer errors
 - **Format**: `<error_type>:<pattern>` (e.g., `unsigned-integer-overflow:protobuf`)
-- **Covers**: Unsigned overflows in every Conan package (one pattern for each Conan home, `.conan2` and `.conan2-nix`), in OpenSSL and in the standard library, and a few other findings in third-party libraries
+- **Covers**: Unsigned overflows in the standard library and in xrpld code that wraps by design, and a few other findings in third-party libraries
 - More info [UBSan suppressions](https://clang.llvm.org/docs/SanitizerSpecialCaseList.html).
 
 ### [`tsan.supp`](../../sanitizers/suppressions/tsan.supp)
@@ -188,6 +194,10 @@ More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html)
 - **Note**: An entry above the first section applies to every sanitizer. An
   entry below a section header, such as `[address]`, applies to that sanitizer
   only.
+- **Note**: A UBSan build with Clang gets a second ignorelist,
+  `sanitizer-ignorelist-conan.txt` in the build folder. CMake generates it from
+  the include folders of the Conan packages, and it turns the
+  `unsigned-integer-overflow` check off for their headers.
 - **Note**: Not a suppressions file. Clang looks up only the entities `src`,
   `fun`, `global`, `type` and `mainfile`, so a `race:` or `deadlock:` entry
   parses but does nothing. Those belong in `tsan.supp`.
