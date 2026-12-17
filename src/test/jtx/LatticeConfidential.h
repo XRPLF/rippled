@@ -121,6 +121,37 @@ proveRefresh(
     std::uint64_t seed);
 
 /**
+ * The fields of a ConfidentialMPTMigrate, sfHolderEncryptedAmount (c and the
+ * holder's part) and sfIssuerEncryptedAmount, and the randomness of the
+ * encryption, which the program of the receipt takes as secret input: r
+ * (25 polynomials), e_u (28) and y (2), one signed byte a coefficient.
+ */
+struct BalanceEncryption
+{
+    Buffer holder;
+    Buffer issuer;
+    Buffer r;
+    Buffer eu;
+    Buffer y;
+};
+
+/**
+ * A fresh encryption of the balance message of an amount to the holder and
+ * the issuer, with each random coefficient -1, 0 or 1.
+ *
+ * @param holder The holder's key.
+ * @param issuer The issuer's key.
+ * @param amount The amount.
+ * @param seed The seed of the randomness.
+ */
+[[nodiscard]] BalanceEncryption
+encryptBalance(
+    lattice::PublicKey const& holder,
+    lattice::PublicKey const& issuer,
+    std::uint32_t amount,
+    std::uint64_t seed);
+
+/**
  * A ConvertBack proof of an amount from the spending.
  */
 [[nodiscard]] Buffer

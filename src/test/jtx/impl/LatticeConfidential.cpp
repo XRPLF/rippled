@@ -249,6 +249,8 @@ keyFlat(lattice::PublicKey const& key)
 struct Encrypted
 {
     Flat r;
+    Flat eu;
+    Flat y;
     Flat c;
     Flat v;
 };
@@ -256,15 +258,18 @@ struct Encrypted
 Encrypted
 encrypt(Flat const& keys, std::size_t parts, Flat const& message, std::mt19937_64& rng)
 {
-    Encrypted out{.r = ternary(rng, kN), .c = Flat(kM * kD), .v = Flat(parts * kD)};
-    auto const eu = ternary(rng, kM);
-    auto const y = ternary(rng, parts);
+    Encrypted out{
+        .r = ternary(rng, kN),
+        .eu = ternary(rng, kM),
+        .y = ternary(rng, parts),
+        .c = Flat(kM * kD),
+        .v = Flat(parts * kD)};
     lether_encrypt(
         keys.data(),
         static_cast<unsigned int>(parts),
         out.r.data(),
-        eu.data(),
-        y.data(),
+        out.eu.data(),
+        out.y.data(),
         message.data(),
         out.c.data(),
         out.v.data());
@@ -516,6 +521,38 @@ proveRefresh(
         .holder = packWithC(enc.c, enc.v, 0),
         .issuer = packPolys(enc.v, 1, 1),
         .proof = std::move(proof)};
+}
+
+BalanceEncryption
+encryptBalance(
+    lattice::PublicKey const& holder,
+    lattice::PublicKey const& issuer,
+    std::uint32_t amount,
+    std::uint64_t seed)
+{
+    std::mt19937_64 rng(seed);
+    Flat keys;
+    append(keys, holder.b);
+    append(keys, issuer.b);
+    // A balance message: the amount's bits plus t on every coefficient.
+    Flat message(kD, kT);
+    for (std::size_t i = 0; i < lattice::kAmountBits; ++i)
+        message[i] += (amount >> i) & 1;
+    auto const enc = encrypt(keys, lattice::kRefreshParts, message, rng);
+
+    // One signed byte a coefficient.
+    auto const bytes = [](Flat const& flat) {
+        Buffer out(flat.size());
+        for (std::size_t i = 0; i < flat.size(); ++i)
+            out.data()[i] = static_cast<std::uint8_t>(flat[i]);
+        return out;
+    };
+    return BalanceEncryption{
+        .holder = packWithC(enc.c, enc.v, 0),
+        .issuer = packPolys(enc.v, 1, 1),
+        .r = bytes(enc.r),
+        .eu = bytes(enc.eu),
+        .y = bytes(enc.y)};
 }
 
 Buffer

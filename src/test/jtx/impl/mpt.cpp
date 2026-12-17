@@ -1926,6 +1926,28 @@ MPTTester::generateKeyPair(Account const& account)
     return static_cast<std::uint32_t>(pubKeyEpochs.size() - 1);
 }
 
+std::uint32_t
+MPTTester::setKeyPair(Account const& account, Slice const& privateKey)
+{
+    secp256k1_pubkey pubKey;
+    unsigned char compressedPubKey[kEcPubKeyLength];
+    size_t outLen = kEcPubKeyLength;
+    if (privateKey.size() != kEcPrivKeyLength ||
+        secp256k1_ec_pubkey_create(secp256k1Context(), &pubKey, privateKey.data()) != 1 ||
+        secp256k1_ec_pubkey_serialize(
+            secp256k1Context(), compressedPubKey, &outLen, &pubKey, SECP256K1_EC_COMPRESSED) != 1 ||
+        outLen != kEcPubKeyLength)
+    {
+        Throw<std::runtime_error>("failed to set key pair");
+    }
+
+    auto& pubKeyEpochs = pubKeys_[account.id()];
+    pubKeyEpochs.emplace_back(compressedPubKey, kEcPubKeyLength);
+    privKeys_[account.id()].emplace_back(privateKey.data(), privateKey.size());
+
+    return static_cast<std::uint32_t>(pubKeyEpochs.size() - 1);
+}
+
 std::optional<Buffer>
 MPTTester::getPubKey(Account const& account, std::optional<std::uint32_t> epoch) const
 {

@@ -804,6 +804,12 @@ public:
     std::uint32_t
     generateKeyPair(Account const& account);
 
+    // Sets the account's next key pair from a given private key, so that a test
+    // has the same key and the same ciphertexts in each run. Returns the key
+    // epoch it landed at.
+    std::uint32_t
+    setKeyPair(Account const& account, Slice const& privateKey);
+
     // Returns the account's public key at the given key epoch, or its latest key when
     // no epoch is given.
     [[nodiscard]] std::optional<Buffer>
