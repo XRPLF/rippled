@@ -83,6 +83,30 @@ checkArraySize(json::Value const& val, unsigned int size)
     return val.isArray() && val.size() == size;
 }
 
+json::Value
+affectedNodeFields(
+    json::Value const& meta,
+    SField const& kind,
+    json::StaticString type,
+    AccountID const& account)
+{
+    auto const& fieldsName = kind == sfCreatedNode ? sfNewFields : sfFinalFields;
+    auto const human = toBase58(account);
+    for (auto const& node : meta[sfAffectedNodes.fieldName])
+    {
+        if (!node.isMember(kind.fieldName))
+            continue;
+        auto const& entry = node[kind.fieldName];
+        auto const& fields = entry[fieldsName.fieldName];
+        if (entry[sfLedgerEntryType.fieldName] == type &&
+            (fields[sfAccount.fieldName] == human ||
+             fields[sfLowLimit.fieldName][jss::issuer] == human ||
+             fields[sfHighLimit.fieldName][jss::issuer] == human))
+            return fields;
+    }
+    return {};
+}
+
 std::uint32_t
 ownerCount(Env const& env, Account const& account)
 {

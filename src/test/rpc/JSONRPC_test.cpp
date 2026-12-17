@@ -10,12 +10,14 @@
 #include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/trust.h>
+#include <test/jtx/utility.h>
 
 #include <xrpld/app/misc/TxQ.h>
 #include <xrpld/rpc/Role.h>
 #include <xrpld/rpc/detail/TransactionSign.h>
 
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/json_reader.h>
@@ -23,17 +25,26 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STParsedJSON.h>
+#include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/NetworkOPs.h>
 
+#include <boost/algorithm/string/replace.hpp>
+
 #include <array>
 #include <cassert>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 
 namespace xrpl::rpc {
@@ -98,7 +109,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "DeliverMax": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -124,7 +135,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
         "DeliverMax": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -149,7 +160,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Sequence": 0,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "DeliverMax": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -177,7 +188,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
         "DeliverMax": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -208,7 +219,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Sequence": 0,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -235,7 +246,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Sequence": 0,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -262,7 +273,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Fee": 10,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -295,7 +306,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Fee": 10,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -326,7 +337,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Sequence": 0,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -353,7 +364,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Sequence": 0,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -379,7 +390,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Sequence": 0,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -406,7 +417,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Sequence": 0,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -433,7 +444,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Sequence": 0,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -464,7 +475,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "secret": "masterpassphrase",
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -488,7 +499,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "NotAnAmount",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -560,7 +571,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -587,9 +598,9 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Amount": {
             "value": "10",
             "currency": "USD",
-            "issuer": "rLPwWB1itaUGMV8kbMLLysjGkEpTM2Soy4"
+            "issuer": "{g}"
         },
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -616,9 +627,9 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Amount": {
             "value": "10",
             "currency": "USD",
-            "issuer": "rLPwWB1itaUGMV8kbMLLysjGkEpTM2Soy4"
+            "issuer": "{g}"
         },
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Paths": "",
         "TransactionType": "Payment"
     }
@@ -654,14 +665,14 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Amount": {
             "value": "10",
             "currency": "USD",
-            "issuer": "rLPwWB1itaUGMV8kbMLLysjGkEpTM2Soy4"
+            "issuer": "{g}"
         },
         "SendMax": {
             "value": "5",
             "currency": "USD",
-            "issuer": "rLPwWB1itaUGMV8kbMLLysjGkEpTM2Soy4"
+            "issuer": "{g}"
         },
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -688,10 +699,10 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Amount": {
             "value": "10",
             "currency": "USD",
-            "issuer": "rLPwWB1itaUGMV8kbMLLysjGkEpTM2Soy4"
+            "issuer": "{g}"
         },
         "SendMax": 10000,
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -714,7 +725,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -738,7 +749,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -763,7 +774,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rJrxi4Wxev4bnAGVNP9YCdKPdAoKfAmcsi",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -788,7 +799,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rJrxi4Wxev4bnAGVNP9YCdKPdAoKfAmcsi",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -812,7 +823,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "rx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -836,7 +847,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
     }
 })",
         {
@@ -859,7 +870,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "tt"
     }
 })",
@@ -891,7 +902,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": 0
     }
 })",
@@ -914,7 +925,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "secret": "masterpassphrase",
     "tx_json": {
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -938,7 +949,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "NotAnAccount",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -963,7 +974,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -989,7 +1000,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Fee": 10,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -1015,7 +1026,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Sequence": 0,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -1042,7 +1053,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Fee": 10,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -1075,7 +1086,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Fee": 10,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -1112,7 +1123,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Flags": 0,
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -1137,7 +1148,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Flags": "NotGoodFlags",
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -1162,7 +1173,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -1184,7 +1195,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rPcNzota6B8YBokhYtcTNqQVCngtbnWfux",
     "secret": "a",
     "tx_json": {
-        "Account" : "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account" : "{a}",
         "Amount" : "1000000000",
         "Destination" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee" : "50",
@@ -1194,7 +1205,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
                 "Signer" : {
                     "Account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
                     "SigningPubKey" : "0330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD020",
-                    "TxnSignature" : "304502210080EB23E78A841DDC5E3A4F10DE6EAF052207D6B519BF8954467ADB221B3F349002202CA458E8D4E4DE7176D27A91628545E7B295A5DFC8ADF0B5CD3E279B6FA02998"
+                    "TxnSignature" : "{sig}"
                 }
             }
         ],
@@ -1220,7 +1231,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
     "secret": "masterpassphrase",
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Amount": "1000000000",
         "Destination": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee": 50,
@@ -1248,7 +1259,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "secret": "masterpassphrase",
     "offline": 1,
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Amount": "1000000000",
         "Destination": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee": 50,
@@ -1277,7 +1288,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "seed": "sh1yJfwoi98zCygwijUzuHmJDeVKd",
     "offline": 1,
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Amount": "1000000000",
         "Destination": "rJrxi4Wxev4bnAGVNP9YCdKPdAoKfAmcsi",
         "Fee": 50,
@@ -1306,7 +1317,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "seed": "sh1yJfwoi98zCygwjUzuHmJDeVKd",
     "offline": 1,
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Amount": "1000000000",
         "Destination": "rJrxi4Wxev4bnAGVNP9YCdKPdAoKfAmcsi",
         "Fee": 50,
@@ -1359,7 +1370,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
     "secret": "masterpassphrase",
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Destination": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee": 50,
         "Sequence": 0,
@@ -1385,7 +1396,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
     "secret": "masterpassphrase",
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Amount": "1000000000",
         "Fee": 50,
         "Sequence": 0,
@@ -1411,7 +1422,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
     "secret": "masterpassphrase",
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "DeliverMax": "1000000000",
         "Fee": 50,
         "Sequence": 0,
@@ -1437,7 +1448,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
     "secret": "masterpassphrase",
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Amount": "1000000000",
         "Destination": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Sequence": 0,
@@ -1463,7 +1474,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
     "secret": "masterpassphrase",
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Amount": "1000000000",
         "Destination": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee": 50,
@@ -1489,7 +1500,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
     "secret": "masterpassphrase",
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Amount": "1000000000",
         "Destination": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee": 50,
@@ -1512,10 +1523,10 @@ static constexpr TxnTestData kTxnTestArray[] = {
         __LINE__,
         R"({
     "command": "dummy_command",
-    "account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+    "account": "{a}",
     "secret": "a",
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Amount": "1000000000",
         "Destination": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee": 50,
@@ -1531,7 +1542,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
                     "invalidParams",
                     RpcInvalidParams,
                     "A Signer may not be the transaction's Account "
-                    "(rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA).",
+                    "({a}).",
                 },
                 {"invalidParams", RpcInvalidParams, "Missing field 'tx_json.SigningPubKey'."},
             },
@@ -1546,7 +1557,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
     "secret": "masterpassphrase",
     "tx_json": {
-        "Account" : "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account" : "{a}",
         "Amount" : "1000000000",
         "Destination" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee" : "50",
@@ -1556,7 +1567,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
                 "Signer" : {
                     "Account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
                     "SigningPubKey" : "0330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD020",
-                    "TxnSignature" : "304502210080EB23E78A841DDC5E3A4F10DE6EAF052207D6B519BF8954467ADB221B3F349002202CA458E8D4E4DE7176D27A91628545E7B295A5DFC8ADF0B5CD3E279B6FA02998"
+                    "TxnSignature" : "{sig}"
                 }
             }
         ],
@@ -1587,7 +1598,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rPcNzota6B8YBokhYtcTNqQVCngtbnWfux",
     "secret": "c",
     "tx_json": {
-        "Account" : "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account" : "{a}",
         "Amount" : "1000000000",
         "Destination" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee" : "50",
@@ -1597,7 +1608,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
                 "Signer" : {
                     "Account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
                     "SigningPubKey" : "0330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD020",
-                    "TxnSignature" : "304502210080EB23E78A841DDC5E3A4F10DE6EAF052207D6B519BF8954467ADB221B3F349002202CA458E8D4E4DE7176D27A91628545E7B295A5DFC8ADF0B5CD3E279B6FA02998"
+                    "TxnSignature" : "{sig}"
                 }
             }
         ],
@@ -1623,7 +1634,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rPcNzota6B8YBokhYtcTNqQVCngtbnWfux",
     "secret": "c",
     "tx_json": {
-        "Account" : "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account" : "{a}",
         "Amount" : "1000000000",
         "Destination" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee" : "50",
@@ -1659,7 +1670,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
     "secret": "masterpassphrase",
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Amount": "1000000000",
         "Destination": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee": 50,
@@ -1694,7 +1705,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
     "secret": "masterpassphrase",
     "tx_json": {
-        "Account": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account": "{a}",
         "Amount": "1000000000",
         "Destination": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee": 50,
@@ -1720,7 +1731,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "account": "rPcNzota6B8YBokhYtcTNqQVCngtbnWfux",
     "secret": "c",
     "tx_json": {
-        "Account" : "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Account" : "{a}",
         "Amount" : "1000000000",
         "Destination" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Fee" : "50",
@@ -1730,7 +1741,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
                 "Signer" : {
                     "Account" : "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
                     "SigningPubKey" : "0330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD020",
-                    "TxnSignature" : "304502210080EB23E78A841DDC5E3A4F10DE6EAF052207D6B519BF8954467ADB221B3F349002202CA458E8D4E4DE7176D27A91628545E7B295A5DFC8ADF0B5CD3E279B6FA02998"
+                    "TxnSignature" : "{sig}"
                 }
             }
         ],
@@ -1818,7 +1829,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Account": "r9zN9x52FiCFAcicCLMQKbj1nxYhxJbbSy",
         "Amount": "1000000000",
         "DeliverMax": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment"
     }
 })",
@@ -1840,7 +1851,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers" : [
@@ -1848,7 +1859,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
                 "Signer" : {
                     "Account" : "rPcNzota6B8YBokhYtcTNqQVCngtbnWfux",
                     "SigningPubKey" : "02FE36A690D6973D55F88553F5D2C4202DE75F2CF8A6D0E17C70AC223F044501F8",
-                    "TxnSignature" : "3045022100909D01399AFFAD1E30D250CE61F93975B7F61E47B5244D78C3E86D9806535D95022012E389E0ACB016334052B7FE07FA6CEFDC8BE82CB410FA841D5049641C89DC8F"
+                    "TxnSignature" : "{sig}"
                 }
             }
         ],
@@ -1874,7 +1885,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -1933,7 +1944,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Signers": [
             {
@@ -1966,7 +1977,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Signers": [
             {
@@ -1999,7 +2010,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2037,7 +2048,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Signers": [
             {
@@ -2069,7 +2080,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "command": "submit_multisigned",
     "tx_json": {
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2103,7 +2114,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "NotAnAccount",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2137,7 +2148,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rDg53Haik2475DJx8bjMDSDPj4VX7htaMd",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2171,7 +2182,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Sequence": 0,
         "Signers": [
             {
@@ -2204,7 +2215,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50.1,
         "Sequence": 0,
         "Signers": [
@@ -2237,7 +2248,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "command": "submit_multisigned",
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50000000,
         "Sequence": 0,
         "Signers": [
@@ -2271,7 +2282,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "NotANumber",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2305,7 +2316,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "DeliverMax": "NotANumber",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2340,7 +2351,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2445,7 +2456,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "SigningPubKey": "",
@@ -2470,7 +2481,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": {
@@ -2500,7 +2511,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2527,7 +2538,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2573,7 +2584,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2612,7 +2623,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "DeliverMax": "10000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2640,7 +2651,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "10000000",
         "DeliverMax": "10000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "Signers": [
@@ -2671,7 +2682,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
         "DeliverMax": "1000000020",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "SigningPubKey": "",
@@ -2714,7 +2725,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "Fee": 50,
         "Sequence": 0,
         "SigningPubKey": "",
@@ -2741,9 +2752,9 @@ static constexpr TxnTestData kTxnTestArray[] = {
     "tx_json": {
         "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
         "Amount": "1000000000",
-        "Destination": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA",
+        "Destination": "{a}",
         "TransactionType": "Payment",
-        "Delegate": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA"
+        "Delegate": "{a}"
     }
 })",
         {
@@ -2815,7 +2826,7 @@ static constexpr TxnTestData kTxnTestArray[] = {
         "Amount": "1000000000",
         "Destination": "rJrxi4Wxev4bnAGVNP9YCdKPdAoKfAmcsi",
         "TransactionType": "Payment",
-        "Delegate": "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA"
+        "Delegate": "{a}"
     }
 })",
         {
@@ -3548,8 +3559,8 @@ public:
         using namespace std::chrono_literals;
         using namespace test::jtx;
         // Use jtx to set up a ledger so the tests will do the right thing.
-        Account const a{"a"};  // rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA
-        Account const g{"g"};  // rLPwWB1itaUGMV8kbMLLysjGkEpTM2Soy4
+        Account const a{"a"};
+        Account const g{"g"};
         auto const usd = g["USD"];
 
         // Account: rJrxi4Wxev4bnAGVNP9YCdKPdAoKfAmcsi
@@ -3601,15 +3612,56 @@ public:
             TestStuff{nullptr, transactionSubmitMultiSigned, "submit_multisigned", 3},
         };
 
+        // The test JSON names accounts a and g as {a} and {g}: their addresses
+        // come from their keys.
+        auto const fillAccounts = [&a, &g](std::string text) {
+            boost::algorithm::replace_all(text, "{a}", a.human());
+            boost::algorithm::replace_all(text, "{g}", g.human());
+            return text;
+        };
+
+        // A Signer's TxnSignature of {sig} becomes the signature of that
+        // signer over the transaction, which can name {a}. The signer is the
+        // master account or the phantom signer c, found by its SigningPubKey.
+        Account const c{"c", KeyType::Secp256k1};
+        auto const signSigners = [&](json::Value& req) {
+            json::Value const& request = req;
+            if (!request[jss::tx_json].isObject() ||
+                !request[jss::tx_json][sfSigners.jsonName].isArray())
+                return;
+            auto& signers = req[jss::tx_json][sfSigners.jsonName];
+            json::Value txJson = request[jss::tx_json];
+            txJson.removeMember(sfSigners.jsonName);
+            std::optional<STObject> tx;
+            for (auto& entry : signers)
+            {
+                auto& signer = entry[sfSigner.jsonName];
+                if (signer[sfTxnSignature.jsonName] != "{sig}")
+                    continue;
+                if (!tx)
+                    tx = STParsedJSONObject("tx_json", txJson).object;
+                Account const& who =
+                    signer[sfSigningPubKey.jsonName] == strHex(c.pk()) ? c : env.master;
+                if (!BEAST_EXPECT(tx && signer[sfSigningPubKey.jsonName] == strHex(who.pk())))
+                    return;
+                auto const prefix =
+                    signingPrefix(SignatureRole::Transaction, true, env.current()->rules());
+                signer[sfTxnSignature.jsonName] = strHex(
+                    sign(who.pk(), who.sk(), buildMultiSigningData(*tx, who.id(), prefix).slice()));
+            }
+        };
+
         for (auto testFunc : kTestFuncs)
         {
             // For each JSON test.
             for (auto const& txnTest : kTxnTestArray)
             {
                 json::Value req;
-                json::Reader().parse(txnTest.json, req);
+                json::Reader().parse(fillAccounts(txnTest.json), req);
                 if (rpc::containsError(req))
                     Throw<std::runtime_error>("Internal JSONRPC_test error.  Bad test JSON.");
+                signSigners(req);
+                nameDefaultKeyType(req);
 
                 static Role const kTestedRoles[] = {
                     Role::GUEST,
@@ -3647,7 +3699,7 @@ public:
 
                     auto const& expected = txnTest.expected[get<3>(testFunc)];
                     if (errToken == expected.token && errCode == expected.code &&
-                        errStr == expected.message)
+                        errStr == fillAccounts(expected.message))
                     {
                         pass();
                     }

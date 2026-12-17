@@ -30,6 +30,7 @@
 
 #include <xrpld/app/misc/TxQ.h>
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/hash/uhash.h>
@@ -41,6 +42,7 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/Serializer.h>
@@ -283,13 +285,12 @@ public:
         Env env{*this, testableAmendments()};
         Account const alice("alice", KeyType::Ed25519);
         Account const bob("bob", KeyType::Secp256k1);
-        Account const carol("carol");
+        Account const carol("carol", KeyType::Secp256k1);
         env.fund(XRP(10000), alice, bob);
 
         // Master key only
         env(noop(alice));
         env(noop(bob));
-        env(noop(alice), Sig("alice"), Ter(tefBAD_AUTH));
         env(noop(alice), Sig(Account("alice", KeyType::Secp256k1)), Ter(tefBAD_AUTH));
         env(noop(bob), Sig(Account("bob", KeyType::Ed25519)), Ter(tefBAD_AUTH));
         env(noop(alice), Sig(carol), Ter(tefBAD_AUTH));
@@ -692,6 +693,80 @@ public:
     }
 
     void
+    testDefaultKeyType()
+    {
+        testcase("Default key type");
+        using namespace jtx;
+
+        auto const typeName = [](Account const& account) {
+            auto const type = publicKeyType(account.pk());
+            return type ? std::string{to_string(*type)} : std::string{"none"};
+        };
+
+        auto const before = defaultKeyType();
+        BEAST_EXPECTS(before == KeyType::UNIT_TEST_KEY_TYPE, std::string{to_string(before)});
+        {
+            DefaultKeyTypeGuard const ed25519{KeyType::Ed25519};
+            BEAST_EXPECTS(
+                defaultKeyType() == KeyType::Ed25519, std::string{to_string(defaultKeyType())});
+
+            Env env{*this};
+            EnvSs envs{env};
+            Account const alice{"alice"};
+            Account const bob{"bob", KeyType::Secp256k1};
+            BEAST_EXPECTS(publicKeyType(alice.pk()) == KeyType::Ed25519, typeName(alice));
+            BEAST_EXPECTS(publicKeyType(bob.pk()) == KeyType::Secp256k1, typeName(bob));
+
+            // The genesis account does not follow the default.
+            BEAST_EXPECTS(
+                publicKeyType(Account::kMaster.pk()) == KeyType::Secp256k1,
+                typeName(Account::kMaster));
+            BEAST_EXPECT(env.master == Account::kMaster);
+
+            env.fund(XRP(10'000), alice, bob);
+            env.close();
+            env(pay(alice, bob, XRP(100)));
+            env.close();
+            env.require(Balance(bob, XRP(10'100)));
+
+            // The server signs with the key type of the account.
+            {
+                envs(noop(alice), Fee(kNone), Seq(kNone))();
+
+                auto const tx = env.tx();
+                if (BEAST_EXPECT(tx))
+                {
+                    BEAST_EXPECTS(
+                        makeSlice(tx->getSigningPubKey()) == alice.pk().slice(),
+                        strHex(tx->getSigningPubKey()));
+                }
+            }
+            {
+                auto const params = json::Value(json::ValueType::Object);
+                envs(noop(alice), Fee(kNone), Seq(kNone))(params);
+
+                auto const tx = env.tx();
+                if (BEAST_EXPECT(tx))
+                {
+                    BEAST_EXPECTS(
+                        makeSlice(tx->getSigningPubKey()) == alice.pk().slice(),
+                        strHex(tx->getSigningPubKey()));
+                }
+            }
+
+            // A nested guard restores the type of the outer guard.
+            {
+                DefaultKeyTypeGuard const secp256k1{KeyType::Secp256k1};
+                Account const carol{"carol"};
+                BEAST_EXPECTS(publicKeyType(carol.pk()) == KeyType::Secp256k1, typeName(carol));
+            }
+            BEAST_EXPECTS(
+                defaultKeyType() == KeyType::Ed25519, std::string{to_string(defaultKeyType())});
+        }
+        BEAST_EXPECTS(defaultKeyType() == before, std::string{to_string(defaultKeyType())});
+    }
+
+    void
     testSignAndSubmit()
     {
         using namespace jtx;
@@ -881,6 +956,7 @@ public:
         testEnv();
         testRequire();
         testKeyType();
+        testDefaultKeyType();
         testPayments();
         testFailHard();
         testMultiSign();

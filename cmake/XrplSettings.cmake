@@ -28,6 +28,10 @@ if(tests)
     if(NOT UNIT_TEST_REFERENCE_FEE)
         set(UNIT_TEST_REFERENCE_FEE "10" CACHE STRING "")
     endif()
+    # This setting allows making a separate workflow to test account key types other than default Secp256k1
+    if(NOT UNIT_TEST_KEY_TYPE)
+        set(UNIT_TEST_KEY_TYPE "Secp256k1" CACHE STRING "")
+    endif()
 endif()
 
 option(benchmark "Build benchmarks" ON)

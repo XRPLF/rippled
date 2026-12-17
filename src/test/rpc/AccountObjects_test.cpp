@@ -1,5 +1,6 @@
 // cspell:words unstepped
 #include <test/jtx/AMM.h>
+#include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
@@ -22,15 +23,17 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
-#include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -39,94 +42,17 @@
 #include <xrpl/tx/transactors/nft/NFTokenMint.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>  // IWYU pragma: keep
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <string>
 #include <vector>
 
 namespace xrpl::test {
-
-static char const* gBobAccountObjects[] = {
-    R"json({
-  "Account" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-  "BookDirectory" : "50AD0A9E54D2B381288D535EB724E4275FFBF41580D28A925D038D7EA4C68000",
-  "BookNode" : "0",
-  "Flags" : 65536,
-  "LedgerEntryType" : "Offer",
-  "OwnerNode" : "0",
-  "Sequence" : 6,
-  "TakerGets" : {
-    "currency" : "USD",
-    "issuer" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-    "value" : "1"
-  },
-  "TakerPays" : "100000000",
-  "index" : "29665262716C19830E26AEEC0916E476FC7D8EF195FF3B4F06829E64F82A3B3E"
-})json",
-    R"json({
-    "Balance" : {
-        "currency" : "USD",
-        "issuer" : "rrrrrrrrrrrrrrrrrrrrBZbvji",
-        "value" : "-1000"
-    },
-    "Flags" : 131072,
-    "HighLimit" : {
-        "currency" : "USD",
-        "issuer" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-        "value" : "1000"
-    },
-    "HighNode" : "0",
-    "LedgerEntryType" : "RippleState",
-    "LowLimit" : {
-        "currency" : "USD",
-        "issuer" : "r9cZvwKU3zzuZK9JFovGg1JC5n7QiqNL8L",
-        "value" : "0"
-    },
-    "LowNode" : "0",
-    "index" : "D13183BCFFC9AAC9F96AEBB5F66E4A652AD1F5D10273AEB615478302BEBFD4A4"
-})json",
-    R"json({
-    "Balance" : {
-        "currency" : "USD",
-        "issuer" : "rrrrrrrrrrrrrrrrrrrrBZbvji",
-        "value" : "-1000"
-    },
-    "Flags" : 131072,
-    "HighLimit" : {
-        "currency" : "USD",
-        "issuer" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-        "value" : "1000"
-    },
-    "HighNode" : "0",
-    "LedgerEntryType" : "RippleState",
-    "LowLimit" : {
-        "currency" : "USD",
-        "issuer" : "r32rQHyesiTtdWFU7UJVtff4nCR5SHCbJW",
-        "value" : "0"
-    },
-    "LowNode" : "0",
-    "index" : "D89BC239086183EB9458C396E643795C1134963E6550E682A190A5F021766D43"
-})json",
-    R"json({
-    "Account" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-    "BookDirectory" : "B025997A323F5C3E03DDF1334471F5984ABDE31C59D463525D038D7EA4C68000",
-    "BookNode" : "0",
-    "Flags" : 65536,
-    "LedgerEntryType" : "Offer",
-    "OwnerNode" : "0",
-    "Sequence" : 7,
-    "TakerGets" : {
-        "currency" : "USD",
-        "issuer" : "r32rQHyesiTtdWFU7UJVtff4nCR5SHCbJW",
-        "value" : "1"
-    },
-    "TakerPays" : "100000000",
-    "index" : "F03ABE26CB8C5F4AFB31A86590BD25C64C5756FCE5CE9704C27AFE291A4A29A1"
-})json",
-};
 
 class AccountObjects_test : public beast::unit_test::Suite
 {
@@ -324,12 +250,83 @@ public:
         env(pay(gw1, bob, usD1(1000)));
         env(pay(gw2, bob, usD2(1000)));
 
+        auto const bobSeq = env.seq(bob);
         env(offer(bob, XRP(100), bob["USD"](1)), Txflags(tfPassive));
         env(offer(bob, XRP(100), usD1(1)), Txflags(tfPassive));
 
+        // account_objects lists bob's owner directory, which is sorted by key
+        // (ApplyView::dirInsert). The two trust lines are the entries of type
+        // state.
+        std::array<uint256, 4> keys{
+            keylet::offer(bob, SeqProxy::rawSequence(bobSeq)).key,
+            keylet::trustLine(bob, usD1).key,
+            keylet::trustLine(bob, usD2).key,
+            keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key,
+        };
+        std::ranges::sort(keys);
+
+        // The expected entries, built from the transactions above: a passive
+        // offer of 1 USD for 100 XRP in the book of its quality, and a trust
+        // line where bob holds 1000 USD of a limit of 1000.
+        auto const usdJson = [](AccountID const& issuer, char const* value) {
+            json::Value v;
+            v[jss::currency] = "USD";
+            v[jss::issuer] = toBase58(issuer);
+            v[jss::value] = value;
+            return v;
+        };
+        auto const offerJson = [&](std::uint32_t seq, IOU const& gets) {
+            json::Value v;
+            v[sfAccount.jsonName] = bob.human();
+            Book const book{xrpIssue(), gets.issue(), std::nullopt};
+            v[sfBookDirectory.jsonName] =
+                to_string(keylet::quality(keylet::book(book), getRate(gets(1), XRP(100))).key);
+            v[sfBookNode.jsonName] = "0";
+            v[sfFlags.jsonName] = static_cast<std::uint32_t>(lsfPassive);
+            v[sfLedgerEntryType.jsonName] = jss::Offer;
+            v[sfOwnerNode.jsonName] = "0";
+            v[sfSequence.jsonName] = seq;
+            v[sfTakerGets.jsonName] = usdJson(gets.account.id(), "1");
+            v[sfTakerPays.jsonName] = "100000000";
+            v[jss::index] = to_string(keylet::offer(bob, SeqProxy::rawSequence(seq)).key);
+            return v;
+        };
+        auto const lineJson = [&](Account const& gw) {
+            // The account with the lower ID is the low side of the line, and
+            // the balance is held from the low side.
+            bool const bobLow = bob.id() < gw.id();
+            json::Value v;
+            v[sfBalance.jsonName] = usdJson(noAccount(), bobLow ? "1000" : "-1000");
+            v[sfFlags.jsonName] =
+                static_cast<std::uint32_t>(bobLow ? lsfLowReserve : lsfHighReserve);
+            v[sfLowLimit.jsonName] = usdJson(bobLow ? bob : gw, bobLow ? "1000" : "0");
+            v[sfHighLimit.jsonName] = usdJson(bobLow ? gw : bob, bobLow ? "0" : "1000");
+            v[sfLowNode.jsonName] = "0";
+            v[sfHighNode.jsonName] = "0";
+            v[sfLedgerEntryType.jsonName] = jss::RippleState;
+            v[jss::index] = to_string(keylet::trustLine(bob, gw["USD"]).key);
+            return v;
+        };
+        std::map<uint256, json::Value> const expected{
+            {
+                keylet::offer(bob, SeqProxy::rawSequence(bobSeq)).key,
+                offerJson(bobSeq, bob["USD"]),
+            },
+            {
+                keylet::offer(bob, SeqProxy::rawSequence(bobSeq + 1)).key,
+                offerJson(bobSeq + 1, usD1),
+            },
+            {keylet::trustLine(bob, usD1).key, lineJson(gw1)},
+            {keylet::trustLine(bob, usD2).key, lineJson(gw2)},
+        };
         json::Value bobj[4];
+        std::vector<json::Value> bobLines;
         for (int i = 0; i < 4; ++i)
-            json::Reader{}.parse(gBobAccountObjects[i], bobj[i]);
+        {
+            bobj[i] = expected.at(keys[i]);
+            if (bobj[i][sfLedgerEntryType.jsonName] == jss::RippleState)
+                bobLines.push_back(bobj[i]);
+        }
 
         // test 'unstepped'
         // i.e. request account objects without explicit limit/marker paging
@@ -362,7 +359,7 @@ public:
                 auto& aobj = resp[jss::result][jss::account_objects][i];
                 aobj.removeMember("PreviousTxnID");
                 aobj.removeMember("PreviousTxnLgrSeq");
-                BEAST_EXPECT(aobj == bobj[i + 1]);
+                BEAST_EXPECT(aobj == bobLines[i]);
             }
         }
         // test stepped one-at-a-time with limit=1, resume from prev marker

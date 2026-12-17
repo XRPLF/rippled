@@ -696,7 +696,8 @@ class Batch_test : public beast::unit_test::Suite
         auto const alice = Account("alice");
         auto const bob = Account("bob");
         auto const carol = Account("carol");
-        auto const dave = Account("dave");
+        // The "Wrong publicKey type" case signs with the Ed25519 key of "dave".
+        auto const dave = Account("dave", KeyType::Secp256k1);
         auto const elsa = Account("elsa");
         auto const frank = Account("frank");
         auto const phantom = Account("phantom");

@@ -29,13 +29,13 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/core/Job.h>
 #include <xrpl/core/JobQueue.h>
-#include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STParsedJSON.h>
@@ -904,6 +904,42 @@ public:
         BEAST_EXPECT(equal(sa, Account("alice")["USD"](5)));
     }
 
+    // The expected JSON of the USD trust line between a and b: the limit that each sets, whether
+    // each holds a reserve for the line, and the balance that a holds. The account with the lower
+    // ID owns the low side (TrustSet::doApply), and sfBalance is the balance of the low side.
+    static json::Value
+    usdLineJson(
+        AccountID const& a,
+        std::string const& aLimit,
+        bool aReserve,
+        AccountID const& b,
+        std::string const& bLimit,
+        bool bReserve,
+        int aHolds)
+    {
+        auto const amount = [](AccountID const& issuer, std::string const& value) {
+            json::Value v;
+            v[jss::currency] = "USD";
+            v[jss::issuer] = toBase58(issuer);
+            v[jss::value] = value;
+            return v;
+        };
+        bool const aLow = a < b;
+        std::string const aSide = aLow ? "Low" : "High";
+        std::string const bSide = aLow ? "High" : "Low";
+        json::Value jv;
+        jv[sfBalance.fieldName] = amount(noAccount(), std::to_string(aLow ? aHolds : -aHolds));
+        std::uint32_t const aReserveFlag = aLow ? lsfLowReserve : lsfHighReserve;
+        std::uint32_t const bReserveFlag = aLow ? lsfHighReserve : lsfLowReserve;
+        jv[sfFlags.fieldName] = (aReserve ? aReserveFlag : 0u) | (bReserve ? bReserveFlag : 0u);
+        jv[aSide + "Limit"] = amount(a, aLimit);
+        jv[aSide + "Node"] = "0";
+        jv[bSide + "Limit"] = amount(b, bLimit);
+        jv[bSide + "Node"] = "0";
+        jv[sfLedgerEntryType.fieldName] = jss::RippleState;
+        return jv;
+    }
+
     void
     qualityPathsQualitySetAndTest()
     {
@@ -916,32 +952,11 @@ public:
             Json("{\"" + sfQualityIn.fieldName + "\": 2000}"),
             Json("{\"" + sfQualityOut.fieldName + "\": 1400000000}"));
 
-        json::Value jv;
-        json::Reader().parse(
-            R"({
-                "Balance" : {
-                    "currency" : "USD",
-                    "issuer" : "rrrrrrrrrrrrrrrrrrrrBZbvji",
-                    "value" : "0"
-                },
-                "Flags" : 131072,
-                "HighLimit" : {
-                    "currency" : "USD",
-                    "issuer" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-                    "value" : "1000"
-                },
-                "HighNode" : "0",
-                "HighQualityIn" : 2000,
-                "HighQualityOut" : 1400000000,
-                "LedgerEntryType" : "RippleState",
-                "LowLimit" : {
-                    "currency" : "USD",
-                    "issuer" : "rG1QQv2nh2gr7RCZ1P8YYcBUKCCN633jCn",
-                    "value" : "0"
-                },
-                "LowNode" : "0"
-            })",
-            jv);
+        // bob sets the limit and the qualities, and holds the reserve.
+        json::Value jv = usdLineJson(Account("alice"), "0", false, Account("bob"), "1000", true, 0);
+        std::string const bobSide = Account("bob").id() < Account("alice").id() ? "Low" : "High";
+        jv[bobSide + "QualityIn"] = 2000;
+        jv[bobSide + "QualityOut"] = 1400000000;
 
         auto const jvL = env.le(keylet::trustLine(Account("bob").id(), Account("alice")["USD"]))
                              ->getJson(JsonOptions::Values::None);
@@ -960,30 +975,8 @@ public:
         env.trust(Account("bob")["USD"](1000), "alice");
         env.trust(Account("alice")["USD"](1000), "bob");
 
-        json::Value jv;
-        json::Reader().parse(
-            R"({
-                "Balance" : {
-                    "currency" : "USD",
-                    "issuer" : "rrrrrrrrrrrrrrrrrrrrBZbvji",
-                    "value" : "0"
-                },
-                "Flags" : 196608,
-                "HighLimit" : {
-                    "currency" : "USD",
-                    "issuer" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-                    "value" : "1000"
-                },
-                "HighNode" : "0",
-                "LedgerEntryType" : "RippleState",
-                "LowLimit" : {
-                    "currency" : "USD",
-                    "issuer" : "rG1QQv2nh2gr7RCZ1P8YYcBUKCCN633jCn",
-                    "value" : "1000"
-                },
-                "LowNode" : "0"
-            })",
-            jv);
+        json::Value const jv =
+            usdLineJson(Account("alice"), "1000", true, Account("bob"), "1000", true, 0);
 
         auto const jvL = env.le(keylet::trustLine(Account("bob").id(), Account("alice")["USD"]))
                              ->getJson(JsonOptions::Values::None);
@@ -1008,33 +1001,9 @@ public:
         env(pay("bob", "alice", Account("bob")["USD"](50)));
         env.trust(Account("bob")["USD"](0), "alice");
 
-        json::Value jv;
-        json::Reader().parse(
-            R"({
-                "Balance" :
-                {
-                    "currency" : "USD",
-                    "issuer" : "rrrrrrrrrrrrrrrrrrrrBZbvji",
-                    "value" : "50"
-                },
-                "Flags" : 65536,
-                "HighLimit" :
-                {
-                    "currency" : "USD",
-                    "issuer" : "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-                    "value" : "0"
-                },
-                "HighNode" : "0",
-                "LedgerEntryType" : "RippleState",
-                "LowLimit" :
-                {
-                    "currency" : "USD",
-                    "issuer" : "rG1QQv2nh2gr7RCZ1P8YYcBUKCCN633jCn",
-                    "value" : "0"
-                },
-                "LowNode" : "0"
-            })",
-            jv);
+        // alice holds 50 and the reserve after bob clears his limit.
+        json::Value const jv =
+            usdLineJson(Account("alice"), "0", true, Account("bob"), "0", false, 50);
 
         auto const jvL = env.le(keylet::trustLine(Account("alice").id(), Account("bob")["USD"]))
                              ->getJson(JsonOptions::Values::None);

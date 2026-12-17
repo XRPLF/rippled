@@ -32,6 +32,7 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <optional>
 #include <string>
@@ -814,8 +815,7 @@ class Transaction_test : public beast::unit_test::Suite
             BEAST_EXPECT(result[jss::result][jss::validated] == true);
             BEAST_EXPECT(result[jss::result][jss::ledger_index] == 4);
             BEAST_EXPECT(
-                result[jss::result][jss::ledger_hash] ==
-                "CBA44903F72735C7BC0803388C319299E7AF09DEE2CDD6E454512DC4382EB1ED");
+                result[jss::result][jss::ledger_hash] == to_string(env.closed()->header().hash));
         }
 
         for (auto memberIt = expected.begin(); memberIt != expected.end(); memberIt++)
@@ -854,9 +854,6 @@ class Transaction_test : public beast::unit_test::Suite
 
         env.fund(XRP(1000000), alice, gw);
         std::shared_ptr<STTx const> const txn = env.tx();
-        BEAST_EXPECT(
-            to_string(txn->getTransactionID()) ==
-            "3F8BDE5A5F82C4F4708E5E9255B713E303E6E1A371FD5C7A704AFD1387C23981");
         env.close();
         std::shared_ptr<STObject const> const meta =
             env.closed()->txRead(txn->getTransactionID()).second;
@@ -878,7 +875,11 @@ class Transaction_test : public beast::unit_test::Suite
             BEAST_EXPECT(result[jss::result][jss::validated] == true);
             BEAST_EXPECT(result[jss::result][jss::hash] == to_string(txn->getTransactionID()));
             BEAST_EXPECT(result[jss::result][jss::ledger_index] == 3);
-            BEAST_EXPECT(result[jss::result][jss::ctid] == "C000000300030000");
+            // The CTID holds the ledger sequence, the index of the transaction
+            // in the ledger and the network ID.
+            BEAST_EXPECT(
+                result[jss::result][jss::ctid] ==
+                std::format("C{:07X}{:04X}{:04X}", 3, meta->getFieldU32(sfTransactionIndex), 0));
 
             if (apiVersion > 1)
             {
@@ -886,7 +887,7 @@ class Transaction_test : public beast::unit_test::Suite
                 BEAST_EXPECT(result[jss::result][jss::meta_blob] == expectedMetaBlob);
                 BEAST_EXPECT(
                     result[jss::result][jss::ledger_hash] ==
-                    "3DAA1AD2334EA6F69EEEB0454E52FC64CA9209E8EF86BE72CF1D54A2ABC6BA05");
+                    to_string(env.closed()->header().hash));
                 BEAST_EXPECT(result[jss::result][jss::close_time_iso] == "2000-01-01T00:00:10Z");
             }
             else

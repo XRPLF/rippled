@@ -14,16 +14,20 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STParsedJSON.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/jss.h>
 
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -114,4 +118,40 @@ cmdToJSONRPC(std::vector<std::string> const& args, beast::Journal j, unsigned in
         jv[jss::id] = paramsObj[jss::id];
     return jv;
 }
+
+bool
+nameDefaultKeyType(json::Value& params)
+{
+    auto const type = defaultKeyType();
+    if (type == KeyType::Secp256k1 || !params.isObject() || !params.isMember(jss::secret) ||
+        !params[jss::secret].isString() || params.isMember(jss::key_type))
+        return false;
+
+    // sign_for names the signer in `account`. The delegate signs a delegated
+    // transaction. The other signing requests sign for the account of the
+    // transaction.
+    json::Value const& request = params;
+    auto const& txJson = request[jss::tx_json];
+    auto const& account = [&] -> json::Value const& {
+        if (request.isMember(jss::account))
+            return request[jss::account];
+        if (txJson.isMember(sfDelegate.jsonName))
+            return txJson[sfDelegate.jsonName];
+        return txJson[jss::Account];
+    }();
+    if (!account.isString())
+        return false;
+
+    auto const secret = params[jss::secret].asString();
+    auto const id = parseBase58<AccountID>(account.asString());
+    auto const seed = parseGenericSeed(secret);
+    if (!id || !seed || calcAccountID(generateKeyPair(type, *seed).first) != *id)
+        return false;
+
+    params.removeMember(jss::secret);
+    params[jss::passphrase] = secret;
+    params[jss::key_type] = to_string(type);
+    return true;
+}
+
 }  // namespace xrpl::test::jtx

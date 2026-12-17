@@ -1022,10 +1022,10 @@ public:
         BEAST_EXPECT(env.seq(alice) == aliceSeq + 1);
 
         // Multisign a ttTRUST_SET
-        env(trust("alice", usd(100)),
+        env(trust(alice, usd(100)),
             Msig(becky, bogie_),
             Fee(3 * baseFee),
-            Require(Lines("alice", 1)));
+            Require(Lines(alice, 1)));
         env.close();
         env.require(Owners(alice, 2));
 

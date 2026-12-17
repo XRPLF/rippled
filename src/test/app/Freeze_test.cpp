@@ -49,6 +49,8 @@ class Freeze_test : public beast::unit_test::Suite
         Account const g1{"G1"};
         Account const alice{"alice"};
         Account const bob{"bob"};
+        auto const g1Side = trustLineSide(g1, bob);
+        auto const bobSide = trustLineSide(bob, g1);
 
         env.fund(XRP(1000), g1, alice, bob);
         env.close();
@@ -96,16 +98,15 @@ class Freeze_test : public beast::unit_test::Suite
             // Is created via a TrustSet with SetFreeze flag
             //   test: sets LowFreeze | HighFreeze flags
             env(trust(g1, bob["USD"](0), tfSetFreeze));
-            auto affected =
-                env.meta()->getJson(JsonOptions::Values::None)[sfAffectedNodes.fieldName];
-            if (!BEAST_EXPECT(checkArraySize(affected, 2u)))
+            auto const meta = env.meta()->getJson(JsonOptions::Values::None);
+            if (!BEAST_EXPECT(checkArraySize(meta[sfAffectedNodes.fieldName], 2u)))
                 return;
-            auto ff = affected[1u][sfModifiedNode.fieldName][sfFinalFields.fieldName];
+            auto ff = affectedNodeFields(meta, sfModifiedNode, jss::RippleState, bob);
             BEAST_EXPECT(
-                ff[sfLowLimit.fieldName] ==
+                ff[g1Side.limit.fieldName] ==
                 g1["USD"](0).value().getJson(JsonOptions::Values::None));
-            BEAST_EXPECT(ff[jss::Flags].asUInt() & lsfLowFreeze);
-            BEAST_EXPECT(!(ff[jss::Flags].asUInt() & lsfHighFreeze));
+            BEAST_EXPECT(ff[jss::Flags].asUInt() & g1Side.freeze);
+            BEAST_EXPECT(!(ff[jss::Flags].asUInt() & bobSide.freeze));
             env.close();
         }
 
@@ -113,16 +114,18 @@ class Freeze_test : public beast::unit_test::Suite
             // Account with line frozen by issuer
             //    test: can buy more assets on that line
             env(offer(bob, g1["USD"](5), XRP(25)));
-            auto affected =
-                env.meta()->getJson(JsonOptions::Values::None)[sfAffectedNodes.fieldName];
-            if (!BEAST_EXPECT(checkArraySize(affected, 5u)))
+            auto const meta = env.meta()->getJson(JsonOptions::Values::None);
+            if (!BEAST_EXPECT(checkArraySize(meta[sfAffectedNodes.fieldName], 5u)))
                 return;
-            auto ff = affected[3u][sfModifiedNode.fieldName][sfFinalFields.fieldName];
+            auto ff = affectedNodeFields(meta, sfModifiedNode, jss::RippleState, bob);
             BEAST_EXPECT(
-                ff[sfHighLimit.fieldName] ==
+                ff[bobSide.limit.fieldName] ==
                 bob["USD"](100).value().getJson(JsonOptions::Values::None));
-            auto const amt = STAmount{Issue{toCurrency("USD"), noAccount()}, -15}.value().getJson(
-                JsonOptions::Values::None);
+            // sfBalance is the balance of the low account: bob holds 15.
+            auto const amt =
+                STAmount{Issue{toCurrency("USD"), noAccount()}, bob.id() < g1.id() ? 15 : -15}
+                    .value()
+                    .getJson(JsonOptions::Values::None);
             BEAST_EXPECT(ff[sfBalance.fieldName] == amt);
             env.close();
         }
@@ -179,16 +182,15 @@ class Freeze_test : public beast::unit_test::Suite
             // Is cleared via a TrustSet with ClearFreeze flag
             //    test: sets LowFreeze | HighFreeze flags
             env(trust(g1, bob["USD"](0), tfClearFreeze));
-            auto affected =
-                env.meta()->getJson(JsonOptions::Values::None)[sfAffectedNodes.fieldName];
-            if (!BEAST_EXPECT(checkArraySize(affected, 2u)))
+            auto const meta = env.meta()->getJson(JsonOptions::Values::None);
+            if (!BEAST_EXPECT(checkArraySize(meta[sfAffectedNodes.fieldName], 2u)))
                 return;
-            auto ff = affected[1u][sfModifiedNode.fieldName][sfFinalFields.fieldName];
+            auto ff = affectedNodeFields(meta, sfModifiedNode, jss::RippleState, bob);
             BEAST_EXPECT(
-                ff[sfLowLimit.fieldName] ==
+                ff[g1Side.limit.fieldName] ==
                 g1["USD"](0).value().getJson(JsonOptions::Values::None));
-            BEAST_EXPECT(!(ff[jss::Flags].asUInt() & lsfLowFreeze));
-            BEAST_EXPECT(!(ff[jss::Flags].asUInt() & lsfHighFreeze));
+            BEAST_EXPECT(!(ff[jss::Flags].asUInt() & g1Side.freeze));
+            BEAST_EXPECT(!(ff[jss::Flags].asUInt() & bobSide.freeze));
             env.close();
         }
     }
@@ -203,6 +205,8 @@ class Freeze_test : public beast::unit_test::Suite
 
         Account const g1{"G1"};
         Account const a1{"A1"};
+        auto const g1Side = trustLineSide(g1, a1);
+        auto const a1Side = trustLineSide(a1, g1);
 
         env.fund(XRP(10000), g1, a1);
         env.close();
@@ -216,10 +220,10 @@ class Freeze_test : public beast::unit_test::Suite
             //  transaction
             env(trust(g1, a1["USD"](0), tfSetFreeze | tfSetDeepFreeze));
             {
-                auto const flags = getTrustlineFlags(env, 2u, 1u);
-                BEAST_EXPECT(flags & lsfLowFreeze);
-                BEAST_EXPECT(flags & lsfLowDeepFreeze);
-                BEAST_EXPECT(!(flags & (lsfHighFreeze | lsfHighDeepFreeze)));
+                auto const flags = getTrustlineFlags(env, 2u, a1);
+                BEAST_EXPECT(flags & g1Side.freeze);
+                BEAST_EXPECT(flags & g1Side.deepFreeze);
+                BEAST_EXPECT(!(flags & (a1Side.freeze | a1Side.deepFreeze)));
                 env.close();
             }
 
@@ -227,9 +231,9 @@ class Freeze_test : public beast::unit_test::Suite
             //  transaction
             env(trust(g1, a1["USD"](0), tfClearFreeze | tfClearDeepFreeze));
             {
-                auto const flags = getTrustlineFlags(env, 2u, 1u);
-                BEAST_EXPECT(!(flags & (lsfLowFreeze | lsfLowDeepFreeze)));
-                BEAST_EXPECT(!(flags & (lsfHighFreeze | lsfHighDeepFreeze)));
+                auto const flags = getTrustlineFlags(env, 2u, a1);
+                BEAST_EXPECT(!(flags & (g1Side.freeze | g1Side.deepFreeze)));
+                BEAST_EXPECT(!(flags & (a1Side.freeze | a1Side.deepFreeze)));
                 env.close();
             }
 
@@ -242,10 +246,10 @@ class Freeze_test : public beast::unit_test::Suite
             //  test: Issuer deep freezing already frozen trust line
             env(trust(g1, a1["USD"](0), tfSetDeepFreeze));
             {
-                auto const flags = getTrustlineFlags(env, 2u, 1u);
-                BEAST_EXPECT(flags & lsfLowFreeze);
-                BEAST_EXPECT(flags & lsfLowDeepFreeze);
-                BEAST_EXPECT(!(flags & (lsfHighFreeze | lsfHighDeepFreeze)));
+                auto const flags = getTrustlineFlags(env, 2u, a1);
+                BEAST_EXPECT(flags & g1Side.freeze);
+                BEAST_EXPECT(flags & g1Side.deepFreeze);
+                BEAST_EXPECT(!(flags & (a1Side.freeze | a1Side.deepFreeze)));
                 env.close();
             }
 
@@ -253,10 +257,10 @@ class Freeze_test : public beast::unit_test::Suite
             //  flags are independent
             env(trust(a1, g1["USD"](0), tfClearFreeze | tfClearDeepFreeze));
             {
-                auto const flags = getTrustlineFlags(env, 2u, 1u);
-                BEAST_EXPECT(flags & lsfLowFreeze);
-                BEAST_EXPECT(flags & lsfLowDeepFreeze);
-                BEAST_EXPECT(!(flags & (lsfHighFreeze | lsfHighDeepFreeze)));
+                auto const flags = getTrustlineFlags(env, 2u, a1);
+                BEAST_EXPECT(flags & g1Side.freeze);
+                BEAST_EXPECT(flags & g1Side.deepFreeze);
+                BEAST_EXPECT(!(flags & (a1Side.freeze | a1Side.deepFreeze)));
                 env.close();
             }
 
@@ -267,10 +271,10 @@ class Freeze_test : public beast::unit_test::Suite
             //  effect
             env(trust(g1, a1["USD"](0), tfClearDeepFreeze));
             {
-                auto const flags = getTrustlineFlags(env, 2u, 1u);
-                BEAST_EXPECT(flags & lsfLowFreeze);
-                BEAST_EXPECT(!(flags & lsfLowDeepFreeze));
-                BEAST_EXPECT(!(flags & (lsfHighFreeze | lsfHighDeepFreeze)));
+                auto const flags = getTrustlineFlags(env, 2u, a1);
+                BEAST_EXPECT(flags & g1Side.freeze);
+                BEAST_EXPECT(!(flags & g1Side.deepFreeze));
+                BEAST_EXPECT(!(flags & (a1Side.freeze | a1Side.deepFreeze)));
                 env.close();
             }
         }
@@ -294,6 +298,7 @@ class Freeze_test : public beast::unit_test::Suite
 
         Account const g1{"G1"};
         Account const a1{"A1"};
+        auto const g1Side = trustLineSide(g1, a1);
 
         env.fund(XRP(10000), g1, a1);
         env.close();
@@ -301,8 +306,8 @@ class Freeze_test : public beast::unit_test::Suite
         // test: can create frozen trustline
         {
             env(trust(g1, a1["USD"](1000), tfSetFreeze));
-            auto const flags = getTrustlineFlags(env, 5u, 3u, false);
-            BEAST_EXPECT(flags & lsfLowFreeze);
+            auto const flags = getTrustlineFlags(env, 5u, a1, false);
+            BEAST_EXPECT(flags & g1Side.freeze);
             env.close();
             env.require(Lines(a1, 1));
         }
@@ -325,9 +330,9 @@ class Freeze_test : public beast::unit_test::Suite
         if (features[featureDeepFreeze])
         {
             env(trust(g1, a1["USD"](1000), tfSetFreeze | tfSetDeepFreeze));
-            auto const flags = getTrustlineFlags(env, 5u, 3u, false);
-            BEAST_EXPECT(flags & lsfLowFreeze);
-            BEAST_EXPECT(flags & lsfLowDeepFreeze);
+            auto const flags = getTrustlineFlags(env, 5u, a1, false);
+            BEAST_EXPECT(flags & g1Side.freeze);
+            BEAST_EXPECT(flags & g1Side.deepFreeze);
             env.close();
             env.require(Lines(a1, 1));
         }
@@ -535,6 +540,10 @@ class Freeze_test : public beast::unit_test::Suite
         Account const a1{"A1"};
         Account const frozenAcc{"A2"};
         Account const deepFrozenAcc{"A3"};
+        auto const g1Frozen = trustLineSide(g1, frozenAcc);
+        auto const frozenSide = trustLineSide(frozenAcc, g1);
+        auto const g1DeepFrozen = trustLineSide(g1, deepFrozenAcc);
+        auto const deepFrozenSide = trustLineSide(deepFrozenAcc, g1);
 
         env.fund(XRP(12000), g1);
         env.fund(XRP(1000), a1);
@@ -555,18 +564,18 @@ class Freeze_test : public beast::unit_test::Suite
         // freeze and clearing of freeze separately
         env(trust(g1, frozenAcc["USD"](0), tfSetFreeze));
         {
-            auto const flags = getTrustlineFlags(env, 2u, 1u);
-            BEAST_EXPECT(flags & lsfLowFreeze);
-            BEAST_EXPECT(!(flags & lsfHighFreeze));
+            auto const flags = getTrustlineFlags(env, 2u, frozenAcc);
+            BEAST_EXPECT(flags & g1Frozen.freeze);
+            BEAST_EXPECT(!(flags & frozenSide.freeze));
         }
         if (features[featureDeepFreeze])
         {
             env(trust(g1, deepFrozenAcc["USD"](0), tfSetFreeze | tfSetDeepFreeze));
             {
-                auto const flags = getTrustlineFlags(env, 2u, 1u);
-                BEAST_EXPECT(!(flags & (lsfLowFreeze | lsfLowDeepFreeze)));
-                BEAST_EXPECT(flags & lsfHighFreeze);
-                BEAST_EXPECT(flags & lsfHighDeepFreeze);
+                auto const flags = getTrustlineFlags(env, 2u, deepFrozenAcc);
+                BEAST_EXPECT(!(flags & (deepFrozenSide.freeze | deepFrozenSide.deepFreeze)));
+                BEAST_EXPECT(flags & g1DeepFrozen.freeze);
+                BEAST_EXPECT(flags & g1DeepFrozen.deepFreeze);
             }
         }
         env.close();
@@ -619,8 +628,8 @@ class Freeze_test : public beast::unit_test::Suite
         //  test: can clear freeze on account
         env(trust(g1, frozenAcc["USD"](0), tfClearFreeze));
         {
-            auto const flags = getTrustlineFlags(env, 2u, 1u);
-            BEAST_EXPECT(!(flags & lsfLowFreeze));
+            auto const flags = getTrustlineFlags(env, 2u, frozenAcc);
+            BEAST_EXPECT(!(flags & g1Frozen.freeze));
         }
 
         if (features[featureDeepFreeze])
@@ -628,9 +637,9 @@ class Freeze_test : public beast::unit_test::Suite
             //  test: can clear deep freeze on account
             env(trust(g1, deepFrozenAcc["USD"](0), tfClearDeepFreeze));
             {
-                auto const flags = getTrustlineFlags(env, 2u, 1u);
-                BEAST_EXPECT(flags & lsfHighFreeze);
-                BEAST_EXPECT(!(flags & lsfHighDeepFreeze));
+                auto const flags = getTrustlineFlags(env, 2u, deepFrozenAcc);
+                BEAST_EXPECT(flags & g1DeepFrozen.freeze);
+                BEAST_EXPECT(!(flags & g1DeepFrozen.deepFreeze));
             }
         }
     }
@@ -683,14 +692,15 @@ class Freeze_test : public beast::unit_test::Suite
 
         //    test: owner of partially consumed offers line is frozen
         env(trust(g1, a3["USD"](0), tfSetFreeze));
-        auto affected = env.meta()->getJson(JsonOptions::Values::None)[sfAffectedNodes.fieldName];
-        if (!BEAST_EXPECT(checkArraySize(affected, 2u)))
+        auto meta = env.meta()->getJson(JsonOptions::Values::None);
+        if (!BEAST_EXPECT(checkArraySize(meta[sfAffectedNodes.fieldName], 2u)))
             return;
-        auto ff = affected[1u][sfModifiedNode.fieldName][sfFinalFields.fieldName];
+        auto ff = affectedNodeFields(meta, sfModifiedNode, jss::RippleState, a3);
+        auto const g1A3 = trustLineSide(g1, a3);
         BEAST_EXPECT(
-            ff[sfHighLimit.fieldName] == g1["USD"](0).value().getJson(JsonOptions::Values::None));
-        BEAST_EXPECT(!(ff[jss::Flags].asUInt() & lsfLowFreeze));
-        BEAST_EXPECT(ff[jss::Flags].asUInt() & lsfHighFreeze);
+            ff[g1A3.limit.fieldName] == g1["USD"](0).value().getJson(JsonOptions::Values::None));
+        BEAST_EXPECT(!(ff[jss::Flags].asUInt() & trustLineSide(a3, g1).freeze));
+        BEAST_EXPECT(ff[jss::Flags].asUInt() & g1A3.freeze);
         env.close();
 
         // verify offer on the books
@@ -710,23 +720,23 @@ class Freeze_test : public beast::unit_test::Suite
         // removal buy successful OfferCreate
         //    test: freeze the new offer
         env(trust(g1, a4["USD"](0), tfSetFreeze));
-        affected = env.meta()->getJson(JsonOptions::Values::None)[sfAffectedNodes.fieldName];
-        if (!BEAST_EXPECT(checkArraySize(affected, 2u)))
+        meta = env.meta()->getJson(JsonOptions::Values::None);
+        if (!BEAST_EXPECT(checkArraySize(meta[sfAffectedNodes.fieldName], 2u)))
             return;
-        ff = affected[0u][sfModifiedNode.fieldName][sfFinalFields.fieldName];
+        ff = affectedNodeFields(meta, sfModifiedNode, jss::RippleState, a4);
+        auto const g1A4 = trustLineSide(g1, a4);
         BEAST_EXPECT(
-            ff[sfLowLimit.fieldName] == g1["USD"](0).value().getJson(JsonOptions::Values::None));
-        BEAST_EXPECT(ff[jss::Flags].asUInt() & lsfLowFreeze);
-        BEAST_EXPECT(!(ff[jss::Flags].asUInt() & lsfHighFreeze));
+            ff[g1A4.limit.fieldName] == g1["USD"](0).value().getJson(JsonOptions::Values::None));
+        BEAST_EXPECT(ff[jss::Flags].asUInt() & g1A4.freeze);
+        BEAST_EXPECT(!(ff[jss::Flags].asUInt() & trustLineSide(a4, g1).freeze));
         env.close();
 
         //    test: can no longer create a crossing offer
         env(offer(a2, g1["USD"](999), XRP(999)));
-        affected = env.meta()->getJson(JsonOptions::Values::None)[sfAffectedNodes.fieldName];
-        if (!BEAST_EXPECT(checkArraySize(affected, 8u)))
+        meta = env.meta()->getJson(JsonOptions::Values::None);
+        if (!BEAST_EXPECT(checkArraySize(meta[sfAffectedNodes.fieldName], 8u)))
             return;
-        auto created = affected[0u][sfCreatedNode.fieldName];
-        BEAST_EXPECT(created[sfNewFields.fieldName][jss::Account] == a2.human());
+        BEAST_EXPECT(!affectedNodeFields(meta, sfCreatedNode, jss::Offer, a2).isNull());
         env.close();
 
         //    test: offer was removed by offer_create
@@ -1920,30 +1930,42 @@ class Freeze_test : public beast::unit_test::Suite
         }
     }
 
-    // Helper function to extract trustline flags from open ledger
+    // Helper function to extract the flags of the trust line of holder from open ledger
     uint32_t
     getTrustlineFlags(
         test::jtx::Env& env,
         size_t expectedArraySize,
-        size_t expectedArrayIndex,
+        AccountID const& holder,
         bool modified = true)
     {
         using namespace test::jtx;
-        auto const affected =
-            env.meta()->getJson(JsonOptions::Values::None)[sfAffectedNodes.fieldName];
-        if (!BEAST_EXPECT(checkArraySize(affected, expectedArraySize)))
+        auto const meta = env.meta()->getJson(JsonOptions::Values::None);
+        if (!BEAST_EXPECT(checkArraySize(meta[sfAffectedNodes.fieldName], expectedArraySize)))
             return 0;
 
-        if (modified)
-        {
-            return affected[expectedArrayIndex][sfModifiedNode.fieldName][sfFinalFields.fieldName]
-                           [jss::Flags]
-                               .asUInt();
-        }
+        return affectedNodeFields(
+                   meta,
+                   modified ? sfModifiedNode : sfCreatedNode,
+                   jss::RippleState,
+                   holder)[jss::Flags]
+            .asUInt();
+    }
 
-        return affected[expectedArrayIndex][sfCreatedNode.fieldName][sfNewFields.fieldName]
-                       [jss::Flags]
-                           .asUInt();
+    // The limit field and the freeze flags of the side of a trust line that account sets.
+    struct TrustLineSide
+    {
+        SField const& limit;
+        std::uint32_t freeze;
+        std::uint32_t deepFreeze;
+    };
+
+    // The account with the lower ID owns the low side of a trust line (TrustSet::doApply).
+    static TrustLineSide
+    trustLineSide(AccountID const& account, AccountID const& peer)
+    {
+        if (account < peer)
+            return {.limit = sfLowLimit, .freeze = lsfLowFreeze, .deepFreeze = lsfLowDeepFreeze};
+        return {.limit = sfHighLimit, .freeze = lsfHighFreeze, .deepFreeze = lsfHighDeepFreeze};
     }
 
     // Helper function that returns the index of the next check on account

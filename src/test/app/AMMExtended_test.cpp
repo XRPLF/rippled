@@ -2974,14 +2974,14 @@ private:
             // Is cleared via a TrustSet with ClearFreeze flag
             //    test: sets LowFreeze | HighFreeze flags
             env(trust(g1, bob["USD"](0), tfClearFreeze));
-            auto affected =
-                env.meta()->getJson(JsonOptions::Values::None)[sfAffectedNodes.fieldName];
-            if (!BEAST_EXPECT(checkArraySize(affected, 2u)))
+            auto const meta = env.meta()->getJson(JsonOptions::Values::None);
+            if (!BEAST_EXPECT(checkArraySize(meta[sfAffectedNodes.fieldName], 2u)))
                 return;
-            auto ff = affected[1u][sfModifiedNode.fieldName][sfFinalFields.fieldName];
+            auto ff = affectedNodeFields(meta, sfModifiedNode, jss::RippleState, bob);
+            // The account with the lower ID owns the low side of a trust line.
+            auto const& g1Limit = g1.id() < bob.id() ? sfLowLimit : sfHighLimit;
             BEAST_EXPECT(
-                ff[sfLowLimit.fieldName] ==
-                g1["USD"](0).value().getJson(JsonOptions::Values::None));
+                ff[g1Limit.fieldName] == g1["USD"](0).value().getJson(JsonOptions::Values::None));
             BEAST_EXPECT(!(ff[jss::Flags].asUInt() & lsfLowFreeze));
             BEAST_EXPECT(!(ff[jss::Flags].asUInt() & lsfHighFreeze));
             env.close();

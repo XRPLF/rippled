@@ -32,7 +32,6 @@
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/Indexes.h>
-#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SystemParameters.h>
@@ -179,13 +178,11 @@ struct Regression_test : public beast::unit_test::Suite
             env(jt, Rpc("invalidTransaction", "fails local checks: Invalid signature."));
         };
 
-        Account const alice{"alice", KeyType::Secp256k1};
-        Account const becky{"becky", KeyType::Ed25519};
+        Account const alice{"alice"};
 
-        env.fund(XRP(10000), alice, becky);
+        env.fund(XRP(10000), alice);
 
         test256r1key(alice);
-        test256r1key(becky);
     }
 
     void

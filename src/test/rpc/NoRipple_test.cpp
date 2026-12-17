@@ -141,8 +141,10 @@ public:
 
             auto const bobLines = getAccountLines(bob);
             BEAST_EXPECT(bobLines.size() == 2);
-            BEAST_EXPECT(bobLines[0u].isMember(jss::no_ripple_peer));
-            BEAST_EXPECT(bobLines[1u].isMember(jss::no_ripple));
+            // The order of the lines depends on the account IDs.
+            auto const aliceLine = bobLines[0u][jss::account] == alice.human() ? 0u : 1u;
+            BEAST_EXPECT(bobLines[aliceLine].isMember(jss::no_ripple_peer));
+            BEAST_EXPECT(bobLines[1u - aliceLine].isMember(jss::no_ripple));
         }
     }
 

@@ -276,7 +276,9 @@ if(xrpld)
         target_compile_definitions(xrpld PUBLIC ENABLE_TESTS)
         target_compile_definitions(
             xrpld
-            PRIVATE UNIT_TEST_REFERENCE_FEE=${UNIT_TEST_REFERENCE_FEE}
+            PRIVATE
+                UNIT_TEST_REFERENCE_FEE=${UNIT_TEST_REFERENCE_FEE}
+                UNIT_TEST_KEY_TYPE=${UNIT_TEST_KEY_TYPE}
         )
     endif()
     target_include_directories(

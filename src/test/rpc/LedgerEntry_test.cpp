@@ -625,11 +625,16 @@ class LedgerEntry_test : public beast::unit_test::Suite
             accountRootIndex = jrr[jss::index].asString();
         }
         {
-            static constexpr char kAliceAcctRootBinary[]{
-                "1100612200800000240000000425000000032D00000000559CE54C3B934E4"
-                "73A995B477E92EC229F99CED5B62BF4D2ACE4DC42719103AE2F6240000002"
-                "540BE4008114AE123A8556F3CF91154711376AFB0F894F832B3D",
-            };
+            // The serialised account root of alice: its fields in canonical
+            // order, with PreviousTxnID from the ledger and alice's account ID.
+            auto const sle = env.closed()->read(keylet::account(alice));
+            if (!BEAST_EXPECT(sle))
+                return;
+            auto const aliceAcctRootBinary =
+                "1100612200800000240000000425000000032D00000000"
+                "55" +
+                strHex(sle->getFieldH256(sfPreviousTxnID)) + "6240000002540BE400" + "8114" +
+                strHex(alice.id());
 
             // Request alice's account root, but with binary == true;
             json::Value jvParams;
@@ -639,7 +644,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value const jrr =
                 env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
             BEAST_EXPECT(jrr.isMember(jss::node_binary));
-            BEAST_EXPECT(jrr[jss::node_binary] == kAliceAcctRootBinary);
+            BEAST_EXPECT(jrr[jss::node_binary] == aliceAcctRootBinary);
         }
         {
             // Request alice's account root using the index.
@@ -1385,8 +1390,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             BEAST_EXPECT(jrr[jss::ledger_index] == 5);
         }
 
-        std::string const dirRootIndex =
-            "A33EC6BB85FB5674074C4A3A43373BB17645308F3EAE1933E3E35252162B217D";
+        std::string const dirRootIndex = to_string(keylet::ownerDir(alice).key);
         {
             // Locate directory by index.
             json::Value jvParams;

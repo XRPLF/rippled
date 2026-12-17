@@ -11,6 +11,7 @@
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/UintTypes.h>
 
+#include <atomic>
 #include <cassert>
 #include <optional>
 #include <stdexcept>
@@ -20,6 +21,28 @@
 #include <utility>
 
 namespace xrpl::test::jtx {
+
+namespace {
+
+// Atomic, because a test can make an Account on a thread that it starts.
+std::atomic<KeyType> gDefaultKeyType{KeyType::UNIT_TEST_KEY_TYPE};
+
+}  // namespace
+
+KeyType
+defaultKeyType()
+{
+    return gDefaultKeyType.load();
+}
+
+DefaultKeyTypeGuard::DefaultKeyTypeGuard(KeyType type) : saved_(gDefaultKeyType.exchange(type))
+{
+}
+
+DefaultKeyTypeGuard::~DefaultKeyTypeGuard()
+{
+    gDefaultKeyType.store(saved_);
+}
 
 std::unordered_map<std::pair<std::string, KeyType>, Account, beast::Uhash<>> Account::cache;
 

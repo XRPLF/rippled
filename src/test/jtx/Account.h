@@ -15,6 +15,51 @@ namespace xrpl::test::jtx {
 class IOU;
 
 /**
+ * The key type of an Account that is made without a key type.
+ *
+ * @return The key type that the CMake argument `UNIT_TEST_KEY_TYPE` names
+ *     (KeyType::Secp256k1 without the argument), unless a DefaultKeyTypeGuard
+ *     set another type.
+ */
+[[nodiscard]] KeyType
+defaultKeyType();
+
+/**
+ * Set the default account key type for one scope.
+ *
+ * A test that needs accounts of one key type declares a guard as its first
+ * statement. The destructor restores the type that was set before.
+ *
+ * @note The default is one value for the process. An Account made on another
+ *     thread while a guard is in scope gets the type of that guard.
+ */
+class DefaultKeyTypeGuard
+{
+private:
+    KeyType saved_;
+
+public:
+    /**
+     * Set the default account key type.
+     *
+     * @param type The default key type until the guard goes out of scope.
+     */
+    [[nodiscard]] explicit DefaultKeyTypeGuard(KeyType type);
+
+    /**
+     * Restore the default account key type that was set before the guard.
+     */
+    ~DefaultKeyTypeGuard();
+
+    DefaultKeyTypeGuard(DefaultKeyTypeGuard const&) = delete;
+    DefaultKeyTypeGuard&
+    operator=(DefaultKeyTypeGuard const&) = delete;
+    DefaultKeyTypeGuard(DefaultKeyTypeGuard&&) = delete;
+    DefaultKeyTypeGuard&
+    operator=(DefaultKeyTypeGuard&&) = delete;
+};
+
+/**
  * Immutable cryptographic account descriptor.
  */
 class Account
@@ -41,11 +86,15 @@ public:
 
     /**
      * Create an account from a simple string name.
+     *
+     * @param name The name; the keys are made from it.
+     * @param type The key type. Without it the account has the type of
+     *     defaultKeyType().
      */
     /** @{ */
-    Account(std::string name, KeyType type = KeyType::Secp256k1);
+    Account(std::string name, KeyType type = defaultKeyType());
 
-    Account(char const* name, KeyType type = KeyType::Secp256k1) : Account(std::string(name), type)
+    Account(char const* name, KeyType type = defaultKeyType()) : Account(std::string(name), type)
     {
     }
 

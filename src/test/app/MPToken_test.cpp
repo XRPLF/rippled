@@ -1609,23 +1609,37 @@ class MPToken_test : public beast::unit_test::Suite
 
             // payment between the holders
             env(pay(bob, carol, mpt(10'000)), Sendmax(mpt(10'000)), Txflags(tfPartialPayment));
-            // Verify the metadata
+            // Verify the metadata. The order of the nodes depends on their
+            // ledger indexes, so find each node by its type and its account.
             auto const meta =
                 env.meta()->getJson(JsonOptions::Values::None)[sfAffectedNodes.fieldName];
+            auto const modified = [&meta](char const* type, Account const& account) {
+                for (auto const& node : meta)
+                {
+                    auto const& entry = node[sfModifiedNode.fieldName];
+                    auto const& fields = entry[sfFinalFields.fieldName];
+                    // An MPTokenIssuance names its owner in sfIssuer.
+                    auto const& owner = fields.isMember(sfAccount.fieldName)
+                        ? fields[sfAccount.fieldName]
+                        : fields[sfIssuer.fieldName];
+                    if (entry[sfLedgerEntryType.fieldName] == type && owner == account.human())
+                        return entry;
+                }
+                return json::Value{};
+            };
             // Issuer got 10 in the transfer fees
             BEAST_EXPECT(
-                meta[0u][sfModifiedNode.fieldName][sfFinalFields.fieldName]
-                    [sfOutstandingAmount.fieldName] == "9990");
+                modified(
+                    "MPTokenIssuance",
+                    alice)[sfFinalFields.fieldName][sfOutstandingAmount.fieldName] == "9990");
             // Destination account got 9'990
             BEAST_EXPECT(
-                meta[1u][sfModifiedNode.fieldName][sfFinalFields.fieldName]
-                    [sfMPTAmount.fieldName] == "9990");
+                modified("MPToken", carol)[sfFinalFields.fieldName][sfMPTAmount.fieldName] ==
+                "9990");
             // Source account spent 10'000
-            BEAST_EXPECT(
-                meta[2u][sfModifiedNode.fieldName][sfPreviousFields.fieldName]
-                    [sfMPTAmount.fieldName] == "10000");
-            BEAST_EXPECT(!meta[2u][sfModifiedNode.fieldName][sfFinalFields.fieldName].isMember(
-                sfMPTAmount.fieldName));
+            auto const source = modified("MPToken", bob);
+            BEAST_EXPECT(source[sfPreviousFields.fieldName][sfMPTAmount.fieldName] == "10000");
+            BEAST_EXPECT(!source[sfFinalFields.fieldName].isMember(sfMPTAmount.fieldName));
 
             // payment between the holders fails without
             // partial payment
@@ -2969,17 +2983,11 @@ class MPToken_test : public beast::unit_test::Suite
         std::string const txHash{
             env.tx()->getJson(JsonOptions::Values::None)[jss::hash].asString(),
         };
-        BEAST_EXPECTS(
-            txHash ==
-                "E11F0E0CA14219922B7881F060B9CEE67CFBC87E4049A441ED2AE348FF8FAC"
-                "0E",
-            txHash);
         json::Value const meta = env.rpc("tx", txHash)[jss::result][jss::meta];
         auto const id = meta[jss::mpt_issuance_id].asString();
         // Expect mpt_issuance_id field
         BEAST_EXPECT(meta.isMember(jss::mpt_issuance_id));
         BEAST_EXPECT(id == to_string(mptAlice.issuanceID()));
-        BEAST_EXPECTS(id == "00000004AE123A8556F3CF91154711376AFB0F894F832B3D", id);
     }
 
     void
@@ -3352,9 +3360,7 @@ class MPToken_test : public beast::unit_test::Suite
             json::Value const jv = toJson(asset1);
             BEAST_EXPECT(jv[jss::mpt_issuance_id] == to_string(asset1.get<MPTIssue>()));
             BEAST_EXPECT(
-                to_string(jv) ==
-                "{\"mpt_issuance_id\":"
-                "\"00000001A407AF5856CCF3C42619DAA925813FC955C72983\"}");
+                to_string(jv) == "{\"mpt_issuance_id\":\"00000001" + strHex(gw.id()) + "\"}");
             BEAST_EXPECT(asset1 == assetFromJson(jv));
         }
     }

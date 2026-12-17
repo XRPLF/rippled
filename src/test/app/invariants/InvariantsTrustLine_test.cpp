@@ -191,26 +191,25 @@ class InvariantsTrustLine_test : public InvariantsBase
             return true;
         };
 
-        auto const changeBalances = [&](Account const& a1,
-                                        Account const& a2,
-                                        ApplyContext& ac,
-                                        int a1Balance,
-                                        int a2Balance) {
-            auto const sleA1 = ac.view().peek(keylet::trustLine(a1, g1["USD"]));
-            auto const sleA2 = ac.view().peek(keylet::trustLine(a2, g1["USD"]));
+        // Set the amounts that a1 and a2 hold. sfBalance is the balance of the low account, and
+        // the account with the lower ID is low.
+        auto const changeBalances =
+            [&](Account const& a1, Account const& a2, ApplyContext& ac, int a1Holds, int a2Holds) {
+                auto const sleA1 = ac.view().peek(keylet::trustLine(a1, g1["USD"]));
+                auto const sleA2 = ac.view().peek(keylet::trustLine(a2, g1["USD"]));
 
-            sleA1->setFieldAmount(sfBalance, g1["USD"](a1Balance));
-            sleA2->setFieldAmount(sfBalance, g1["USD"](a2Balance));
+                sleA1->setFieldAmount(sfBalance, g1["USD"](a1.id() < g1.id() ? a1Holds : -a1Holds));
+                sleA2->setFieldAmount(sfBalance, g1["USD"](a2.id() < g1.id() ? a2Holds : -a2Holds));
 
-            ac.view().update(sleA1);
-            ac.view().update(sleA2);
-        };
+                ac.view().update(sleA1);
+                ac.view().update(sleA2);
+            };
 
         // test: imitating frozen A1 making a payment to A2.
         doInvariantCheck(
             {{"Attempting to move frozen funds"}},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                changeBalances(a1, a2, ac, -900, -1100);
+                changeBalances(a1, a2, ac, 900, 1100);
                 return true;
             },
             XRPAmount{},
@@ -222,7 +221,7 @@ class InvariantsTrustLine_test : public InvariantsBase
         doInvariantCheck(
             {{"Attempting to move frozen funds"}},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                changeBalances(a1, a2, ac, -900, -1100);
+                changeBalances(a1, a2, ac, 900, 1100);
                 return true;
             },
             XRPAmount{},
@@ -234,7 +233,7 @@ class InvariantsTrustLine_test : public InvariantsBase
         doInvariantCheck(
             {{"Attempting to move frozen funds"}},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                changeBalances(a1, a2, ac, -1100, -900);
+                changeBalances(a1, a2, ac, 1100, 900);
                 return true;
             },
             XRPAmount{},

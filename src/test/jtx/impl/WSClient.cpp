@@ -1,5 +1,7 @@
 #include <test/jtx/WSClient.h>
 
+#include <test/jtx/utility.h>
+
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/Mutex.hpp>
@@ -206,6 +208,7 @@ public:
             json::Value jp;
             if (params)
                 jp = params;
+            jtx::nameDefaultKeyType(jp);
             if (rpcVersion_ == 2)
             {
                 jp[jss::method] = cmd;

@@ -23,13 +23,17 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/jss.h>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -577,12 +581,12 @@ public:
         //
         // It isn't easy to explicitly delete a trust line, so we do so in a
         // round-about fashion.  It takes 4 actors:
-        //   o Gateway gw1 issues USD
-        //   o alice offers to buy 100 USD for 100 XRP.
-        //   o becky offers to sell 100 USD for 100 XRP.
-        // There will now be an inferred trustline between alice and gw1.
-        //   o alice pays her 100 USD to cheri.
-        // alice should now have no USD and no trustline to gw1.
+        //   o A gateway issues a currency.
+        //   o alice offers to buy 100 of it for 100 XRP.
+        //   o becky offers to sell 100 of it for 100 XRP.
+        // There will now be an inferred trustline between alice and the gateway.
+        //   o alice pays her 100 to cheri.
+        // alice should now have none of it and no trustline for it.
         Account const alice{"alice"};
         Account const becky{"becky"};
         Account const cheri{"cheri"};
@@ -591,24 +595,30 @@ public:
         env.fund(XRP(10000), alice, becky, cheri, gw1, gw2);
         env.close();
 
-        auto const usd = gw1["USD"];
-        auto const aud = gw1["AUD"];
-        auto const eur = gw2["EUR"];
-        env(trust(alice, usd(200)));
-        env(trust(alice, aud(200)));
-        env(trust(becky, eur(200)));
-        env(trust(cheri, eur(200)));
+        // account_lines lists the trust lines in the order of alice's owner
+        // directory, which is sorted by key (ApplyView::dirInsert). The marker
+        // of a request with a limit of 2 points at the second line, so alice
+        // gets the line in the middle through an offer and removes it.
+        std::array<IOU, 3> ious{gw1["USD"], gw1["AUD"], gw2["EUR"]};
+        std::ranges::sort(
+            ious, {}, [&](IOU const& iou) { return keylet::trustLine(alice, iou).key; });
+        auto const& [first, removed, last] = ious;
+        env(trust(alice, first(200)));
+        env(trust(alice, last(200)));
+        env(trust(becky, removed(200)));
+        env(trust(cheri, removed(200)));
         env.close();
 
-        env(pay(gw2, becky, eur(100)));
+        // becky gets 100 of the removed currency from its gateway.
+        env(pay(removed.account, becky, removed(100)));
         env.close();
 
-        // alice offers to buy 100 EUR for 100 XRP.
-        env(offer(alice, eur(100), XRP(100)));
+        // alice offers to buy 100 of it for 100 XRP.
+        env(offer(alice, removed(100), XRP(100)));
         env.close();
 
-        // becky offers to buy 100 XRP for 100 EUR.
-        env(offer(becky, XRP(100), eur(100)));
+        // becky offers to buy 100 XRP for 100 of it.
+        env(offer(becky, XRP(100), removed(100)));
         env.close();
 
         // Get account_lines for alice.
@@ -616,15 +626,16 @@ public:
         linesBegParams[jss::account] = alice.human();
         linesBegParams[jss::limit] = 2;
         auto const linesBeg = env.rpc("json", "account_lines", to_string(linesBegParams));
-        BEAST_EXPECT(linesBeg[jss::result][jss::lines][0u][jss::currency] == "USD");
+        BEAST_EXPECT(
+            linesBeg[jss::result][jss::lines][0u][jss::currency] == to_string(first.currency));
         BEAST_EXPECT(linesBeg[jss::result].isMember(jss::marker));
 
-        // alice pays 100 EUR to cheri.
-        env(pay(alice, cheri, eur(100)));
+        // alice pays her 100 to cheri.
+        env(pay(alice, cheri, removed(100)));
         env.close();
 
-        // Since alice paid all her EUR to cheri, alice should no longer
-        // have a trust line to gw1.  So the old marker should now be invalid.
+        // Since alice paid all of it to cheri, alice should no longer have
+        // that trust line.  So the old marker should now be invalid.
         json::Value linesEndParams;
         linesEndParams[jss::account] = alice.human();
         linesEndParams[jss::marker] = linesBeg[jss::result][jss::marker];
@@ -1397,12 +1408,12 @@ public:
         //
         // It isn't easy to explicitly delete a trust line, so we do so in a
         // round-about fashion.  It takes 4 actors:
-        //   o Gateway gw1 issues EUR
-        //   o alice offers to buy 100 EUR for 100 XRP.
-        //   o becky offers to sell 100 EUR for 100 XRP.
-        // There will now be an inferred trustline between alice and gw2.
-        //   o alice pays her 100 EUR to cheri.
-        // alice should now have no EUR and no trustline to gw2.
+        //   o A gateway issues a currency.
+        //   o alice offers to buy 100 of it for 100 XRP.
+        //   o becky offers to sell 100 of it for 100 XRP.
+        // There will now be an inferred trustline between alice and the gateway.
+        //   o alice pays her 100 to cheri.
+        // alice should now have none of it and no trustline for it.
         Account const alice{"alice"};
         Account const becky{"becky"};
         Account const cheri{"cheri"};
@@ -1411,24 +1422,30 @@ public:
         env.fund(XRP(10000), alice, becky, cheri, gw1, gw2);
         env.close();
 
-        auto const usd = gw1["USD"];
-        auto const aud = gw1["AUD"];
-        auto const eur = gw2["EUR"];
-        env(trust(alice, usd(200)));
-        env(trust(alice, aud(200)));
-        env(trust(becky, eur(200)));
-        env(trust(cheri, eur(200)));
+        // account_lines lists the trust lines in the order of alice's owner
+        // directory, which is sorted by key (ApplyView::dirInsert). The marker
+        // of a request with a limit of 2 points at the second line, so alice
+        // gets the line in the middle through an offer and removes it.
+        std::array<IOU, 3> ious{gw1["USD"], gw1["AUD"], gw2["EUR"]};
+        std::ranges::sort(
+            ious, {}, [&](IOU const& iou) { return keylet::trustLine(alice, iou).key; });
+        auto const& [first, removed, last] = ious;
+        env(trust(alice, first(200)));
+        env(trust(alice, last(200)));
+        env(trust(becky, removed(200)));
+        env(trust(cheri, removed(200)));
         env.close();
 
-        env(pay(gw2, becky, eur(100)));
+        // becky gets 100 of the removed currency from its gateway.
+        env(pay(removed.account, becky, removed(100)));
         env.close();
 
-        // alice offers to buy 100 EUR for 100 XRP.
-        env(offer(alice, eur(100), XRP(100)));
+        // alice offers to buy 100 of it for 100 XRP.
+        env(offer(alice, removed(100), XRP(100)));
         env.close();
 
-        // becky offers to buy 100 XRP for 100 EUR.
-        env(offer(becky, XRP(100), eur(100)));
+        // becky offers to buy 100 XRP for 100 of it.
+        env(offer(becky, XRP(100), removed(100)));
         env.close();
 
         // Get account_lines for alice.
@@ -1441,16 +1458,18 @@ public:
         linesBegRequest[jss::id] = 5;
         linesBegRequest[jss::params] = linesBegParams;
         auto const linesBeg = env.rpc("json2", to_string(linesBegRequest));
-        BEAST_EXPECT(linesBeg[jss::result][jss::lines][0u][jss::currency] == "USD");
+        BEAST_EXPECT(
+            linesBeg[jss::result][jss::lines][0u][jss::currency] == to_string(first.currency));
         BEAST_EXPECT(linesBeg[jss::result].isMember(jss::marker));
         BEAST_EXPECT(hasEnvelope2(linesBeg));
         BEAST_EXPECT(linesBeg.isMember(jss::id) && linesBeg[jss::id] == 5);
 
-        env(pay(alice, cheri, eur(100)));
+        // alice pays her 100 to cheri.
+        env(pay(alice, cheri, removed(100)));
         env.close();
 
-        // Since alice paid all her EUR to cheri, alice should no longer
-        // have a trust line to gw1.  So the old marker should now be invalid.
+        // Since alice paid all of it to cheri, alice should no longer have
+        // that trust line.  So the old marker should now be invalid.
         json::Value linesEndParams;
         linesEndParams[jss::account] = alice.human();
         linesEndParams[jss::marker] = linesBeg[jss::result][jss::marker];

@@ -43,6 +43,8 @@
 #include <xrpl/protocol/jss.h>
 #include <xrpl/tx/apply.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -1223,10 +1225,19 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
 
         Env env{*this, features};
 
-        Account const alice{"alice"};
-        Account const target{"target"};
-        Account const bob{"bob"};
-        Account const carol{"carol"};
+        // Batch signers are checked against the required signers positionally,
+        // both sorted by account ID, so which malformation a given array trips
+        // depends on this ordering. The roles go to the accounts by account ID,
+        // so that target < alice < carol < bob with every account key type.
+        // The outer account sorts ahead of bob for the first case below.
+        std::array<Account, 4> accounts{
+            Account{"alice"},
+            Account{"target"},
+            Account{"bob"},
+            Account{"carol"},
+        };
+        std::ranges::sort(accounts, {}, &Account::id);
+        auto const& [target, alice, carol, bob] = accounts;
         env.fund(XRP(10000), alice, target, bob, carol);
         env.close();
         proposal::authorizeProposer(env, target, alice);
@@ -1252,14 +1263,6 @@ struct TransactionProposalReservedTicket_test : public beast::unit_test::Suite
             BEAST_EXPECT(env.le(keylet::ticket(target.id(), SeqProxy::rawTicket(ticketSeq))));
             BEAST_EXPECT(ownerCount(env, alice) == proposal::kBatchProposalOwnerCount);
         };
-
-        // Batch signers are checked against the required signers positionally,
-        // both sorted by account ID, so which malformation a given array trips
-        // depends on this ordering. Pin it: if these fixed jtx accounts ever
-        // sort differently, that should fail here rather than quietly move the
-        // cases below onto a different branch. The outer account is included
-        // because the first case below relies on it sorting ahead of bob.
-        BEAST_EXPECT(target.id() < alice.id() && alice.id() < carol.id() && carol.id() < bob.id());
 
         // The outer account may not sign for itself.
         env(payload, batch::Sig(target, bob), Ter(temBAD_SIGNER));

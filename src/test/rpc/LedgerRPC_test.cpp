@@ -454,8 +454,7 @@ class LedgerRPC_test : public beast::unit_test::Suite
         }
 
         {
-            std::string const hash5{
-                "BFF5D915A6386545C8F1D8D9B165BDB6B29636653009509E0B43517E52E36CAE"};
+            std::string const hash5{to_string(env.closed()->header().hash)};
             // access via the ledger_hash field
             json::Value jvParams;
             jvParams[jss::ledger_hash] = hash5;
@@ -611,8 +610,20 @@ class LedgerRPC_test : public beast::unit_test::Suite
         // Alice
         auto aliceSeq = env.seq(alice);
         env(pay(alice, "george", XRP(1000)), LastLedgerSeq(7), Ter(terQUEUED));
-        env(offer(alice, XRP(50000), alice["USD"](5000)), Seq(aliceSeq + 1), Ter(terQUEUED));
-        env(noop(alice), Seq(aliceSeq + 2), Ter(terQUEUED));
+        auto const offerTx =
+            env.jt(offer(alice, XRP(50000), alice["USD"](5000)), Seq(aliceSeq + 1), Ter(terQUEUED));
+        env(offerTx);
+        auto const offerID = offerTx.stx->getTransactionID();
+        auto const noopTx = env.jt(noop(alice), Seq(aliceSeq + 2), Ter(terQUEUED));
+        env(noopTx);
+        auto const noopID = noopTx.stx->getTransactionID();
+        // The queue orders the transactions of one fee level by txID ^ parentHash
+        // (TxQ::OrderCandidates). The index in queue_data of alice's offer, with
+        // the parent hash of the open ledger.
+        auto const offerAt = [&] {
+            auto const& parentHash = env.current()->header().parentHash;
+            return (offerID ^ parentHash) < (noopID ^ parentHash) ? 0u : 1u;
+        };
         // Bob
         auto const batch = [&env](Account a) {
             auto aSeq = env.seq(a);
@@ -647,8 +658,9 @@ class LedgerRPC_test : public beast::unit_test::Suite
             auto const& parentHash = env.current()->header().parentHash;
             if (BEAST_EXPECT(jrr[jss::queue_data].size() == 2))
             {
+                auto const at = offerAt();
                 std::string const txid1 = [&] {
-                    auto const& txj = jrr[jss::queue_data][1u];
+                    auto const& txj = jrr[jss::queue_data][1u - at];
                     BEAST_EXPECT(txj[jss::account] == alice.human());
                     BEAST_EXPECT(txj[jss::fee_level] == "256");
                     BEAST_EXPECT(txj["preflight_result"] == "tesSUCCESS");
@@ -660,7 +672,7 @@ class LedgerRPC_test : public beast::unit_test::Suite
                     return tx[jss::hash].asString();
                 }();
 
-                auto const& txj = jrr[jss::queue_data][0u];
+                auto const& txj = jrr[jss::queue_data][at];
                 BEAST_EXPECT(txj[jss::account] == alice.human());
                 BEAST_EXPECT(txj[jss::fee_level] == "256");
                 BEAST_EXPECT(txj["preflight_result"] == "tesSUCCESS");
@@ -673,7 +685,9 @@ class LedgerRPC_test : public beast::unit_test::Suite
                 UInt256 tx0, tx1;
                 BEAST_EXPECT(tx0.parseHex(txid0));
                 BEAST_EXPECT(tx1.parseHex(txid1));
-                BEAST_EXPECT((tx0 ^ parentHash) < (tx1 ^ parentHash));
+                BEAST_EXPECT(
+                    at == 0u ? (tx0 ^ parentHash) < (tx1 ^ parentHash)
+                             : (tx1 ^ parentHash) < (tx0 ^ parentHash));
                 return txid0;
             }
             return std::string{};
@@ -687,15 +701,16 @@ class LedgerRPC_test : public beast::unit_test::Suite
         if (BEAST_EXPECT(jrr[jss::queue_data].size() == 2))
         {
             auto const& parentHash = env.current()->header().parentHash;
+            auto const at = offerAt();
             auto const txid1 = [&] {
-                auto const& txj = jrr[jss::queue_data][0u];
+                auto const& txj = jrr[jss::queue_data][1u - at];
                 BEAST_EXPECT(txj[jss::account] == alice.human());
                 BEAST_EXPECT(txj[jss::fee_level] == "256");
                 BEAST_EXPECT(txj["preflight_result"] == "tesSUCCESS");
                 BEAST_EXPECT(txj.isMember(jss::tx));
                 return txj[jss::tx].asString();
             }();
-            auto const& txj = jrr[jss::queue_data][1u];
+            auto const& txj = jrr[jss::queue_data][at];
             BEAST_EXPECT(txj[jss::account] == alice.human());
             BEAST_EXPECT(txj[jss::fee_level] == "256");
             BEAST_EXPECT(txj["preflight_result"] == "tesSUCCESS");
@@ -706,7 +721,9 @@ class LedgerRPC_test : public beast::unit_test::Suite
             UInt256 tx0, tx1;
             BEAST_EXPECT(tx0.parseHex(txid0));
             BEAST_EXPECT(tx1.parseHex(txid1));
-            BEAST_EXPECT((tx1 ^ parentHash) < (tx0 ^ parentHash));
+            BEAST_EXPECT(
+                at == 0u ? (tx0 ^ parentHash) < (tx1 ^ parentHash)
+                         : (tx1 ^ parentHash) < (tx0 ^ parentHash));
         }
 
         env.close();
@@ -717,7 +734,8 @@ class LedgerRPC_test : public beast::unit_test::Suite
         jrr = env.rpc("json", "ledger", to_string(jv))[jss::result];
         if (BEAST_EXPECT(jrr[jss::queue_data].size() == 2))
         {
-            auto const& txj = jrr[jss::queue_data][0u];
+            auto const at = offerAt();
+            auto const& txj = jrr[jss::queue_data][at];
             BEAST_EXPECT(txj[jss::account] == alice.human());
             BEAST_EXPECT(txj[jss::fee_level] == "256");
             BEAST_EXPECT(txj["preflight_result"] == "tesSUCCESS");
@@ -726,7 +744,7 @@ class LedgerRPC_test : public beast::unit_test::Suite
             BEAST_EXPECT(txj.isMember(jss::tx));
             BEAST_EXPECT(txj[jss::tx].isMember(jss::tx_blob));
 
-            auto const& txj2 = jrr[jss::queue_data][1u];
+            auto const& txj2 = jrr[jss::queue_data][1u - at];
             BEAST_EXPECT(txj2[jss::account] == alice.human());
             BEAST_EXPECT(txj2[jss::fee_level] == "256");
             BEAST_EXPECT(txj2["preflight_result"] == "tesSUCCESS");

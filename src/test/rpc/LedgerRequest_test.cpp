@@ -5,12 +5,16 @@
 #include <test/jtx/amount.h>
 #include <test/jtx/envconfig.h>
 
+#include <xrpld/app/ledger/LedgerMaster.h>
+
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/jss.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -196,50 +200,38 @@ public:
             "A2C367B31313EACE2670747A0CC4947FB79055795FEEA1E730E31756E73E012C");
         BEAST_EXPECT(result[jss::ledger][jss::transaction_hash] == kZeroHASH);
 
+        // Ledgers 3 to 5 hold the transactions that fund the accounts, so
+        // their hashes come from the closed ledgers.
+        auto const header = [&](std::uint32_t seq) {
+            return env.app().getLedgerMaster().getLedgerBySeq(seq)->header();
+        };
+
         result = env.rpc("ledger_request", "3")[jss::result];
-        static constexpr char const* kHash3 =
-            "925EAD8F55A13B5138DB7E63122066305E3931431364A2F311A9F646D373D631";
         BEAST_EXPECT(result[jss::ledger][jss::ledger_index] == "3");
         BEAST_EXPECT(result[jss::ledger][jss::total_coins] == "99999999999999980");
         BEAST_EXPECT(result[jss::ledger][jss::closed] == true);
-        BEAST_EXPECT(result[jss::ledger][jss::ledger_hash] == kHash3);
+        BEAST_EXPECT(result[jss::ledger][jss::ledger_hash] == to_string(header(3).hash));
         BEAST_EXPECT(result[jss::ledger][jss::parent_hash] == kHash2);
-        BEAST_EXPECT(
-            result[jss::ledger][jss::account_hash] ==
-            "400903DC93B7A8CF9ABC74216A900C187C8D3CAF1B40C1688D1965C73EF79C39");
-        BEAST_EXPECT(
-            result[jss::ledger][jss::transaction_hash] ==
-            "CBD7F0948EBFA2241DE4EA627939A0FFEE6B80A90FE09C42C825DA546E9B73FF");
+        BEAST_EXPECT(result[jss::ledger][jss::account_hash] == to_string(header(3).accountHash));
+        BEAST_EXPECT(result[jss::ledger][jss::transaction_hash] == to_string(header(3).txHash));
 
         result = env.rpc("ledger_request", "4")[jss::result];
-        static constexpr char const* kHash4 =
-            "93EDC738C6FC00AC5992BAE98274F8B214719730C4A938FE177B4DDEC497C670";
         BEAST_EXPECT(result[jss::ledger][jss::ledger_index] == "4");
         BEAST_EXPECT(result[jss::ledger][jss::total_coins] == "99999999999999960");
         BEAST_EXPECT(result[jss::ledger][jss::closed] == true);
-        BEAST_EXPECT(result[jss::ledger][jss::ledger_hash] == kHash4);
-        BEAST_EXPECT(result[jss::ledger][jss::parent_hash] == kHash3);
-        BEAST_EXPECT(
-            result[jss::ledger][jss::account_hash] ==
-            "5FC723ED8E323EDB2E37B4CE63070CF7D722F7BD35F9337BD55B6271FE146511");
-        BEAST_EXPECT(
-            result[jss::ledger][jss::transaction_hash] ==
-            "9BBDDBF926100DFFF364E16268F544B19F5B9BC6ECCBBC104F98D13FA9F3BC35");
+        BEAST_EXPECT(result[jss::ledger][jss::ledger_hash] == to_string(header(4).hash));
+        BEAST_EXPECT(result[jss::ledger][jss::parent_hash] == to_string(header(3).hash));
+        BEAST_EXPECT(result[jss::ledger][jss::account_hash] == to_string(header(4).accountHash));
+        BEAST_EXPECT(result[jss::ledger][jss::transaction_hash] == to_string(header(4).txHash));
 
         result = env.rpc("ledger_request", "5")[jss::result];
-        static constexpr char const* kHash5 =
-            "0A069F4B2CE5D5892EBF7C1BB1F7C3A023BF67B7309D10CA5C5607F959DF4C2F";
         BEAST_EXPECT(result[jss::ledger][jss::ledger_index] == "5");
         BEAST_EXPECT(result[jss::ledger][jss::total_coins] == "99999999999999940");
         BEAST_EXPECT(result[jss::ledger][jss::closed] == true);
-        BEAST_EXPECT(result[jss::ledger][jss::ledger_hash] == kHash5);
-        BEAST_EXPECT(result[jss::ledger][jss::parent_hash] == kHash4);
-        BEAST_EXPECT(
-            result[jss::ledger][jss::account_hash] ==
-            "0941305F3FD175CD3F956BF9840D811C937A5DD8C443019621F58496796B6FD4");
-        BEAST_EXPECT(
-            result[jss::ledger][jss::transaction_hash] ==
-            "8FE8592EF22FBC2E8C774C7A1ED76AA3FCE64BED17D748CBA9AFDF7072FE36C7");
+        BEAST_EXPECT(result[jss::ledger][jss::ledger_hash] == to_string(header(5).hash));
+        BEAST_EXPECT(result[jss::ledger][jss::parent_hash] == to_string(header(4).hash));
+        BEAST_EXPECT(result[jss::ledger][jss::account_hash] == to_string(header(5).accountHash));
+        BEAST_EXPECT(result[jss::ledger][jss::transaction_hash] == to_string(header(5).txHash));
 
         result = env.rpc("ledger_request", "6")[jss::result];
         BEAST_EXPECT(result[jss::status] == "error");
