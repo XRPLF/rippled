@@ -130,6 +130,8 @@ let
 
   customClangStdenv = pkgs.stdenvAdapters.overrideCC pkgs.stdenv customClang;
 
+  gccLibDir = "${customGccCc}/lib/gcc/${pkgs.stdenv.targetPlatform.config}/${customGccCc.version}";
+
   libcxxMsan = import ./msan-libcxx.nix {
     inherit pkgs llvmPackages;
     clangStdenv = customClangStdenv;
@@ -144,11 +146,22 @@ let
     gccForLibs = customGccCc;
     libcxx = libcxxMsan;
     extraPackages = [ customCompilerRt ];
-    # The wrapper adds the headers of its libcxx, but not the library directory.
+    # With a libcxx, the wrapper leaves out the library directory of the libcxx and the gcc
+    # directory, which a `--target` argument needs.
     extraBuildCommands = clangResourceRootCommands + ''
       echo "-L${pkgs.lib.getLib libcxxMsan}/lib" >> "''${out}/nix-support/cc-ldflags"
+      echo "-B${gccLibDir}" >> "''${out}/nix-support/cc-cflags"
+      echo "-L${gccLibDir}" >> "''${out}/nix-support/cc-ldflags"
     '';
   };
+
+  # The clang sanitizer runtimes run it to name the functions of a report.
+  llvmSymbolizerLink = pkgs.linkFarm "llvm-symbolizer-link" [
+    {
+      name = "bin/llvm-symbolizer";
+      path = "${llvmPackages.llvm}/bin/llvm-symbolizer";
+    }
+  ];
 
   # The MSan wrapper under names that do not collide with customClang. The
   # wrapper takes C or C++ from the program it was built for, not from its name.
@@ -190,6 +203,7 @@ in
       ];
     })
     msanClangLinks
+    llvmSymbolizerLink
   ];
 
   clang = customClang;
