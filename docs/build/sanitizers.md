@@ -8,6 +8,8 @@ Corresponding suppression files are located in the `sanitizers/suppressions` dir
 > [!CAUTION]
 > Do not mix Address and Thread sanitizers - they are incompatible.
 > Also, we don't yet support MSVC sanitizers, so this is only for Clang/GCC builds.
+> Sanitizer builds use the system allocator, so they cannot enable the
+> [`jemalloc`](../../BUILD.md#jemalloc) option.
 
 - [Sanitizer Configuration for Xrpld](#sanitizer-configuration-for-xrpld)
   - [Building with Sanitizers](#building-with-sanitizers)
