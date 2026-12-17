@@ -303,6 +303,11 @@ private:
     static std::unique_ptr<STAmount>
     construct(SerialIter&, SField const& name);
 
+    /**
+     * Set the sign and the magnitude.
+     *
+     * @param v The signed value.
+     */
     void
     set(std::int64_t v);
     void
