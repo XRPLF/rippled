@@ -384,6 +384,8 @@ doSimulate(rpc::JsonContext& context)
     // A lattice proof verify holds the lock of its relation for up to about
     // 70 ms, which the open ledger then waits for. Only admins may run one.
     // Under ConfidentialTransferLattice, every sfZKProof is a lattice proof.
+    // The sfZKProof of a ConfidentialMPTMigrate holds a receipt before its
+    // lattice proof, and the two verifies take about 35 ms.
     if (context.role != Role::ADMIN && stTx->isFieldPresent(sfZKProof) &&
         context.app.getOpenLedger().current()->rules().enabled(featureConfidentialTransferLattice))
     {

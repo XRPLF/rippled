@@ -1,4 +1,3 @@
-#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/protocol/Protocol.h>
@@ -27,7 +26,7 @@ receipt()
 Bytes
 binding()
 {
-    return *strUnHex(std::string{test::kMigrateBindingProof});
+    return strUnHex(std::string{test::kMigrateBindingProof}).value_or(Bytes{});
 }
 
 bool

@@ -2,7 +2,6 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/LatticeConfidential.h>
-#include <test/jtx/amount.h>
 #include <test/jtx/deposit.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
@@ -26,10 +25,12 @@
 #include <xrpl/protocol/LatticeConfidential.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/jss.h>
@@ -420,7 +421,7 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
 
     // Each transaction of the lattice path on a holder whose EC balance did
     // not move is refused.
-    void
+    static void
     expectLatticeRefused(Migration& s)
     {
         using namespace test::jtx;
@@ -500,12 +501,12 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
 
         {
             Env env{*this, ec_};
-            Migration s{env, {.migration = false}};
+            Migration const s{env, {.migration = false}};
             env(s.issuerStep(s.issuerKey), Ter(tecNO_PERMISSION));
         }
         {
             Env env{*this, ec_};
-            Migration s{env};
+            Migration const s{env};
             BEAST_EXPECT((*s.issuance())[~sfConfidentialOutstandingAmount].value_or(0) > 0);
             for (auto const* field : std::initializer_list<SField const*>{
                      &sfAuditorEncryptionKey,
@@ -540,7 +541,7 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         {
             // A confidential amount above what a lattice ciphertext holds.
             Env env{*this, ec_};
-            Migration s{env, {.bobConvert = kLatticeMaxAmount + 1}};
+            Migration const s{env, {.bobConvert = kLatticeMaxAmount + 1}};
             BEAST_EXPECT((*s.issuance())[sfConfidentialOutstandingAmount] == kLatticeMaxAmount + 1);
             env(s.issuerStep(s.issuerKey), Ter(tecLIMIT_EXCEEDED));
         }
@@ -779,7 +780,7 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
              {featureConfidentialTransferLattice, featureConfidentialMPTMigration})
         {
             Env env{*this, ec_};
-            Migration s{
+            Migration const s{
                 env,
                 {.lattice = off != featureConfidentialTransferLattice,
                  .migration = off != featureConfidentialMPTMigration}};
@@ -787,7 +788,7 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         }
 
         Env env{*this, ec_};
-        Migration s{env};
+        Migration const s{env};
         env(s.issuerStep(s.issuerKey));
         env.close();
 
@@ -870,7 +871,7 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
 
         {
             Env env{*this, ec_};
-            Migration s{env};
+            Migration const s{env};
             env(s.issuerStep(s.issuerKey));
             env.close();
 
