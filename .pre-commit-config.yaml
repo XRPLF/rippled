@@ -117,9 +117,9 @@ repos:
             bin/pre-commit/check_doxygen_style\.py|
             bin/pre-commit/clang_tidy_check\.py|
             bin/pre-commit/test_fix_gtest_names\.py|
-            cmake/scripts/codegen/generate_ledger_classes\.py|
-            cmake/scripts/codegen/generate_tx_classes\.py|
-            cmake/scripts/codegen/macro_parser_common\.py|
+            codegen/generate_ledger_classes\.py|
+            codegen/generate_tx_classes\.py|
+            codegen/macro_parser_common\.py|
             conanfile\.py|
             tests/conan/conanfile\.py
           )$
@@ -141,9 +141,9 @@ repos:
             bin/pre-commit/clang_tidy_check\.py|
             bin/pre-commit/fix_gtest_names\.py|
             bin/pre-commit/test_fix_gtest_names\.py|
-            cmake/scripts/codegen/generate_ledger_classes\.py|
-            cmake/scripts/codegen/generate_tx_classes\.py|
-            cmake/scripts/codegen/macro_parser_common\.py|
+            codegen/generate_ledger_classes\.py|
+            codegen/generate_tx_classes\.py|
+            codegen/macro_parser_common\.py|
             conanfile\.py|
             tests/conan/conanfile\.py
           )$
