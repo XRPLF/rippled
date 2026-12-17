@@ -212,6 +212,17 @@ TRANSACTION(ttPAYCHAN_CLAIM, 15, PaymentChannelClaim, ({.delegable = Delegation:
     {sfCredentialIDs, SoeOptional},
 }))
 
+/** This transaction type replaces the public key of an open payment channel. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/payment_channel/PaymentChannelRotate.h>
+#endif
+TRANSACTION(ttPAYCHAN_ROTATE, 199, PaymentChannelRotate,
+    ({.amendment = featurePaymentChannelRotate}),
+    ({
+    {sfChannel, SoeRequired},
+    {sfPublicKey, SoeRequired},
+}))
+
 /** This transaction type creates a new check. */
 #if TRANSACTION_INCLUDE
 #   include <xrpl/tx/transactors/check/CheckCreate.h>

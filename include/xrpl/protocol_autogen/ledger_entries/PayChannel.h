@@ -287,6 +287,54 @@ public:
     {
         return this->sle_->isFieldPresent(sfDestinationNode);
     }
+
+    /**
+     * @brief Get sfPreviousPublicKey (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_VL::type::value_type>
+    getPreviousPublicKey() const
+    {
+        if (hasPreviousPublicKey())
+            return this->sle_->at(sfPreviousPublicKey);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfPreviousPublicKey is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasPreviousPublicKey() const
+    {
+        return this->sle_->isFieldPresent(sfPreviousPublicKey);
+    }
+
+    /**
+     * @brief Get sfPreviousKeyExpiration (SoeOptional)
+     * @return The field value, or std::nullopt if not present.
+     */
+    [[nodiscard]]
+    protocol_autogen::Optional<SF_UINT32::type::value_type>
+    getPreviousKeyExpiration() const
+    {
+        if (hasPreviousKeyExpiration())
+            return this->sle_->at(sfPreviousKeyExpiration);
+        return std::nullopt;
+    }
+
+    /**
+     * @brief Check if sfPreviousKeyExpiration is present.
+     * @return True if the field is present, false otherwise.
+     */
+    [[nodiscard]]
+    bool
+    hasPreviousKeyExpiration() const
+    {
+        return this->sle_->isFieldPresent(sfPreviousKeyExpiration);
+    }
 };
 
 /**
@@ -505,6 +553,28 @@ public:
     setDestinationNode(std::decay_t<typename SF_UINT64::type::value_type> const& value)
     {
         object_[sfDestinationNode] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfPreviousPublicKey (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    PayChannelBuilder&
+    setPreviousPublicKey(std::decay_t<typename SF_VL::type::value_type> const& value)
+    {
+        object_[sfPreviousPublicKey] = value;
+        return *this;
+    }
+
+    /**
+     * @brief Set sfPreviousKeyExpiration (SoeOptional)
+     * @return Reference to this builder for method chaining.
+     */
+    PayChannelBuilder&
+    setPreviousKeyExpiration(std::decay_t<typename SF_UINT32::type::value_type> const& value)
+    {
+        object_[sfPreviousKeyExpiration] = value;
         return *this;
     }
 
