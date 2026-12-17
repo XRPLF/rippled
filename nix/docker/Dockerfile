@@ -87,6 +87,9 @@ RUN /tmp/check-tools.sh
 COPY nix/docker/test_files/cpp/ /tmp/test_files/cpp/
 RUN /tmp/test_files/cpp/compile-sources.sh /tmp/test_files/cpp/sources /tmp/cpp-bins
 
+# Sanity-check that a sanitizer report names its function and source line.
+RUN /tmp/test_files/cpp/check-reports.sh /tmp/test_files/cpp/sources
+
 # Sanity-check that rustc is able to build binaries, including ones that rely on
 # the runtime overflow check.
 COPY nix/docker/test_files/rust/ /tmp/test_files/rust/

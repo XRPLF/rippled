@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Checks that every dependency that the main mypy hook of .pre-commit-config.yaml
-pins is pinned to the same version in cmake/scripts/codegen/requirements.txt.
+pins is pinned to the same version in codegen/requirements.txt.
 The main hook is the one that keeps the default name "mypy". The other mypy
 hooks have their own names and their own dependencies.
 
@@ -21,7 +21,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / ".pre-commit-config.yaml"
-REQUIREMENTS = ROOT / "cmake/scripts/codegen/requirements.txt"
+REQUIREMENTS = ROOT / "codegen/requirements.txt"
 
 # A pinned dependency, as "name==version". The requirements file also has
 # hash and "# via" lines, which do not match.

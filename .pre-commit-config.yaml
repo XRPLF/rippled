@@ -121,7 +121,7 @@ repos:
           # pcpp has no type information.
           - --disable-error-code=import-untyped
           - --python-version=3.13
-        # The versions of cmake/scripts/codegen/requirements.txt.
+        # The versions of codegen/requirements.txt.
         additional_dependencies: [mako==1.4.3, pcpp==1.30, pyparsing==3.3.3]
         # Two files named generate.py cannot share a mypy run, the base class
         # of the Conan recipes has no type information, and the pin check
