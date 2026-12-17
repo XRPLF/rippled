@@ -137,7 +137,7 @@ asfToLsf(std::uint32_t asf)
 //------------------------------------------------------------------------------
 
 /**
- * @brief Returns all testable amendments.
+ * @brief Returns all testable amendments: each amendment but featureQuantumSunset.
  * @note This is similar to jtx::testable_amendments() but for the TxTest framework.
  */
 FeatureBitset

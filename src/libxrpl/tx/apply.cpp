@@ -168,6 +168,12 @@ checkValidity(
     if (mldsa65GatesSignature(tx, rules))
         return {Validity::SigBad, "Invalid signature."};
 
+    // Once featureQuantumSunset is enabled, a secp256k1 or an ed25519 key signs nothing. The check
+    // is before the cache, so a good verdict reached before the amendment is not read, and the
+    // reason names the amendment: the submit handler returns it to the sender.
+    if (sunsetGatesSignature(tx, rules))
+        return {Validity::SigBad, "Key type retired by QuantumSunset."};
+
     // Pick the cache slot for this call's era; see kSfSiggoodOldPrefix above.
     // Only a transaction that carries a role signature, and only while the fix
     // is disabled, uses the separate slot. Every other transaction, and every
@@ -274,6 +280,8 @@ sigBadIsFinal(STTx const& tx, Rules const& rules)
         return false;
     if (mldsa65GatesSignature(tx, rules))
         return false;
+    if (sunsetGatesSignature(tx, rules))
+        return false;
     return (pq::isEnabled(rules) || tx.pqKeyReferences().empty()) &&
         !quantumGatesSignature(tx, rules);
 }
@@ -366,6 +374,12 @@ bool
 mldsa65GatesSignature(STTx const& tx, Rules const& rules)
 {
     return !rules.enabled(featureQuantumMLDSA65) && pq::signsWithMLDSA65(tx);
+}
+
+bool
+sunsetGatesSignature(STTx const& tx, Rules const& rules)
+{
+    return rules.enabled(featureQuantumSunset) && pq::signsWithClassical(tx);
 }
 
 void

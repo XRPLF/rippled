@@ -274,6 +274,15 @@ Transactor::preflight1(PreflightContext const& ctx, std::uint32_t flagMask)
     if (auto const ret = detail::preflightCheckSigningKey(ctx.tx, ctx.rules, ctx.j))
         return ret;
 
+    // One result for each signature object: without this check a retired key gives a different
+    // result for the transaction's own key, a multi-signer, a batch signer, a sponsor and a
+    // counterparty.
+    if (sunsetGatesSignature(ctx.tx, ctx.rules))
+    {
+        JLOG(ctx.j.debug()) << "preflight1: a signing key is of a type QuantumSunset retired";
+        return tefKEY_RETIRED;
+    }
+
     // An AccountTxnID field constrains transaction ordering more than the
     // Sequence field.  Tickets, on the other hand, reduce ordering
     // constraints.  Because Tickets and AccountTxnID work against one

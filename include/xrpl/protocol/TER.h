@@ -189,6 +189,7 @@ enum TEFcodes : TERUnderlyingType {
     tefPAST_MANIFEST_SEQ = -103,
     tefREVOKED_MANIFEST = -104,
     tefMANIFEST_KEY_IN_USE = -105,
+    tefKEY_RETIRED = -106,
 };
 
 //------------------------------------------------------------------------------

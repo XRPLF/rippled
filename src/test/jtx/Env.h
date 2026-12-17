@@ -88,6 +88,12 @@ noripple(Account const& account, Args const&... args)
     return {{account, args...}};
 }
 
+/**
+ * Every amendment a suite runs with unless it names its own set.
+ *
+ * featureQuantumSunset is left out: it retires the secp256k1 and ed25519 keys that the master
+ * account and each default Account sign with. A suite that tests it adds it.
+ */
 inline FeatureBitset
 testableAmendments()
 {
@@ -100,7 +106,8 @@ testableAmendments()
             (void)vote;
             if (auto const f = getRegisteredFeature(s))
             {
-                feats.push_back(*f);
+                if (*f != featureQuantumSunset)
+                    feats.push_back(*f);
             }
             else
             {

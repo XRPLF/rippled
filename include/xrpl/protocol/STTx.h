@@ -361,6 +361,16 @@ isPseudoTx(STObject const& tx);
 namespace pq {
 
 /**
+ * Whether the transaction signs with a secp256k1 or an ed25519 key: a SigningPubKey, as
+ * STTx::pqKeyReferences walks them, that is one.
+ *
+ * @param tx The transaction.
+ * @return true when any of its signing keys is a secp256k1 or an ed25519 key.
+ */
+[[nodiscard]] bool
+signsWithClassical(STTx const& tx);
+
+/**
  * Whether the transaction signs with a dilithium key: a SigningPubKey, as
  * STTx::pqKeyReferences walks them, that is one.
  *

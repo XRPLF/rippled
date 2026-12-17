@@ -46,7 +46,9 @@ allFeatures()
         feats.reserve(sa.size());
         for ([[maybe_unused]] auto const& [name, _] : sa)
         {
-            if (auto const f = getRegisteredFeature(name); f.has_value())
+            // featureQuantumSunset retires the keys that each test account signs with.
+            if (auto const f = getRegisteredFeature(name);
+                f.has_value() && *f != featureQuantumSunset)
                 feats.push_back(*f);
         }
         return FeatureBitset(feats);

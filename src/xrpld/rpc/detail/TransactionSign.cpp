@@ -749,11 +749,12 @@ transactionConstructImpl(
             // the amendment is enabled. The same holds for a Falcon signature without
             // featureQuantumFalcon, for a SHRINCS signature without featureQuantumShrincs, for
             // a SLH-DSA signature without featureQuantumSphincs and for an ML-DSA-65 signature
-            // without featureQuantumMLDSA65.
+            // without featureQuantumMLDSA65. It also holds for a secp256k1 or an ed25519 signature
+            // once featureQuantumSunset is enabled: submitting it is refused from then on.
             if (!quantumGatesSignature(*sttxNew, rules) && !falconGatesSignature(*sttxNew, rules) &&
                 !shrincsGatesSignature(*sttxNew, rules) &&
                 !sphincsGatesSignature(*sttxNew, rules) &&
-                !mldsa65GatesSignature(*sttxNew, rules) &&
+                !mldsa65GatesSignature(*sttxNew, rules) && !sunsetGatesSignature(*sttxNew, rules) &&
                 checkValidity(
                     app.getHashRouter(),
                     *sttxNew,

@@ -434,6 +434,17 @@ STTx::pqKeyReferences() const
 }
 
 bool
+pq::signsWithClassical(STTx const& tx)
+{
+    bool found = false;
+    forEachSigningPubKey(tx, [&found](Blob const& key) {
+        auto const type = publicKeyType(makeSlice(key));
+        found = found || type == xrpl::KeyType::Secp256k1 || type == xrpl::KeyType::Ed25519;
+    });
+    return found;
+}
+
+bool
 pq::signsWithDilithium(STTx const& tx)
 {
     bool found = false;

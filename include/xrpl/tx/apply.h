@@ -94,6 +94,7 @@ checkValidity(
  * Nor for one that signs with a SHRINCS key before QuantumShrincs.
  * Nor for one that signs with a SLH-DSA key before QuantumSphincs.
  * Nor for one that signs with an ML-DSA-65 key before QuantumMLDSA65.
+ * Nor for one that signs with a secp256k1 or an ed25519 key once QuantumSunset is enabled.
  *
  * @param tx The transaction checkValidity refused.
  * @param rules The rules checkValidity was called with.
@@ -166,6 +167,19 @@ sphincsGatesSignature(STTx const& tx, Rules const& rules);
  */
 [[nodiscard]] bool
 mldsa65GatesSignature(STTx const& tx, Rules const& rules);
+
+/**
+ * Whether featureQuantumSunset refuses a transaction under a set of rules: the amendment is
+ * enabled in the rules and a signing key of the transaction, as pq::signsWithClassical walks
+ * them, is a secp256k1 or an ed25519 key. No verdict for such a transaction is cached, so a good
+ * verdict reached before the amendment is not read once it is enabled.
+ *
+ * @param tx The transaction.
+ * @param rules The rules its signatures are checked under.
+ * @return true when the rules retire a key type that the transaction signs with.
+ */
+[[nodiscard]] bool
+sunsetGatesSignature(STTx const& tx, Rules const& rules);
 
 /**
  * Sets the validity of a given transaction in the cache.
