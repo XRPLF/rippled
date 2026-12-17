@@ -63,3 +63,8 @@
 // instrumentation macros - its name describes the condition which was _not_
 // meant to happen, while name in other macros describes the condition that is
 // meant to happen (e.g. as in "assert that this happens").
+
+namespace xrpl {
+// Test probe for the CI stack build queue. Do not merge.
+inline constexpr int ciStackBuildQueueProbe1 = 1;
+}  // namespace xrpl
