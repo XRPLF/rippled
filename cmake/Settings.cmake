@@ -202,11 +202,6 @@ if(SANITIZERS MATCHES "undefinedbehavior")
 endif()
 if(SANITIZERS MATCHES "memory")
     list(APPEND sanitizers_list "MSAN")
-    # Off until the csf scheduler and the aged unordered containers are fixed.
-    target_compile_options(
-        xrpl.options
-        INTERFACE -fno-sanitize-memory-use-after-dtor
-    )
 endif()
 if(sanitizers_list)
     list(TRANSFORM sanitizers_list PREPEND "XRPL_" OUTPUT_VARIABLE defines)

@@ -216,10 +216,6 @@ More details [here](https://clang.llvm.org/docs/MemorySanitizer.html).
 > returns gives a report under MSan. Pass `-Drust=OFF`, as the MSan configs of CI do, until the
 > crates are built with MSan.
 
-> [!NOTE]
-> An MSan build does not report a use of a member after its destruction
-> (`-fno-sanitize-memory-use-after-dtor`).
-
 ### Self-test of a sanitizer build
 
 The `xrpld` binary of a sanitizer build has the hidden option `--sanitizer`. With it, `xrpld`

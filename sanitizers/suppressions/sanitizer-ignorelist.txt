@@ -15,5 +15,3 @@ src:*ErrorCodes.h
 [memory]
 # Boost.Context switches stacks in assembly.
 src:*/boost/context/*
-# The negation of the lowest value overflows.
-fun:_ZN4xrpl8STAmount3setEl
