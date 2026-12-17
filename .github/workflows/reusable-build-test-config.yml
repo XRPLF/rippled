@@ -95,8 +95,8 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     container: ${{ inputs.image != '' && inputs.image || null }}
     timeout-minutes: ${{ inputs.sanitizers != '' && 360 || 180 }}
-    # The job runs the code of the PR, so it gets no more than it needs, even when
-    # the caller grants more for the job below.
+    # The job runs the code of the PR, so it gets no more than it needs, even
+    # when the caller grants more for the job below.
     permissions:
       contents: read
     # Within one PR stack, one build per configuration runs at a time, so that a

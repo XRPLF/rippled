@@ -318,7 +318,10 @@ def main() -> int:
         The exit code.
     """
     parser = argparse.ArgumentParser(
-        description="Cancel the CI runs that a failed build or check in a PR stack makes useless."
+        description=(
+            "Cancel the CI runs that a failed build or check in a PR stack"
+            " makes useless."
+        )
     )
     parser.add_argument("command", choices=["above", "if-below-failed"])
     args = parser.parse_args()

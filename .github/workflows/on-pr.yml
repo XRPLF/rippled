@@ -72,7 +72,12 @@ jobs:
         working-directory: .github/scripts/stack-cancel
         run: ./test_stack_cancel.py
       - name: Cancel this run when a build or check of the PR below has failed
-        if: ${{ github.event.pull_request.stack && github.event.pull_request.stack.base.ref != github.event.pull_request.base.ref }}
+        if: >-
+          ${{
+            github.event.pull_request.stack
+            && github.event.pull_request.stack.base.ref
+              != github.event.pull_request.base.ref
+          }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: ./.github/scripts/stack-cancel/stack_cancel.py if-below-failed
@@ -201,7 +206,12 @@ jobs:
   # is also true when an earlier job that the check needs has failed.
   cancel-stack-above-autogen:
     needs: check-autogen
-    if: ${{ !cancelled() && needs.check-autogen.result == 'failure' && github.event.pull_request.stack }}
+    if: >-
+      ${{
+        !cancelled()
+        && needs.check-autogen.result == 'failure'
+        && github.event.pull_request.stack
+      }}
     uses: ./.github/workflows/reusable-stack-cancel.yml
     permissions:
       actions: write
@@ -210,7 +220,12 @@ jobs:
 
   cancel-stack-above-levelization:
     needs: check-levelization
-    if: ${{ !cancelled() && needs.check-levelization.result == 'failure' && github.event.pull_request.stack }}
+    if: >-
+      ${{
+        !cancelled()
+        && needs.check-levelization.result == 'failure'
+        && github.event.pull_request.stack
+      }}
     uses: ./.github/workflows/reusable-stack-cancel.yml
     permissions:
       actions: write
@@ -219,7 +234,12 @@ jobs:
 
   cancel-stack-above-clang-tidy:
     needs: clang-tidy
-    if: ${{ !cancelled() && needs.clang-tidy.result == 'failure' && github.event.pull_request.stack }}
+    if: >-
+      ${{
+        !cancelled()
+        && needs.clang-tidy.result == 'failure'
+        && github.event.pull_request.stack
+      }}
     uses: ./.github/workflows/reusable-stack-cancel.yml
     permissions:
       actions: write
@@ -228,7 +248,12 @@ jobs:
 
   cancel-stack-above-rust:
     needs: rust
-    if: ${{ !cancelled() && needs.rust.result == 'failure' && github.event.pull_request.stack }}
+    if: >-
+      ${{
+        !cancelled()
+        && needs.rust.result == 'failure'
+        && github.event.pull_request.stack
+      }}
     uses: ./.github/workflows/reusable-stack-cancel.yml
     permissions:
       actions: write
@@ -239,9 +264,10 @@ jobs:
     needs: should-run
     if: ${{ needs.should-run.outputs.go == 'true' }}
     uses: ./.github/workflows/reusable-build-test.yml
-    # The `cancel-stack-above` job in `reusable-build-test-config.yml` needs these
-    # grants. The `build-and-test` job in that file sets its own permissions to
-    # `contents: read`, so the builds do not get `actions: write`.
+    # The `cancel-stack-above` job in `reusable-build-test-config.yml` needs
+    # these grants. The `build-and-test` job in that file sets its own
+    # permissions to `contents: read`, so the builds do not get
+    # `actions: write`.
     permissions:
       actions: write
       contents: read
