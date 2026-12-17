@@ -134,10 +134,10 @@ EscrowFinish::preflightSigValidated(PreflightContext const& ctx)
             }
         }
 
-        // The invalid flag also covers a bad fulfillment, so
-        // check the condition itself. This runs whether or not
-        // the flag was cached, so the result is the same on
-        // every node.
+        // The invalid flag also covers a mismatched fulfillment, so
+        // check the condition and the fulfillment themselves. This
+        // runs whether or not the flag was cached, so the result is
+        // the same on every node.
         if (any(flags & kSfCfInvalid) && ctx.rules.enabled(fixCleanup3_5_0))
         {
             using namespace xrpl::cryptoconditions;
@@ -148,6 +148,16 @@ EscrowFinish::preflightSigValidated(PreflightContext const& ctx)
             if (!condition)
             {
                 JLOG(ctx.j.debug()) << "Malformed condition during escrow finish: " << ec.message();
+                return temMALFORMED;
+            }
+
+            // This also rejects an oversized fulfillment: deserialize fails for any blob it
+            // cannot hold.
+            auto const fulfillment = Fulfillment::deserialize(*fb, ec);
+            if (!fulfillment)
+            {
+                JLOG(ctx.j.debug())
+                    << "Malformed fulfillment during escrow finish: " << ec.message();
                 return temMALFORMED;
             }
         }

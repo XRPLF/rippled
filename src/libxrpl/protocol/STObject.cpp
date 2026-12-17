@@ -56,19 +56,15 @@ STObject::STObject(SOTemplate const& type, SField const& name) : STBase(name)
     set(type);
 }
 
-STObject::STObject(
-    SOTemplate const& type,
-    SerialIter& sit,
-    SField const& name,
-    bool requireCanonicalOrder)
-    : STBase(name)
+STObject::STObject(SOTemplate const& type, SerialIter& sit, SField const& name) : STBase(name)
 {
     v_.reserve(type.size());
-    set(sit, 0, requireCanonicalOrder);
+    set(sit);
     applyTemplate(type);  // May throw
 }
 
-STObject::STObject(SerialIter& sit, SField const& name, int depth) noexcept(false) : STBase(name)
+STObject::STObject(SerialIter& sit, SField const& name, std::size_t depth) noexcept(false)
+    : STBase(name)
 {
     if (depth > 10)
         Throw<std::runtime_error>("Maximum nesting depth of STObject exceeded");
@@ -211,9 +207,8 @@ STObject::applyTemplateFromSField(SField const& sField)
         applyTemplate(*elements);  // May throw
 }
 
-// return true = terminated with end-of-object
-bool
-STObject::set(SerialIter& sit, int depth, bool requireCanonicalOrder)
+void
+STObject::set(SerialIter& sit, std::size_t depth, bool requireCanonicalOrder)
 {
     bool reachedEndOfObject = false;
 
@@ -233,6 +228,8 @@ STObject::set(SerialIter& sit, int depth, bool requireCanonicalOrder)
         // marker has been consumed. Done deserializing.
         if (type == STI_OBJECT && field == 1)
         {
+            if (depth == 0)
+                Throw<std::runtime_error>("Illegal end-of-object marker in top-level object");
             reachedEndOfObject = true;
             break;
         }
@@ -266,6 +263,9 @@ STObject::set(SerialIter& sit, int depth, bool requireCanonicalOrder)
             obj->applyTemplateFromSField(fn);  // May throw
     }
 
+    if (depth > 0 && !reachedEndOfObject)
+        Throw<std::runtime_error>("Missing end-of-object marker");
+
     // We want to ensure that the deserialized object does not contain any
     // duplicate fields. This is a key invariant:
     auto const sf = getSortedFields(*this, WhichFields::WithAllFields);
@@ -276,8 +276,6 @@ STObject::set(SerialIter& sit, int depth, bool requireCanonicalOrder)
 
     if (dup != sf.cend())
         Throw<std::runtime_error>("Duplicate field detected");
-
-    return reachedEndOfObject;
 }
 
 bool
