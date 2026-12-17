@@ -1,5 +1,7 @@
 #include <xrpl/protocol/digest.h>
 
+#include <xrpl/basics/safe_cast.h>
+
 #include <benchmark/benchmark.h>
 
 #include <array>
@@ -26,7 +28,7 @@ input()
     static auto const kInput = [] {
         std::array<std::uint8_t, kInnerNodeSize> a{};
         for (auto i = 0uz; i < a.size(); ++i)
-            a[i] = static_cast<std::uint8_t>(i * 31);
+            a[i] = unsafeCast<std::uint8_t>((i * 31) & 0xff);
         return a;
     }();
     return kInput;

@@ -1,5 +1,6 @@
 #include <xrpl/protocol/digest.h>
 
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/basics/strHex.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
@@ -32,55 +33,67 @@ struct DigestVector
     std::string ripemd160;  // The expected RIPEMD-160 digest, in hex.
 };
 
-// FIPS 180-2 Appendix C and D (SHA-256, SHA-512), and the RIPEMD-160 page of Bosselaers.
-std::vector<DigestVector> const kVectors = {
-    {
-        .name = "empty",
-        .text = "",
-        .repeat = 1,
-        .sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        .sha512 = "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce"
-                  "47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
-        .ripemd160 = "9c1185a5c5e9fc54612808977ee8f548b2258d31",
-    },
-    {
-        .name = "abc",
-        .text = "abc",
-        .repeat = 1,
-        .sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        .sha512 = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
-                  "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
-        .ripemd160 = "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc",
-    },
-    {
-        .name = "bits448",
-        .text = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
-        .repeat = 1,
-        .sha256 = "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
-        .sha512 = "204a8fc6dda82f0a0ced7beb8e08a41657c16ef468b228a8279be331a703c335"
-                  "96fd15c13b1b07f9aa1d3bea57789ca031ad85c7a71dd70354ec631238ca3445",
-        .ripemd160 = "12a053384a9c0c88e405a06c27dcf49ada62eb2b",
-    },
-    {
-        .name = "bits896",
-        .text = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmno"
-                "ijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
-        .repeat = 1,
-        .sha256 = "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
-        .sha512 = "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018"
-                  "501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909",
-        .ripemd160 = "6f3fa39b6b503c384f919a49a7aa5c2c08bdfb45",
-    },
-    {
-        .name = "million_a",
-        .text = "a",
-        .repeat = 1000000,
-        .sha256 = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
-        .sha512 = "e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973eb"
-                  "de0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b",
-        .ripemd160 = "52783243c1697bdbe16d37f97f68f08325dc1528",
-    },
-};
+/**
+ * @brief Return the test vectors.
+ *
+ * The vectors are from FIPS 180-2 Appendix C and D (SHA-256, SHA-512), and the RIPEMD-160 page
+ * of Bosselaers.
+ *
+ * @return The test vectors.
+ */
+std::vector<DigestVector> const&
+vectors()
+{
+    static std::vector<DigestVector> const kVectors = {
+        {
+            .name = "empty",
+            .text = "",
+            .repeat = 1,
+            .sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            .sha512 = "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce"
+                      "47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+            .ripemd160 = "9c1185a5c5e9fc54612808977ee8f548b2258d31",
+        },
+        {
+            .name = "abc",
+            .text = "abc",
+            .repeat = 1,
+            .sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            .sha512 = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+                      "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+            .ripemd160 = "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc",
+        },
+        {
+            .name = "bits448",
+            .text = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+            .repeat = 1,
+            .sha256 = "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            .sha512 = "204a8fc6dda82f0a0ced7beb8e08a41657c16ef468b228a8279be331a703c335"
+                      "96fd15c13b1b07f9aa1d3bea57789ca031ad85c7a71dd70354ec631238ca3445",
+            .ripemd160 = "12a053384a9c0c88e405a06c27dcf49ada62eb2b",
+        },
+        {
+            .name = "bits896",
+            .text = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmno"
+                    "ijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
+            .repeat = 1,
+            .sha256 = "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
+            .sha512 = "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018"
+                      "501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909",
+            .ripemd160 = "6f3fa39b6b503c384f919a49a7aa5c2c08bdfb45",
+        },
+        {
+            .name = "million_a",
+            .text = "a",
+            .repeat = 1000000,
+            .sha256 = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+            .sha512 = "e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973eb"
+                      "de0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b",
+            .ripemd160 = "52783243c1697bdbe16d37f97f68f08325dc1528",
+        },
+    };
+    return kVectors;
+}
 
 /**
  * @brief Return the bytes of a test vector message.
@@ -94,7 +107,7 @@ messageOf(DigestVector const& v)
     std::vector<std::uint8_t> m;
     m.reserve(v.text.size() * v.repeat);
     for (auto i = 0uz; i < v.repeat; ++i)
-        m.insert(m.end(), v.text.begin(), v.text.end());
+        m.append_range(v.text);
     return m;
 }
 
@@ -167,7 +180,7 @@ std::vector<std::uint8_t>
 randomBytes(std::mt19937_64& rng, std::size_t size)
 {
     std::vector<std::uint8_t> m(size);
-    std::ranges::generate(m, [&rng] { return static_cast<std::uint8_t>(rng()); });
+    std::ranges::generate(m, [&rng] { return unsafeCast<std::uint8_t>(rng() & 0xff); });
     return m;
 }
 
@@ -253,7 +266,7 @@ TEST_P(DigestVectorTest, one_byte_per_update)
 INSTANTIATE_TEST_SUITE_P(
     Digest,
     DigestVectorTest,
-    ::testing::ValuesIn(kVectors),
+    ::testing::ValuesIn(vectors()),
     [](::testing::TestParamInfo<DigestVector> const& info) { return info.param.name; });
 
 template <class Hasher>

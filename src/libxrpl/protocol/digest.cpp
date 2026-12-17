@@ -496,13 +496,13 @@ struct Ripemd160Algorithm
     static constexpr std::size_t kLengthSize = 8;
     static constexpr std::size_t kDigestWords = 5;
     static constexpr auto kOrder = boost::endian::order::little;
-    static constexpr std::array<Word, 5> kInit{
+    static constexpr auto kInit = std::to_array<Word>({
         0x67452301,
         0xEFCDAB89,
         0x98BADCFE,
         0x10325476,
         0xC3D2E1F0,
-    };
+    });
 
     /**
      * @brief Process complete blocks.
@@ -533,7 +533,7 @@ struct Sha256Algorithm
     static constexpr std::size_t kLengthSize = 8;
     static constexpr std::size_t kDigestWords = 8;
     static constexpr auto kOrder = boost::endian::order::big;
-    static constexpr std::array<Word, 8> kInit{
+    static constexpr auto kInit = std::to_array<Word>({
         0x6a09e667,
         0xbb67ae85,
         0x3c6ef372,
@@ -542,7 +542,7 @@ struct Sha256Algorithm
         0x9b05688c,
         0x1f83d9ab,
         0x5be0cd19,
-    };
+    });
 
     /**
      * @brief Process complete blocks.
@@ -568,7 +568,7 @@ struct Sha512Algorithm
     static constexpr std::size_t kLengthSize = 16;
     static constexpr std::size_t kDigestWords = 8;
     static constexpr auto kOrder = boost::endian::order::big;
-    static constexpr std::array<Word, 8> kInit{
+    static constexpr auto kInit = std::to_array<Word>({
         0x6a09e667f3bcc908,
         0xbb67ae8584caa73b,
         0x3c6ef372fe94f82b,
@@ -577,7 +577,7 @@ struct Sha512Algorithm
         0x9b05688c2b3e6c1f,
         0x1f83d9abfb41bd6b,
         0x5be0cd19137e2179,
-    };
+    });
 
     /**
      * @brief Process complete blocks.
