@@ -1,0 +1,28 @@
+# The program whose receipt ConfidentialMPTMigrate carries. It builds for the
+# RISC Zero zkVM and is not a member of the crates workspace: the xrpld build
+# does not compile it. Its image ID is the constant `IMAGE_ID` in ../src/lib.rs.
+[package]
+name = "migrate-guest"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+risc0-zkvm = { version = "=3.2.0", default-features = false, features = ["std"] }
+k256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdsa"] }
+
+# `coverage_nightly` is the cfg of the repository's coverage attribute check.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+
+[profile.release]
+opt-level = 3
+lto = true
+
+# The forks of k256 and crypto-bigint by RISC Zero. They call the zkVM
+# big-integer precompile for the secp256k1 field. The patched k256 needs the
+# `ecdsa` feature to compile.
+[patch.crates-io]
+k256 = { git = "https://github.com/risc0/RustCrypto-elliptic-curves", tag = "k256/v0.13.4-risczero.1" }
+crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", tag = "v0.5.5-risczero.0" }
