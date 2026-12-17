@@ -12,11 +12,7 @@ include(CheckLinkerFlag)
 option(use_mold "Use the mold linker if available (Linux only)" ON)
 option(use_lld "Use the lld linker if available (Linux with Clang only)" ON)
 
-if(
-    is_linux
-    AND NOT DEFINED CMAKE_LINKER_TYPE
-    AND NOT (is_gcc AND SANITIZERS_ENABLED)
-)
+if(is_linux AND NOT DEFINED CMAKE_LINKER_TYPE AND NOT (is_gcc AND SANITIZERS))
     set(candidates)
     if(use_mold)
         list(APPEND candidates mold)

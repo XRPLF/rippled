@@ -19,7 +19,7 @@
 include_guard(GLOBAL)
 include(CompilationEnv)
 
-if(NOT SANITIZERS_ENABLED)
+if(NOT SANITIZERS)
     return()
 endif()
 
