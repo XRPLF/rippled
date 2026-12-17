@@ -1,12 +1,12 @@
 # cspell:words cppreference plantuml tagfile tagfiles
 #[===================================================================[
-   The 'docs' target, configured with the only_docs option.
+   The 'docs' target, configured with the docs_only option.
 #]===================================================================]
 
 include_guard(GLOBAL)
 include(Options)
 
-if(NOT only_docs)
+if(NOT docs_only)
     return()
 endif()
 

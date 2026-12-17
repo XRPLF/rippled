@@ -44,7 +44,7 @@ option(
     OFF
 )
 option(validator_keys "Build the validator-keys tool" OFF)
-option(only_docs "Configure only the 'docs' target" OFF)
+option(docs_only "Configure only the 'docs' target" OFF)
 # Every header is compiled on its own,
 # as the main file of its own compile_commands.json entry,
 # which lets clang-tidy, clangd and IDEs analyse a header's own includes.
