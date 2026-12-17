@@ -66,7 +66,7 @@ def config_name(
 
 
 def sanitizer_variant(compiler: str, build_type: str, sanitizer: str) -> str:
-    """Name the package variant of a sanitizer build, as XrplPackaging.cmake does."""
+    """Name the package variant of a sanitizer build, as Packaging.cmake does."""
     return f"{compiler}-{build_type.lower()}-{_SANITIZER_SUFFIX[sanitizer]}"
 
 

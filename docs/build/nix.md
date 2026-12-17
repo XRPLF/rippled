@@ -219,7 +219,7 @@ the graph `conan install --format=json` writes:
 bin/nix/check-build-context-runtime.sh graph.json
 ```
 
-Only the binaries [`PatchNixBinary.cmake`](../../cmake/PatchNixBinary.cmake)
+Only the binaries [`PatchNixBinary.cmake`](../../cmake/shared/PatchNixBinary.cmake)
 retargets to the system loader have to be fully clean, and those are what CI
 checks:
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Tests for build_pkg.py: the version a sanitizer package gets, the sanitizer
-names it removes against those that cmake/XrplSanitizers.cmake defines, and
+names it removes against those that cmake/Settings.cmake defines, and
 the check that a variant names the sanitizer of the binary.
 
 Run directly (no test framework needed):
@@ -18,7 +18,7 @@ import build_pkg as b
 # What the binary of each sanitizer build appends to its version. Stated here
 # and not read from build_pkg.py, so that a wrong name there fails a test.
 REPORTED = {"asan": "ASAN", "ubsan": "UBSAN", "tsan": "TSAN"}
-SANITIZERS_CMAKE = b.SRC_DIR / "cmake" / "XrplSanitizers.cmake"
+SANITIZERS_CMAKE = b.SRC_DIR / "cmake" / "Settings.cmake"
 
 
 def test_sanitizer_names_are_those_the_build_defines() -> None:
