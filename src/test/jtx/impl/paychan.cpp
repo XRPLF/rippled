@@ -92,6 +92,17 @@ claim(
     return jv;
 }
 
+json::Value
+rotate(AccountID const& account, uint256 const& channel, PublicKey const& pk)
+{
+    json::Value jv;
+    jv[jss::TransactionType] = jss::PaymentChannelRotate;
+    jv[jss::Account] = to_string(account);
+    jv[sfChannel.fieldName] = to_string(channel);
+    jv[sfPublicKey.fieldName] = strHex(pk.slice());
+    return jv;
+}
+
 uint256
 channel(AccountID const& account, AccountID const& dst, std::uint32_t seqProxyValue)
 {

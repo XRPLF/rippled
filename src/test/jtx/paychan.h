@@ -60,6 +60,9 @@ claim(
     std::optional<Slice> const& signature = std::nullopt,
     std::optional<PublicKey> const& pk = std::nullopt);
 
+json::Value
+rotate(AccountID const& account, uint256 const& channel, PublicKey const& pk);
+
 uint256
 channel(AccountID const& account, AccountID const& dst, std::uint32_t seqProxyValue);
 
