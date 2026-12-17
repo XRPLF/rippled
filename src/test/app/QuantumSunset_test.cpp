@@ -2,6 +2,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/balance.h>
 #include <test/jtx/batch.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/multisign.h>
@@ -37,6 +38,7 @@
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SecretKey.h>
+#include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/Sign.h>
 #include <xrpl/protocol/TER.h>
@@ -285,7 +287,7 @@ class QuantumSunset_test : public beast::unit_test::Suite
         env.close();
         env.require(Balance(a.bob, XRP(10'000)));
         // The ticket is still there: the transaction entered no ledger.
-        BEAST_EXPECT(env.le(keylet::ticket(a.alice.id(), ticketSeq)));
+        BEAST_EXPECT(env.le(keylet::ticket(a.alice.id(), SeqProxy::ticket(ticketSeq))));
     }
 
     void
