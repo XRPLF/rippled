@@ -60,10 +60,13 @@ endfunction()
 function(target_link_modules parent scope)
 endfunction()
 
-function(setup_target_for_coverage_gcovr)
-    set(options NONE)
-    set(oneValueArgs BASE_DIRECTORY NAME FORMAT)
-    set(multiValueArgs EXCLUDE EXECUTABLE EXECUTABLE_ARGS DEPENDENCIES)
+function(target_enable_coverage target scope)
+endfunction()
+
+function(add_coverage_report name)
+    set(options)
+    set(oneValueArgs FORMAT)
+    set(multiValueArgs EXCLUDE DEPENDS EXTRA_ARGS)
     cmake_parse_arguments(
         THIS_FUNCTION_PREFIX
         "${options}"
@@ -71,9 +74,6 @@ function(setup_target_for_coverage_gcovr)
         "${multiValueArgs}"
         ${ARGN}
     )
-endfunction()
-
-function(add_code_coverage_to_target name scope)
 endfunction()
 
 function(verbose_find_path variable name)

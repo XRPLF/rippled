@@ -155,9 +155,8 @@ if(benchmark)
     find_package(benchmark REQUIRED)
 endif()
 
-if(coverage)
-    include(XrplCov)
-endif()
+include(Coverage)
+target_enable_coverage(opts INTERFACE)
 
 add_custom_target(tidy_prerequisites)
 
@@ -182,3 +181,18 @@ endif()
 if(benchmark)
     add_subdirectory(src/benchmarks/libxrpl)
 endif()
+
+separate_arguments(extra_args NATIVE_COMMAND "${coverage_extra_args}")
+add_coverage_report(
+    coverage
+    FORMAT ${coverage_format}
+    EXCLUDE
+        src/test/
+        src/tests/
+        src/benchmarks/
+        include/xrpl/beast/test/
+        include/xrpl/beast/unit_test/
+        "${PROJECT_BINARY_DIR}/pb-xrpl.libpb/"
+    DEPENDS xrpld xrpl_tests xrpld_tests
+    EXTRA_ARGS ${extra_args}
+)
