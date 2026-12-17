@@ -66,7 +66,6 @@ DIDEntry<ViewT>::removeFromLedger()
     auto const j = this->journal();
     AccountID const owner = this->sleRef().at(sfAccount);
 
-    // Remove object from owner directory
     if (!view.dirRemove(keylet::ownerDir(owner), this->sleRef().at(sfOwnerNode), this->key(), true))
     {
         // LCOV_EXCL_START
