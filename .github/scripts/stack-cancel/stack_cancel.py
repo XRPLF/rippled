@@ -4,8 +4,9 @@ Cancels the CI runs that a failed build or check in a PR stack makes useless.
 
 A PR in a stack contains the code of the PRs below it, so when a build fails in
 one PR, the builds of the PRs above it will most likely fail the same way. When
-a build or a check fails in one PR, its fix commit restacks the PRs above it and
-starts new runs for them in any case. The script has two commands:
+a build or a check fails in one PR, the PRs above it must be rebased onto its
+fix commit, which starts new runs for them in any case. The script has two
+commands:
 
 * `above`: cancels the runs of all PRs above the current PR in its stack.
 * `if-below-failed`: cancels the current run when a build or check job of the

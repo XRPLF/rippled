@@ -61,9 +61,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A PR in a stack contains the code of the PR below it. When a build or a
-      # check of the PR below has failed, its fix commit will restack this PR and
-      # start a new run, so this run is cancelled. The lowest PR of the stack has
-      # no PR below it, so the step is skipped there.
+      # check of the PR below has failed, this PR must be rebased onto its fix
+      # commit, which starts a new run, so this run is cancelled. The lowest PR
+      # of the stack has no PR below it, so the step is skipped there.
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -193,8 +193,9 @@ jobs:
     with:
       create_issue_on_failure: false
 
-  # A failed check in this PR needs a fix commit here, which restacks the PRs
-  # above and starts new runs for them, so their current runs are cancelled.
+  # A failed check in this PR needs a fix commit here. The PRs above must then
+  # be rebased onto it, which starts new runs for them, so their current runs
+  # are cancelled.
   # Each check has its own job, so that the cancel does not wait for the other
   # checks. Each job tests the result of its own check, because `failure()`
   # is also true when an earlier job that the check needs has failed.

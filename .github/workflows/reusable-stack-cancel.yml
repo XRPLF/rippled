@@ -1,6 +1,7 @@
 # This workflow cancels the runs of the PRs above the current PR in its stack.
 # A caller calls it when a job has failed whose fix needs a new commit in this
-# PR, because that commit restacks the PRs above and starts new runs for them.
+# PR. The PRs above must then be rebased onto that commit, which starts new runs
+# for them.
 # The caller must grant `actions: write` and `pull-requests: read`.
 name: Cancel the runs above in a stack
 
