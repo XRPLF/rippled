@@ -17,12 +17,12 @@ CURRENT_RUN = 99
 BUILD_JOB = "build-test (linux) / build-test-config (gcc, -Dtests=ON) / gcc"
 CANCEL_JOB = (
     "build-test (linux) / build-test-config (gcc, -Dtests=ON)"
-    " / cancel-stack-above / cancel-stack-above"
+    " / cancel-later-prs / cancel-later-prs"
 )
-CLANG_TIDY_CANCEL_JOB = "cancel-stack-above-clang-tidy / cancel-stack-above"
+CLANG_TIDY_CANCEL_JOB = "cancel-later-prs-clang-tidy / cancel-later-prs"
 
 
-def pull(head: str = "a", base_sha: str = "sha-below") -> sc.Json:
+def pull(head: str = "a", base_sha: str = "sha-previous") -> sc.Json:
     return {"head": {"ref": head}, "base": {"sha": base_sha}}
 
 
@@ -75,14 +75,14 @@ class FakeApi:
 
 
 def stack_of_three() -> dict[str, list[sc.Json]]:
-    """The PRs above branch `a`: `b` on `a`, and `c` on `b`."""
+    """The PRs after branch `a`: `b` is based on `a`, and `c` on `b`."""
     return {
         "a": [{"number": 2, "head": {"ref": "b"}}],
         "b": [{"number": 3, "head": {"ref": "c"}}],
     }
 
 
-def test_above_cancels_every_pr_above() -> None:
+def test_later_cancels_every_later_pr() -> None:
     api = FakeApi(
         pulls=stack_of_three(),
         runs_by_branch={
@@ -90,43 +90,43 @@ def test_above_cancels_every_pr_above() -> None:
             "c": [run(31, "queued"), run(30, "pending")],
         },
     )
-    assert sc.cancel_above(api, pull("a"), CURRENT_RUN) == [21, 31, 30]
+    assert sc.cancel_later(api, pull("a"), CURRENT_RUN) == [21, 31, 30]
     assert api.cancelled == [21, 31, 30]
 
 
-def test_above_skips_a_run_that_completes_before_the_cancel() -> None:
+def test_later_skips_a_run_that_completes_before_the_cancel() -> None:
     api = FakeApi(
         pulls=stack_of_three(),
         runs_by_branch={"b": [run(21)], "c": [run(31)]},
         completed={21},
     )
-    assert sc.cancel_above(api, pull("a"), CURRENT_RUN) == [31]
+    assert sc.cancel_later(api, pull("a"), CURRENT_RUN) == [31]
 
 
-def test_above_does_nothing_at_the_top_of_a_stack() -> None:
+def test_later_does_nothing_for_the_last_pr() -> None:
     api = FakeApi(pulls=stack_of_three())
-    assert sc.cancel_above(api, pull("c"), CURRENT_RUN) == []
+    assert sc.cancel_later(api, pull("c"), CURRENT_RUN) == []
 
 
-def test_above_visits_each_pr_once() -> None:
+def test_later_visits_each_pr_once() -> None:
     pulls: dict[str, list[sc.Json]] = {
         "a": [{"number": 2, "head": {"ref": "b"}}],
         "b": [{"number": 2, "head": {"ref": "b"}}],
     }
     api = FakeApi(pulls=pulls, runs_by_branch={"b": [run(21)]})
-    assert sc.cancel_above(api, pull("a"), CURRENT_RUN) == [21]
+    assert sc.cancel_later(api, pull("a"), CURRENT_RUN) == [21]
 
 
-def test_below_failed_build_cancels_this_run() -> None:
+def test_previous_failed_build_cancels_this_run() -> None:
     api = FakeApi(
-        runs_by_sha={"sha-below": [run(50), run(49, "completed")]},
+        runs_by_sha={"sha-previous": [run(50), run(49, "completed")]},
         jobs_by_run={50: [job(BUILD_JOB, "failure")]},
     )
-    assert sc.cancel_if_below_failed(api, pull(), CURRENT_RUN)
+    assert sc.cancel_if_previous_failed(api, pull(), CURRENT_RUN)
     assert api.cancelled == [CURRENT_RUN]
 
 
-def test_below_failed_check_cancels_this_run() -> None:
+def test_previous_failed_check_cancels_this_run() -> None:
     checks = [
         "check-autogen / autogen",
         "check-levelization / levelization",
@@ -135,16 +135,16 @@ def test_below_failed_check_cancels_this_run() -> None:
     ]
     for check in checks:
         api = FakeApi(
-            runs_by_sha={"sha-below": [run(50)]},
+            runs_by_sha={"sha-previous": [run(50)]},
             jobs_by_run={50: [job(BUILD_JOB, "success"), job(check, "failure")]},
         )
-        assert sc.cancel_if_below_failed(api, pull(), CURRENT_RUN), check
+        assert sc.cancel_if_previous_failed(api, pull(), CURRENT_RUN), check
         assert api.cancelled == [CURRENT_RUN], check
 
 
-def test_below_other_failures_do_not_cancel() -> None:
+def test_previous_other_failures_do_not_cancel() -> None:
     api = FakeApi(
-        runs_by_sha={"sha-below": [run(50)]},
+        runs_by_sha={"sha-previous": [run(50)]},
         jobs_by_run={
             50: [
                 job("package / install deb", "failure"),
@@ -156,21 +156,21 @@ def test_below_other_failures_do_not_cancel() -> None:
             ]
         },
     )
-    assert not sc.cancel_if_below_failed(api, pull(), CURRENT_RUN)
+    assert not sc.cancel_if_previous_failed(api, pull(), CURRENT_RUN)
     assert api.cancelled == []
 
 
-def test_below_only_the_newest_run_counts() -> None:
+def test_previous_only_the_newest_run_counts() -> None:
     api = FakeApi(
-        runs_by_sha={"sha-below": [run(50), run(49, "completed")]},
+        runs_by_sha={"sha-previous": [run(50), run(49, "completed")]},
         jobs_by_run={50: [job(BUILD_JOB, "success")], 49: [job(BUILD_JOB, "failure")]},
     )
-    assert not sc.cancel_if_below_failed(api, pull(), CURRENT_RUN)
+    assert not sc.cancel_if_previous_failed(api, pull(), CURRENT_RUN)
 
 
-def test_below_without_a_run_does_not_cancel() -> None:
+def test_previous_without_a_run_does_not_cancel() -> None:
     api = FakeApi()
-    assert not sc.cancel_if_below_failed(api, pull(), CURRENT_RUN)
+    assert not sc.cancel_if_previous_failed(api, pull(), CURRENT_RUN)
     assert api.cancelled == []
 
 

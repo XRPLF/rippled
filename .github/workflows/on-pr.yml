@@ -60,10 +60,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # A PR in a stack contains the code of the PR below it. When a build or a
-      # check of the PR below has failed, this PR must be rebased onto its fix
-      # commit, which starts a new run, so this run is cancelled. The lowest PR
-      # of the stack has no PR below it, so the step is skipped there.
+      # A PR in a stack contains the code of the previous PR. When a build or a
+      # check of the previous PR has failed, this PR must be rebased onto its
+      # fix commit, which starts a new run, so this run is cancelled. The first
+      # PR of the stack has no previous PR, so the step is skipped there.
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -71,7 +71,7 @@ jobs:
       - name: Test the stack cancel script
         working-directory: .github/scripts/stack-cancel
         run: ./test_stack_cancel.py
-      - name: Cancel this run when a build or check of the PR below has failed
+      - name: Cancel this run when the previous PR has a failed build or check
         if: >-
           ${{
             github.event.pull_request.stack
@@ -80,7 +80,7 @@ jobs:
           }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: ./.github/scripts/stack-cancel/stack_cancel.py if-below-failed
+        run: ./.github/scripts/stack-cancel/stack_cancel.py if-previous-failed
       - name: Determine changed files
         # This step checks whether any files have changed that should
         # cause the next jobs to run. We do it this way rather than
@@ -198,13 +198,13 @@ jobs:
     with:
       create_issue_on_failure: false
 
-  # A failed check in this PR needs a fix commit here. The PRs above must then
+  # A failed check in this PR needs a fix commit here. The later PRs must then
   # be rebased onto it, which starts new runs for them, so their current runs
   # are cancelled.
   # Each check has its own job, so that the cancel does not wait for the other
   # checks. Each job tests the result of its own check, because `failure()`
   # is also true when an earlier job that the check needs has failed.
-  cancel-stack-above-autogen:
+  cancel-later-prs-autogen:
     needs: check-autogen
     if: >-
       ${{
@@ -218,7 +218,7 @@ jobs:
       contents: read
       pull-requests: read
 
-  cancel-stack-above-levelization:
+  cancel-later-prs-levelization:
     needs: check-levelization
     if: >-
       ${{
@@ -232,7 +232,7 @@ jobs:
       contents: read
       pull-requests: read
 
-  cancel-stack-above-clang-tidy:
+  cancel-later-prs-clang-tidy:
     needs: clang-tidy
     if: >-
       ${{
@@ -246,7 +246,7 @@ jobs:
       contents: read
       pull-requests: read
 
-  cancel-stack-above-rust:
+  cancel-later-prs-rust:
     needs: rust
     if: >-
       ${{
@@ -264,7 +264,7 @@ jobs:
     needs: should-run
     if: ${{ needs.should-run.outputs.go == 'true' }}
     uses: ./.github/workflows/reusable-build-test.yml
-    # The `cancel-stack-above` job in `reusable-build-test-config.yml` needs
+    # The `cancel-later-prs` job in `reusable-build-test-config.yml` needs
     # these grants. The `build-and-test` job in that file sets its own
     # permissions to `contents: read`, so the builds do not get
     # `actions: write`.

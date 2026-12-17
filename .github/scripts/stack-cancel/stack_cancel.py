@@ -2,15 +2,16 @@
 """
 Cancels the CI runs that a failed build or check in a PR stack makes useless.
 
-A PR in a stack contains the code of the PRs below it, so when a build fails in
-one PR, the builds of the PRs above it will most likely fail the same way. When
-a build or a check fails in one PR, the PRs above it must be rebased onto its
+Each PR in a stack is based on the previous PR, and the first PR is based on
+the target branch. A PR contains the code of all earlier PRs, so when a build
+fails in one PR, the builds of the later PRs will most likely fail the same way.
+When a build or a check fails in one PR, the later PRs must be rebased onto its
 fix commit, which starts new runs for them in any case. The script has two
 commands:
 
-* `above`: cancels the runs of all PRs above the current PR in its stack.
-* `if-below-failed`: cancels the current run when a build or check job of the
-  newest run of the PR below has failed.
+* `later`: cancels the runs of all later PRs in the stack of the current PR.
+* `if-previous-failed`: cancels the current run when a build or check job of the
+  newest run of the previous PR has failed.
 
 It reads the event and the run from the environment that GitHub Actions sets,
 and it calls the REST API with `GITHUB_TOKEN`, which needs `actions: write` and
@@ -31,12 +32,12 @@ from typing import Any, Protocol
 API_URL = "https://api.github.com"
 
 # The pattern that matches the names of the build and check jobs of a run,
-# and the end of the names of the jobs that cancel the runs above, which the
-# pattern must not count.
+# and the end of the names of the jobs that cancel the runs of later PRs, which
+# the pattern must not count.
 CANCELLING_JOB_PATTERN = re.compile(
     r"/ build-test-config \(|^(check-autogen|check-levelization|clang-tidy|rust) / "
 )
-CANCEL_JOB_SUFFIX = "/ cancel-stack-above"
+CANCEL_JOB_SUFFIX = "/ cancel-later-prs"
 
 # The runs that this script looks at are those of the PR workflow.
 EVENT = "pull_request"
@@ -154,7 +155,7 @@ class GitHub:
         Build the URL of a repository endpoint.
 
         Args:
-            path: The path below the repository.
+            path: The path after the URL of the repository.
             query: The query parameters.
 
         Returns:
@@ -221,11 +222,10 @@ def notice(message: str) -> None:
     print(f"::notice::{message}")
 
 
-def cancel_above(api: Api, pull: Json, run_id: int) -> list[int]:
+def cancel_later(api: Api, pull: Json, run_id: int) -> list[int]:
     """
-    Cancel the runs of all PRs above a PR in its stack that are not complete. A
-    PR is above another one when its base branch is the head branch of the
-    other one.
+    Cancel the runs of all later PRs in the stack of a PR that are not complete.
+    The next PR is the one whose base branch is the head branch of the PR.
 
     Args:
         api: The API to call.
@@ -240,12 +240,12 @@ def cancel_above(api: Api, pull: Json, run_id: int) -> list[int]:
     seen: set[int] = set()
     refs = [pull["head"]["ref"]]
     while refs:
-        for above in api.open_pulls(refs.pop(0)):
-            if above["number"] in seen:
+        for later in api.open_pulls(refs.pop(0)):
+            if later["number"] in seen:
                 continue
-            seen.add(above["number"])
-            refs.append(above["head"]["ref"])
-            for run in api.runs(workflow_id, branch=above["head"]["ref"]):
+            seen.add(later["number"])
+            refs.append(later["head"]["ref"])
+            for run in api.runs(workflow_id, branch=later["head"]["ref"]):
                 if run["status"] == "completed":
                     continue
                 try:
@@ -255,7 +255,7 @@ def cancel_above(api: Api, pull: Json, run_id: int) -> list[int]:
                     print(f"Did not cancel run {run['id']}: {error}")
                     continue
                 cancelled.append(run["id"])
-                notice(f"Cancelled run {run['html_url']} of PR #{above['number']}.")
+                notice(f"Cancelled run {run['html_url']} of PR #{later['number']}.")
     return cancelled
 
 
@@ -277,10 +277,11 @@ def is_cancelling_failure(job: Json) -> bool:
     )
 
 
-def cancel_if_below_failed(api: Api, pull: Json, run_id: int) -> bool:
+def cancel_if_previous_failed(api: Api, pull: Json, run_id: int) -> bool:
     """
     Cancel the current run when a build or check job of the newest run of the
-    PR below has failed. The PR below has the base SHA of the current PR as its head.
+    previous PR has failed. The head of the previous PR is the base SHA of the
+    current PR.
 
     Args:
         api: The API to call.
@@ -293,18 +294,19 @@ def cancel_if_below_failed(api: Api, pull: Json, run_id: int) -> bool:
     sha = pull["base"]["sha"]
     runs = api.runs(api.workflow_id(run_id), head_sha=sha)
     if not runs:
-        print(f"No run found for {sha}, the PR below.")
+        print(f"No run found for {sha}, the previous PR.")
         return False
-    below = runs[0]
-    failed = [job for job in api.jobs(below["id"]) if is_cancelling_failure(job)]
+    previous = runs[0]
+    failed = [job for job in api.jobs(previous["id"]) if is_cancelling_failure(job)]
     if not failed:
         print(
-            f"No build or check job failed in run {below['html_url']} of the PR below."
+            f"No build or check job failed in run {previous['html_url']} of the"
+            " previous PR."
         )
         return False
     notice(
         f'Cancelling this run, because job "{failed[0]["name"]}" failed '
-        f"in run {below['html_url']} of the PR below."
+        f"in run {previous['html_url']} of the previous PR."
     )
     api.cancel(run_id)
     return True
@@ -323,17 +325,17 @@ def main() -> int:
             " makes useless."
         )
     )
-    parser.add_argument("command", choices=["above", "if-below-failed"])
+    parser.add_argument("command", choices=["later", "if-previous-failed"])
     args = parser.parse_args()
 
     with open(os.environ["GITHUB_EVENT_PATH"]) as file:
         pull = json.load(file)["pull_request"]
     api = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     run_id = int(os.environ["GITHUB_RUN_ID"])
-    if args.command == "above":
-        cancel_above(api, pull, run_id)
+    if args.command == "later":
+        cancel_later(api, pull, run_id)
     else:
-        cancel_if_below_failed(api, pull, run_id)
+        cancel_if_previous_failed(api, pull, run_id)
     return 0
 
 
