@@ -350,15 +350,13 @@ class QuantumSunset_test : public beast::unit_test::Suite
         Serializer s;
         st.add(s);
         auto m = deserializeManifest(std::string(static_cast<char const*>(s.data()), s.size()));
-        if (!BEAST_EXPECT(m))
+        BEAST_EXPECT(m);
+        if (!m)
             return;
         ManifestCache stored;
-        // clang-tidy does not see that BEAST_EXPECT checks `m`
-        // NOLINTBEGIN(bugprone-unchecked-optional-access)
         BEAST_EXPECT(
             stored.applyManifest(std::move(*m), ManifestRateLimitCapPolicy::Uncapped) ==
             ManifestDisposition::Accepted);
-        // NOLINTEND(bugprone-unchecked-optional-access)
         stored.save(*dbCon, "ValidatorManifests", [](PublicKey const&) { return true; });
 
         std::unordered_set<UInt256, beast::Uhash<>> const sunset{featureQuantumSunset};
