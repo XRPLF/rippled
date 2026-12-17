@@ -38,9 +38,9 @@ namespace detail {
 
 /**
  * Before fixCleanup3_2_0, EscrowCancel passes the escrow SLE as sleDest.
- * Return what the old reserve check returned for it, without adopting a
- * non-AccountRoot SLE into an AccountRootEntry: the tx reserve sponsor's
- * error if the escrow owner submitted the tx, else tefINTERNAL.
+ * Return the result that the reserve check gives for such an SLE, without
+ * adopting a non-AccountRoot SLE into an AccountRootEntry: the tx reserve
+ * sponsor's error if the escrow owner submitted the tx, else tefINTERNAL.
  *
  * @param ctx the apply view context for the escrow transaction.
  * @param sleDest the non-AccountRoot SLE that was passed as the destination.
@@ -549,7 +549,7 @@ escrowUnlockApplyHelper<MPTIssue>(
             return ter;  // LCOV_EXCL_LINE
         }
 
-        // update owner count.
+        // Update the owner count of the receiver.
         AccountRootEntryW receiverSle(receiver, ctx.view, journal);
         increaseOwnerCount(ctx.view, receiverSle, sponsorPtr(sponsor), 1, journal);
     }
