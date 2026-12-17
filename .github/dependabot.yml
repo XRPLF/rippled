@@ -38,7 +38,7 @@ updates:
           - "*"
 
   - package-ecosystem: uv
-    directory: /cmake/scripts/codegen
+    directory: /codegen
     schedule:
       interval: weekly
       day: monday
