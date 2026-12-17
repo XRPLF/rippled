@@ -2943,10 +2943,8 @@ NetworkOPsImp::setMode(OperatingMode om, std::string_view reason)
     {
         if (auto const age = registry_.get().getLedgerMaster().getValidatedLedgerAge(); age >= 1min)
         {
-            // LCOV_EXCL_START
             om = OperatingMode::CONNECTED;
             internalReason = std::format(", validated ledger age {} >= 1min", age);
-            // LCOV_EXCL_STOP
         }
     }
 

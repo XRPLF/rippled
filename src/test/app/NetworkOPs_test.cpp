@@ -15,6 +15,7 @@
 #include <xrpl/server/NetworkOPs.h>
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -96,6 +97,7 @@ public:
     {
         testAllBadHeldTransactions();
         testServerStateChangeLogging();
+        testStaleLedgerModeChangeLogging();
     }
 
     void
@@ -135,6 +137,36 @@ public:
         BEAST_EXPECT(
             countTransitions(beforeNoOp, beast::Severity::Warning, "downgrade reason") == 1);
         BEAST_EXPECT(countTransitionMessages(afterNoOp) == countTransitionMessages(beforeNoOp));
+    }
+
+    void
+    testStaleLedgerModeChangeLogging()
+    {
+        using namespace std::chrono_literals;
+        testcase("Stale ledger mode change logging");
+
+        auto logs = std::make_unique<NetworkOPsLogs>();
+        auto* const capturedLogs = logs.get();
+        using namespace jtx;
+        Env env{*this, envconfig(), std::move(logs), beast::Severity::All};
+
+        auto& netOPs = env.app().getOPs();
+        netOPs.setMode(OperatingMode::SYNCING, "fresh ledger");
+        BEAST_EXPECT(netOPs.getOperatingMode() == OperatingMode::SYNCING);
+
+        capturedLogs->clear();
+        env.timeKeeper().set(env.now() + 61s);
+        netOPs.setMode(OperatingMode::SYNCING, "stale ledger reason");
+
+        auto const messages = capturedLogs->messages();
+        BEAST_EXPECT(netOPs.getOperatingMode() == OperatingMode::CONNECTED);
+        BEAST_EXPECT(std::any_of(messages.begin(), messages.end(), [](auto const& message) {
+            return message.first == beast::Severity::Warning &&
+                message.second.contains("STATE->connected") &&
+                message.second.contains("stale ledger reason") &&
+                message.second.contains("validated ledger age") &&
+                message.second.contains(">= 1min");
+        }));
     }
 
     void
