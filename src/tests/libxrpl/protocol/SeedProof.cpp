@@ -106,6 +106,14 @@ expectAccepted(Vector const& vector)
 }
 
 void
+expectFlippedByteRefused(Vector const& vector)
+{
+    auto proof = readData(vector.file);
+    proof[proof.size() / 2] ^= 1;
+    EXPECT_FALSE(verify(proof, unhex(vector.binding)).has_value()) << vector.file;
+}
+
+void
 expectRefused(char const* file, char const* binding = kSecp256k1Seed.binding)
 {
     EXPECT_FALSE(verify(readData(file), unhex(binding)).has_value()) << file;
@@ -130,9 +138,17 @@ TEST(SeedProof, ed25519_secret_proof_accepted)
 
 TEST(SeedProof, flipped_byte_refused)
 {
-    auto proof = readData(kSecp256k1Seed.file);
-    proof[proof.size() / 2] ^= 1;
-    EXPECT_FALSE(verify(proof, unhex(kSecp256k1Seed.binding)).has_value());
+    expectFlippedByteRefused(kSecp256k1Seed);
+}
+
+TEST(SeedProof, ed25519_seed_proof_flipped_byte_refused)
+{
+    expectFlippedByteRefused(kEd25519Seed);
+}
+
+TEST(SeedProof, ed25519_secret_proof_flipped_byte_refused)
+{
+    expectFlippedByteRefused(kEd25519Secret);
 }
 
 TEST(SeedProof, another_binding_refused)
