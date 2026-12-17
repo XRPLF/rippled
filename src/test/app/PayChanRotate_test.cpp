@@ -2,6 +2,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/UOVValidatorKey.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/balance.h>
 #include <test/jtx/batch.h>
 #include <test/jtx/delegate.h>
 #include <test/jtx/flags.h>
@@ -141,7 +142,7 @@ class PayChanRotate_test : public beast::unit_test::Suite
 
         auto const preBob = env.balance(bob);
         claimBy(env, bob, chan, newKeys, XRP(100));
-        BEAST_EXPECT(env.balance(bob) == preBob + XRP(100) - env.current()->fees().base);
+        env.require(Balance(bob, preBob + XRP(100) - env.current()->fees().base));
         BEAST_EXPECT(channelBalance(*env.current(), chan) == XRP(100));
         BEAST_EXPECT(channelExists(*env.current(), chan));
     }
@@ -167,12 +168,12 @@ class PayChanRotate_test : public beast::unit_test::Suite
 
         auto const preBob = env.balance(bob);
         claimBy(env, bob, chan, {alice.pk(), alice.sk()}, XRP(100));
-        BEAST_EXPECT(env.balance(bob) == preBob + XRP(100) - env.current()->fees().base);
+        env.require(Balance(bob, preBob + XRP(100) - env.current()->fees().base));
 
         // The source needs no signature, as before the change of key.
         env(claim(alice, chan, XRP(200), XRP(200)));
         BEAST_EXPECT(channelBalance(*env.current(), chan) == XRP(200));
-        BEAST_EXPECT(env.balance(bob) == preBob + XRP(200) - env.current()->fees().base);
+        env.require(Balance(bob, preBob + XRP(200) - env.current()->fees().base));
     }
 
     void
@@ -209,19 +210,28 @@ class PayChanRotate_test : public beast::unit_test::Suite
                 std::to_string((*sle)[sfPreviousKeyExpiration]));
         }
 
-        // At a parent close time equal to sfPreviousKeyExpiration the previous key is paid.
-        closeAt(env, expiration);
-        BEAST_EXPECTS(parentCloseTime(env) == expiration, std::to_string(parentCloseTime(env)));
+        // Before sfPreviousKeyExpiration the previous key is paid.
         claimBy(env, bob, chan, oldKeys, XRP(100));
         BEAST_EXPECT(channelBalance(*env.current(), chan) == XRP(100));
+
+        // At a parent close time equal to sfPreviousKeyExpiration the previous key is paid with
+        // fixCleanup3_2_0, and refused without it: isChannelExpired has the two forms.
+        bool const withFix = features[fixCleanup3_2_0];
+        TER const refused = withFix ? TER{tecNO_PERMISSION} : TER{temBAD_SIGNER};
+        closeAt(env, expiration);
+        BEAST_EXPECTS(parentCloseTime(env) == expiration, std::to_string(parentCloseTime(env)));
+        claimBy(env, bob, chan, oldKeys, XRP(150), withFix ? TER{tesSUCCESS} : refused);
+        auto const paid = withFix ? XRP(150) : XRP(100);
+        BEAST_EXPECT(channelBalance(*env.current(), chan) == paid);
 
         // At the next close time it is refused.
         env.close();
         BEAST_EXPECT(parentCloseTime(env) > expiration);
         auto const preBob = env.balance(bob);
-        claimBy(env, bob, chan, oldKeys, XRP(200), tecNO_PERMISSION);
-        BEAST_EXPECT(channelBalance(*env.current(), chan) == XRP(100));
-        BEAST_EXPECT(env.balance(bob) == preBob - env.current()->fees().base);
+        claimBy(env, bob, chan, oldKeys, XRP(200), refused);
+        BEAST_EXPECT(channelBalance(*env.current(), chan) == paid);
+        // A tec result takes the fee. A tem result takes nothing.
+        env.require(Balance(bob, withFix ? preBob - env.current()->fees().base : preBob));
 
         claimBy(env, bob, chan, newKeys, XRP(200));
         BEAST_EXPECT(channelBalance(*env.current(), chan) == XRP(200));
@@ -370,7 +380,7 @@ class PayChanRotate_test : public beast::unit_test::Suite
             auto const preAlice = env.balance(alice);
             env(rotate(alice, chan, newKeys.first));
             BEAST_EXPECT(!channelExists(*env.current(), chan));
-            BEAST_EXPECT(env.balance(alice) == preAlice + XRP(1'000) - env.current()->fees().base);
+            env.require(Balance(alice, preAlice + XRP(1'000) - env.current()->fees().base));
         }
 
         {
@@ -390,7 +400,7 @@ class PayChanRotate_test : public beast::unit_test::Suite
             auto const preAlice = env.balance(alice);
             env(rotate(alice, chan, newKeys.first));
             BEAST_EXPECT(!channelExists(*env.current(), chan));
-            BEAST_EXPECT(env.balance(alice) == preAlice + XRP(1'000) - env.current()->fees().base);
+            env.require(Balance(alice, preAlice + XRP(1'000) - env.current()->fees().base));
         }
     }
 
@@ -453,7 +463,7 @@ class PayChanRotate_test : public beast::unit_test::Suite
             return;
         BEAST_EXPECT((*sle)[sfPublicKey] == newKeys.first.slice());
         BEAST_EXPECT((*sle)[sfPreviousPublicKey] == alice.pk().slice());
-        BEAST_EXPECT(env.balance(bob) == preBob + XRP(1));
+        env.require(Balance(bob, preBob + XRP(1)));
     }
 
     void
@@ -485,7 +495,7 @@ class PayChanRotate_test : public beast::unit_test::Suite
         env.close();
 
         BEAST_EXPECT(channelBalance(*env.current(), chan) == XRP(300));
-        BEAST_EXPECT(env.balance(bob) == preBob + XRP(300) - fee - fee - fee - fee);
+        env.require(Balance(bob, preBob + XRP(300) - fee - fee - fee - fee));
     }
 
 public:
@@ -499,6 +509,7 @@ public:
         testRotate(all, KeyType::Falcon);
         testOldClaimDuringPeriod(all);
         testOldClaimAfterPeriod(all);
+        testOldClaimAfterPeriod(all - fixCleanup3_2_0);
         testRefused(all);
         testSecondRotate(all);
         testExpired(all);
