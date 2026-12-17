@@ -2,7 +2,6 @@ ignorePaths:
   - build/**
   - src/libxrpl/crypto
   - .git-blame-ignore-revs # commit titles cannot be edited
-  - cmake/CodeCoverage.cmake # vendored from https://github.com/bilke/cmake-modules
   - CMakeUserPresets.json
   - Doxyfile
   - docs/**/*.puml

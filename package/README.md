@@ -105,7 +105,7 @@ refuses a sanitizer variant as an RPM, because `xrpld.spec` does not require
 the two packages described below.
 
 A sanitizer binary has the runtime options and the suppressions that CI runs
-its tests with compiled in (see `cmake/XrplSanitizers.cmake`), so an installed
+its tests with compiled in (see `cmake/shared/Sanitizers.cmake`), so an installed
 package needs no extra files or environment. Its install test fails on any
 sanitizer report from `xrpld --version`, and then runs
 [`test_sanitizer_install.sh`](test_sanitizer_install.sh), which starts the
@@ -184,7 +184,7 @@ same config, so a packaged config must keep `-Dvalidator_keys=ON`. Those configs
 do not list `pull_request`, so `on-pr.yml` only packages a labeled PR.
 
 `validator-keys` is fetched from an exact commit pinned in
-[`cmake/XrplValidatorKeys.cmake`](../cmake/XrplValidatorKeys.cmake), so a given
+[`cmake/ValidatorKeys.cmake`](../cmake/ValidatorKeys.cmake), so a given
 `xrpld` version always packages the same tool; bump that commit deliberately.
 
 ### Locally (mirrors CI)
@@ -234,7 +234,7 @@ cmake \
 cmake --build . --target package # deb on Debian/Ubuntu, rpm on RHEL
 ```
 
-The `cmake/XrplPackaging.cmake` module defines the `package` target only if at
+The `cmake/Packaging.cmake` module defines the `package` target only if at
 least one of `rpmbuild` / `dpkg-buildpackage` is present and both the `xrpld` and
 `validator-keys` targets exist (`-Dxrpld=ON -Dvalidator_keys=ON`); the target
 builds both binaries before packaging, passing `--package-type deb` when
@@ -451,7 +451,7 @@ and shared support files into the staging area, and invokes the platform build
 tool. Both binaries must be present in the build directory and must run in the
 packaging environment; a missing or non-runnable one fails early. That runtime
 check is what catches a binary still linked against the Nix store's ELF loader (see
-`patch_nix_binary` in `cmake/PatchNixBinary.cmake`).
+`patch_nix_binary` in `cmake/shared/PatchNixBinary.cmake`).
 
 ### RPM
 

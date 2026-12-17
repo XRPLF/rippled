@@ -143,6 +143,7 @@ class Xrpl(ConanFile):
         "CMakeLists.txt",
         "cfg/*",
         "cmake/*",
+        "codegen/*",
         "external/*",
         "include/*",
         "sanitizers/suppressions/*",
