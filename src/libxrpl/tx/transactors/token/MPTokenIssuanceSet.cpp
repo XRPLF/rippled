@@ -285,8 +285,9 @@ MPTokenIssuanceSet::preclaim(PreclaimContext const& ctx)
     bool const sleHasAuditorKey = sleMptIssuance->isFieldPresent(sfAuditorEncryptionKey);
 
     // Under ConfidentialMPTMigration, a lattice key replaces a stored key that
-    // is not a lattice key, at any confidential outstanding amount. Each
-    // holder then moves its balance with a ConfidentialMPTMigrate.
+    // is not a lattice key, also when the confidential outstanding amount is
+    // above 0. Each holder then moves its balance with a
+    // ConfidentialMPTMigrate.
     bool const migratesIssuerKey =
         txHasIssuerKey && isIssuerKeyMigration(ctx.view, *sleMptIssuance);
 

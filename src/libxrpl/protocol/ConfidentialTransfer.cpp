@@ -152,7 +152,7 @@ getRefreshContextHash(
 UInt256
 getMigrateBinding(STTx const& tx, SLE const& issuance, SLE const& mptoken)
 {
-    Serializer s(58);
+    Serializer s(54);
     s.add16(safeCast<std::uint16_t>(ttCONFIDENTIAL_MPT_MIGRATE));
     s.addBitString(tx[sfAccount]);
     s.addBitString(tx[sfMPTokenIssuanceID]);

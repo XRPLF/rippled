@@ -207,9 +207,9 @@ getRefreshContextHash(
  * sfConfidentialBalanceInbox of the MPToken; the sfHolderEncryptionKey of the
  * transaction; the sfIssuerEncryptionKey of the issuance; the
  * sfHolderEncryptedAmount and the sfIssuerEncryptedAmount of the
- * transaction. The context is the SHA-512 half of the 58 bytes:
- * ttCONFIDENTIAL_MPT_MIGRATE (2 bytes), the account, the issuance ID, the
- * sequence and the balance version (4 bytes each), big-endian.
+ * transaction. The context is the SHA-512 half of 54 bytes:
+ * ttCONFIDENTIAL_MPT_MIGRATE (2 bytes), the account (20), the issuance ID
+ * (24), the sequence (4) and the balance version (4), big-endian.
  *
  * No length is hashed, so the caller checks the length of each field first:
  * 33, 66 and 66 bytes for the stored EC values, and the lattice lengths for

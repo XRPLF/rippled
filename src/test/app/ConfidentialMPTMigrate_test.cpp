@@ -55,9 +55,9 @@ constexpr std::uint32_t kIssuanceFlags =
 
 // What bob holds when the setup ends: a Convert that he merged, and a second
 // Convert that he did not merge. A Send does not fill the inbox here: the
-// ledger adds its ciphertext with a factor that it takes from the hash of the
-// Send, and the Send proof has random values, so the inbox would have other
-// bytes in each run.
+// ledger adds its ciphertext with a factor that it takes from the first bytes
+// of the Send proof, and that proof has random values, so the inbox would
+// have other bytes in each run.
 constexpr std::uint32_t kBobSpending = 300;
 constexpr std::uint32_t kBobInbox = 200;
 
@@ -340,7 +340,7 @@ public:
         auto const tx = migrate(holder, key, spendingAmount + inboxAmount, seed, Buffer{});
         auto const mptoken = token(holder);
 
-        Serializer s(58);
+        Serializer s(54);
         s.add16(safeCast<std::uint16_t>(ttCONFIDENTIAL_MPT_MIGRATE));
         s.addBitString(holder.id());
         s.addBitString(id());
@@ -632,6 +632,8 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
 
         auto const tokenBefore = s.token(s.carol);
         auto const issuanceBefore = s.issuance();
+        BEAST_EXPECT(s.mpt.getDecryptedBalance(s.carol, MPTTester::holderEncryptedSpending) == 0);
+        BEAST_EXPECT(s.mpt.getDecryptedBalance(s.carol, MPTTester::holderEncryptedInbox) == 0);
         auto const tx = s.migrateCarol();
         expectStoredBinding(s, tx, s.carol, test::kMigrateBindingCarol);
         env(tx, s.proofFee());
