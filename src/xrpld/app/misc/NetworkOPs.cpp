@@ -143,6 +143,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -2943,20 +2944,28 @@ void
 NetworkOPsImp::setMode(OperatingMode om, std::string_view reason)
 {
     using namespace std::chrono_literals;
+    std::string internalReason;
     if (om == OperatingMode::CONNECTED)
     {
-        if (registry_.get().getLedgerMaster().getValidatedLedgerAge() < 1min)
+        if (auto const age = registry_.get().getLedgerMaster().getValidatedLedgerAge(); age < 1min)
+        {
             om = OperatingMode::SYNCING;
+            internalReason = std::format(", validated ledger age {} < 1min", age);
+        }
     }
     else if (
-        om == OperatingMode::SYNCING &&
-        registry_.get().getLedgerMaster().getValidatedLedgerAge() >= 1min)
+        auto const age = registry_.get().getLedgerMaster().getValidatedLedgerAge();
+        om == OperatingMode::SYNCING && age >= 1min)
     {
         om = OperatingMode::CONNECTED;
+        internalReason = std::format(", validated ledger age {} >= 1min", age);
     }
 
     if ((om > OperatingMode::CONNECTED) && isBlocked())
+    {
         om = OperatingMode::CONNECTED;
+        internalReason += ", blocked by UNL or amendment";
+    }
 
     OperatingMode const prevMode = mode_.exchange(om, std::memory_order_relaxed);
     if (prevMode == om)
@@ -2967,7 +2976,7 @@ NetworkOPsImp::setMode(OperatingMode om, std::string_view reason)
 
     accounting_.mode(om);
 
-    JLOG(sink) << "STATE->" << strOperatingMode() << " - " << reason;
+    JLOG(sink) << "STATE->" << strOperatingMode() << " - " << reason << internalReason;
     pubServer();
 }
 
