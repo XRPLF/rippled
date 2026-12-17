@@ -9,8 +9,7 @@
 
 use bincode::Options;
 use risc0_zkvm::{
-    ExitCode, InnerReceipt, Receipt, SuccinctReceiptVerifierParameters, VerifierContext,
-    sha::Digest,
+    ExitCode, Receipt, SuccinctReceiptVerifierParameters, VerifierContext, sha::Digest,
 };
 
 #[cxx::bridge(namespace = "rs::migrate")]
@@ -37,12 +36,22 @@ const IMAGE_ID: [u8; 32] = [
 /// (`kMigrateReceiptLength` in `Protocol.h`).
 const RECEIPT_BYTES: usize = 223_290;
 
+/// The first bytes of each serialized succinct receipt: the index of
+/// `InnerReceipt::Succinct`, as `bincode` writes it with a fixed width.
+const SUCCINCT_KIND: [u8; 4] = 1u32.to_le_bytes();
+
 /// The length of the binding, the program's only output.
 const BINDING_BYTES: usize = 32;
 
 fn check(receipt: &[u8], binding: &[u8]) -> bool {
     // Another length is refused before any decode.
     if receipt.len() != RECEIPT_BYTES || binding.len() != BINDING_BYTES {
+        return false;
+    }
+    // Only a succinct receipt is decoded. A composite receipt can hold
+    // composite receipts to any depth, and `bincode` has no depth limit, so
+    // its decode can use more stack than the thread has.
+    if !receipt.starts_with(&SUCCINCT_KIND) {
         return false;
     }
     // The encoding of `bincode::serialize`, with a byte limit so that a length
@@ -56,7 +65,7 @@ fn check(receipt: &[u8], binding: &[u8]) -> bool {
     else {
         return false;
     };
-    if !matches!(receipt.inner, InnerReceipt::Succinct(_)) || receipt.journal.bytes != binding {
+    if receipt.journal.bytes != binding {
         return false;
     }
     let Ok(claim) = receipt.claim() else {

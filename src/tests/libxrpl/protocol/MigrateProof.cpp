@@ -6,6 +6,8 @@
 #include <protocol/MigrateProofVectors.h>
 #include <rs_migrate_cxxbridge/lib.h>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -94,6 +96,19 @@ TEST(MigrateProof, refuses_bytes_that_are_not_a_receipt)
 {
     EXPECT_FALSE(verify(Bytes(kMigrateReceiptLength, 0x00), binding()));
     EXPECT_FALSE(verify(Bytes(kMigrateReceiptLength, 0xFF), binding()));
+}
+
+TEST(MigrateProof, refuses_composite_receipts_nested_to_the_full_length)
+{
+    // A composite receipt holds a list of receipts that can be composite
+    // again. Each level here is the kind composite, no segment and one inner
+    // receipt, so a decode of the whole input goes about 11,000 levels deep.
+    static constexpr std::array<std::uint8_t, 20> kLevel = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                                            0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    Bytes nested(kMigrateReceiptLength, 0x00);
+    for (std::size_t at = 0; at + kLevel.size() <= nested.size(); at += kLevel.size())
+        std::ranges::copy(kLevel, nested.begin() + static_cast<std::ptrdiff_t>(at));
+    EXPECT_FALSE(verify(nested, binding()));
 }
 
 }  // namespace xrpl
