@@ -10,6 +10,9 @@
 
 namespace xrpl {
 
+// Test probe for the CI stack build queue. Do not merge.
+inline constexpr int ciStackBuildQueueProbe2 = 2;
+
 /*
 
 Some fields have a different meaning for their
