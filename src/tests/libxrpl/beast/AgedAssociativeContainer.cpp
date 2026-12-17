@@ -1462,6 +1462,7 @@ TYPED_TEST(AgedUnorderedAssociativeContainer, swap_exchanges_the_elements_the_ag
     auto const ages1 = agesOf(c1);
     auto const ages2 = agesOf(c2);
     auto const held = c1.find(keyOf(v[0]));
+    ASSERT_TRUE(held != c1.end());
     auto const* const address = &*held;
 
     c1.swap(c2);
@@ -1566,6 +1567,7 @@ TYPED_TEST(AgedAssociativeContainer, move_construction_keeps_the_elements_and_th
     fillInReverseKeyOrder(c, this->clock, v);
     auto const ages = agesOf(c);
     auto const held = c.find(key);
+    ASSERT_TRUE(held != c.end());
     auto const* const address = &*held;
     this->clock.advance(10s);
 
@@ -1677,6 +1679,7 @@ TYPED_TEST(AgedAssociativeContainer, iterator_converts_to_const_iterator)
     for (auto const& converted :
          {constIter, constIterCopy, constIterAssigned, fromIter, fromAssigned})
     {
+        ASSERT_TRUE(converted != c.cend());
         EXPECT_EQ(&*converted, &*iter);
         EXPECT_EQ(converted.operator->(), &*iter);
         EXPECT_EQ(converted.when(), iter.when());
@@ -1731,9 +1734,11 @@ TYPED_TEST(AgedOrderedAssociativeContainer, reverse_iterator_converts_to_const_r
     for (auto const& converted :
          {constIter, constIterAssigned, fromIter, constFromForward, constFromConstForward})
     {
+        ASSERT_TRUE(converted != c.crend());
         EXPECT_EQ(&*converted, &*iter);
         EXPECT_EQ(converted.when(), iter.when());
     }
+    ASSERT_TRUE(fromForward != c.rend());
     EXPECT_EQ(&*fromForward, &*iter);
     EXPECT_FALSE(constIter == c.crend());
     EXPECT_FALSE(constIter == std::next(constIter));
@@ -1921,6 +1926,7 @@ TYPED_TEST(AgedAssociativeContainer, touch_makes_an_element_the_youngest_at_the_
     for (auto i = 0uz; i < keys.size(); ++i)
     {
         auto const oldest = c.chronological.begin();
+        ASSERT_TRUE(oldest != c.chronological.end());
         auto const key = keyOf(*oldest);
         c.touch(oldest);
         expectTouched(key);
@@ -1928,6 +1934,7 @@ TYPED_TEST(AgedAssociativeContainer, touch_makes_an_element_the_youngest_at_the_
     ++this->clock;
     {
         auto const oldest = c.chronological.cbegin();
+        ASSERT_TRUE(oldest != c.chronological.cend());
         auto const key = keyOf(*oldest);
         c.touch(oldest);
         expectTouched(key);
@@ -2095,7 +2102,9 @@ TYPED_TEST(AgedUniqueMapContainer, subscript_of_a_key_that_exists_gives_its_elem
 
     for (auto const& value : v)
     {
-        EXPECT_EQ(&c[value.first], &c.find(value.first)->second) << value.first;
+        auto const found = c.find(value.first);
+        ASSERT_TRUE(found != c.end()) << value.first;
+        EXPECT_EQ(&c[value.first], &found->second) << value.first;
         auto key = value.first;
         EXPECT_EQ(c[std::move(key)], value.second) << value.first;
     }
@@ -2103,7 +2112,9 @@ TYPED_TEST(AgedUniqueMapContainer, subscript_of_a_key_that_exists_gives_its_elem
     EXPECT_EQ(agesOf(c), ages);
 
     c[v[0].first] = kExtraMapped;
-    EXPECT_EQ(c.find(v[0].first)->second, kExtraMapped);
+    auto const changed = c.find(v[0].first);
+    ASSERT_TRUE(changed != c.end());
+    EXPECT_EQ(changed->second, kExtraMapped);
 }
 
 TYPED_TEST(AgedUniqueMapContainer, at_gives_the_mapped_value_or_throws)
@@ -2116,8 +2127,10 @@ TYPED_TEST(AgedUniqueMapContainer, at_gives_the_mapped_value_or_throws)
     {
         EXPECT_EQ(c.at(value.first), value.second) << value.first;
         EXPECT_EQ(constC.at(value.first), value.second) << value.first;
-        EXPECT_EQ(&c.at(value.first), &c.find(value.first)->second) << value.first;
-        EXPECT_EQ(&constC.at(value.first), &c.find(value.first)->second) << value.first;
+        auto const found = c.find(value.first);
+        ASSERT_TRUE(found != c.end()) << value.first;
+        EXPECT_EQ(&c.at(value.first), &found->second) << value.first;
+        EXPECT_EQ(&constC.at(value.first), &found->second) << value.first;
     }
     EXPECT_EQ(c.at("banana"), v[1].second);
 
@@ -2138,10 +2151,13 @@ TYPED_TEST(AgedUniqueMapContainer, mapped_value_can_change_through_an_iterator)
     fillInReverseKeyOrder(c, this->clock, v);
     auto const ages = agesOf(c);
 
-    c.find(v[0].first)->second = kExtraMapped;
+    auto const first = c.find(v[0].first);
+    ASSERT_TRUE(first != c.end());
+    first->second = kExtraMapped;
     EXPECT_EQ(c.at(v[0].first), kExtraMapped);
 
     // The oldest element has the last key.
+    ASSERT_EQ(c.size(), v.size());
     c.chronological.begin()->second = kExtraMapped + 1;
     EXPECT_EQ(c.at(v.back().first), kExtraMapped + 1);
     c.chronological.rbegin()->second = kExtraMapped + 2;
@@ -2441,6 +2457,7 @@ TYPED_TEST(AgedUnorderedAssociativeContainer, insert_adds_buckets_and_keeps_the_
     auto const& first = this->values[0];
     TypeParam c(this->clock);
     auto const held = positionOf(c.insert(first));
+    ASSERT_TRUE(held != c.end());
     auto const* const address = &*held;
     auto const buckets = c.bucketCount();
     ASSERT_LT(buckets, kGrowthCount);
@@ -2608,7 +2625,7 @@ TYPED_TEST(AgedAssociativeContainer, emplace_that_throws_changes_nothing)
         }
 
         emplaceFragile(c, 3, false, false);
-        EXPECT_EQ(c.size(), 3u);
+        ASSERT_EQ(c.size(), 3u);
         EXPECT_EQ(c.count(Fragile(3, false)), 1u);
         EXPECT_EQ(keyOf(*c.chronological.rbegin()), Fragile(3, false));
 
