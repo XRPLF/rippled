@@ -6,8 +6,8 @@ This directory contains auto-generated C++ wrapper classes for XRP Ledger protoc
 
 The files in this directory are generated from macro definition files:
 
-- **Transaction classes** (in `transactions/`): Generated from `include/xrpl/protocol/detail/transactions.macro` by `cmake/scripts/codegen/generate_tx_classes.py`
-- **Ledger entry classes** (in `ledger_entries/`): Generated from `include/xrpl/protocol/detail/ledger_entries.macro` by `cmake/scripts/codegen/generate_ledger_classes.py`
+- **Transaction classes** (in `transactions/`): Generated from `include/xrpl/protocol/detail/transactions.macro` by `codegen/generate_tx_classes.py`
+- **Ledger entry classes** (in `ledger_entries/`): Generated from `include/xrpl/protocol/detail/ledger_entries.macro` by `codegen/generate_ledger_classes.py`
 
 ## Generation Process
 
@@ -28,7 +28,7 @@ standalone project that needs neither the dependencies nor a compiler. This is
 what CI uses, and it is handy if you only want to regenerate these files:
 
 ```bash
-cmake -S cmake/codegen -B build/codegen
+cmake -S codegen -B build/codegen
 cmake --build build/codegen --target setup_code_gen
 cmake --build build/codegen --target code_gen
 ```
@@ -56,9 +56,9 @@ The generated `.h` files **are checked into version control**. This means:
 To modify the generated classes:
 
 - Edit the macro files in `include/xrpl/protocol/detail/`
-- Edit the Mako templates in `cmake/scripts/codegen/templates/`
-- Edit the generation scripts in `cmake/scripts/codegen/`
-- Update Python dependencies in `cmake/scripts/codegen/requirements.txt`
+- Edit the Mako templates in `codegen/templates/`
+- Edit the generation scripts in `codegen/`
+- Update Python dependencies in `codegen/requirements.txt`
 - Run `cmake --build . --target code_gen` to regenerate
 
 ## Adding Common Fields
@@ -74,7 +74,7 @@ Base classes:
 
 Templates (update to pass required common fields to base class constructors):
 
-- `cmake/scripts/codegen/templates/Transaction.h.mako`
-- `cmake/scripts/codegen/templates/LedgerEntry.h.mako`
+- `codegen/templates/Transaction.h.mako`
+- `codegen/templates/LedgerEntry.h.mako`
 
 These files are **not auto-generated** and must be updated by hand.
