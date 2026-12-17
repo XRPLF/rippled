@@ -472,7 +472,6 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         env(clawback, s.proofFee(), Ter(tecNO_PERMISSION));
     }
 
-    // Tests 1 and 7. Red for the move: drop the issuer key check.
     void
     testBeforeMove()
     {
@@ -492,8 +491,6 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         expectLatticeRefused(s);
     }
 
-    // Test 2. Red: drop each amendment check; leave the doApply guard as it
-    // is; drop the cap check.
     void
     testIssuerKey()
     {
@@ -604,7 +601,6 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         BEAST_EXPECT((*issuance)[sfOutstandingAmount] == issuanceBefore[sfOutstandingAmount]);
     }
 
-    // Tests 3 and 6. Red: mirror := part 0; drop the EC-form check.
     void
     testMove()
     {
@@ -636,7 +632,6 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         expectFeeOnly(s, s.migrateBob(), s.bob, tecNO_PERMISSION);
     }
 
-    // Test 8.
     void
     testMoveZero()
     {
@@ -658,7 +653,6 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         expectMoved(s, s.carol, s.carolKey, 0, *tokenBefore, *issuanceBefore);
     }
 
-    // Test 4. Red: sfConfidentialAdds not written.
     void
     testSpendAfterMove()
     {
@@ -722,7 +716,6 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         BEAST_EXPECT((*s.issuance())[sfConfidentialOutstandingAmount] == outstandingBefore - 80);
     }
 
-    // Test 5. Red: verify returns true; verifyRegister not called.
     void
     testBadProof()
     {
@@ -785,7 +778,6 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         }
     }
 
-    // Test 9. Red: `<=` for `==` in a length check.
     void
     testFields()
     {
@@ -859,7 +851,6 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
             Ter(tecBAD_PROOF));
     }
 
-    // Test 10. Red: drop checkFrozen; drop requireAuth.
     void
     testFrozenAndAuth()
     {
@@ -886,7 +877,6 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         }
     }
 
-    // Test 11. Red: the EC multiplier.
     void
     testFee()
     {
