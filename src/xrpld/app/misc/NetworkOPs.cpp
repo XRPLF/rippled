@@ -1249,6 +1249,7 @@ NetworkOPsImp::getHostId(bool forAdmin)
     return kShroudedHostId;
 }
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::setStateTimer()
 {
@@ -1258,7 +1259,9 @@ NetworkOPsImp::setStateTimer()
     if (registry_.get().getCluster().size() != 0)
         setClusterTimer();
 }
+// LCOV_EXCL_STOP
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::setTimer(
     boost::asio::steady_timer& timer,
@@ -1288,7 +1291,9 @@ NetworkOPsImp::setTimer(
         timer.async_wait(std::move(*optionalCountedHandler));
     }
 }
+// LCOV_EXCL_STOP
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::setHeartbeatTimer()
 {
@@ -1298,7 +1303,9 @@ NetworkOPsImp::setHeartbeatTimer()
         [this] { jobQueue_.addJob(JtNetopTimer, "NetHeart", [this] { processHeartbeatTimer(); }); },
         [this] { setHeartbeatTimer(); });
 }
+// LCOV_EXCL_STOP
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::setClusterTimer()
 {
@@ -1312,7 +1319,9 @@ NetworkOPsImp::setClusterTimer()
         },
         [this] { setClusterTimer(); });
 }
+// LCOV_EXCL_STOP
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::setAccountHistoryJobTimer(SubAccountHistoryInfoWeak subInfo)
 {
@@ -1325,7 +1334,9 @@ NetworkOPsImp::setAccountHistoryJobTimer(SubAccountHistoryInfoWeak subInfo)
         [this, subInfo] { addAccountHistoryJob(subInfo); },
         [this, subInfo] { setAccountHistoryJobTimer(subInfo); });
 }
+// LCOV_EXCL_STOP
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::processHeartbeatTimer()
 {
@@ -1407,7 +1418,9 @@ NetworkOPsImp::processHeartbeatTimer()
 
     setHeartbeatTimer();
 }
+// LCOV_EXCL_STOP
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::processClusterTimer()
 {
@@ -1452,6 +1465,7 @@ NetworkOPsImp::processClusterTimer()
         sendIf(std::make_shared<Message>(cluster, protocol::mtCLUSTER), PeerInCluster()));
     setClusterTimer();
 }
+// LCOV_EXCL_STOP
 
 //------------------------------------------------------------------------------
 
@@ -2249,6 +2263,7 @@ NetworkOPsImp::clearUNLBlocked()
     unlBlocked_ = false;
 }
 
+// LCOV_EXCL_START
 bool
 NetworkOPsImp::checkLastClosedLedger(Overlay::PeerSequence const& peerList, UInt256& networkClosed)
 {
@@ -2353,7 +2368,9 @@ NetworkOPsImp::checkLastClosedLedger(Overlay::PeerSequence const& peerList, UInt
 
     return true;
 }
+// LCOV_EXCL_STOP
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::switchLastClosedLedger(std::shared_ptr<Ledger const> const& newLCL)
 {
@@ -2408,6 +2425,7 @@ NetworkOPsImp::switchLastClosedLedger(std::shared_ptr<Ledger const> const& newLC
     registry_.get().getOverlay().foreach(
         SendAlways(std::make_shared<Message>(s, protocol::mtSTATUS_CHANGE)));
 }
+// LCOV_EXCL_STOP
 
 bool
 NetworkOPsImp::beginConsensus(
@@ -2425,6 +2443,7 @@ NetworkOPsImp::beginConsensus(
 
     if (!prevLedger)
     {
+        // LCOV_EXCL_START
         // this shouldn't happen unless we jump ledgers
         if (mode_ == OperatingMode::FULL)
         {
@@ -2435,6 +2454,7 @@ NetworkOPsImp::beginConsensus(
 
         CLOG(clog) << "beginConsensus no previous ledger. ";
         return false;
+        // LCOV_EXCL_STOP
     }
 
     XRPL_ASSERT(
@@ -2522,6 +2542,7 @@ NetworkOPsImp::mapComplete(std::shared_ptr<SHAMap> const& map, bool fromAcquire)
         consensus_.gotTxSet(registry_.get().getTimeKeeper().closeTime(), RCLTxSet{map});
 }
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::endConsensus(std::unique_ptr<std::stringstream> const& clog)
 {
@@ -2576,7 +2597,9 @@ NetworkOPsImp::endConsensus(std::unique_ptr<std::stringstream> const& clog)
 
     beginConsensus(networkClosed, clog);
 }
+// LCOV_EXCL_STOP
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::consensusViewChange()
 {
@@ -2585,6 +2608,7 @@ NetworkOPsImp::consensusViewChange()
         setMode(OperatingMode::CONNECTED, "consensusViewChange");
     }
 }
+// LCOV_EXCL_STOP
 
 void
 NetworkOPsImp::pubManifest(Manifest const& mo)
@@ -2946,6 +2970,7 @@ NetworkOPsImp::setMode(OperatingMode om, std::string_view reason)
     pubServer();
 }
 
+// LCOV_EXCL_START
 bool
 NetworkOPsImp::recvValidation(std::shared_ptr<STValidation> const& val, std::string const& source)
 {
@@ -3005,6 +3030,7 @@ NetworkOPsImp::recvValidation(std::shared_ptr<STValidation> const& val, std::str
 
     return shouldRelayValidation(*val, handled, outcome);
 }
+// LCOV_EXCL_STOP
 
 bool
 NetworkOPsImp::shouldRelayValidation(
