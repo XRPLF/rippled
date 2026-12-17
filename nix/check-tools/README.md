@@ -30,8 +30,8 @@ Tools scoped to a single dev shell rather than to `commonPackages` do not appear
 here: `check-tools.sh` keys those off `XRPL_DEVSHELL`, and none of the three
 environments above is such a shell. Adding to one needs no snapshot update.
 
-`msan-clang` and `msan-clang++` are the exception: the `nix-ubuntu` image has
-them, so they are in the two Linux snapshots.
+`msan-clang`, `msan-clang++` and `llvm-symbolizer` are the exception: the
+`nix-ubuntu` image has them, so they are in the two Linux snapshots.
 
 ## Regenerating
 
