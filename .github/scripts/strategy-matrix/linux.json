@@ -1,6 +1,6 @@
 {
   "image": {
-    "build": "ghcr.io/xrplf/xrpld/nix-{distro}:sha-d10aba2",
+    "build": "ghcr.io/xrplf/xrpld/nix-{distro}:sha-753c659",
     "package": "ghcr.io/xrplf/xrpld/packaging-{distro}:sha-d3a71b2"
   },
   "configs": {
