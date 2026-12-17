@@ -5,6 +5,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OwnerCounts.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -111,8 +112,8 @@ AccountRootEntry<ViewT>::checkReserve(
             XRPL_ASSERT(
                 &ctx.view == &sponsor->readView(),
                 "xrpl::AccountRootEntry::checkReserve : context view is the view of the sponsor");
-            auto const sle = ctx.view.read(
-                keylet::sponsorship((*sponsor)->at(sfAccount), this->sleRef().at(sfAccount)));
+            SponsorshipEntryR const sle(
+                (*sponsor)->at(sfAccount), this->sleRef().at(sfAccount), ctx.view, this->journal());
 
             // A reserve-sponsored tx must carry a sponsor signature
             // (cosigning path) and/or have a pre-existing sponsorship SLE
@@ -228,15 +229,20 @@ AccountRootEntry<ViewT>::adjustOwnerCountSigned(
                 view.adjustOwnerCountHook(sponsorID, sponsorCurrent, sponsorAdjustment);
             }
 
-            auto const sponsorshipSle = view.peek(keylet::sponsorship(sponsorID, accountID));
-            if (sponsorshipSle && adjustment > 0)
+            SponsorshipEntryW sponsorship(sponsorID, accountID, view, j);
+            if (sponsorship && adjustment > 0)
             {
                 // Only decrease the pre-funded ReserveCount on Sponsorship if we assign new
                 // objects. Removing/reassigning ownership of the object doesn't increase
                 // RemainingOwnerCount back. Don't call hook because this counter is not something
                 // that requires reserve (like other sf...OwnerCounts do).
                 detail::adjustOwnerCountImpl(
-                    view, sponsorshipSle, sfRemainingOwnerCount, sponsorID, -adjustment, j);
+                    view,
+                    sponsorship.mutableRawSle(),
+                    sfRemainingOwnerCount,
+                    sponsorID,
+                    -adjustment,
+                    j);
             }
         }
 
