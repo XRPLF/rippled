@@ -69,7 +69,7 @@ jobs:
         run: |
           mkdir -p "${BUILD_DIR}"
           cd "${BUILD_DIR}"
-          cmake -Donly_docs=ON ..
+          cmake -Ddocs_only=ON ..
           cmake --build . --target docs --parallel ${BUILD_NPROC}
 
       - name: Create documentation artifact
