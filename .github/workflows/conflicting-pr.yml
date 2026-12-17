@@ -12,6 +12,12 @@ on:
 permissions:
   pull-requests: write
 
+concurrency:
+  # Every run checks all open PRs, so only the newest run matters. A single
+  # group stops overlapping runs from acting on stale mergeable states.
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
 jobs:
   main:
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'IgnoreConflicts') }}
