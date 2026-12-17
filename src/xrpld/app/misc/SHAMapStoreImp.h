@@ -215,7 +215,7 @@ private:
             [[maybe_unused]]
             auto const obj =
                 dbRotating_->fetchNodeObject(key, 0, node_store::FetchType::Synchronous, true);
-            if constexpr (std::derived_from<typename CacheInstance::mapped_type, SHAMapTreeNode>)
+            if constexpr (std::derived_from<typename CacheInstance::MappedType, SHAMapTreeNode>)
             {
                 if (!obj)
                 {
