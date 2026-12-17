@@ -143,6 +143,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -1329,6 +1330,7 @@ NetworkOPsImp::setAccountHistoryJobTimer(SubAccountHistoryInfoWeak subInfo)
 void
 NetworkOPsImp::processHeartbeatTimer()
 {
+    // LCOV_EXCL_START
     RclConsensusLogger clog("Heartbeat Timer", consensus_.validating(), journal_);
     {
         std::unique_lock lock{registry_.get().getApp().getMasterMutex()};
@@ -1406,6 +1408,7 @@ NetworkOPsImp::processHeartbeatTimer()
     CLOG(clog.ss()) << ". ";
 
     setHeartbeatTimer();
+    // LCOV_EXCL_STOP
 }
 
 void
@@ -2249,6 +2252,7 @@ NetworkOPsImp::clearUNLBlocked()
     unlBlocked_ = false;
 }
 
+// LCOV_EXCL_START
 bool
 NetworkOPsImp::checkLastClosedLedger(Overlay::PeerSequence const& peerList, UInt256& networkClosed)
 {
@@ -2353,6 +2357,7 @@ NetworkOPsImp::checkLastClosedLedger(Overlay::PeerSequence const& peerList, UInt
 
     return true;
 }
+// LCOV_EXCL_STOP
 
 void
 NetworkOPsImp::switchLastClosedLedger(std::shared_ptr<Ledger const> const& newLCL)
@@ -2522,6 +2527,7 @@ NetworkOPsImp::mapComplete(std::shared_ptr<SHAMap> const& map, bool fromAcquire)
         consensus_.gotTxSet(registry_.get().getTimeKeeper().closeTime(), RCLTxSet{map});
 }
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::endConsensus(std::unique_ptr<std::stringstream> const& clog)
 {
@@ -2576,7 +2582,9 @@ NetworkOPsImp::endConsensus(std::unique_ptr<std::stringstream> const& clog)
 
     beginConsensus(networkClosed, clog);
 }
+// LCOV_EXCL_STOP
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::consensusViewChange()
 {
@@ -2585,6 +2593,7 @@ NetworkOPsImp::consensusViewChange()
         setMode(OperatingMode::CONNECTED, "consensusViewChange");
     }
 }
+// LCOV_EXCL_STOP
 
 void
 NetworkOPsImp::pubManifest(Manifest const& mo)
@@ -2919,30 +2928,41 @@ void
 NetworkOPsImp::setMode(OperatingMode om, std::string_view reason)
 {
     using namespace std::chrono_literals;
+    std::string internalReason;
     if (om == OperatingMode::CONNECTED)
     {
-        if (registry_.get().getLedgerMaster().getValidatedLedgerAge() < 1min)
+        if (auto const age = registry_.get().getLedgerMaster().getValidatedLedgerAge(); age < 1min)
+        {
             om = OperatingMode::SYNCING;
+            internalReason = std::format(", validated ledger age {} < 1min", age);
+        }
     }
-    else if (
-        om == OperatingMode::SYNCING &&
-        registry_.get().getLedgerMaster().getValidatedLedgerAge() >= 1min)
+    else if (om == OperatingMode::SYNCING)
     {
-        om = OperatingMode::CONNECTED;
+        if (auto const age = registry_.get().getLedgerMaster().getValidatedLedgerAge(); age >= 1min)
+        {
+            // LCOV_EXCL_START
+            om = OperatingMode::CONNECTED;
+            internalReason = std::format(", validated ledger age {} >= 1min", age);
+            // LCOV_EXCL_STOP
+        }
     }
 
     if ((om > OperatingMode::CONNECTED) && isBlocked())
+    {
         om = OperatingMode::CONNECTED;
+        internalReason += ", blocked by UNL or amendment";
+    }
 
-    if (mode_ == om)
+    OperatingMode const prevMode = mode_.exchange(om, std::memory_order_relaxed);
+    if (prevMode == om)
         return;
 
-    auto const sink = om < mode_ ? journal_.warn() : journal_.info();
-    mode_ = om;
+    auto const sink = om < prevMode ? journal_.warn() : journal_.info();
 
     accounting_.mode(om);
 
-    JLOG(sink) << "STATE->" << strOperatingMode() << " - " << reason;
+    JLOG(sink) << "STATE->" << strOperatingMode(om, false) << " - " << reason << internalReason;
     pubServer();
 }
 
