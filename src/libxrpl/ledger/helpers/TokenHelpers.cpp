@@ -827,7 +827,7 @@ directSendNoFeeIOU(
                     << to_string(uSenderID) << " -> " << to_string(uReceiverID) << " : "
                     << saAmount.getFullText();
 
-    auto sleAccount = AccountRootEntryW(uReceiverID, view);
+    AccountRootEntryW sleAccount(uReceiverID, view, j);
     if (!sleAccount)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -836,7 +836,7 @@ directSendNoFeeIOU(
     // TODO: Pass the sponsor entry down from the callers.
     std::optional<AccountRootEntryW> sponsor;
     if (sponsorSle)
-        sponsor.emplace(sponsorSle->getAccountID(sfAccount), view);
+        sponsor.emplace(sponsorSle->getAccountID(sfAccount), view, j);
 
     return trustCreate(
         view,
@@ -987,6 +987,27 @@ directSendNoLimitMultiIOU(
     return tesSUCCESS;
 }
 
+/**
+ * Looks up an account for an XRP transfer.
+ *
+ * Account zero stands for "no account" during pathfinding, so it is not looked up.
+ *
+ * @param view The view to look in
+ * @param id The account ID
+ * @param j Journal for logging
+ * @return The account entry, or nullopt if id is zero or the account does not exist
+ */
+static std::optional<AccountRootEntryW>
+findAccount(ApplyView& view, AccountID const& id, beast::Journal j)
+{
+    if (id == beast::kZero)
+        return std::nullopt;
+    AccountRootEntryW account(id, view, j);
+    if (!account)
+        return std::nullopt;
+    return account;
+}
+
 static TER
 accountSendIOU(
     ApplyView& view,
@@ -1029,8 +1050,8 @@ accountSendIOU(
      */
     TER terResult(tesSUCCESS);
 
-    AccountRootEntryW sender(uSenderID, view);
-    AccountRootEntryW receiver(uReceiverID, view);
+    auto sender = findAccount(view, uSenderID, j);
+    auto receiver = findAccount(view, uReceiverID, j);
 
     if (auto const stream = j.trace())
     {
@@ -1038,10 +1059,10 @@ accountSendIOU(
         std::string receiverBal("-");
 
         if (sender)
-            senderBal = sender->at(sfBalance).value().getFullText();
+            senderBal = (*sender)->at(sfBalance).value().getFullText();
 
         if (receiver)
-            receiverBal = receiver->at(sfBalance).value().getFullText();
+            receiverBal = (*receiver)->at(sfBalance).value().getFullText();
 
         stream << "accountSendIOU> " << to_string(uSenderID) << " (" << senderBal << ") -> "
                << to_string(uReceiverID) << " (" << receiverBal << ") : " << saAmount.getFullText();
@@ -1049,7 +1070,7 @@ accountSendIOU(
 
     if (sender)
     {
-        if (sender->at(sfBalance) < saAmount)
+        if ((*sender)->at(sfBalance) < saAmount)
         {
             // VFALCO Its laborious to have to mutate the
             //        TER based on params everywhere
@@ -1059,23 +1080,23 @@ accountSendIOU(
         }
         else
         {
-            STAmount const sndBal = sender->at(sfBalance);
+            STAmount const sndBal = (*sender)->at(sfBalance);
             view.creditHookIOU(uSenderID, xrpAccount(), saAmount, sndBal);
 
             // Decrement XRP balance.
-            sender->setFieldAmount(sfBalance, sndBal - saAmount);
-            sender.updateInView();
+            (*sender)->setFieldAmount(sfBalance, sndBal - saAmount);
+            sender->updateInView();
         }
     }
 
     if (tesSUCCESS == terResult && receiver)
     {
         // Increment XRP balance.
-        STAmount const rcvBal = receiver->at(sfBalance);
-        receiver->setFieldAmount(sfBalance, rcvBal + saAmount);
+        STAmount const rcvBal = (*receiver)->at(sfBalance);
+        (*receiver)->setFieldAmount(sfBalance, rcvBal + saAmount);
         view.creditHookIOU(xrpAccount(), uReceiverID, saAmount, -rcvBal);
 
-        receiver.updateInView();
+        receiver->updateInView();
     }
 
     if (auto const stream = j.trace())
@@ -1084,10 +1105,10 @@ accountSendIOU(
         std::string receiverBal("-");
 
         if (sender)
-            senderBal = sender->at(sfBalance).value().getFullText();
+            senderBal = (*sender)->at(sfBalance).value().getFullText();
 
         if (receiver)
-            receiverBal = receiver->at(sfBalance).value().getFullText();
+            receiverBal = (*receiver)->at(sfBalance).value().getFullText();
 
         stream << "accountSendIOU< " << to_string(uSenderID) << " (" << senderBal << ") -> "
                << to_string(uReceiverID) << " (" << receiverBal << ") : " << saAmount.getFullText();
@@ -1123,14 +1144,14 @@ accountSendMultiIOU(
      * ensure that transfers are balanced.
      */
 
-    AccountRootEntryW sender(senderID, view);
+    auto sender = findAccount(view, senderID, j);
 
     if (auto const stream = j.trace())
     {
         std::string senderBal("-");
 
         if (sender)
-            senderBal = sender->at(sfBalance).value().getFullText();
+            senderBal = (*sender)->at(sfBalance).value().getFullText();
 
         stream << "accountSendMultiIOU> " << to_string(senderID) << " (" << senderBal << ") -> "
                << receivers.size() << " receivers.";
@@ -1154,14 +1175,14 @@ accountSendMultiIOU(
         if (!amount || (senderID == receiverID))
             continue;
 
-        AccountRootEntryW receiver(receiverID, view);
+        auto receiver = findAccount(view, receiverID, j);
 
         if (auto const stream = j.trace())
         {
             std::string receiverBal("-");
 
             if (receiver)
-                receiverBal = receiver->at(sfBalance).value().getFullText();
+                receiverBal = (*receiver)->at(sfBalance).value().getFullText();
 
             stream << "accountSendMultiIOU> " << to_string(senderID) << " -> "
                    << to_string(receiverID) << " (" << receiverBal
@@ -1175,11 +1196,11 @@ accountSendMultiIOU(
                 return tecINTERNAL;
 
             // Increment XRP balance.
-            STAmount const rcvBal = receiver->at(sfBalance);
-            receiver->setFieldAmount(sfBalance, rcvBal + amount);
+            STAmount const rcvBal = (*receiver)->at(sfBalance);
+            (*receiver)->setFieldAmount(sfBalance, rcvBal + amount);
             view.creditHookIOU(xrpAccount(), receiverID, amount, -rcvBal);
 
-            receiver.updateInView();
+            receiver->updateInView();
 
             // Take what is actually sent.
             takeFromSender += amount;
@@ -1190,7 +1211,7 @@ accountSendMultiIOU(
             std::string receiverBal("-");
 
             if (receiver)
-                receiverBal = receiver->at(sfBalance).value().getFullText();
+                receiverBal = (*receiver)->at(sfBalance).value().getFullText();
 
             stream << "accountSendMultiIOU< " << to_string(senderID) << " -> "
                    << to_string(receiverID) << " (" << receiverBal
@@ -1200,16 +1221,16 @@ accountSendMultiIOU(
 
     if (sender)
     {
-        if (sender->at(sfBalance) < takeFromSender)
+        if ((*sender)->at(sfBalance) < takeFromSender)
         {
             return TER{tecFAILED_PROCESSING};
         }
-        STAmount const sndBal = sender->at(sfBalance);
+        STAmount const sndBal = (*sender)->at(sfBalance);
         view.creditHookIOU(senderID, xrpAccount(), takeFromSender, sndBal);
 
         // Decrement XRP balance.
-        sender->setFieldAmount(sfBalance, sndBal - takeFromSender);
-        sender.updateInView();
+        (*sender)->setFieldAmount(sfBalance, sndBal - takeFromSender);
+        sender->updateInView();
     }
 
     if (auto const stream = j.trace())
@@ -1217,7 +1238,7 @@ accountSendMultiIOU(
         std::string senderBal("-");
 
         if (sender)
-            senderBal = sender->at(sfBalance).value().getFullText();
+            senderBal = (*sender)->at(sfBalance).value().getFullText();
 
         stream << "accountSendMultiIOU< " << to_string(senderID) << " (" << senderBal << ") -> "
                << receivers.size() << " receivers.";

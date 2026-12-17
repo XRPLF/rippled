@@ -637,9 +637,10 @@ Transactor::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
     }
     else
     {
-        AccountRootEntryR const payer(feePayer.id, ctx.view, ctx.j);
-        if (!payer)
+        if (payerSle->getType() != ltACCOUNT_ROOT)
             return tefINTERNAL;  // LCOV_EXCL_LINE
+
+        AccountRootEntryR const payer(payerSle, ctx.view, ctx.j);
 
         if (feePayer.type == FeePayerType::SponsorCoSigned)
         {
@@ -709,8 +710,7 @@ Transactor::payFee()
     XRPAmount spendable = balance;
     if (feePayer.type == FeePayerType::SponsorCoSigned)
     {
-        auto const sponsorReserve =
-            accountReserve(view(), AccountRootEntryR(feePayer.id, view(), j_), j_);
+        auto const sponsorReserve = accountReserve(view(), AccountRootEntryR(sle, view(), j_), j_);
         // max(balance - reserve, 0) with overflow handling
         spendable = balance > sponsorReserve ? balance - sponsorReserve : beast::kZero;
     }
@@ -1454,7 +1454,7 @@ Transactor::reset(XRPAmount fee)
     if (feePayer.type == FeePayerType::SponsorCoSigned)
     {
         auto const sponsorReserve =
-            accountReserve(view(), AccountRootEntryR(feePayer.id, view(), j_), j_);
+            accountReserve(view(), AccountRootEntryR(payerSle, view(), j_), j_);
         // max(balance - reserve, 0) with overflow handling
         spendable = balance > sponsorReserve ? balance - sponsorReserve : beast::kZero;
     }

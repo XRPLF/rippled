@@ -477,7 +477,7 @@ issueIOU(
 
     finalBalance.get<Issue>().account = noAccount();
 
-    auto receiverAccount = AccountRootEntryW(account, view);
+    AccountRootEntryW receiverAccount(account, view, j);
     if (!receiverAccount)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -486,7 +486,7 @@ issueIOU(
     // TODO: Pass the sponsor entry down from the callers.
     std::optional<AccountRootEntryW> sponsor;
     if (sponsorSle)
-        sponsor.emplace(sponsorSle->getAccountID(sfAccount), view);
+        sponsor.emplace(sponsorSle->getAccountID(sfAccount), view, j);
 
     return trustCreate(
         view,
@@ -684,7 +684,7 @@ addEmptyHolding(
         return tecFROZEN;  // LCOV_EXCL_LINE
 
     auto const sleSrc = AccountRootEntryW(srcId, ctx.view);
-    auto sleDst = AccountRootEntryW(dstId, ctx.view);
+    AccountRootEntryW sleDst(dstId, ctx.view, journal);
     if (!sleDst || !sleSrc)
         return tefINTERNAL;  // LCOV_EXCL_LINE
     // Create path: DefaultRipple is still required. terNO_RIPPLE is

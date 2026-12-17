@@ -419,7 +419,7 @@ CheckCash::doApply()
             // Check reserve. Return destination account SLE if enough reserve,
             // otherwise return nullptr.
             auto checkDstReserve = [&] -> std::optional<AccountRootEntryW> {
-                auto sleDst = AccountRootEntryW(accountID_, psb);
+                AccountRootEntryW sleDst(accountID_, psb, j_);
 
                 // Can the account cover the trust line's or MPT reserve?
                 if (auto const ret = checkReserve(

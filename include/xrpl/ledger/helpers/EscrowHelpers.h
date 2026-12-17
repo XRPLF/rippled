@@ -391,7 +391,7 @@ escrowUnlockApplyHelper<Issue>(
         // Can the account cover the trust line's reserve?
         if (sleDest->getType() != ltACCOUNT_ROOT)
             return detail::escrowDestNotAccountResult(ctx, sleDest);
-        AccountRootEntryW destSle(receiver, ctx.view);
+        AccountRootEntryW destSle(receiver, ctx.view, journal);
         auto sponsorSle = getEffectiveTxReserveSponsor(ctx, destSle);
         if (!sponsorSle)
             return sponsorSle.error();  // LCOV_EXCL_LINE
