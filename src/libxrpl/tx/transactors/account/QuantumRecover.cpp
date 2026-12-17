@@ -202,7 +202,7 @@ QuantumRecover::doApply()
     if (!sleOwner)
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::QuantumRecover::doApply : Owner exists");
+        UNREACHABLE("xrpl::QuantumRecover::doApply : Owner is absent");
         JLOG(j_.error()) << "QuantumRecover: Owner does not exist.";
         return tecINTERNAL;
         // LCOV_EXCL_STOP
@@ -212,7 +212,7 @@ QuantumRecover::doApply()
     if (!proven)
     {
         // LCOV_EXCL_START
-        UNREACHABLE("xrpl::QuantumRecover::doApply : ZKProof is a seed proof");
+        UNREACHABLE("xrpl::QuantumRecover::doApply : ZKProof is not a seed proof");
         JLOG(j_.error()) << "QuantumRecover: ZKProof is not a seed proof.";
         return tecINTERNAL;
         // LCOV_EXCL_STOP
