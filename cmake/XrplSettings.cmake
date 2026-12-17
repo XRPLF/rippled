@@ -131,7 +131,7 @@ else()
     set(use_lld OFF CACHE BOOL "try lld linker, clang only" FORCE)
 endif()
 
-option(jemalloc "Enables jemalloc for heap profiling" OFF)
+option(jemalloc "Use jemalloc instead of the system memory allocator" OFF)
 option(werr "treat warnings as errors" OFF)
 option(
     local_protobuf
