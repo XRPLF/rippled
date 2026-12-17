@@ -1,5 +1,6 @@
 #include <xrpl/tx/transactors/payment_channel/PaymentChannelClaim.h>
 
+#include <xrpl/basics/Slice.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
@@ -143,7 +144,16 @@ PaymentChannelClaim::doApply()
         if (ctx_.tx[~sfSignature])
         {
             PublicKey const pk((*slep)[sfPublicKey]);
-            if (ctx_.tx[sfPublicKey] != pk)
+            // After a PaymentChannelRotate, a claim that the previous key
+            // signed is paid until sfPreviousKeyExpiration. A previous key
+            // with no time is refused.
+            std::optional<Slice> const previousKey = slep->at(~sfPreviousPublicKey);
+            std::optional<std::uint32_t> const previousKeyExpiration =
+                slep->at(~sfPreviousKeyExpiration);
+            bool const isPreviousKey = previousKey && previousKeyExpiration &&
+                Slice{ctx_.tx[sfPublicKey]} == *previousKey &&
+                !isChannelExpired(ctx_.view(), previousKeyExpiration);
+            if (ctx_.tx[sfPublicKey] != pk && !isPreviousKey)
             {
                 return ctx_.view().rules().enabled(fixCleanup3_2_0) ? TER{tecNO_PERMISSION}
                                                                     : TER{temBAD_SIGNER};
