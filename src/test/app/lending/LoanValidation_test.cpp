@@ -33,7 +33,6 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/jss.h>
-#include <xrpl/tx/transactors/lending/LoanSet.h>
 
 #include <cstdint>
 #include <optional>
@@ -142,10 +141,10 @@ private:
                     loanSetFee,
                     Ter(temINVALID));
 
-                // grace period less than default minimum
+                // grace period less than the minimum
                 env(set(borrower, brokerInfo.brokerID, debtMaximumRequest),
                     Sig(sfCounterpartySignature, lender),
-                    kGracePeriod(LoanSet::kDefaultGracePeriod - 1),
+                    kGracePeriod(lending::kMinLoanGracePeriod - 1),
                     loanSetFee,
                     Ter(temINVALID));
 
@@ -316,9 +315,17 @@ private:
 
         auto const loanSetFee = Fee(env.current()->fees().base * 2);
         STAmount const debtMaximumRequest = brokerInfo.asset(1'000).value();
+        // A nonzero fee makes the deep-frozen broker payee below reject the payment.
+        STAmount const serviceFee = brokerInfo.asset(1).value();
+        STAmount const paymentAmount = debtMaximumRequest + serviceFee;
+
+        // The loan proceeds alone don't cover the service fees.
+        env(trust(borrower, iou(10'000)));
+        env(pay(issuer, borrower, iou(100)));
 
         env(set(borrower, brokerInfo.brokerID, debtMaximumRequest),
             Sig(sfCounterpartySignature, lender),
+            kLoanServiceFee(serviceFee),
             loanSetFee);
 
         env.close();
@@ -331,7 +338,7 @@ private:
         env.close();
 
         // preclaim: tecFROZEN
-        env(pay(borrower, loanKeylet.key, debtMaximumRequest), Ter(tecFROZEN));
+        env(pay(borrower, loanKeylet.key, paymentAmount), Ter(tecFROZEN));
         env.close();
 
         env(fclear(issuer, asfGlobalFreeze));
@@ -355,8 +362,8 @@ private:
             issuer, (*pseudoBroker)["IOU"](1'000), *pseudoBroker, tfSetFreeze | tfSetDeepFreeze));
         env.close();
 
-        // preclaim: tecFROZEN due to deep frozen
-        env(pay(borrower, loanKeylet.key, debtMaximumRequest), Ter(tecFROZEN));
+        // doApply: tecFROZEN due to deep frozen
+        env(pay(borrower, loanKeylet.key, paymentAmount), Ter(tecFROZEN));
         env.close();
 
         // Only one needs to be unfrozen
@@ -369,15 +376,15 @@ private:
         // passed, not merely reached.
         env.close();
 
-        env(pay(borrower, loanKeylet.key, debtMaximumRequest), Ter(tecEXPIRED));
+        env(pay(borrower, loanKeylet.key, paymentAmount), Ter(tecEXPIRED));
         env.close();
-        env(pay(borrower, loanKeylet.key, debtMaximumRequest, tfLoanLatePayment));
+        env(pay(borrower, loanKeylet.key, paymentAmount, tfLoanLatePayment));
         env.close();
 
         // preclaim: tecKILLED
         // note that tecKILLED in loanMakePayment()
         // doesn't happen because of the preclaim check.
-        env(pay(borrower, loanKeylet.key, debtMaximumRequest), Ter(tecKILLED));
+        env(pay(borrower, loanKeylet.key, paymentAmount), Ter(tecKILLED));
     }
 
     void

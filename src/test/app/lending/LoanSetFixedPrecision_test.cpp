@@ -1,4 +1,5 @@
 #include <test/app/lending/LoanFixedPrecisionBase.h>
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
@@ -23,6 +24,7 @@
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/Units.h>
 
 #include <chrono>
@@ -109,7 +111,6 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
     {
         using namespace test::jtx;
 
-        enum class AssetKind { Iou, Xrp, Mpt };
         struct Row
         {
             char const* name = nullptr;
@@ -150,23 +151,7 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
             TenthBips16 const managementFeeRate{10'000};
 
             Env env(*this, features());
-            AssetAccounts accounts;
-            switch (row.kind)
-            {
-                case AssetKind::Iou:
-                    accounts = setupIou(env);
-                    break;
-                case AssetKind::Xrp:
-                    env.fund(XRP(1'000'000), accounts.owner, accounts.depositor);
-                    env.close();
-                    accounts.asset = xrpIssue();
-                    break;
-                case AssetKind::Mpt:
-                    accounts = setupMpt(
-                        env,
-                        {.maxAmt = 100'000'000, .withDepositor = true, .holderFunds = 10'000'000});
-                    break;
-            }
+            auto const accounts = setupAssetAccounts(env, row.kind, {.depositorFunds = 10'000'000});
 
             auto const fixture = setupLendingVault(
                 env,
@@ -181,7 +166,11 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
                 managementFeeRate);
 
             auto const loanKeylet = openLoan(
-                env, fixture, row.principal, paymentTotal, interestRate, 0, paymentInterval);
+                env,
+                fixture,
+                row.principal,
+                paymentTotal,
+                {.interestRate = interestRate, .paymentInterval = paymentInterval});
 
             auto const loanSle = env.le(loanKeylet);
             auto const vaultSle = env.le(fixture.vaultKeylet);
@@ -298,7 +287,7 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
                 .name =
                     "CashBasis: full-value VaultWithdraw while a Loan is open hits the ordinary "
                     "insufficient-funds guard",
-                .amendments = features() - featureLendingProtocolV1_2,
+                .amendments = features(),
                 .ter = tecINSUFFICIENT_FUNDS,
                 .fixedPrecision = false,
             },
@@ -312,13 +301,17 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
         {
             testcase(row.name);
 
-            Env env(*this, row.amendments);
+            // The CashBasis Vault is created before fixLendingProtocolV1_2, then the fix is
+            // enabled.
+            Env env(
+                *this, row.fixedPrecision ? row.amendments : withoutFixedPrecision(row.amendments));
             auto const [issuer, owner, depositor, asset] = setupIou(env);
 
             auto const fixture =
                 setupLendingVault(env, owner, depositor, asset, vaultDeposit, investmentWindow);
             if (!row.fixedPrecision)
             {
+                enableFixAfterCreate(env, row.amendments, fixture.vaultKeylet);
                 auto const sleBefore = env.le(fixture.vaultKeylet);
                 if (!BEAST_EXPECT(sleBefore))
                     return;
@@ -433,10 +426,11 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
         // Two equal repayments that together retire the whole principal.
         Number const repaymentInstallment = principal / 2;
 
-        Env env(*this, features() - featureLendingProtocolV1_2);
+        Env env(*this, withoutFixedPrecision(features()));
         auto const [issuer, owner, depositor, asset] = setupIou(env);
 
         auto const fixture = setupLendingVault(env, owner, depositor, asset, vaultDeposit);
+        enableFixAfterCreate(env, features(), fixture.vaultKeylet);
 
         auto const sleAtCreate = env.le(fixture.vaultKeylet);
         if (!BEAST_EXPECT(sleAtCreate))
@@ -778,6 +772,200 @@ class LoanSetFixedPrecision_test : public LoanFixedPrecisionBase
         BEAST_EXPECT(env.le(fixture.vaultKeylet));
     }
 
+    // LoanSet's ManagementFeeOutstanding is the broker's share of the interest,
+    // rounded down. The exact share here needs 19 digits before the rounding.
+    //
+    // A closed-ended IOU vault at Scale 6 takes a deposit of 620,000,000. Its
+    // broker has a ManagementFeeRate of 9.999%. The loan lends 615,000,000.00667
+    // at an InterestRate of 100% in one payment due fifteen years later.
+    void
+    testManagementFeeRoundsDown()
+    {
+        using namespace test::jtx;
+
+        constexpr std::uint8_t scale = 6;
+        constexpr std::uint16_t managementFeeRate = 9'999;
+        constexpr std::uint32_t fifteenYears = 15 * 365 * 24 * 60 * 60;
+
+        // 9.999% of the interest 9,225,000,000.10005 is 922,407,750.0100039995,
+        // rounded down at the loan scale to ...003. Without fixLendingProtocolV1_2 the
+        // 19-digit product was first rounded up, and the fee was ...004.
+        testcase("LoanSet management fee is rounded down");
+
+        Env env{*this, features()};
+        Number const expectedFee{922'407'750'010'003LL, -6};
+        auto const accounts = setupIou(
+            env,
+            {
+                .depositorTrust = Number{1'000'000'000'000LL},
+                .depositorFunds = Number{620'000'000},
+            });
+        auto const fixture = setupLendingVault(
+            env,
+            accounts.owner,
+            accounts.depositor,
+            accounts.asset,
+            Number{620'000'000},
+            std::chrono::seconds{900'000'000},
+            scale,
+            TenthBips32(0),
+            TenthBips32(0),
+            TenthBips16(managementFeeRate));
+
+        Keylet const loanKeylet = openLoan(
+            env,
+            fixture,
+            Number{61'500'000'000'667LL, -5},
+            1,
+            {
+                .interestRate = TenthBips32(100'000),
+                .paymentInterval = fifteenYears,
+                .gracePeriod = 60,
+            });
+        auto const loanSle = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loanSle))
+            return;
+
+        Number const interest = Number{loanSle->at(sfTotalValueOutstanding)} -
+            Number{loanSle->at(sfPrincipalOutstanding)};
+        BEAST_EXPECT(interest == Number(922'500'000'010'005LL, -5));
+        Number const fee = loanSle->at(sfManagementFeeOutstanding);
+        BEAST_EXPECTS(
+            fee == expectedFee, "expected " + to_string(expectedFee) + ", got " + to_string(fee));
+    }
+
+    // LoanSet rounds the loan's total value, principal plus interest, to the vault asset before it
+    // checks any limit. A total above the largest XRP amount, 10^17 drops, cannot be built, and
+    // gets the same result as a loan that is only above the Open limit.
+    void
+    testTotalValueAboveXrpRange()
+    {
+        using namespace test::jtx;
+
+        runWithAndWithoutFix(
+            *this,
+            "LoanSet total value above the largest XRP amount",
+            features(),
+            tecLIMIT_EXCEEDED,
+            [this](FeatureBitset const& amendments, TER expected) {
+                // Arrange: an XRP vault with 3.3 * 10^15 drops and a broker with no cover
+                // requirement.
+                Env env(*this, amendments);
+                Account const owner{"owner"};
+                Account const depositor{"depositor"};
+                env.fund(XRP(4'000'000'000LL), owner, depositor);
+                env.close();
+                PrettyAsset const asset{xrpIssue()};
+                Number const principal{3'300'000'000'000'000LL};
+                auto const fixture = setupLendingVault(
+                    env, owner, depositor, asset, principal, std::chrono::seconds{946'000'000});
+
+                // Act and Assert: the whole vault at 100% with one payment after 943,000,000
+                // seconds has a total value above 10^17 drops.
+                env(loan::set(depositor, fixture.brokerKeylet.key, principal),
+                    loan::kInterestRate(percentageToTenthBips(100)),
+                    loan::kGracePeriod(60),
+                    loan::kPaymentInterval(943'000'000),
+                    loan::kPaymentTotal(1),
+                    Sig(sfCounterpartySignature, owner),
+                    Fee(env.current()->fees().base * 2),
+                    Ter(expected));
+            });
+    }
+
+    // Late interest can grow a FixedPrecision MPT vault far past its Open
+    // limit of 9 * 10^15 units, to a size where a zero-interest loan's
+    // principal needs all 19 digits. The loan's periodic payment times its
+    // PaymentTotal then rounds a unit above the principal.
+    //
+    // Pre-fixLendingProtocolV1_2: LoanSet takes that product as the loan's value,
+    // finds interest on a zero-interest loan and fails with tecINTERNAL.
+    // Post-fixLendingProtocolV1_2: the loan's value is its principal, and the
+    // transaction fails with tecLIMIT_EXCEEDED because the vault is above its
+    // Open limit.
+    void
+    testZeroRateLoanOnGrownMptVault()
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        auto const runScenario = [this](bool enableFix, TER expected) {
+            // Arrange: an MPT that allows 2^63 - 1 units, all of them held by
+            // the depositor. The vault grows as in 3.5.0, where each late
+            // payment charges the whole principal for every overdue second.
+            // With fixLendingProtocolV1_2 an overdue second is charged once,
+            // which is too little to reach this size before the vault's
+            // RedemptionDate.
+            Env env(*this, fixedPrecisionAsIn350(features()));
+            auto const [issuer, owner, depositor, asset] = setupMpt(
+                env,
+                {
+                    .maxAmt = kMaxMpTokenAmount,
+                    .withDepositor = true,
+                    .holderFunds = kMaxMpTokenAmount,
+                });
+
+            // A vault with 9 * 10^15 units, all of it lent in a first loan of
+            // ten payments with a LateInterestRate of 100%.
+            Number const vaultDeposit{9'000'000'000'000'000LL};
+            auto const fixture = setupLendingVault(
+                env, owner, depositor, asset, vaultDeposit, std::chrono::seconds{946'000'000});
+            BEAST_EXPECT(
+                getVaultVersion(env.le(fixture.vaultKeylet)) == VaultVersion::FixedPrecision);
+            Keylet const firstLoan = nextLoanKeylet(env, fixture);
+            env(set(depositor, fixture.brokerKeylet.key, vaultDeposit),
+                kLateInterestRate(percentageToTenthBips(100)),
+                kGracePeriod(60),
+                kPaymentInterval(60),
+                kPaymentTotal(10),
+                Sig(sfCounterpartySignature, owner),
+                Fee(env.current()->fees().base * 2));
+            env.close();
+
+            // The first loan is paid 945,000,000 seconds late. Its late
+            // interest takes AssetsAvailable to about 1.5 * 10^18 units.
+            std::uint32_t const dueDate = env.le(firstLoan)->at(sfNextPaymentDueDate);
+            env.close(
+                NetClock::time_point{NetClock::duration{dueDate}} +
+                std::chrono::seconds{945'000'000});
+            for (int payment = 0; payment < 10; ++payment)
+            {
+                env(
+                    pay(depositor,
+                        firstLoan.key,
+                        asset(Number{300'000'000'000'000'000LL}),
+                        tfLoanLatePayment));
+                env.close();
+            }
+            Number const principal{907'570'483'007'799'151LL};
+            Number const available = env.le(fixture.vaultKeylet)->at(sfAssetsAvailable);
+            BEAST_EXPECTS(available >= principal, to_string(available));
+
+            // The grown vault meets fixLendingProtocolV1_2, as a 3.5.0 vault
+            // does on the network.
+            if (enableFix)
+            {
+                env.enableFeature(fixLendingProtocolV1_2);
+                env.close();
+            }
+
+            // Act and Assert: 907,570,483,007,799,151 units at 0% in 97
+            // payments.
+            env(set(depositor, fixture.brokerKeylet.key, principal),
+                kGracePeriod(60),
+                kPaymentInterval(60),
+                kPaymentTotal(97),
+                Sig(sfCounterpartySignature, owner),
+                Fee(env.current()->fees().base * 2),
+                Ter(expected));
+        };
+
+        testcase("Zero-interest LoanSet on a grown MPT vault (pre-fixLendingProtocolV1_2)");
+        runScenario(false, tecINTERNAL);
+        testcase("Zero-interest LoanSet on a grown MPT vault (post-fixLendingProtocolV1_2)");
+        runScenario(true, tecLIMIT_EXCEEDED);
+    }
+
 public:
     void
     run() override
@@ -792,6 +980,9 @@ public:
         testLoanSetTransferLegShapes();
         testAssetsMaximumBelowDerivedTotalRefused();
         testVaultDeleteRefusedWhileDebtOutstanding();
+        testTotalValueAboveXrpRange();
+        testZeroRateLoanOnGrownMptVault();
+        testManagementFeeRoundsDown();
     }
 };
 

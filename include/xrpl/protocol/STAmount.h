@@ -26,11 +26,31 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 namespace xrpl {
+
+/**
+ * Thrown when a value exceeds an asset's protocol limit (e.g., XRP above
+ * `STAmount::kMaxNativeN`, or an MPT with an exponent above 18).
+ *
+ * Unlike `std::overflow_error` (which signals arithmetic or `std::int64_t`
+ * conversion overflow), this exception enforces asset-specific bounds.
+ * However, because `std::int64_t` conversions often run before protocol range
+ * checks, an out-of-range value may throw either exception depending on which
+ * check triggers first (for example, `kMaxMpTokenAmount` equals `INT64_MAX`).
+ *
+ * Callers catching all out-of-range asset values should catch both
+ * `AmountOutOfRange` and `std::overflow_error` (or `std::runtime_error`).
+ */
+class AmountOutOfRange : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
 
 // Internal form:
 // 1: If amount is zero, then value is zero and offset is -100
@@ -705,6 +725,33 @@ divRoundStrict(STAmount const& v1, STAmount const& v2, Asset const& asset, bool 
 [[nodiscard]] STAmount
 mulRatio(STAmount const& amt, std::uint32_t num, std::uint32_t den, Number::RoundingMode rounding);
 
+/**
+ * @brief Returns a * b / c for non-negative operands, computed exactly and rounded once.
+ *
+ * @param a First factor, not negative.
+ * @param b Second factor, not negative.
+ * @param c Divisor, not negative.
+ * @param asset The asset of the result.
+ * @param mode How to round an inexact value: Upward or Downward. Other modes are not supported.
+ * @param targetExponent The exponent of the grid to round to. Without it, the grid is whole
+ *        units for XRP and MPT, and a 16-digit mantissa for an IOU. A finer grid than an IOU
+ *        can hold is coarsened to 16 digits, still with a single rounding.
+ *
+ * @return The rounded result, a zero of the asset when a or b is zero. A positive IOU value
+ *         below the smallest IOU is the smallest IOU when rounding up, otherwise zero.
+ *
+ * @throws std::overflow_error If an operand is negative, c is zero, the result is out of range
+ *         for the asset, or targetExponent is a grid coarser than any amount of the asset.
+ */
+[[nodiscard]] STAmount
+mulDivRound(
+    Number const& a,
+    Number const& b,
+    Number const& c,
+    Asset const& asset,
+    Number::RoundingMode mode,
+    std::optional<int> targetExponent = std::nullopt);
+
 // Someone is offering X for Y, what is the rate?
 // Rate: smaller is better, the taker wants the most out: in/out
 // VFALCO TODO Return a Quality object
@@ -780,8 +827,8 @@ roundToAsset(
  * of a given Asset without exceeding the asset's range.
  *
  * Use this before `roundToAsset` or `STAmount{asset, value}` on unchecked
- * input, since those throw for out-of-range values, e.g. XRP above
- * `STAmount::kMaxNativeN`.
+ * input, since those throw for out-of-range values, e.g. `AmountOutOfRange`
+ * for XRP above `STAmount::kMaxNativeN`.
  *
  * @param asset The relevant asset
  * @param value The value to be checked

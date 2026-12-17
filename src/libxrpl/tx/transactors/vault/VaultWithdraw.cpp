@@ -61,7 +61,8 @@ withdrawalTransferRate(
 {
     // Pre-fixCleanup3_5_0: every vault withdrawal waives the transfer fee.
     // Post-fixCleanup3_5_0: the fee applies only when a holder other than the issuer withdraws to
-    // another such holder.
+    // another such holder. fixLendingProtocolV1_2 refuses that withdrawal in preclaim, so with it
+    // no withdrawal pays the fee.
     if (!view.rules().enabled(fixCleanup3_5_0))
         return kParityRate;
 
@@ -105,6 +106,7 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     auto const fix320Enabled = ctx.view.rules().enabled(fixCleanup3_2_0);
     auto const fix330Enabled = ctx.view.rules().enabled(fixCleanup3_3_0);
     auto const fix340Enabled = ctx.view.rules().enabled(fixCleanup3_4_0);
+    auto const fixLending12Enabled = ctx.view.rules().enabled(fixLendingProtocolV1_2);
 
     auto const vault = ctx.view.read(keylet::vault(ctx.tx[sfVaultID]));
     if (!vault)
@@ -127,6 +129,17 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     auto const& vaultAccount = vault->at(sfAccount);
     auto const& account = ctx.tx[sfAccount];
     auto const& dstAcct = ctx.tx[~sfDestination].value_or(account);
+
+    // Post-fixLendingProtocolV1_2: assets can be paid out only to the submitter
+    // or returned to the asset's issuer. XRP has no issuer account, so an XRP
+    // vault pays out only to the submitter. Checked before credentials,
+    // authorization, freeze and domain, so the result does not depend on them.
+    if (fixLending12Enabled && dstAcct != account && dstAcct != vaultAsset.getIssuer())
+    {
+        JLOG(ctx.j.debug()) << "VaultWithdraw: third-party destination is not allowed.";
+        return tecNO_PERMISSION;
+    }
+
     // Post-fixCleanup3_2_0: withdraw is a recovery path that bypasses the
     // lsfMPTCanTransfer flag check, so an issuer cannot trap depositor funds.
     // Other transferability checks (IOU NoRipple, freeze, requireAuth) still
@@ -186,8 +199,8 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
         auto const waiveUnrealizedLoss = shouldWaiveWithdrawal(ctx.view, account, sleIssuance);
         try
         {
-            auto const maybeAssets =
-                sharesToAssetsWithdraw(vault, sleIssuance, amount, waiveUnrealizedLoss);
+            auto const maybeAssets = sharesToAssetsWithdraw(
+                vault, sleIssuance, amount, ctx.view.rules(), waiveUnrealizedLoss);
             if (!maybeAssets)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -247,6 +260,8 @@ VaultWithdraw::preclaim(PreclaimContext const& ctx)
     // restricted: losing vault access must not strand funds already deposited.
     // The asset issuer is always allowed to receive, which keeps the return
     // path for frozen assets open even for a submitter who lost access.
+    // fixLendingProtocolV1_2 refuses every other destination earlier, so with
+    // it this check is never reached.
     if (fix340Enabled && vault->isFlag(lsfVaultPrivate) && dstAcct != account &&
         dstAcct != vaultAsset.getIssuer())
     {
@@ -301,6 +316,8 @@ TER
 VaultWithdraw::doApply()
 {
     bool const fix340Enabled = view().rules().enabled(fixCleanup3_4_0);
+    bool const fixLending12Enabled = view().rules().enabled(fixLendingProtocolV1_2);
+
     auto const vault = view().peek(keylet::vault(ctx_.tx[sfVaultID]));
     auto const applyViewContext = ctx_.getApplyViewContext();
     if (!vault)
@@ -320,8 +337,8 @@ VaultWithdraw::doApply()
     // you have a share in the vault, it means you were at some point authorized
     // to deposit into it, and this means you are also indefinitely authorized
     // to withdraw it to yourself. Sending the proceeds to somebody else is a
-    // different matter, and preclaim checks such a withdrawal against the
-    // vault's permissioned domain.
+    // different matter: preclaim refuses it under fixLendingProtocolV1_2 and,
+    // without that fix, checks it against the vault's permissioned domain.
 
     auto const amount = ctx_.tx[sfAmount];
     Asset const vaultAsset = vault->at(sfAsset);
@@ -358,6 +375,7 @@ VaultWithdraw::doApply()
                     vault,
                     sleIssuance,
                     addTransferFee(amount, rate),
+                    view().rules(),
                     truncate,
                     waiveUnrealizedLoss);
                 if (!maybeShares)
@@ -371,8 +389,8 @@ VaultWithdraw::doApply()
                 return tecPRECISION_LOSS;
             // Convert shares back to assets so the payout matches the shares actually burned, not
             // the requested amount. The extra would otherwise be paid from the vault for free.
-            auto const maybeAssets =
-                sharesToAssetsWithdraw(vault, sleIssuance, sharesRedeemed, waiveUnrealizedLoss);
+            auto const maybeAssets = sharesToAssetsWithdraw(
+                vault, sleIssuance, sharesRedeemed, view().rules(), waiveUnrealizedLoss);
             if (!maybeAssets)
                 return tecINTERNAL;  // LCOV_EXCL_LINE
             assetsWithdrawn = *maybeAssets;
@@ -382,8 +400,8 @@ VaultWithdraw::doApply()
             // Fixed shares, variable assets. No round-trip: the share count is exactly what the
             // caller specified; only the payout amount is derived.
             sharesRedeemed = amount;
-            auto const maybeAssets =
-                sharesToAssetsWithdraw(vault, sleIssuance, sharesRedeemed, waiveUnrealizedLoss);
+            auto const maybeAssets = sharesToAssetsWithdraw(
+                vault, sleIssuance, sharesRedeemed, view().rules(), waiveUnrealizedLoss);
             if (!maybeAssets)
                 return tecINTERNAL;  // LCOV_EXCL_LINE
             assetsWithdrawn = *maybeAssets;
@@ -426,19 +444,35 @@ VaultWithdraw::doApply()
         return tecHAS_OBLIGATIONS;
     }
 
+    // A non-final zero payout burns shares without a debit, failing ValidVault; refuse it unless it
+    // is a dust exit. fixCleanup3_4_0 refuses it on the fixed-shares branch only (the fixed-assets
+    // payout rounds to nearest), and only while value is left after the unrealized loss. Under
+    // fixLendingProtocolV1_2 both conversions round down, so both branches can hit it, and it is
+    // refused whenever the vault holds anything, as VaultClawback does: shares that an impairment
+    // prices at zero still claim the vault's loans if they recover.
+    bool const zeroPayout = [&] {
+        if (isFinalWithdrawal || assetsWithdrawn != beast::kZero)
+            return false;
+        if (fixLending12Enabled)
+            return getAssetsTotal(vault) != beast::kZero;
+        return fix340Enabled && amount.asset() == share &&
+            assetsTotalForWithdrawal(vault, waiveUnrealizedLoss) != beast::kZero;
+    }();
+
+    // Dust exit (see isDustExit): lets holders of worthless balances empty the vault. Only for a
+    // whole-balance share redemption to self.
+    bool const dustExit = zeroPayout && amount.asset() == share && dstAcct == accountID_ &&
+        isDustExit(view(), vault, sleIssuance, accountID_, sharesRedeemed, j_);
+
+    if (zeroPayout && !dustExit)
+    {
+        JLOG(j_.debug()) << "VaultWithdraw: withdrawal rounds to zero assets";
+        return tecPRECISION_LOSS;
+    }
+
     auto const assetsAvailable = vault->at(sfAssetsAvailable);
     if (fix340Enabled && !isFinalWithdrawal)
     {
-        // Fixed-shares path: a small share count can round to zero assets even though the vault has
-        // backing value. Reject rather than burn shares for a zero payout. The fixed-assets branch
-        // above has already rejected zero via the sharesRedeemed check.
-        if (amount.asset() == share && assetsWithdrawn == beast::kZero &&
-            assetsTotalForWithdrawal(vault, waiveUnrealizedLoss) != beast::kZero)
-        {
-            JLOG(j_.debug()) << "VaultWithdraw: fixed-share withdrawal rounds to zero assets";
-            return tecPRECISION_LOSS;
-        }
-
         // A non-zero payout can be too small to change the stored balance at
         // STAmount's precision. Shares would still be burned, reject it instead.
         if (auto const ter = checkDebitNotDust(vault, assetsWithdrawn, j_, "VaultWithdraw");
@@ -462,10 +496,11 @@ VaultWithdraw::doApply()
 
     // Post-fixCleanup3_4_0: round the payout to the sfAssetsTotal scale so all three rails
     // (trust line / MPT, sfAssetsAvailable, sfAssetsTotal) change by the same representable delta.
-    // Skip when assetsWithdrawn is already zero: the earlier fix340 guard above deliberately
-    // permits fixed-share zero-asset withdrawals in a fully-impaired vault (where
-    // assetsTotalForWithdrawal == 0), and clamping-then-rejecting would undo that. Also skip on
-    // the final-withdrawal path, which overwrites assetsWithdrawn with sfAssetsAvailable below.
+    // Skip when assetsWithdrawn is already zero: the zero-payout guard above deliberately permits
+    // a dust exit and a zero-asset withdrawal when nothing backs the shares (an empty vault, or
+    // pre-fixLendingProtocolV1_2 a fully impaired one), and clamping-then-rejecting would undo
+    // that. Also skip on the final-withdrawal path, which overwrites assetsWithdrawn with
+    // sfAssetsAvailable below.
     if (fix340Enabled && !isFinalWithdrawal && assetsWithdrawn > beast::kZero)
     {
         // Check availability against the unclamped amount first, so a withdrawal that is both
@@ -608,6 +643,10 @@ VaultWithdraw::doApply()
     }
 
     associateAsset(*vault, vaultAsset);
+
+    // A dust exit pays nothing: do not send a zero amount or create a holding for it.
+    if (dustExit)
+        return tesSUCCESS;
 
     return doWithdraw(
         applyViewContext,

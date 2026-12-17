@@ -62,7 +62,7 @@ private:
     };
 
     // Builds a bare ltVAULT SLE. With fixedScale absent, sfLEVersion stays
-    // absent too, preserving the pre-V1.2 Legacy behavior exercised by the
+    // absent too, preserving the Legacy behavior exercised by the
     // existing clamp table. With fixedScale set, the SLE is stamped
     // FixedPrecision with that Scale, exercising clampToAssetsTotalScale's
     // roundToPosteriorVaultScale branch instead.

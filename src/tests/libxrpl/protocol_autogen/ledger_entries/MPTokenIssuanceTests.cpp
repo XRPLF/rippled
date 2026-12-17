@@ -40,6 +40,7 @@ TEST(MPTokenIssuanceTests, BuilderSettersRoundTrip)
     auto const auditorKeyEpochValue = canonical_UINT32();
     auto const initialIssuerEncryptionKeyValue = canonical_VL();
     auto const confidentialOutstandingAmountValue = canonical_UINT64();
+    auto const referenceCountValue = canonical_UINT64();
 
     MPTokenIssuanceBuilder builder{
         issuerValue,
@@ -64,6 +65,7 @@ TEST(MPTokenIssuanceTests, BuilderSettersRoundTrip)
     builder.setAuditorKeyEpoch(auditorKeyEpochValue);
     builder.setInitialIssuerEncryptionKey(initialIssuerEncryptionKeyValue);
     builder.setConfidentialOutstandingAmount(confidentialOutstandingAmountValue);
+    builder.setReferenceCount(referenceCountValue);
 
     builder.setLedgerIndex(index);
     builder.setFlags(0x1u);
@@ -222,6 +224,14 @@ TEST(MPTokenIssuanceTests, BuilderSettersRoundTrip)
         EXPECT_TRUE(entry.hasConfidentialOutstandingAmount());
     }
 
+    {
+        auto const& expected = referenceCountValue;
+        auto const actualOpt = entry.getReferenceCount();
+        ASSERT_TRUE(actualOpt.has_value());
+        expectEqualField(expected, *actualOpt, "sfReferenceCount");
+        EXPECT_TRUE(entry.hasReferenceCount());
+    }
+
     EXPECT_TRUE(entry.hasLedgerIndex());
     auto const ledgerIndex = entry.getLedgerIndex();
     ASSERT_TRUE(ledgerIndex.has_value());
@@ -255,6 +265,7 @@ TEST(MPTokenIssuanceTests, BuilderFromSleRoundTrip)
     auto const auditorKeyEpochValue = canonical_UINT32();
     auto const initialIssuerEncryptionKeyValue = canonical_VL();
     auto const confidentialOutstandingAmountValue = canonical_UINT64();
+    auto const referenceCountValue = canonical_UINT64();
 
     auto sle = std::make_shared<SLE>(MPTokenIssuance::entryType, index);
 
@@ -278,6 +289,7 @@ TEST(MPTokenIssuanceTests, BuilderFromSleRoundTrip)
     sle->at(sfAuditorKeyEpoch) = auditorKeyEpochValue;
     sle->at(sfInitialIssuerEncryptionKey) = initialIssuerEncryptionKeyValue;
     sle->at(sfConfidentialOutstandingAmount) = confidentialOutstandingAmountValue;
+    sle->at(sfReferenceCount) = referenceCountValue;
 
     MPTokenIssuanceBuilder builderFromSle{sle};
     EXPECT_TRUE(builderFromSle.validate());
@@ -530,6 +542,19 @@ TEST(MPTokenIssuanceTests, BuilderFromSleRoundTrip)
         expectEqualField(expected, *fromBuilderOpt, "sfConfidentialOutstandingAmount");
     }
 
+    {
+        auto const& expected = referenceCountValue;
+
+        auto const fromSleOpt = entryFromSle.getReferenceCount();
+        auto const fromBuilderOpt = entryFromBuilder.getReferenceCount();
+
+        ASSERT_TRUE(fromSleOpt.has_value());
+        ASSERT_TRUE(fromBuilderOpt.has_value());
+
+        expectEqualField(expected, *fromSleOpt, "sfReferenceCount");
+        expectEqualField(expected, *fromBuilderOpt, "sfReferenceCount");
+    }
+
     EXPECT_EQ(entryFromSle.getKey(), index);
     EXPECT_EQ(entryFromBuilder.getKey(), index);
 }
@@ -622,5 +647,7 @@ TEST(MPTokenIssuanceTests, OptionalFieldsReturnNullopt)
     EXPECT_FALSE(entry.getInitialIssuerEncryptionKey().has_value());
     EXPECT_FALSE(entry.hasConfidentialOutstandingAmount());
     EXPECT_FALSE(entry.getConfidentialOutstandingAmount().has_value());
+    EXPECT_FALSE(entry.hasReferenceCount());
+    EXPECT_FALSE(entry.getReferenceCount().has_value());
 }
 }

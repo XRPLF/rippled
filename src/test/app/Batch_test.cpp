@@ -3427,7 +3427,7 @@ class Batch_test : public beast::unit_test::Suite
     {
         testcase("loan");
 
-        bool const lendingBatchEnabled = features[featureLendingProtocolV1_2];
+        bool const lendingBatchEnabled = features[featureLendingProtocolV1_3];
 
         using namespace test::jtx;
 
@@ -3624,9 +3624,9 @@ class Batch_test : public beast::unit_test::Suite
 
         using namespace test::jtx;
 
-        // Before LendingProtocolV1_2 a Vault inner transaction rejects the whole batch.
+        // Before LendingProtocolV1_3 a Vault inner transaction rejects the whole batch.
         auto const checkVaultBatch = [this](FeatureBitset amendments) {
-            bool const lendingBatchEnabled = amendments[featureLendingProtocolV1_2];
+            bool const lendingBatchEnabled = amendments[featureLendingProtocolV1_3];
             Env env{*this, amendments};
 
             Account const payer{"payer"};
@@ -3655,7 +3655,7 @@ class Batch_test : public beast::unit_test::Suite
             BEAST_EXPECT(static_cast<bool>(env.le(vaultKeylet)) == lendingBatchEnabled);
         };
 
-        checkVaultBatch(features - featureLendingProtocolV1_2);
+        checkVaultBatch(features - featureLendingProtocolV1_3);
         checkVaultBatch(features);
     }
 

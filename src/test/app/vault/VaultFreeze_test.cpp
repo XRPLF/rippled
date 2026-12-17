@@ -31,6 +31,10 @@ namespace xrpl {
 class VaultFreeze_test : public VaultTestBase
 {
 private:
+    // The withdrawal freeze tests pay third parties, which
+    // fixLendingProtocolV1_2 refuses before any freeze check.
+    FeatureBitset const withoutLendingFix_{all_ - fixLendingProtocolV1_2};
+
     void
     testVaultDepositFreezeIOU()
     {
@@ -263,7 +267,7 @@ private:
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
-        Env env{*this};
+        Env env{*this, withoutLendingFix_};
         Vault const vault{env};
 
         env.fund(XRP(100'000), issuer, owner);
@@ -456,7 +460,7 @@ private:
 
         Account const issuer{"issuer"};
         Account const owner{"owner"};
-        Env env{*this};
+        Env env{*this, withoutLendingFix_};
         Vault vault{env};
 
         env.fund(XRP(100'000), issuer, owner);
@@ -621,7 +625,7 @@ private:
         Account const issuer{"issuer"};
         Account const owner{"owner"};
         Account const charlie{"charlie"};
-        Env env{*this};
+        Env env{*this, withoutLendingFix_};
         Vault vault{env};
 
         env.fund(XRP(100'000), issuer, owner, charlie);

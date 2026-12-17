@@ -4,6 +4,7 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 // Needed for standalone compilation of sfScale/sfLEVersion assignment below;
@@ -15,6 +16,7 @@
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STTakesAsset.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -60,6 +62,44 @@ makeVault(
     }
     associateAsset(*vault, asset);
     return vault;
+}
+
+// A Vault whose AssetsAvailable and lent out amount each fit the asset, and an
+// inflow that takes their sum above the largest amount the asset is able to
+// hold.
+struct AboveAssetRangeRow
+{
+    char const* name = nullptr;
+    Asset asset;
+    Number assetsAvailable;
+    Number assetsDeployed;
+    Number inflow;
+};
+
+// The largest XRP amount is 10^17 drops and the largest MPT amount is
+// 2^63 - 1, about 9.2234 * 10^18. Each row lends out 4.5 * 10^15, which is
+// below the Open limit of 9 * 10^15.
+inline std::array<AboveAssetRangeRow, 2>
+makeAboveAssetRangeRows(Asset const& mpt)
+{
+    return {
+        AboveAssetRangeRow{
+            // 9.5 * 10^16 + 4.5 * 10^15 + 10^15 = 1.005 * 10^17.
+            .name = "XRP",
+            .asset = xrpIssue(),
+            .assetsAvailable = Number{95'000'000'000'000'000LL},
+            .assetsDeployed = Number{4'500'000'000'000'000LL},
+            .inflow = Number{1'000'000'000'000'000LL},
+        },
+        AboveAssetRangeRow{
+            // 9.21 * 10^18 + 4.5 * 10^15 + 10^16 = 9.2245 * 10^18.
+            .name = "MPT",
+            .asset = mpt,
+            .assetsAvailable = Number{9'210'000'000'000'000'000LL},
+            .assetsDeployed = Number{4'500'000'000'000'000LL},
+            .inflow = Number{10'000'000'000'000'000LL},
+        },
+    };
 }
 
 }  // namespace xrpl

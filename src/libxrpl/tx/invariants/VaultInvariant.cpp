@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -68,6 +69,7 @@ ValidVault::Vault::make(SLE const& from)
     self.assetsDeployed = from[~sfAssetsDeployed].value_or(Number{0});
     self.yieldUnrealized = from[~sfYieldUnrealized].value_or(Number{0});
     self.version = decodeVaultVersion(from[~sfLEVersion]);
+    self.baseScale = vaultBaseScale(self.asset, from[~sfScale].value_or(0));
     self.vaultKind = from[~sfVaultKind];
     self.subscriptionDate = from[~sfSubscriptionDate];
     self.redemptionDate = from[~sfRedemptionDate];
@@ -312,6 +314,59 @@ ValidVault::deltaShares(AccountID const& id) const
 }
 
 bool
+ValidVault::isDustExit(ReadView const& view, AccountID const& holder, Shares const& beforeShares)
+    const
+{
+    // A dust exit exists only under fixLendingProtocolV1_2.
+    if (!view.rules().enabled(fixLendingProtocolV1_2))
+        return false;
+
+    auto const& beforeVault = beforeVault_[0];
+
+    auto const holderDelta = deltaShares(holder);
+    if (!holderDelta || holderDelta->delta >= kZero)
+        return false;
+    Number const burned = -holderDelta->delta;
+    Number const sharesTotal{static_cast<std::int64_t>(beforeShares.sharesTotal)};
+    // Burning every outstanding share is a final withdrawal, not a dust exit.
+    if (burned >= sharesTotal)
+        return false;
+    // The whole balance: the holder's share MPToken is gone, or empty.
+    if (auto const token = view.read(keylet::mptoken(beforeVault.shareMPTID, holder));
+        token && token->getFieldU64(sfMPTAmount) != 0)
+        return false;
+
+    // Price the shares as assetsTotalForWithdrawal and sharesToAssetsWithdraw do, without the
+    // unrealized loss.
+    bool const isFixedPrecision = beforeVault.version == VaultVersion::FixedPrecision;
+    Number assetsTotal = beforeVault.assetsTotal;
+    if (isFixedPrecision)
+    {
+        NumberRoundModeGuard const rg(Number::RoundingMode::Downward);
+        assetsTotal = beforeVault.assetsAvailable + beforeVault.assetsDeployed;
+    }
+    // Nothing backs the shares: that zero payout is fixCleanup3_4_0's, not a dust exit.
+    if (assetsTotal <= kZero)
+        return false;
+
+    try
+    {
+        return mulDivRound(
+                   assetsTotal,
+                   burned,
+                   sharesTotal,
+                   beforeVault.asset,
+                   Number::RoundingMode::Downward,
+                   isFixedPrecision ? std::optional<int>{beforeVault.baseScale} : std::nullopt) ==
+            beast::kZero;
+    }
+    catch (std::overflow_error const&)
+    {
+        return false;  // LCOV_EXCL_LINE
+    }
+}
+
+bool
 ValidVault::isVaultEmpty(Vault const& vault)
 {
     return vault.assetsAvailable == 0 && vault.assetsTotal == 0;
@@ -383,6 +438,55 @@ lessOrEqualPlusOneUnit(Number const& lhs, Number const& rhs, Asset const& asset,
     if (asset.integral())
         return lhs <= rhs;
     return lhs <= rhs + Number{1, scale};
+}
+
+// A transfer is booked on two trust lines independently and each side rounds
+// to nearest on its own grid, so the receiving side can legitimately end up
+// ahead of the paying side by half a unit of each grid. A stored balance is
+// rounded twice on the way there: the sum is first held as a Number, which
+// keeps at least 18 digits (19 while the mantissa fits in an int64), and only
+// then rounded onto the 16-digit grid, so the first step can move it by half a
+// unit two places below the grid. A receiving balance that ends closer to zero
+// than the smallest IOU amount is flushed to zero, which can add up to that
+// amount on top.
+//
+// The two deltas and their difference are Number arithmetic too. Vault
+// transactions always run with the Large mantissa range, where each of these
+// three operations is off by under 5.5e-19 of its result, so together they are
+// off by under 1.1e-18 of gain + loss. The bound allows 2e-18 of it. A gain
+// beyond all that was not paid for by the other side.
+//
+// agreesWithinOneUnit cannot see this: it rounds both sides to the coarser
+// grid first, so a small payment that rounds to zero there is
+// indistinguishable from a whole coarse unit credited on top of it. A payer
+// that did not move at all has no grid to round on, so the receiver may then
+// gain nothing beyond its own rounding noise. XRP and MPT are exact: the
+// receiver may not gain more than the payer lost.
+//
+// This bound is one-sided and does not replace agreesWithinOneUnit, which
+// also catches a receiver that gets too little. Keep both checks.
+[[nodiscard]] bool
+receiverGainIsPaidFor(
+    ValidVault::DeltaInfo const& receiver,
+    ValidVault::DeltaInfo const& payer,
+    Asset const& asset)
+{
+    Number const gain = receiver.delta;
+    Number const loss = payer.delta * -1;
+    if (asset.integral())
+        return gain <= loss;
+    auto const roundingAllowance = [](std::optional<int> scale) -> Number {
+        if (!scale)
+            return Number{};
+        Number const halfGridUnit{5, *scale - 1};
+        Number const doubleRoundingSlack{5, *scale - 3};
+        return halfGridUnit + doubleRoundingSlack;
+    };
+    Number const smallestIou{static_cast<std::int64_t>(STAmount::kMinValue), STAmount::kMinOffset};
+    Number const relativeArithmeticError{2, -18};
+    Number const tolerance = roundingAllowance(receiver.scale) + roundingAllowance(payer.scale) +
+        smallestIou + (gain + loss) * relativeArithmeticError;
+    return gain - loss <= tolerance;
 }
 
 }  // namespace
@@ -488,6 +592,7 @@ ValidVault::finalize(
     bool const enforce = view.rules().enabled(featureSingleAssetVault);
     bool const fix340Enabled = view.rules().enabled(fixCleanup3_4_0);
     bool const fix350Enabled = view.rules().enabled(fixCleanup3_5_0);
+    bool const fixLending12Enabled = view.rules().enabled(fixLendingProtocolV1_2);
 
     if (!isTesSuccess(ret))
         return true;  // Do not perform checks
@@ -913,7 +1018,9 @@ ValidVault::finalize(
                         result = false;
                     }
                     else if (!isValidClosedEndedGap(
-                                 *afterVault.subscriptionDate, *afterVault.redemptionDate))
+                                 view.rules(),
+                                 *afterVault.subscriptionDate,
+                                 *afterVault.redemptionDate))
                     {
                         JLOG(j.fatal())  //
                             << "Invariant failed: closed-ended vault RedemptionDate - "
@@ -1061,8 +1168,10 @@ ValidVault::finalize(
                             << "Invariant failed: deposit must change depositor balance";
                         return false;
                     }
-                    auto const localMinScale =
-                        std::max(minScale, computeCoarsestScale({*maybeAccDeltaAssets}));
+                    // Same rounding rule as VaultDeposit's roundsToZeroForDepositor under
+                    // fixLendingProtocolV1_2; change both together.
+                    auto const depositorScale = computeCoarsestScale({*maybeAccDeltaAssets});
+                    auto const localMinScale = std::max(minScale, depositorScale);
 
                     auto const accountDeltaAssets =
                         roundToAsset(vaultAsset, maybeAccDeltaAssets->delta, localMinScale);
@@ -1090,6 +1199,23 @@ ValidVault::finalize(
                     {
                         JLOG(j.fatal()) << "Invariant failed: " <<  //
                             "deposit must change vault and depositor balance by equal amount";
+                        result = false;
+                    }
+
+                    // The one-unit tolerance above is symmetric and taken on the coarser of
+                    // the two grids, so it accepts a vault gaining a whole unit of a coarse
+                    // depositor grid on top of what the depositor paid. Bound the exact
+                    // vault inflow by the exact depositor outflow instead.
+                    // Pre-fixLendingProtocolV1_2: not checked.
+                    // Post-fixLendingProtocolV1_2: rejected.
+                    bool const vaultGainPaidFor = !fixLending12Enabled ||
+                        receiverGainIsPaidFor(
+                            *maybeVaultDeltaAssets, *maybeAccDeltaAssets, vaultAsset);
+                    if (!vaultGainPaidFor)
+                    {
+                        JLOG(j.fatal()) << "Invariant failed: " <<  //
+                            "deposit must not increase vault balance by more than depositor "
+                            "balance decreased";
                         result = false;
                     }
                 }
@@ -1180,8 +1306,16 @@ ValidVault::finalize(
                 // value merely rounds down to zero, so a missing delta while
                 // the pool still held positive effective value indicates a
                 // real accounting bug, not this exception.
-                bool const zeroDeltaIsLegitimate = fix340Enabled && !maybeVaultDeltaAssets &&
-                    beforeVault.assetsTotal == beforeVault.lossUnrealized;
+                //
+                // Post-fixLendingProtocolV1_2: only a vault that holds nothing qualifies. A fully
+                // impaired vault still holds its loans, which back the shares if they recover.
+                // The stored AssetsTotal is zero exactly when AssetsAvailable + AssetsDeployed is.
+                bool const nothingBacksShares = fixLending12Enabled
+                    ? beforeVault.assetsTotal == kZero
+                    : beforeVault.assetsTotal == beforeVault.lossUnrealized;
+                bool const zeroDeltaIsLegitimate = !maybeVaultDeltaAssets &&
+                    ((fix340Enabled && nothingBacksShares) ||
+                     (beforeShares && isDustExit(view, tx[sfAccount], *beforeShares)));
 
                 if (!maybeVaultDeltaAssets && !zeroDeltaIsLegitimate)
                 {
@@ -1299,12 +1433,16 @@ ValidVault::finalize(
                         auto const localPseudoDeltaAssets =
                             roundToAsset(vaultAsset, vaultPseudoDeltaAssets, localMinScale);
                         auto const rate = transferRate(view, vaultAsset);
-                        bool const feeAdjustedWithdrawal = fix350Enabled && distinctDestination &&
-                            !vaultAsset.native() && tx[sfAccount] != vaultAsset.getIssuer() &&
-                            rate != kParityRate;
+                        // Only fixCleanup3_5_0 charges the transfer fee. fixLendingProtocolV1_2
+                        // refuses a distinct, non-issuer destination in preclaim, so with it no
+                        // withdrawal pays the fee and the destination receives the full outflow.
+                        bool const feeAdjustedWithdrawal = fix350Enabled && !fixLending12Enabled &&
+                            distinctDestination && !vaultAsset.native() &&
+                            tx[sfAccount] != vaultAsset.getIssuer() && rate != kParityRate;
                         auto expectedDestinationDelta = localPseudoDeltaAssets * -1;
                         if (feeAdjustedWithdrawal)
                         {
+                            // The fee is taken off the rounded outflow.
                             expectedDestinationDelta =
                                 subtractTransferFee(
                                     STAmount{vaultAsset, expectedDestinationDelta}, rate)
@@ -1337,6 +1475,24 @@ ValidVault::finalize(
                             JLOG(j.fatal()) << "Invariant failed: " <<  //
                                 "withdrawal must change vault and destination balance by equal "
                                 "amount";
+                            result = false;
+                        }
+
+                        // The one-unit tolerance above is symmetric and taken on the coarser
+                        // of the two grids, so it accepts a destination gaining a whole unit of
+                        // its coarse grid while the vault gave up almost nothing. Bound the
+                        // exact destination inflow by the exact vault outflow instead. No
+                        // withdrawal pays the transfer fee under fixLendingProtocolV1_2, so the
+                        // whole outflow is the bound.
+                        // Pre-fixLendingProtocolV1_2: not checked.
+                        // Post-fixLendingProtocolV1_2: rejected.
+                        bool const destinationGainPaidFor = !fixLending12Enabled ||
+                            receiverGainIsPaidFor(destinationDelta, vaultDeltaAssets, vaultAsset);
+                        if (!destinationGainPaidFor)
+                        {
+                            JLOG(j.fatal()) << "Invariant failed: " <<  //
+                                "withdrawal must not increase destination balance by more than "
+                                "vault balance decreased";
                             result = false;
                         }
                     }
@@ -1442,7 +1598,9 @@ ValidVault::finalize(
                             j))
                         result = false;
                 }
-                else if (!isVaultEmpty(beforeVault))
+                else if (
+                    !isVaultEmpty(beforeVault) &&
+                    !(beforeShares && isDustExit(view, tx[sfHolder], *beforeShares)))
                 {
                     JLOG(j.fatal()) <<  //
                         "Invariant failed: clawback must change vault balance";

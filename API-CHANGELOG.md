@@ -33,6 +33,48 @@ This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-R
 - `get_aggregate_price`: An `oracles` entry whose `account` is an array or an object now returns an `invalidParams` error instead of an `internal` error. [#8626](https://github.com/XRPLF/xrpld/pull/8626)
 - `account_objects`: The `deletion_blockers_only` parameter includes `loan`, `loan_broker`, and `amm`. ([#8869](https://github.com/XRPLF/xrpld/pull/8869))
 
+## XRP Ledger server version 3.5.1
+
+Version 3.5.1 is not yet released.
+
+### Behavior changes in 3.5.1
+
+These transaction changes take effect once the `fixLendingProtocolV1_2` amendment is enabled:
+
+- `VaultCreate` transaction: A new vault is FixedPrecision when `LendingProtocolV1_1` and `fixCleanup3_4_0` are enabled. Previously it also needed `LendingProtocolV1_3` (called `LendingProtocolV1_2` in 3.5.0). Creating a FixedPrecision vault with a `Scale` above 10 returns `temMALFORMED`, and with an `AssetsMaximum` that is not exactly representable at the vault's scale returns `tecPRECISION_LOSS`. A `VaultDeposit` or `LoanSet` that would take a FixedPrecision vault's assets past 9·10^(15−`Scale`) returns `tecLIMIT_EXCEEDED` (9,000,000,000 at the default IOU `Scale` of 6).
+- `VaultCreate` transaction: Vault shares no longer get `lsfMPTCanEscrow`.
+- `VaultCreate` transaction: The Investment phase of a closed-ended vault (`RedemptionDate` minus `SubscriptionDate`) must last at least 481 seconds, up from 180, or the transaction returns `temMALFORMED`. Existing vaults are not checked again.
+- `EscrowCreate` transaction: Escrowing vault shares returns `tecNO_PERMISSION`, including shares of vaults created before the amendment.
+- `VaultDeposit`, `VaultWithdraw` and `VaultClawback` transactions: Conversions between assets and shares are exact and round in the vault's favour, so a payout or recovery can be zero.
+- `VaultDeposit` transaction: A deposit that rounds to no change in the depositor's balance returns `tecPRECISION_LOSS`. The asset's issuer is not checked.
+- `VaultWithdraw` and `VaultClawback` transactions: A withdrawal or clawback that burns shares for zero assets returns `tecPRECISION_LOSS` while the vault holds any assets, unless it burns a holder's whole balance of shares that are worth less than one unit of the asset.
+- `VaultWithdraw` transaction: A withdrawal of more shares of an XRP vault than convert to a valid XRP amount returns `tecPATH_DRY`. Previously it returned `tefEXCEPTION`.
+- `VaultDeposit` transaction: A deposit that would take the vault's `AssetsTotal` past the largest XRP or MPT amount returns `tecLIMIT_EXCEEDED`. Previously it returned `tefEXCEPTION`.
+- `LoanSet` transaction: A loan whose total value, or the vault's `AssetsTotal` or the loan broker's `DebtTotal` after it, would be past the largest XRP or MPT amount returns `tecLIMIT_EXCEEDED`. Previously it returned `tefEXCEPTION`.
+- `LoanPay` transaction: A late payment whose late interest is past the largest XRP or MPT amount returns `tecINSUFFICIENT_PAYMENT`, and one that would take the vault's `AssetsTotal` past it returns `tecLIMIT_EXCEEDED`. Previously these returned `tefEXCEPTION`.
+- `LoanBrokerCoverDeposit` transaction: On a FixedPrecision vault, a deposit that would take the broker's `CoverAvailable` past the largest XRP or MPT amount returns `tecLIMIT_EXCEEDED`. Previously it returned `tefEXCEPTION`.
+- `LoanSet` transaction: A loan with no interest has a `TotalValueOutstanding` equal to its principal. Previously, for an MPT principal of about 10^18 units or more, it could be one unit above the principal, which returned `tecINTERNAL`, or one unit below it, which created a loan with negative interest or returned `tecINVARIANT_FAILED`.
+- `VaultWithdraw` and `LoanBrokerCoverWithdraw` transactions: A `Destination` other than the submitter returns `tecNO_PERMISSION`, unless it is the asset's issuer. A `Destination` that does not exist also returns `tecNO_PERMISSION` instead of `tecNO_DST`. `LoanBrokerCoverWithdraw` checks for a pseudo-account `Destination` first, so that still returns `tecPSEUDO_ACCOUNT`. An XRP payout can go only to the submitter. Withdrawals carry no transfer fee.
+- `VaultSet` transaction: On a FixedPrecision vault, `AssetsMaximum` must be exactly representable at the vault's scale, or the transaction returns `tecPRECISION_LOSS`. Previously this was checked only under `LendingProtocolV1_3` (called `LendingProtocolV1_2` in 3.5.0).
+- `LoanSet` transaction: A loan whose late or full payment, including fixed fees, is too large to hold at the loan's scale returns `tecPRECISION_LOSS`.
+- `LoanSet` transaction: A loan funded by a closed-ended vault must reach the end of its final grace period at least 121 seconds before the vault's `RedemptionDate`, or the transaction returns `tecNO_PERMISSION`. Previously the grace period was not counted and the final payment had to be due at least 60 seconds before `RedemptionDate`.
+- `LoanSet`, `LoanPay` and `LoanManage` transactions: Loan schedules, payment splits and amortization factors are computed with more precision, so amounts can differ in the last rounding unit.
+- `LoanPay` transaction: A payment covers only the installments whose total stays within the size limit at the loan's scale. The first installment is always covered.
+- `LoanPay` transaction: An installment that is all management fee can be paid. Previously it returned `tecPRECISION_LOSS`.
+- `LoanPay` transaction: On a FixedPrecision vault, a late payment whose vault credit rounds to zero is credited one unit of the vault's grid, and `Amount` must cover it. Previously it returned `tecPRECISION_LOSS`.
+- `LoanPay` transaction: Late interest, `OverpaymentFee` and overpayment interest round up, so each is at least one unit when its rate is above 0. Early-payoff interest also rounds up. In 3.5.0 late interest, `OverpaymentFee` and overpayment interest rounded to nearest, and early-payoff interest rounded down. An overpayment that leaves no principal after them is ignored and the transaction still succeeds.
+- `LoanPay` transaction: After an overpayment, `TotalValueOutstanding` is the new schedule's value plus the rounding the old value still held over the old schedule's payments, rounded up, and `ManagementFeeOutstanding` falls by the management share of the drop in gross interest, rounded up. Each overpayment's fee cut rounds up on its own, so after many overpayments the broker can receive less than its rate of the interest paid. In 3.5.0 both carried all the rounding accumulated against the theoretical schedule. An overpayment that would leave no principal while an installment is still due is ignored, and the transaction still succeeds.
+- `LoanPay` transaction: The management fee left owed after an installment rounds up, so the broker is not paid early, unless that would leave no principal for a later installment; then it rounds down. A full payment does not charge a fee unit held back this way. In 3.5.0 it rounded to nearest.
+- `LoanPay` transaction: On a FixedPrecision vault, late interest is charged once for each overdue second on the principal outstanding at that second; previously each late payment charged the whole `PrincipalOutstanding` from its own due date, so a catch-up of several overdue installments charged overlapping periods again. Late interest left to the next payment is not collected if the loan defaults first.
+- `LoanPay` transaction: A deep-frozen LoanBroker pseudo-account fails a payment only when a nonzero fee would go to it.
+- `LoanPay` transaction: On a FixedPrecision vault, a payment on an impaired loan clears `lsfLoanImpaired` only when the loan is no longer late afterwards. Otherwise the loan stays impaired and the vault's `LossUnrealized` drops by the principal repaid. Previously any payment cleared the impairment.
+- `LoanManage` transaction: `tfLoanUnimpair` on a loan whose next payment is overdue returns `tecNO_PERMISSION`. Previously it succeeded.
+- `LoanManage` transaction: On a FixedPrecision vault, the first-loss cover paid on a default rounds up to the vault's grid when the broker's `CoverAvailable` can pay it. Otherwise it rounds down as before.
+- `LoanBrokerCoverClawback` transaction: The amount clawed back rounds down, so `CoverAvailable` cannot drop below the minimum cover.
+- `MPTokenIssuanceDestroy` transaction: Destroying an issuance returns `tecHAS_OBLIGATIONS` while a loan in a FixedPrecision vault of that MPT still has payments remaining. Loans in other vaults are not counted.
+- `ledger_entry`, `account_objects`: The `MPTokenIssuance` ledger entry has a new optional `ReferenceCount` field, the number of loans in FixedPrecision vaults of that MPT that are not yet paid off or defaulted. `LoanSet` adds one, and the `LoanPay` that pays the loan off or the `LoanManage` that defaults it takes one off. The field is present only while the count is above zero. The value is a hexadecimal string, like other 64-bit fields that are not amounts.
+- `LoanSet`, `LoanPay`, `LoanManage` transactions: The metadata of a `LoanSet` in a FixedPrecision vault of an MPT, and of the `LoanPay` or `LoanManage` that ends such a loan, now includes the modified `MPTokenIssuance`.
+
 ## XRP Ledger server version 3.5.0
 
 [Version 3.5.0](https://github.com/XRPLF/xrpld/releases/tag/3.5.0) was released on Dec 4, 2026.
