@@ -8,6 +8,7 @@
 #include <test/jtx/flags.h>
 #include <test/jtx/mpt.h>
 #include <test/jtx/ter.h>
+#include <test/jtx/txflags.h>
 
 #include <xrpl/basics/Buffer.h>
 #include <xrpl/basics/Slice.h>
@@ -822,6 +823,14 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         for (auto const size : {kLatticePartLength - 1, kLatticePartLength + 1})
             env(with(sfIssuerEncryptedAmount, filled(size)), s.proofFee(), Ter(temBAD_CIPHERTEXT));
 
+        // The right total length with one byte moved from the issuer's part
+        // to the holder's.
+        {
+            auto jv = with(sfHolderEncryptedAmount, filled(lattice::kCiphertextBytes + 1));
+            jv[sfIssuerEncryptedAmount.jsonName] = filled(kLatticePartLength - 1);
+            env(jv, s.proofFee(), Ter(temBAD_CIPHERTEXT));
+        }
+
         // sfZKProof: the receipt with no register proof, and a register proof
         // of one byte more than the largest.
         env(with(sfZKProof, filled(kMigrateReceiptLength)), s.proofFee(), Ter(temMALFORMED));
@@ -846,8 +855,8 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
             Env env{*this, ec_};
             Migration s{env};
             env(s.issuerStep(s.issuerKey));
-            env(MPTTester::setJV(
-                {.account = s.alice, .holder = s.bob, .id = s.id(), .flags = tfMPTLock}));
+            env(MPTTester::setJV({.account = s.alice, .holder = s.bob, .id = s.id()}),
+                Txflags(tfMPTLock));
             env.close();
             expectFeeOnly(s, s.migrateBob(), s.bob, tecLOCKED);
         }
@@ -855,8 +864,8 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
             Env env{*this, ec_};
             Migration s{env, {.flags = kIssuanceFlags | tfMPTRequireAuth}};
             env(s.issuerStep(s.issuerKey));
-            env(MPTTester::authorizeJV(
-                {.account = s.alice, .holder = s.bob, .id = s.id(), .flags = tfMPTUnauthorize}));
+            env(MPTTester::authorizeJV({.account = s.alice, .holder = s.bob, .id = s.id()}),
+                Txflags(tfMPTUnauthorize));
             env.close();
             expectFeeOnly(s, s.migrateBob(), s.bob, tecNO_AUTH);
         }
