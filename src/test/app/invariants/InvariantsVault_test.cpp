@@ -251,6 +251,14 @@ class InvariantsVault_test : public InvariantsBase
 
         Account const a3{"A3"};
         Account const a4{"A4"};
+
+        // Vault keylets captured by the preclose lambdas so the precheck lambdas
+        // use the exact keylet each vault was created with, instead of
+        // rederiving it from ac.view().seq() (the ledger sequence).
+        Keylet xrpVaultKeylet = keylet::amendments();
+        Keylet precloseVaultKeylet = keylet::amendments();
+        Keylet vaultKeyletA2 = keylet::amendments();
+
         auto const precloseXrp = [&](Account const& a1,
                                      Account const& a2,
                                      Env& env,
@@ -259,6 +267,7 @@ class InvariantsVault_test : public InvariantsBase
             Vault const vault{env};
             auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
             env(tx);
+            xrpVaultKeylet = keylet;
             env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = XRP(10)}));
             env(vault.deposit({.depositor = a2, .id = keylet.key, .amount = XRP(10)}));
             env(vault.deposit({.depositor = a3, .id = keylet.key, .amount = XRP(10)}));
@@ -281,7 +290,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"vault deletion succeeded without deleting a vault"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -293,8 +302,9 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
             [&](Account const& a1, Account const& a2, Env& env) {
                 Vault const vault{env};
-                auto [tx, _] = vault.create({.owner = a1, .asset = xrpIssue()});
+                auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -304,7 +314,7 @@ class InvariantsVault_test : public InvariantsBase
                 "deleted Vault without deleting its pseudo-account",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -316,15 +326,16 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             [&](Account const& a1, Account const& a2, Env& env) {
                 Vault const vault{env};
-                auto [tx, _] = vault.create({.owner = a1, .asset = xrpIssue()});
+                auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
         doInvariantCheck(
             {"vault updated by a wrong transaction type"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -336,8 +347,9 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
             [&](Account const& a1, Account const& a2, Env& env) {
                 Vault const vault{env};
-                auto [tx, _] = vault.create({.owner = a1, .asset = xrpIssue()});
+                auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -364,7 +376,7 @@ class InvariantsVault_test : public InvariantsBase
                 "deleted Vault without deleting its pseudo-account",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -376,8 +388,9 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             [&](Account const& a1, Account const& a2, Env& env) {
                 Vault const vault{env};
-                auto [tx, _] = vault.create({.owner = a1, .asset = xrpIssue()});
+                auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -388,16 +401,14 @@ class InvariantsVault_test : public InvariantsBase
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
                 {
-                    auto const keylet =
-                        keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                    auto const keylet = precloseVaultKeylet;
                     auto const sleVault = ac.view().peek(keylet);
                     if (!sleVault)
                         return false;
                     ac.view().erase(sleVault);
                 }
                 {
-                    auto const keylet =
-                        keylet::vault(a2.id(), SeqProxy::rawSequence(ac.view().seq()));
+                    auto const keylet = vaultKeyletA2;
                     auto const sleVault = ac.view().peek(keylet);
                     if (!sleVault)
                         return false;
@@ -411,12 +422,14 @@ class InvariantsVault_test : public InvariantsBase
             [&](Account const& a1, Account const& a2, Env& env) {
                 Vault const vault{env};
                 {
-                    auto [tx, _] = vault.create({.owner = a1, .asset = xrpIssue()});
+                    auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                     env(tx);
+                    precloseVaultKeylet = keylet;
                 }
                 {
-                    auto [tx, _] = vault.create({.owner = a2, .asset = xrpIssue()});
+                    auto [tx, keylet] = vault.create({.owner = a2, .asset = xrpIssue()});
                     env(tx);
+                    vaultKeyletA2 = keylet;
                 }
                 return true;
             });
@@ -448,7 +461,7 @@ class InvariantsVault_test : public InvariantsBase
                 "deleted Vault without deleting its pseudo-account",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -460,8 +473,9 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             [&](Account const& a1, Account const& a2, Env& env) {
                 Vault const vault{env};
-                auto [tx, _] = vault.create({.owner = a1, .asset = xrpIssue()});
+                auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -472,7 +486,7 @@ class InvariantsVault_test : public InvariantsBase
                 "deleted vault must have no assets available",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -491,6 +505,7 @@ class InvariantsVault_test : public InvariantsBase
                 Vault const vault{env};
                 auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = XRP(10)}));
                 return true;
             });
@@ -498,7 +513,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"vault operation succeeded without modifying a vault"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -586,7 +601,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"updated vault must have shares"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -605,8 +620,9 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             [&](Account const& a1, Account const& a2, Env& env) {
                 Vault const vault{env};
-                auto [tx, _] = vault.create({.owner = a1, .asset = xrpIssue()});
+                auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -616,7 +632,7 @@ class InvariantsVault_test : public InvariantsBase
                 "assets available must not be greater than assets outstanding",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -631,6 +647,7 @@ class InvariantsVault_test : public InvariantsBase
                 Vault const vault{env};
                 auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = XRP(10)}));
                 return true;
             });
@@ -646,7 +663,7 @@ class InvariantsVault_test : public InvariantsBase
                 "assets outstanding must not be negative",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -681,7 +698,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"changed an unchangeable field"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -697,7 +714,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"changed an unchangeable field"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -713,7 +730,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"changed an unchangeable field"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -729,7 +746,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"changed an unchangeable field"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -753,7 +770,7 @@ class InvariantsVault_test : public InvariantsBase
             makeEnv(preLendingV11Amendments),
             {"violation of vault immutable data"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -770,7 +787,7 @@ class InvariantsVault_test : public InvariantsBase
             makeEnv(preLendingV11Amendments),
             {"violation of vault immutable data"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -787,7 +804,7 @@ class InvariantsVault_test : public InvariantsBase
             makeEnv(preLendingV11Amendments),
             {"violation of vault immutable data"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -806,7 +823,7 @@ class InvariantsVault_test : public InvariantsBase
                 "set must not change assets outstanding",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 0, [&](Adjustments& sample) {
                                    sample.lossUnrealized = 13;
                                    sample.assetsTotal = 20;
@@ -825,7 +842,7 @@ class InvariantsVault_test : public InvariantsBase
                 "vault transaction must not change loss unrealized",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 100, [&](Adjustments& sample) {
                                    sample.lossUnrealized = 13;
                                }));
@@ -844,7 +861,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"loss unrealized must not be negative"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 0, [&](Adjustments& sample) {
                                    sample.lossUnrealized = -1;
                                }));
@@ -864,7 +881,7 @@ class InvariantsVault_test : public InvariantsBase
             makeEnv(all_ - fixCleanup3_4_0 - featureLendingProtocolV1_1),
             {},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 0, [&](Adjustments& sample) {
                                    sample.lossUnrealized = -1;
                                }));
@@ -878,7 +895,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"set assets outstanding must not exceed assets maximum"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 0, [&](Adjustments& sample) {
                                    sample.assetsMaximum = 1;
                                }));
@@ -906,7 +923,7 @@ class InvariantsVault_test : public InvariantsBase
                 "set assets outstanding must not exceed assets maximum",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 0, [&](Adjustments& sample) {
                                    sample.assetsTotal = XRP(1).value().xrp().drops();
                                }));
@@ -920,6 +937,7 @@ class InvariantsVault_test : public InvariantsBase
                 auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 tx[sfAssetsMaximum] = vaultCap;
                 env(tx);
+                precloseVaultKeylet = keylet;
                 env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = XRP(10)}));
                 env(vault.deposit({.depositor = a2, .id = keylet.key, .amount = XRP(10)}));
                 env(vault.deposit({.depositor = a3, .id = keylet.key, .amount = XRP(10)}));
@@ -930,7 +948,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"assets maximum must not be negative"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 0, [&](Adjustments& sample) {
                                    sample.assetsMaximum = -1;
                                }));
@@ -948,7 +966,7 @@ class InvariantsVault_test : public InvariantsBase
                 "updated zero sized vault must have no assets available",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -970,7 +988,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"updated shares must not exceed maximum"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -992,7 +1010,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"updated shares must not exceed maximum"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 kAdjust(ac.view(), keylet, kArgs(a2.id(), 10, [](Adjustments&) {}));
 
                 auto const sleVault = ac.view().peek(keylet);
@@ -1023,7 +1041,7 @@ class InvariantsVault_test : public InvariantsBase
             makeEnv(all_ - featureLendingProtocolV1_1 - featureLendingProtocolV1_2),
             {},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(
                     ac.view(),
                     keylet,
@@ -1049,7 +1067,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"Loan created by a transaction other than LoanSet"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(
                     ac.view(),
                     keylet,
@@ -1071,7 +1089,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"loss unrealized must not be negative"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, Adjustments{.lossUnrealized = -1});
             },
             XRPAmount{},
@@ -1211,7 +1229,7 @@ class InvariantsVault_test : public InvariantsBase
             makeEnv(all_ - featureLendingProtocolV1_1),
             {},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, Adjustments{});
             },
             XRPAmount{},
@@ -1225,7 +1243,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"Loan created by a transaction other than LoanSet"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(
                     ac.view(),
                     keylet,
@@ -1252,7 +1270,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"loss unrealized must not be negative"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(
                     ac.view(),
                     keylet,
@@ -1791,7 +1809,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"changed an unchangeable field"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -1808,7 +1826,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"changed an unchangeable field"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -1827,7 +1845,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"changed an unchangeable field"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -1847,7 +1865,7 @@ class InvariantsVault_test : public InvariantsBase
             makeEnv(all_),
             {"changed an unchangeable field"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -1870,7 +1888,7 @@ class InvariantsVault_test : public InvariantsBase
                 "create operation must not have updated a vault",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -1885,6 +1903,7 @@ class InvariantsVault_test : public InvariantsBase
                 Vault const vault{env};
                 auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -1896,7 +1915,7 @@ class InvariantsVault_test : public InvariantsBase
                 "create operation must not have updated a vault",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -1911,6 +1930,7 @@ class InvariantsVault_test : public InvariantsBase
                 Vault const vault{env};
                 auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -1923,7 +1943,7 @@ class InvariantsVault_test : public InvariantsBase
                 "create operation must not have updated a vault",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -1938,6 +1958,7 @@ class InvariantsVault_test : public InvariantsBase
                 Vault const vault{env};
                 auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -1949,7 +1970,7 @@ class InvariantsVault_test : public InvariantsBase
                 "create operation must not have updated a vault",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -1964,6 +1985,7 @@ class InvariantsVault_test : public InvariantsBase
                 Vault const vault{env};
                 auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -1974,7 +1996,7 @@ class InvariantsVault_test : public InvariantsBase
                 "create operation must not have updated a vault",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -1989,6 +2011,7 @@ class InvariantsVault_test : public InvariantsBase
                 Vault const vault{env};
                 auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -1999,7 +2022,7 @@ class InvariantsVault_test : public InvariantsBase
                 "invalid OutstandingAmount balance 0 9 0",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -2019,6 +2042,7 @@ class InvariantsVault_test : public InvariantsBase
                 Vault const vault{env};
                 auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -2028,7 +2052,7 @@ class InvariantsVault_test : public InvariantsBase
                 "create operation must not have updated a vault",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -2043,6 +2067,7 @@ class InvariantsVault_test : public InvariantsBase
                 Vault const vault{env};
                 auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -2054,7 +2079,7 @@ class InvariantsVault_test : public InvariantsBase
                 "shares issuer pseudo-account must point back to the vault",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = precloseVaultKeylet;
                 auto const sleVault = ac.view().peek(keylet);
                 if (!sleVault)
                     return false;
@@ -2074,6 +2099,7 @@ class InvariantsVault_test : public InvariantsBase
                 Vault const vault{env};
                 auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
                 env(tx);
+                precloseVaultKeylet = keylet;
                 return true;
             });
 
@@ -2242,7 +2268,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"deposit must change vault balance"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 0, [](Adjustments& sample) {
                                    sample.vaultAssets.reset();
                                }));
@@ -2255,7 +2281,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"deposit assets outstanding must not exceed assets maximum"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 200, [&](Adjustments& sample) {
                                    sample.assetsMaximum = 1;
                                }));
@@ -2274,7 +2300,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"deposit must increase vault balance", "deposit must change depositor balance"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
 
                 // Move 10 drops to A4 to enforce total XRP balance
                 auto const sleA4 = ac.view().peek(keylet::account(a4.id()));
@@ -2307,7 +2333,7 @@ class InvariantsVault_test : public InvariantsBase
                 "deposit and assets available must add up",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
 
                 // Move 10 drops from A2 to A3 to enforce total XRP balance
                 auto const sleA3 = ac.view().peek(keylet::account(a3.id()));
@@ -2330,7 +2356,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"deposit must change depositor balance"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
 
                 // Move 10 drops from A3 to vault to enforce total XRP balance
                 auto const sleA3 = ac.view().peek(keylet::account(a3.id()));
@@ -2352,7 +2378,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"deposit must change depositor shares"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 10, [&](Adjustments& sample) {
                                    sample.accountShares.reset();
                                }));
@@ -2366,7 +2392,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"deposit must change vault shares"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
 
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 10, [](Adjustments& sample) {
                                    sample.sharesTotal = 0;
@@ -2386,7 +2412,7 @@ class InvariantsVault_test : public InvariantsBase
                 "amount",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 10, [&](Adjustments& sample) {
                                    sample.accountShares->amount = -5;
                                    sample.sharesTotal = -10;
@@ -2408,7 +2434,7 @@ class InvariantsVault_test : public InvariantsBase
                 (*sleA3)[sfBalance] = *(*sleA3)[sfBalance] - 2000;
                 ac.view().update(sleA3);
 
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 10, [&](Adjustments& sample) {
                                    sample.assetsTotal = 11;
                                }));
@@ -2431,7 +2457,7 @@ class InvariantsVault_test : public InvariantsBase
                 "deposit and assets available must add up",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 10, [&](Adjustments& sample) {
                                    sample.assetsTotal = 7;
                                    sample.assetsAvailable = 7;
@@ -2447,7 +2473,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"withdrawal must change vault balance"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 0, [](Adjustments& sample) {
                                    sample.vaultAssets.reset();
                                }));
@@ -2464,7 +2490,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"withdrawal must change one destination balance"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
 
                 // Move 10 drops to A4 to enforce total XRP balance
                 auto const sleA4 = ac.view().peek(keylet::account(a4.id()));
@@ -2498,7 +2524,7 @@ class InvariantsVault_test : public InvariantsBase
                 "withdrawal and assets available must add up",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
 
                 // Move 10 drops from A2 to A3 to enforce total XRP balance
                 auto const sleA3 = ac.view().peek(keylet::account(a3.id()));
@@ -2521,7 +2547,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"withdrawal must change one destination balance"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 if (!kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [&](Adjustments& sample) {
                                  *sample.vaultAssets -= 5;
                              })))
@@ -2542,7 +2568,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"withdrawal must change depositor shares"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [&](Adjustments& sample) {
                                    sample.accountShares.reset();
                                }));
@@ -2556,7 +2582,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"withdrawal must change vault shares"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [](Adjustments& sample) {
                                    sample.sharesTotal = 0;
                                }));
@@ -2574,7 +2600,7 @@ class InvariantsVault_test : public InvariantsBase
                 "amount",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [&](Adjustments& sample) {
                                    sample.accountShares->amount = 5;
                                    sample.sharesTotal = 10;
@@ -2592,7 +2618,7 @@ class InvariantsVault_test : public InvariantsBase
                 "withdrawal and assets available must add up",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [&](Adjustments& sample) {
                                    sample.assetsTotal = -15;
                                    sample.assetsAvailable = -15;
@@ -2614,7 +2640,7 @@ class InvariantsVault_test : public InvariantsBase
                 (*sleA3)[sfBalance] = *(*sleA3)[sfBalance] - 2000;
                 ac.view().update(sleA3);
 
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [&](Adjustments& sample) {
                                    sample.assetsTotal = -7;
                                }));
@@ -2630,6 +2656,9 @@ class InvariantsVault_test : public InvariantsBase
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             precloseXrp,
             TxAccount::A2);
+
+        // Vault keylet captured by precloseMpt, for the same reason.
+        Keylet mptVaultKeylet = keylet::amendments();
 
         auto const precloseMpt = [&](Account const& a1, Account const& a2, Env& env) -> bool {
             env.fund(XRP(1000), a3, a4);
@@ -2671,6 +2700,7 @@ class InvariantsVault_test : public InvariantsBase
             Vault const vault{env};
             auto [tx, keylet] = vault.create({.owner = a1, .asset = asset});
             env(tx);
+            mptVaultKeylet = keylet;
             env(vault.deposit({.depositor = a1, .id = keylet.key, .amount = asset(10)}));
             env(vault.deposit({.depositor = a2, .id = keylet.key, .amount = asset(10)}));
             env(vault.deposit({.depositor = a4, .id = keylet.key, .amount = asset(10)}));
@@ -2684,8 +2714,7 @@ class InvariantsVault_test : public InvariantsBase
                 "amount",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet =
-                    keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq() - 2));
+                auto const keylet = mptVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), -10, [&](Adjustments& sample) {
                                    sample.accountShares->amount = 5;
                                }));
@@ -2700,8 +2729,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"clawback must change vault balance"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet =
-                    keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq() - 2));
+                auto const keylet = mptVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), -1, [&](Adjustments& sample) {
                                    sample.vaultAssets.reset();
                                }));
@@ -2715,7 +2743,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"clawback may only be performed by the asset issuer"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet = keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq()));
+                auto const keylet = xrpVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 0, [&](Adjustments& sample) {}));
             },
             XRPAmount{},
@@ -2727,8 +2755,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"clawback may only be performed by the asset issuer"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet =
-                    keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq() - 2));
+                auto const keylet = mptVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a2.id(), 0, [&](Adjustments& sample) {}));
             },
             XRPAmount{},
@@ -2743,8 +2770,7 @@ class InvariantsVault_test : public InvariantsBase
                 "clawback must change vault shares",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet =
-                    keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq() - 2));
+                auto const keylet = mptVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a4.id(), 10, [&](Adjustments& sample) {
                                    sample.sharesTotal = 0;
                                }));
@@ -2762,8 +2788,7 @@ class InvariantsVault_test : public InvariantsBase
         doInvariantCheck(
             {"clawback must change holder shares"},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet =
-                    keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq() - 2));
+                auto const keylet = mptVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a4.id(), -10, [&](Adjustments& sample) {
                                    sample.accountShares.reset();
                                }));
@@ -2785,8 +2810,7 @@ class InvariantsVault_test : public InvariantsBase
                 "clawback and assets available must add up",
             },
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                auto const keylet =
-                    keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq() - 2));
+                auto const keylet = mptVaultKeylet;
                 return kAdjust(ac.view(), keylet, kArgs(a4.id(), -10, [&](Adjustments& sample) {
                                    sample.accountShares->amount = -8;
                                    sample.assetsTotal = -7;
@@ -3573,11 +3597,15 @@ class InvariantsVault_test : public InvariantsBase
         testcase(row.name);
 
         Account const a3{"A3"};
+        // Vault keylet captured by preclose so the precheck uses the keylet the
+        // vault was created with, instead of rederiving it from ac.view().seq().
+        Keylet xrpVaultKeylet = keylet::amendments();
         auto const preclose = [&](Account const& a1, Account const& a2, Env& env) -> bool {
             env.fund(XRP(1000), a3);
             Vault const vault{env};
             auto [tx, keylet] = vault.create({.owner = a1, .asset = xrpIssue()});
             env(tx);
+            xrpVaultKeylet = keylet;
             for (auto const* depositor : {&a1, &a2, &a3})
             {
                 env(vault.deposit({.depositor = *depositor, .id = keylet.key, .amount = XRP(10)}));
@@ -3589,8 +3617,7 @@ class InvariantsVault_test : public InvariantsBase
             makeEnv(all_),
             row.logs,
             [&](Account const& a1, Account const&, ApplyContext& ac) {
-                auto const sle =
-                    ac.view().peek(keylet::vault(a1.id(), SeqProxy::rawSequence(ac.view().seq())));
+                auto const sle = ac.view().peek(xrpVaultKeylet);
                 if (!sle || !row.mutate(ac, sle))
                 {
                     return false;
