@@ -1,6 +1,6 @@
 #pragma once
 
-// cmake/XrplSanitizers.cmake defines SANITIZERS for a build with a sanitizer.
+// cmake/Settings.cmake defines SANITIZERS for a build with a sanitizer.
 #ifdef SANITIZERS
 
 namespace xrpl {
