@@ -5,8 +5,13 @@
 #include <secp256k1.h>
 
 #include <optional>
+#include <utility>
 
 namespace xrpl {
+
+class PublicKey;
+class SecretKey;
+class Seed;
 
 template <class = void>
 secp256k1_context const*
@@ -61,5 +66,18 @@ enum class ECDSACanonicality { Canonical, FullyCanonical };
  */
 std::optional<ECDSACanonicality>
 ecdsaCanonicality(Slice const& sig);
+
+namespace detail {
+
+/**
+ * Derive the first secp256k1 key pair of the family of a seed.
+ *
+ * @param seed The seed of the family.
+ * @return The key pair with ordinal 0.
+ */
+std::pair<PublicKey, SecretKey>
+secp256k1KeyPairFromSeed(Seed const& seed);
+
+}  // namespace detail
 
 }  // namespace xrpl
