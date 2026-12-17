@@ -39,6 +39,7 @@
 #include <xrpl/protocol/jss.h>
 #include <xrpl/tx/applySteps.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -394,8 +395,8 @@ class QuantumRecover_test : public beast::unit_test::Suite
             auto const jt = env.jt(recover(a.nova, a.master, proof), fee);
             if (BEAST_EXPECT(jt.stx))
             {
-                Blob reference{0xF1};
-                reference.insert(reference.end(), a.nova.id().begin(), a.nova.id().end());
+                Blob reference(1 + a.nova.id().size(), 0xF1);
+                std::copy(a.nova.id().begin(), a.nova.id().end(), reference.begin() + 1);
                 STObject obj{*jt.stx};
                 obj.setFieldVL(sfSigningPubKey, reference);
                 STTx const tx{std::move(obj)};

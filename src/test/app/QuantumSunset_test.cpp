@@ -287,7 +287,7 @@ class QuantumSunset_test : public beast::unit_test::Suite
         env.close();
         env.require(Balance(a.bob, XRP(10'000)));
         // The ticket is still there: the transaction entered no ledger.
-        BEAST_EXPECT(env.le(keylet::ticket(a.alice.id(), SeqProxy::ticket(ticketSeq))));
+        BEAST_EXPECT(env.le(keylet::ticket(a.alice.id(), SeqProxy::rawTicket(ticketSeq))));
     }
 
     void
