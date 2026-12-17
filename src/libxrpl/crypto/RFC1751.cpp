@@ -224,7 +224,6 @@ RFC1751::extract(char const* s, int start, int length)
 }
 
 // Encode 8 bytes in 'c' as a string of English words.
-// Returns a pointer to a static buffer
 void
 RFC1751::btoe(std::string& strHuman, std::string const& strData)
 {

@@ -1,10 +1,15 @@
 #pragma once
 
-#include <xrpl/basics/Slice.h>
+#include <xrpl/basics/contract.h>
+#include <xrpl/beast/utility/rngfill.h>
+#include <xrpl/crypto/csprng.h>
+#include <xrpl/crypto/secure_erase.h>
 
 #include <secp256k1.h>
 
-#include <optional>
+#include <array>
+#include <format>
+#include <string>
 #include <utility>
 
 namespace xrpl {
@@ -13,59 +18,67 @@ class PublicKey;
 class SecretKey;
 class Seed;
 
-template <class = void>
-secp256k1_context const*
+/**
+ * The process-wide libsecp256k1 context.
+ *
+ * This is created and randomized exactly once, on first use, and used by
+ * every caller.
+ */
+[[nodiscard]] inline secp256k1_context const*
 secp256k1Context()
 {
-    struct Holder
-    {
-        secp256k1_context* impl;
-        // SECP256K1_CONTEXT_SIGN and SECP256K1_CONTEXT_VERIFY were deprecated.
-        // All contexts support both signing and verification, so
-        // SECP256K1_CONTEXT_NONE is the correct flag to use.
-        Holder() : impl(secp256k1_context_create(SECP256K1_CONTEXT_NONE))
-        {
-        }
+    // The actual context is held in a magic static: it is constructed exactly
+    // once, on first use, and used by every caller.
+    //
+    // The context is intentionally never destroyed and its memory will not be
+    // released for the lifetime of the process. Some (very smart) tools might
+    // flag this as a memory leak; it is not.
+    static secp256k1_context const* const kContext = [] {
+        auto* const ctx = secp256k1_context_create(SECP256K1_CONTEXT_NONE);
 
-        ~Holder()
-        {
-            secp256k1_context_destroy(impl);
-        }
-    };
-    static Holder const kH;
-    return kH.impl;
+        if (ctx == nullptr)
+            logicError("secp256k1: context creation failed");
+
+        // libsecp256k1 reports two kinds of failure through per-context
+        // callbacks:
+        //
+        // 1. illegal arguments, when API preconditions are violated; and
+        // 2. internal errors, when internal consistency/sanity checks fail.
+        //
+        // The default handlers print to stderr and terminate the process. We
+        // install our own handlers which invoke logicError. There is nothing
+        // else we can do to recover.
+        secp256k1_context_set_illegal_callback(
+            ctx,
+            [](char const* msg, void*) noexcept {
+                logicError(std::format("secp256k1: illegal argument ({})", msg));
+            },
+            nullptr);
+
+        secp256k1_context_set_error_callback(
+            ctx,
+            [](char const* msg, void*) noexcept {
+                logicError(std::format("secp256k1: internal error ({})", msg));
+            },
+            nullptr);
+
+        // Blind the generator multiplication used by signing and key derivation
+        // against side-channel leakage. This is strongly recommended when using
+        // secret keys.
+        std::array<unsigned char, 32> seed{};
+
+        beast::rngfill(seed.data(), seed.size(), cryptoPrng());
+
+        if (secp256k1_context_randomize(ctx, seed.data()) != 1)
+            logicError("secp256k1: failed to randomize context");
+
+        secureErase(seed.data(), seed.size());
+
+        return ctx;
+    }();
+
+    return kContext;
 }
-
-enum class ECDSACanonicality { Canonical, FullyCanonical };
-
-/**
- * Determines the canonicality of a signature.
- *
- * A canonical signature is in its most reduced form.
- * For example the R and S components do not contain
- * additional leading zeroes. However, even in
- * canonical form, (R,S) and (R,G-S) are both
- * valid signatures for message M.
- *
- * Therefore, to prevent malleability attacks we
- * define a fully canonical signature as one where:
- *
- *     R < G - S
- *
- * where G is the curve order.
- *
- * This routine returns std::nullopt if the format
- * of the signature is invalid (for example, the
- * points are encoded incorrectly).
- *
- * @return std::nullopt if the signature fails
- *         validity checks.
- *
- * @note Only the format of the signature is checked,
- *       no verification cryptography is performed.
- */
-std::optional<ECDSACanonicality>
-ecdsaCanonicality(Slice const& sig);
 
 namespace detail {
 

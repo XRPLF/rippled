@@ -235,7 +235,7 @@ public:
             BEAST_EXPECT(k.manifest.empty());
         }
     }
-};  // namespace test
+};
 
 BEAST_DEFINE_TESTSUITE(ValidatorKeys, app, xrpl);
 

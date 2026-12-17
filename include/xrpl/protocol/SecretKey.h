@@ -30,7 +30,7 @@ private:
     detail::SecretKeyBytes bytes_;
 
 public:
-    using const_iterator = std::uint8_t const*;
+    using ConstIterator = std::uint8_t const*;
 
     SecretKey() = delete;
     SecretKey(SecretKey const&) = default;
@@ -66,25 +66,25 @@ public:
     [[nodiscard]] std::string
     toString() const;
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     begin() const noexcept
     {
         return bytes_.data();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cbegin() const noexcept
     {
         return bytes_.data();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     end() const noexcept
     {
         return bytes_.data() + bytes_.size();
     }
 
-    [[nodiscard]] const_iterator
+    [[nodiscard]] ConstIterator
     cend() const noexcept
     {
         return bytes_.data() + bytes_.size();

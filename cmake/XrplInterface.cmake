@@ -1,3 +1,4 @@
+# cspell:words advapi syslibs winspool
 # cspell:words comdlg odbccp oleaut shlwapi wsuggest
 #[===================================================================[
    xrpld compile options/settings via an interface library
@@ -48,12 +49,6 @@ target_link_libraries(
         $<$<BOOL:${profile}>:-pg>
         $<$<AND:$<BOOL:${is_gcc}>,$<BOOL:${profile}>>:-p>
 )
-
-if(jemalloc)
-    find_package(jemalloc REQUIRED)
-    target_compile_definitions(opts INTERFACE PROFILE_JEMALLOC)
-    target_link_libraries(opts INTERFACE jemalloc::jemalloc)
-endif()
 
 #[===================================================================[
    xrpld transitive library deps via an interface library

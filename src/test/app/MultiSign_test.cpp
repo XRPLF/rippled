@@ -359,9 +359,9 @@ public:
     }
 
     void
-    testMisorderedSigners(FeatureBitset features)
+    testOutOfOrderSigners(FeatureBitset features)
     {
-        testcase("Misordered Signers");
+        testcase("Out Of Order Signers");
 
         using namespace jtx;
         Env env{*this, features};
@@ -1114,7 +1114,6 @@ public:
             // Single-sign, but invalidate the sequence number.
             JTx const tx = env.jt(noop(alice), Sig(alice));
             STTx local = *tx.stx;
-            // Flip some bits in the signature.
             auto seq = local.getFieldU32(sfSequence);
             local.setFieldU32(sfSequence, seq + 1);
             // Signature should fail.
@@ -1629,7 +1628,7 @@ public:
         testSignerListSet(features);
         testPhantomSigners(features);
         testFee(features);
-        testMisorderedSigners(features);
+        testOutOfOrderSigners(features);
         testMasterSigners(features);
         testRegularSigners(features);
         testRegularSignersUsingSubmitMulti(features);

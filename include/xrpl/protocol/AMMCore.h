@@ -101,7 +101,7 @@ ammAuctionMinSlotPrice(Number const& lptAMMBalance, std::uint16_t tradingFee)
 
 /**
  * Get fee multiplier (1 - tfee)
- * @tfee trading fee in basis points
+ * @param tfee trading fee in tenths of a basis point
  */
 inline Number
 feeMult(std::uint16_t tfee)
@@ -111,7 +111,7 @@ feeMult(std::uint16_t tfee)
 
 /**
  * Get fee multiplier (1 - tfee / 2)
- * @tfee trading fee in basis points
+ * @param tfee trading fee in tenths of a basis point
  */
 inline Number
 feeMultHalf(std::uint16_t tfee)

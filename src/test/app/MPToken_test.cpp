@@ -540,7 +540,7 @@ class MPToken_test : public beast::unit_test::Suite
         {
             Env env{*this, features};
 
-            // alice create mptissuance without allowisting
+            // alice create mptissuance without allow listing
             MPTTester mptAlice(env, alice, {.holders = {bob}});
 
             mptAlice.create({.ownerCount = 1});
@@ -2124,7 +2124,7 @@ class MPToken_test : public beast::unit_test::Suite
         Account const bob{"bob"};
         Account const gw{"gw"};
 
-        using MPTValue = MPTAmount::value_type;
+        using MPTValue = MPTAmount::ValueType;
         MPTValue const mptMin = std::numeric_limits<MPTValue>::min();
         MPTValue const mptMax = std::numeric_limits<MPTValue>::max();
         std::uint64_t const u64Max = std::numeric_limits<std::uint64_t>::max();
@@ -2702,9 +2702,7 @@ class MPToken_test : public beast::unit_test::Suite
 
                 auto const badAmount = badMPTAmount(issue, bad);
                 auto tx = withNonCanonicalMPTAmount(
-                    env.jt(
-                        AMM::createJv(alice.id(), STAmount{issue, std::uint64_t{1}}, XRP(1), 0),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                    env.jt(AMM::createJv(alice.id(), STAmount{issue, std::uint64_t{1}}, XRP(1), 0)),
                     sfAmount,
                     badAmount,
                     alice);
@@ -2720,9 +2718,7 @@ class MPToken_test : public beast::unit_test::Suite
 
                 auto const badAmount = badMPTAmount(issue, bad);
                 auto tx = withNonCanonicalMPTAmount(
-                    env.jt(
-                        AMM::createJv(alice.id(), STAmount{issue, std::uint64_t{1}}, XRP(1), 0),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                    env.jt(AMM::createJv(alice.id(), STAmount{issue, std::uint64_t{1}}, XRP(1), 0)),
                     sfAmount,
                     badAmount,
                     alice);
@@ -2738,9 +2734,7 @@ class MPToken_test : public beast::unit_test::Suite
 
                 auto const badAmount = badMPTAmount(issue, bad);
                 auto tx = withNonCanonicalMPTAmount(
-                    env.jt(
-                        AMM::createJv(alice.id(), STAmount{issue, std::uint64_t{1}}, XRP(1), 0),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                    env.jt(AMM::createJv(alice.id(), STAmount{issue, std::uint64_t{1}}, XRP(1), 0)),
                     sfAmount,
                     badAmount,
                     alice);
@@ -2762,8 +2756,7 @@ class MPToken_test : public beast::unit_test::Suite
                             .account = alice,
                             .asset1In = STAmount{issue, std::uint64_t{1}},
                             .assets = std::make_pair(Asset{issue}, Asset{xrpIssue()}),
-                        }),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                        })),
                     sfAmount,
                     badAmount,
                     alice);
@@ -2784,8 +2777,7 @@ class MPToken_test : public beast::unit_test::Suite
                             .account = alice,
                             .asset1In = STAmount{issue, std::uint64_t{1}},
                             .assets = std::make_pair(Asset{issue}, Asset{xrpIssue()}),
-                        }),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                        })),
                     sfAmount,
                     badAmount,
                     alice);
@@ -2806,8 +2798,7 @@ class MPToken_test : public beast::unit_test::Suite
                             .account = alice,
                             .asset1In = STAmount{issue, std::uint64_t{1}},
                             .assets = std::make_pair(Asset{issue}, Asset{xrpIssue()}),
-                        }),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                        })),
                     sfAmount,
                     badAmount,
                     alice);
@@ -2829,8 +2820,7 @@ class MPToken_test : public beast::unit_test::Suite
                             .account = alice,
                             .asset1Out = STAmount{issue, std::uint64_t{1}},
                             .assets = std::make_pair(Asset{issue}, Asset{xrpIssue()}),
-                        }),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                        })),
                     sfAmount,
                     badAmount,
                     alice);
@@ -2851,8 +2841,7 @@ class MPToken_test : public beast::unit_test::Suite
                             .account = alice,
                             .asset1Out = STAmount{issue, std::uint64_t{1}},
                             .assets = std::make_pair(Asset{issue}, Asset{xrpIssue()}),
-                        }),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                        })),
                     sfAmount,
                     badAmount,
                     alice);
@@ -2873,8 +2862,7 @@ class MPToken_test : public beast::unit_test::Suite
                             .account = alice,
                             .asset1Out = STAmount{issue, std::uint64_t{1}},
                             .assets = std::make_pair(Asset{issue}, Asset{xrpIssue()}),
-                        }),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                        })),
                     sfAmount,
                     badAmount,
                     alice);
@@ -2897,8 +2885,7 @@ class MPToken_test : public beast::unit_test::Suite
                             alice,
                             Asset{issue},
                             Asset{xrpIssue()},
-                            std::make_optional(STAmount{issue, std::uint64_t{1}})),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                            std::make_optional(STAmount{issue, std::uint64_t{1}}))),
                     sfAmount,
                     badAmount,
                     gw);
@@ -2920,8 +2907,7 @@ class MPToken_test : public beast::unit_test::Suite
                             alice,
                             Asset{issue},
                             Asset{xrpIssue()},
-                            std::make_optional(STAmount{issue, std::uint64_t{1}})),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                            std::make_optional(STAmount{issue, std::uint64_t{1}}))),
                     sfAmount,
                     badAmount,
                     gw);
@@ -2943,8 +2929,7 @@ class MPToken_test : public beast::unit_test::Suite
                             alice,
                             Asset{issue},
                             Asset{xrpIssue()},
-                            std::make_optional(STAmount{issue, std::uint64_t{1}})),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                            std::make_optional(STAmount{issue, std::uint64_t{1}}))),
                     sfAmount,
                     badAmount,
                     gw);
@@ -2968,8 +2953,7 @@ class MPToken_test : public beast::unit_test::Suite
                             .id = fakeVaultId,
                             .holder = alice,
                             .amount = STAmount{issue, std::uint64_t{1}},
-                        }),
-                        Fee(static_cast<std::uint64_t>(env.current()->fees().increment.drops()))),
+                        })),
                     sfAmount,
                     badAmount,
                     gw);
@@ -4747,7 +4731,6 @@ class MPToken_test : public beast::unit_test::Suite
             env(pay(ed, gw, btc(10)), Path(~btc), Sendmax(eth(10)));
             // BTC is transferred from issuer to bob
             env(pay(gw, ed, eth(10)), Path(~eth), Sendmax(btc(10)));
-            //
             // BTC is transferred from ed to bob, ed is not authorized
             env(pay(ed, gw, eth(10)), Path(~eth), Sendmax(btc(10)), Ter(tecNO_AUTH));
             env.close();
@@ -7333,7 +7316,7 @@ class MPToken_test : public beast::unit_test::Suite
                 auto const createFail =
                     [&](auto const& asset, Account const& account, auto const& err) {
                         auto const createJv = AMM::createJv(account, asset(1'000), eur(1'000), 0);
-                        env(createJv, txfee, Ter(err));
+                        env(createJv, Ter(err));
                         env.close();
                     };
 

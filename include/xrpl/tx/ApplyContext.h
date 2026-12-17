@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <set>
 
 namespace xrpl {
 
@@ -50,7 +51,9 @@ public:
         beast::Journal journal = beast::Journal{beast::Journal::getNullSink()})
         : ApplyContext(registry, base, std::nullopt, tx, preclaimResult, baseFee, flags, journal)
     {
-        XRPL_ASSERT((flags & TapBatch) == 0, "Batch apply flag should not be set");
+        XRPL_ASSERT(
+            (flags & TapBatch) == 0,
+            "xrpl::ApplyContext::ApplyContext : Batch apply flag should not be set");
     }
 
     // viewRef_ points into view_, so a copied or moved context would alias the original.
@@ -102,6 +105,16 @@ public:
      */
     void
     discard();
+
+    /**
+     * Keys of entries erased with ApplyView::erasePersistent that were
+     * not discarded.
+     */
+    [[nodiscard]] std::set<uint256> const&
+    persistentKeys() const
+    {
+        return viewRef_.get().persistentKeys();
+    }
 
     /**
      * Apply the transaction result to the base.
