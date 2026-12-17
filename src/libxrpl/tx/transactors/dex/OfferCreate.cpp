@@ -588,9 +588,11 @@ OfferCreate::flowCross(
                 ? EraseMode::Normal
                 : EraseMode::Persistent;
             if (OfferEntryW otr(toRemove, psb, j_); otr)
-                otr.removeFromLedger(eraseMode);
+                // TODO: Handle the result of removeFromLedger.
+                std::ignore = otr.removeFromLedger(eraseMode);
             if (OfferEntryW otr(toRemove, psbCancel, j_); otr)
-                otr.removeFromLedger(eraseMode);
+                // TODO: Handle the result of removeFromLedger.
+                std::ignore = otr.removeFromLedger(eraseMode);
         }
 
         // Determine the size of the final offer after crossing.

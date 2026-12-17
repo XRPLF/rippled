@@ -19,24 +19,34 @@ OfferEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
     requires Base::kIsWritable
 {
     if (!this->exists())
-        return tesSUCCESS;
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::OfferEntry::removeFromLedger : entry does not exist");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
     auto const offerIndex = this->key();
     auto const owner = this->sleRef().at(sfAccount);
 
-    // Detect legacy directories.
     UInt256 const uDirectory = this->sleRef().at(sfBookDirectory);
 
     ApplyView& view = this->applyView();
 
     if (!view.dirRemove(keylet::ownerDir(owner), this->sleRef().at(sfOwnerNode), offerIndex, false))
     {
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::OfferEntry::removeFromLedger : owner directory contains the offer");
+        return tefBAD_LEDGER;
+        // LCOV_EXCL_STOP
     }
 
     if (!view.dirRemove(keylet::page(uDirectory), this->sleRef().at(sfBookNode), offerIndex, false))
     {
-        return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::OfferEntry::removeFromLedger : book directory contains the offer");
+        return tefBAD_LEDGER;
+        // LCOV_EXCL_STOP
     }
 
     if (this->sleRef().isFieldPresent(sfAdditionalBooks))
@@ -54,7 +64,12 @@ OfferEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
 
             if (!view.dirRemove(keylet::page(dirIndex), dirNode, offerIndex, false))
             {
-                return tefBAD_LEDGER;  // LCOV_EXCL_LINE
+                // LCOV_EXCL_START
+                UNREACHABLE(
+                    "xrpl::OfferEntry::removeFromLedger : additional book directory contains the "
+                    "offer");
+                return tefBAD_LEDGER;
+                // LCOV_EXCL_STOP
             }
         }
     }

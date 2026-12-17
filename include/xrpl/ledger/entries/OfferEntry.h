@@ -53,11 +53,11 @@ public:
      *        survives a tec reset of the transaction. EraseMode::Normal does
      *        not.
      *
-     * @return tesSUCCESS if the offer is deleted or this entry is already
-     *         empty. tefBAD_LEDGER if a directory does not contain the offer.
+     * @return tesSUCCESS if the offer is deleted. tefBAD_LEDGER if a
+     *         directory does not contain the offer. tecINTERNAL if this entry
+     *         is empty.
      */
-    // [[nodiscard]] // nodiscard commented out so Flow, BookTip and others compile.
-    TER
+    [[nodiscard]] TER
     removeFromLedger(EraseMode eraseMode = EraseMode::Normal)
         requires Base::kIsWritable;
 };

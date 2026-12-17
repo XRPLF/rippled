@@ -2056,7 +2056,8 @@ private:
                 for (auto const& o : flowResult.removableOffers)
                 {
                     if (OfferEntryW ok(o, sb, flowJournal); ok)
-                        ok.removeFromLedger();
+                        // TODO: Handle the result of removeFromLedger.
+                        std::ignore = ok.removeFromLedger();
                 }
                 sb.apply(view);
                 return true;

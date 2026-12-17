@@ -912,7 +912,9 @@ flow(
                 bool const persistent = !fix360Enabled || (keepOnFail && !selfCrossed.contains(o));
                 if (OfferEntryW ok(o, sb, j); ok)
                 {
-                    ok.removeFromLedger(persistent ? EraseMode::Persistent : EraseMode::Normal);
+                    // TODO: Handle the result of removeFromLedger.
+                    std::ignore =
+                        ok.removeFromLedger(persistent ? EraseMode::Persistent : EraseMode::Normal);
                 }
                 else if (persistent)
                 {

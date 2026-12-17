@@ -8,6 +8,8 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 
+#include <tuple>
+
 namespace xrpl {
 
 BookTip::BookTip(ApplyView& view, Book const& book)
@@ -22,7 +24,8 @@ BookTip::step(beast::Journal j)
     {
         if (entry_)
         {
-            OfferEntryW(entry_->key(), view_, j).removeFromLedger();
+            // TODO: Handle the result of removeFromLedger.
+            std::ignore = OfferEntryW(entry_->key(), view_, j).removeFromLedger();
             entry_ = nullptr;
         }
     }
