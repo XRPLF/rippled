@@ -1,3 +1,4 @@
+# cspell:words subobject
 cmake_minimum_required(VERSION 3.16)
 
 if(POLICY CMP0074)
@@ -66,7 +67,7 @@ endif()
 include(CheckCXXCompilerFlag)
 include(FetchContent)
 include(ExternalProject)
-include(CMakeFuncs) # must come *after* ExternalProject b/c it overrides one function in EP
+include(CMakeFuncs)
 if(target)
     message(
         FATAL_ERROR
@@ -91,6 +92,7 @@ endif()
 include(XrplCompiler)
 include(XrplSanitizers)
 include(XrplInterface)
+include(XrplAllocator)
 
 option(only_docs "Include only the docs target?" FALSE)
 include(XrplDocs)

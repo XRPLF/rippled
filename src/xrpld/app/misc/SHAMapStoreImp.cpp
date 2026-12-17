@@ -359,11 +359,8 @@ SHAMapStoreImp::copyNode(
     {
         rescueNode(node, rescuedCount, NodeObjectType::AccountNode);
     }
-    if ((++nodeCount % checkHealthInterval_) == 0u)
-    {
-        if (healthWait() != HealthResult::KeepGoing)
-            return false;
-    }
+    if ((++nodeCount % checkHealthInterval_) == 0u && healthWait() != HealthResult::KeepGoing)
+        return false;
 
     return true;
 }
@@ -937,7 +934,7 @@ SHAMapStoreImp::healthWait()
         return HealthResult::Expired;
     });
 
-    XRPL_ASSERT(lock.owns_lock(), "SHAMapStoreImp::healthWait : lock held");
+    XRPL_ASSERT(lock.owns_lock(), "xrpl::SHAMapStoreImp::healthWait : lock held");
     if (result == HealthResult::KeepGoing)
         lastSuccessfulHealthCheck_ = index;
 
