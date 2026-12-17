@@ -10,7 +10,6 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Indexes.h>
-#include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -122,11 +121,11 @@ QuantumRecover::preflight(PreflightContext const& ctx)
     }
 
     // The authority goes to the key that signs, so that key is one full post-quantum public key.
-    // An empty key (a multi-signed or a batch inner transaction) names no key, a secp256k1 or an
-    // ed25519 key is of a retired type, and an account reference names its account by its own
-    // bytes, so preclaim cannot tell from it that the master key of Account signs.
-    auto const type = enabledPublicKeyType(makeSlice(ctx.tx.getSigningPubKey()), ctx.rules);
-    if (!type || *type == KeyType::Secp256k1 || *type == KeyType::Ed25519)
+    // An empty key (a multi-signed or a batch inner transaction) names no key, and an account
+    // reference names its account by its own bytes, so preclaim cannot tell from it that the
+    // master key of Account signs. A secp256k1 or an ed25519 key does not reach this check:
+    // preflight1 gives tefKEY_RETIRED for it, because QuantumSunset enables this transaction.
+    if (!enabledPublicKeyType(makeSlice(ctx.tx.getSigningPubKey()), ctx.rules))
     {
         JLOG(ctx.j.debug()) << "QuantumRecover: SigningPubKey is not a post-quantum public key.";
         return temBAD_SIGNATURE;
