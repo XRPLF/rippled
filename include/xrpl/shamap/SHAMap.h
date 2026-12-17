@@ -360,11 +360,17 @@ public:
      *
      * The walk descends `depth` levels below `wanted`, and follows an inner
      * node with a single child without spending a level. It serializes each
-     * node and passes it to `visit`, the one asked for first and each parent
-     * before its children. It stops at once when `visit` returns false, so
-     * the caller decides how large its reply grows and no node is serialized
-     * that the reply does not take. The requester asks for a node left out on
-     * a later round trip.
+     * node and passes it to `visit` in depth-first order: the one asked for
+     * first, each parent before its children, and siblings in branch order.
+     * It stops at once when `visit` returns false, so the caller decides how
+     * large its reply grows. The requester asks for a node left out on a
+     * later round trip.
+     *
+     * The walk reads the nodes on the path to `wanted`. Below `wanted` it
+     * reads a node only when it reaches it in the order above, and it
+     * serializes only the nodes that it visits. Without `fatLeaves` it reads
+     * a leaf that it reaches and then skips it, because an inner node knows
+     * only the hashes of its children.
      *
      * @param wanted The position of the node asked for.
      * @param fatLeaves Whether to include the leaves that the walk reaches
@@ -375,8 +381,10 @@ public:
      *        whether the walk continues.
      * @return false if `wanted` is not in the map or is an empty inner node,
      *         and `visit` is then not called, true otherwise.
-     * @throws SHAMapMissingNode If a node of the walk is not in the node
-     *         store. `visit` then received the nodes before it.
+     * @throws SHAMapMissingNode If a node that the walk reads is not in the
+     *         node store. The walk reads a node when it reaches it, so a walk
+     *         that `visit` stops first does not throw for a node after the
+     *         stop. `visit` received the nodes before the missing node.
      */
     [[nodiscard]] bool
     getNodeFat(
