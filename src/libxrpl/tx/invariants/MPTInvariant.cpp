@@ -805,26 +805,22 @@ ValidConfidentialMPToken::finalize(
             return false;
         }
 
-        // We only enforce this when Confidential Outstanding Amount changes (Convert, ConvertBack,
-        // ConfidentialClawback). This avoids falsely failing on Escrow or AMM operations that lock
-        // public tokens outside of ltMPTOKEN. Whenever COA changes, the change in MPTAmount plus
-        // the change in COA must equal the change in OutstandingAmount. The invariant checks this
-        // single identity rather than a rule per transaction type; per-type accounting belongs in
-        // the transactors.
-        //
-        // No transaction that changes COA mints tokens, so OutstandingAmount must not increase.
-        // The identity alone does not catch this: if OutstandingAmount and COA both rise by X, it
-        // still balances (0 + X == X), yet X new tokens have been created.
+        // These checks only apply to transactions that change COA (ConfidentialMPTConvert,
+        // ConfidentialMPTConvertBack, ConfidentialMPTClawback).
         if (checks.coaDelta != 0)
         {
-            if (checks.outstandingDelta > 0)
+            // No transaction that changes COA mints tokens, so OutstandingAmount must not
+            // increase.
+            if (view.rules().enabled(fixCleanup3_6_0) && checks.outstandingDelta > 0)
             {
                 JLOG(j.fatal()) << "Invariant failed: OutstandingAmount increased "
-                                   "by confidential transaction for MPT "
+                                   "while COA changed for MPT "
                                 << to_string(id);
                 return false;
             }
 
+            // The change in MPTAmount plus the change in COA must equal the change in
+            // OutstandingAmount.
             if (checks.mptAmountDelta + checks.coaDelta != checks.outstandingDelta)
             {
                 JLOG(j.fatal()) << "Invariant failed: Token conservation "
