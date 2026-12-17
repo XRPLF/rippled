@@ -234,15 +234,6 @@ jobs:
       contents: read
       pull-requests: read
 
-  cancel-stack-above-package:
-    needs: package
-    if: ${{ !cancelled() && needs.package.result == 'failure' && github.event.pull_request.stack }}
-    uses: ./.github/workflows/reusable-stack-cancel.yml
-    permissions:
-      actions: write
-      contents: read
-      pull-requests: read
-
   build-test:
     needs: should-run
     if: ${{ needs.should-run.outputs.go == 'true' }}

@@ -131,7 +131,6 @@ def test_below_failed_check_cancels_this_run() -> None:
         "check-autogen / autogen",
         "check-levelization / levelization",
         "clang-tidy / Run clang tidy",
-        "package / install deb",
         "rust / clippy",
     ]
     for check in checks:
@@ -148,6 +147,7 @@ def test_below_other_failures_do_not_cancel() -> None:
         runs_by_sha={"sha-below": [run(50)]},
         jobs_by_run={
             50: [
+                job("package / install deb", "failure"),
                 job("notify-clio", "failure"),
                 job("passed", "failure"),
                 job(CANCEL_JOB, "failure"),

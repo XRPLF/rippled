@@ -33,8 +33,7 @@ API_URL = "https://api.github.com"
 # and the end of the names of the jobs that cancel the runs above, which the
 # pattern must not count.
 CANCELLING_JOB_PATTERN = re.compile(
-    r"/ build-test-config \("
-    r"|^(check-autogen|check-levelization|clang-tidy|package|rust) / "
+    r"/ build-test-config \(|^(check-autogen|check-levelization|clang-tidy|rust) / "
 )
 CANCEL_JOB_SUFFIX = "/ cancel-stack-above"
 
