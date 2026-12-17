@@ -118,14 +118,14 @@ public:
         netOPs.setMode(OperatingMode::DISCONNECTED, "no-op reason");
         auto const afterNoOp = capturedLogs->messages();
 
-        auto countTransitions =
+        auto const countTransitions =
             [](auto const& messages, beast::Severity severity, std::string_view reason) {
                 return std::count_if(messages.begin(), messages.end(), [&](auto const& message) {
                     return message.first == severity && message.second.contains("STATE->") &&
                         message.second.contains(reason);
                 });
             };
-        auto countTransitionMessages = [](auto const& messages) {
+        auto const countTransitionMessages = [](auto const& messages) {
             return std::count_if(messages.begin(), messages.end(), [](auto const& message) {
                 return message.second.contains("STATE->");
             });
