@@ -4,6 +4,7 @@
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
@@ -59,7 +60,7 @@ onVerifierStack(Call const& call)
 
 // The AccountID that a proof names, or std::nullopt for bytes that are not a proof of the form
 // the verifier accepts. The proof's seal is not checked: the answer is what the proof claims.
-std::optional<AccountID>
+[[nodiscard]] std::optional<AccountID>
 claimedAccount(Slice proof)
 {
     AccountID account;
@@ -74,7 +75,7 @@ claimedAccount(Slice proof)
 // The 32 bytes that tie a proof to one transaction: SHA-512-half of the prefix, the server's
 // network ID, Owner, Account and the sequence or the ticket sequence of the transaction. The
 // prover computes the same bytes, and the proof carries them.
-UInt256
+[[nodiscard]] UInt256
 bindingOf(STTx const& tx, std::uint32_t networkID)
 {
     Serializer message;
@@ -92,7 +93,7 @@ enum class Authority { Master, RegularKey };
 // The authority over `owner` that the seed of `proven` gives, by the rule of
 // Transactor::checkSingleSign: the master key while it is not disabled, or the regular key.
 // tefMASTER_DISABLED for the disabled master key, tefBAD_AUTH for each other account.
-std::expected<Authority, NotTEC>
+[[nodiscard]] std::expected<Authority, NotTEC>
 authorityOf(SLE const& owner, AccountID const& proven)
 {
     bool const isMaster = owner[sfAccount] == proven;
@@ -199,16 +200,32 @@ QuantumRecover::doApply()
 {
     auto const sleOwner = view().peek(keylet::account(ctx_.tx[sfOwner]));
     if (!sleOwner)
-        return tefINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::QuantumRecover::doApply : Owner exists");
+        JLOG(j_.error()) << "QuantumRecover: Owner does not exist.";
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
     auto const proven = claimedAccount(ctx_.tx[sfZKProof]);
     if (!proven)
-        return tefINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::QuantumRecover::doApply : ZKProof is a seed proof");
+        JLOG(j_.error()) << "QuantumRecover: ZKProof is not a seed proof.";
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
-    // Read the authority again: a transaction applied after preclaim read it can change it.
+    // The authority is read from the view that this call changes, not taken from preclaim: a
+    // caller that changes Owner between the two phases gets the refusal, not a write.
     auto const authority = authorityOf(*sleOwner, *proven);
     if (!authority)
+    {
+        JLOG(j_.debug()) << "QuantumRecover: the proven account has no authority over Owner.";
         return authority.error();
+    }
 
     sleOwner->at(sfRegularKey) = accountID_;
     if (*authority == Authority::Master)
