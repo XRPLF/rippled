@@ -49,9 +49,7 @@ ExperimentalAutoDetectBinPacking: false
 ForEachMacros: [Q_FOREACH, BOOST_FOREACH]
 IncludeBlocks: Regroup
 IncludeCategories:
-  - Regex: "^<(test)/"
-    Priority: 1
-  - Regex: "^<(tests)/"
+  - Regex: "^<(tests?)/"
     Priority: 1
   - Regex: "^<(xrpld)/"
     Priority: 2
