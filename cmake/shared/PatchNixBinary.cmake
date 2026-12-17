@@ -36,7 +36,7 @@ set(_loader_path_script "${CMAKE_SOURCE_DIR}/bin/nix/default-loader-path.sh")
 # gcc runtimes are shared unless conan/profiles/sanitizers adds -static-lib<san>.
 set(shared_sanitizer_runtimes FALSE)
 if(
-    SANITIZERS_ENABLED
+    SANITIZERS
     AND is_gcc
     AND NOT SANITIZERS_LINKER_FLAGS MATCHES "-static-lib(asan|tsan|ubsan)"
 )

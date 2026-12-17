@@ -144,7 +144,7 @@ if(voidstar)
     endif()
 endif()
 
-if(jemalloc AND SANITIZERS_ENABLED)
+if(jemalloc AND SANITIZERS)
     # The sanitizer runtimes intercept the system allocator,
     # which jemalloc would replace.
     message(
