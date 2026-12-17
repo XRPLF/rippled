@@ -122,7 +122,7 @@ private:
      * again later. This value represents the number of ledgers that must be validated without
      * making rotation progress before the process is aborted.
      */
-    std::uint32_t maxWaitingLedgers_;
+    std::uint32_t maxWaitingLedgers_ = deleteInterval_;
 
     // these do not exist upon SHAMapStore creation, but do exist
     // as of run() or before
@@ -216,7 +216,7 @@ private:
             [[maybe_unused]]
             auto const obj =
                 dbRotating_->fetchNodeObject(key, 0, node_store::FetchType::Synchronous, true);
-            if constexpr (std::derived_from<typename CacheInstance::mapped_type, SHAMapTreeNode>)
+            if constexpr (std::derived_from<typename CacheInstance::MappedType, SHAMapTreeNode>)
             {
                 if (!obj)
                 {
