@@ -5714,13 +5714,14 @@ public:
 
         // The replay visits the recorded keys in key order, so the offers with
         // the lowest keys are the ones that stay deleted.
-        std::sort(offerKeys.begin(), offerKeys.end(), [](Keylet const& a, Keylet const& b) {
-            return a.key < b.key;
-        });
+        std::ranges::sort(
+            offerKeys, [](Keylet const& a, Keylet const& b) { return a.key < b.key; });
         for (std::uint32_t i = 0; i < offerCount; ++i)
+        {
             BEAST_EXPECT(
                 static_cast<bool>(env.le(offerKeys[i])) ==
                 (fixEnabled && i >= kMaxPersistentDeletes));
+        }
     }
 
     void
