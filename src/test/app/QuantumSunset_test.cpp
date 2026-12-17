@@ -14,6 +14,9 @@
 #include <test/jtx/sponsor.h>
 #include <test/jtx/ticket.h>
 
+#include <xrpld/app/main/Application.h>
+#include <xrpld/core/Config.h>
+
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/strHex.h>
@@ -158,7 +161,10 @@ class QuantumSunset_test : public beast::unit_test::Suite
         auto const classical = eachRole(env, a, a.alice);
         auto const ed25519 = eachRole(env, a, a.ed);
         auto const postQuantum = eachRole(env, a, a.dave);
-        Rules const off = env.current()->rules();
+        // Rules reads the amendments of the Config by reference, so the rules without the
+        // amendment hold a copy of that set.
+        auto const before = env.app().config().features;
+        Rules const off{before};
         enableSunset(env);
         Rules const on = env.current()->rules();
         BEAST_EXPECT(!off.enabled(featureQuantumSunset) && on.enabled(featureQuantumSunset));
@@ -223,10 +229,11 @@ class QuantumSunset_test : public beast::unit_test::Suite
 
         // An ML-DSA-44 key signs in each of the same roles.
         auto const seq = env.seq(a.carol);
+        auto const aliceBefore = env.balance(a.alice);
         env(pay(a.bob, a.alice, XRP(10)));
         env(noop(a.carol), Msig(a.dave), multiFee);
         env.close();
-        env.require(Balance(a.alice, XRP(10'000)));
+        env.require(Balance(a.alice, aliceBefore + XRP(10)));
         BEAST_EXPECTS(env.seq(a.carol) == seq + 1, std::to_string(env.seq(a.carol)));
 
         // sign is outside consensus: it still returns a classical signature, and submit

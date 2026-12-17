@@ -205,7 +205,7 @@ class QuantumRecover_test : public beast::unit_test::Suite
         env(pay(a.master, a.bob, XRP(1)), Sig(a.nova));
         env.close();
         env.require(Balance(a.bob, bobBefore + XRP(1)));
-        env(pay(a.master, a.bob, XRP(1)), Rpc("invalidTransaction", kRetired));
+        env(pay(a.master, a.bob, XRP(1)), Sig(a.master), Rpc("invalidTransaction", kRetired));
 
         // The same proof in a later transaction of the same account: the master key is disabled.
         env(recover(a.nova, a.master, readProof(kSecp256k1Seed)),
@@ -407,7 +407,7 @@ class QuantumRecover_test : public beast::unit_test::Suite
         }
         {
             // A secp256k1 key: preflight1 refuses it before the transaction's own check.
-            auto const jt = env.jt(recover(a.carol, a.master, proof), fee);
+            auto const jt = env.jt(recover(a.carol, a.master, proof), Sig(a.carol), fee);
             if (BEAST_EXPECT(jt.stx))
             {
                 auto const result =
