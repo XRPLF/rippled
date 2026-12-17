@@ -1,12 +1,10 @@
 include(GoogleTest)
-include(isolate_headers)
-include(verify_headers)
 
 # Test requirements.
 find_package(GTest REQUIRED)
 
-# Single combined gtest binary built from the shared test helpers and all test
-# modules below.
+# Single combined gtest binary
+# built from the shared test helpers and all test modules below.
 add_executable(
     xrpl_tests
     main.cpp
@@ -17,14 +15,14 @@ add_executable(
 patch_nix_binary(xrpl_tests)
 set_target_properties(
     xrpl_tests
-    PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
 )
 # Lets test sources include the shared helpers as <helpers/...>.
 target_include_directories(xrpl_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(xrpl_tests PRIVATE GTest::gtest GTest::gmock xrpl.libxrpl)
 
-# One source subdirectory per module. Network unit tests are currently not
-# supported on Windows.
+# One source subdirectory per module.
+# Network unit tests are currently not supported on Windows.
 set(test_modules
     basics
     beast
@@ -43,7 +41,7 @@ set(test_modules
     protocol_autogen
     server
 )
-if(NOT WIN32)
+if(NOT is_windows)
     list(APPEND test_modules net)
 endif()
 if(rust)
@@ -59,25 +57,19 @@ foreach(module IN LISTS test_modules)
         "${CMAKE_CURRENT_SOURCE_DIR}/${module}.cpp"
     )
     if(NOT rust)
-        # Tests of the Rust interop include generated cxxbridge headers, which
-        # do not exist without the crates, so keep them out of the build tree
-        # entirely. They are named `Rust<something>.cpp`.
+        # Tests of the Rust interop include generated cxxbridge headers,
+        # which do not exist without the crates,
+        # so keep them out of the build tree entirely.
+        # They are named `Rust<something>.cpp`.
         list(FILTER sources EXCLUDE REGEX "/Rust[^/]*\\.cpp$")
     endif()
     target_sources(xrpl_tests PRIVATE ${sources})
-
-    # Expose the module's private headers under their canonical include path.
-    isolate_headers(
-        xrpl_tests
-        "${CMAKE_SOURCE_DIR}"
-        "${CMAKE_SOURCE_DIR}/tests/${module}"
-        PRIVATE
-    )
 endforeach()
 
-# The consensus tests use the CSF (Consensus Simulation Framework) helpers, so
-# compile the CSF sources into the test binary. The consensus engine itself now
-# lives in libxrpl, so no xrpld sources or include paths are needed here.
+# The consensus tests use the CSF (Consensus Simulation Framework) helpers,
+# so compile the CSF sources into the test binary.
+# The consensus engine itself now lives in libxrpl,
+# so no xrpld sources or include paths are needed here.
 file(
     GLOB_RECURSE csf_sources
     CONFIGURE_DEPENDS
@@ -85,10 +77,8 @@ file(
 )
 target_sources(xrpl_tests PRIVATE ${csf_sources})
 
-# The test helpers and per-module test headers are not built with add_module,
-# so verify them against the test binary's own compile environment.
-if(verify_headers)
-    verify_target_headers(xrpl_tests "${CMAKE_CURRENT_SOURCE_DIR}")
-endif()
+# The test helpers and per-module test headers are not in modules,
+# so verify them against the test binary.
+xrpl_verify_headers(xrpl_tests "${CMAKE_CURRENT_SOURCE_DIR}")
 
 gtest_discover_tests(xrpl_tests DISCOVERY_TIMEOUT 60)
