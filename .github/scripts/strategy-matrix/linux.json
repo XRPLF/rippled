@@ -1,6 +1,6 @@
 {
   "image": {
-    "build": "ghcr.io/xrplf/xrpld/nix-{distro}:sha-d10aba2",
+    "build": "ghcr.io/xrplf/xrpld/nix-{distro}:sha-753c659",
     "package": "ghcr.io/xrplf/xrpld/packaging-{distro}:sha-d3a71b2"
   },
   "configs": {
@@ -18,7 +18,7 @@
           "workflow_dispatch"
         ],
         "suffix": "coverage",
-        "extra_cmake_args": "-DUNIT_TEST_REFERENCE_FEE=500 -Dcoverage=ON -Dcoverage_format=xml -DCODE_COVERAGE_VERBOSE=ON -DCMAKE_C_FLAGS=-O0 -DCMAKE_CXX_FLAGS=-O0"
+        "extra_cmake_args": "-DUNIT_TEST_REFERENCE_FEE=500 -Dcoverage=ON -Dcoverage_format=xml"
       },
       {
         "compiler": ["clang"],
