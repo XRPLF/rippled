@@ -7,19 +7,20 @@
    so they can be called unconditionally.
 
    target_enable_coverage(<target> <PRIVATE|PUBLIC|INTERFACE>)
-     Compile and link the target, or its consumers, with coverage
-     instrumentation.
+     Compile and link the target, or its consumers, with coverage instrumentation.
 
    add_coverage_report(<name>
                        [FORMAT html-details|html|xml|json|lcov|txt]
                        [EXCLUDE <path>...]
                        [DEPENDS <target>...]
                        [EXTRA_ARGS <arg>...])
-     Add a target writing a report of the coverage data that running the
-     instrumented binaries collected; each run adds to it. The report goes to
-     <name>/index.html for html-details (the default), and to <name>.<format>
-     otherwise. EXCLUDE paths are relative to PROJECT_SOURCE_DIR, and DEPENDS
-     targets that do not exist are ignored.
+     Add a target writing a report of the coverage data
+     that running the instrumented binaries collected;
+     each run adds to it.
+     The report goes to <name>/index.html for html-details (the default),
+     and to <name>.<format> otherwise.
+     EXCLUDE paths are relative to PROJECT_SOURCE_DIR,
+     and DEPENDS targets that do not exist are ignored.
 #]===================================================================]
 
 include_guard(GLOBAL)

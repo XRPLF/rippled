@@ -18,8 +18,8 @@ if(NOT is_msvc)
     return()
 endif()
 
-# Visual Studio ignores compiler launchers, so ccache masquerades as cl.exe, see
-# https://github.com/ccache/ccache/wiki/MS-Visual-Studio#usage-with-cmake.
+# Visual Studio ignores compiler launchers, so ccache masquerades as cl.exe,
+# see https://github.com/ccache/ccache/wiki/MS-Visual-Studio#usage-with-cmake.
 # Chocolatey installs a shim, which has to be resolved to the real executable.
 if(CCACHE_PATH MATCHES "chocolatey")
     execute_process(
