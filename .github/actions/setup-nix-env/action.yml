@@ -34,7 +34,7 @@ runs:
             cat "${ENV_FILE}" >>"${GITHUB_ENV}"
         fi
 
-        # XrplSanity.cmake otherwise rejects a Nix compiler as one that leaked.
+        # cmake/Options.cmake otherwise rejects a Nix compiler as one that leaked.
         echo "XRPL_DEVSHELL=ci-env" >>"${GITHUB_ENV}"
 
         # Unlike the Linux nix images, macOS needs no SSL_CERT_FILE: it has its

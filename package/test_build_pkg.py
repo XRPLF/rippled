@@ -19,7 +19,7 @@ import build_pkg as b
 # What the binary of each sanitizer build appends to its version. Stated here
 # and not read from build_pkg.py, so that a wrong name there fails a test.
 REPORTED = {"asan": "ASAN", "ubsan": "UBSAN", "tsan": "TSAN", "msan": "MSAN"}
-SANITIZERS_CMAKE = b.SRC_DIR / "cmake" / "XrplSanitizers.cmake"
+SANITIZERS_CMAKE = b.SRC_DIR / "cmake" / "Settings.cmake"
 
 
 def test_sanitizer_names_are_those_the_build_defines() -> None:
