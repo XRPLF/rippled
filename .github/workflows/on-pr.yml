@@ -104,6 +104,7 @@ jobs:
             bin/nix/**
             cfg/**
             cmake/**
+            codegen/**
             conan/**
             crates/**
             external/**
