@@ -244,7 +244,7 @@ TEST(KeyAlgorithm, base58_round_trip_per_row)
         {
             auto const parsed = parseBase58<PublicKey>(type, toBase58(type, pk));
             ASSERT_TRUE(parsed);
-            EXPECT_EQ(*parsed, pk);
+            EXPECT_EQ(parsed, pk);
         }
     }
 }

@@ -13,7 +13,6 @@
 #include <secp256k1.h>
 
 #include <cstddef>
-#include <cstdint>
 
 namespace xrpl::detail {
 
