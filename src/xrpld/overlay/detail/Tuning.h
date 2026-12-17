@@ -34,6 +34,9 @@ static constexpr auto kSoftMaxReplyNodes = 8192;
  */
 static constexpr auto kHardMaxReplyNodes = 12288;
 
+// A reply that is below the soft cap has room for at least one more node below the hard cap.
+static_assert(kSoftMaxReplyNodes <= kHardMaxReplyNodes);
+
 /**
  * The cap on the bytes of data in a single TMLedgerData, TMGetObjectByHash or
  * TMTransactions reply, fetch packs aside. A reply stops taking entries once it
