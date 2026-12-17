@@ -2,12 +2,13 @@ include(GoogleTest)
 
 find_package(GTest REQUIRED)
 
-# kept separate from xrpl_tests so that the libxrpl test binary stays free of server code.
+# Kept separate from xrpl_tests,
+# so that the libxrpl test binary stays free of server code.
 add_executable(xrpld_tests main.cpp)
 patch_nix_binary(xrpld_tests)
 set_target_properties(
     xrpld_tests
-    PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
 )
 # The server headers are not a library, so the whole src tree is on the include
 # path. That also makes this binary's own test headers available under their

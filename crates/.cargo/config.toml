@@ -1,6 +1,6 @@
 # cspell:words rustflags
 # The Rust static libraries are linked into C++ targets, so the runtime linkage
-# here has to match what the C++ build uses (see cmake/XrplCompiler.cmake).
+# here has to match what the C++ build uses (see cmake/Settings.cmake).
 
 # Windows builds use the static MSVC runtime.
 [target.'cfg(windows)']
