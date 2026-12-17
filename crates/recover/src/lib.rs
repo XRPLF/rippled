@@ -53,6 +53,9 @@ const MAX_PROOF_BYTES: usize = 245_663;
 const IMAGE_ID: Digest =
     digest!("b5d987b40e17701a50ff4991962ebb853d7903a19d3124fca0e3af19fff2a49d");
 
+/// The variant index of `InnerReceipt::Succinct` in the encoding of a receipt.
+const SUCCINCT_VARIANT: u32 = 1;
+
 const ACCOUNT_BYTES: usize = 20;
 const BINDING_BYTES: usize = 32;
 const JOURNAL_BYTES: usize = ACCOUNT_BYTES + BINDING_BYTES;
@@ -118,6 +121,13 @@ fn no_panic<T>(f: impl FnOnce() -> T + std::panic::UnwindSafe) -> Option<T> {
 fn decode(proof: &[u8], limit: usize) -> Result<Receipt, Refusal> {
     if proof.is_empty() || proof.len() > limit {
         return Err(Refusal::Size);
+    }
+    // The receipt kind is the first field of the encoding: a 32-bit variant
+    // index. It is read before the decode, because a composite receipt holds
+    // composite receipts, and the decode of a proof that nests them thousands
+    // deep overflows the stack. No part of a succinct receipt holds a receipt.
+    if proof.get(..4) != Some(SUCCINCT_VARIANT.to_le_bytes().as_slice()) {
+        return Err(Refusal::Kind);
     }
     // The encoding of `bincode::serialize`, with a byte limit: a length prefix
     // cannot ask for more memory than a proof may hold.
@@ -325,13 +335,62 @@ mod tests {
 
     #[test]
     fn length_prefix_over_the_limit_is_refused_by_the_decode() {
-        // A composite receipt whose list of segments claims 2^62 entries.
+        // A succinct receipt whose seal claims 2^62 words.
         let mut proof = vec![0u8; 76];
+        proof[..4].copy_from_slice(&SUCCINCT_VARIANT.to_le_bytes());
         proof[4..12].copy_from_slice(&(1u64 << 62).to_le_bytes());
         assert_eq!(
             check(&proof, &SECP256K1_SEED_BINDING, MAX_PROOF_BYTES),
             Err(Refusal::Decode)
         );
+    }
+
+    #[test]
+    fn succinct_variant_is_the_first_bytes_of_a_succinct_receipt() {
+        let receipt: Receipt = bincode::deserialize(&fixture(SECP256K1_SEED)).unwrap();
+        assert!(matches!(receipt.inner, InnerReceipt::Succinct(_)));
+        assert_eq!(
+            bincode::serialize(&receipt).unwrap()[..4],
+            SUCCINCT_VARIANT.to_le_bytes()
+        );
+    }
+
+    /// A proof of `MAX_PROOF_BYTES` bytes that is a composite receipt with no
+    /// segment and one assumption receipt, which is such a receipt again, as
+    /// deep as the bytes allow: 20 bytes for each level.
+    fn nested_composite_receipts() -> Vec<u8> {
+        let mut level = Vec::new();
+        level.extend_from_slice(&0u32.to_le_bytes()); // the composite variant
+        level.extend_from_slice(&0u64.to_le_bytes()); // no segment
+        level.extend_from_slice(&1u64.to_le_bytes()); // one assumption receipt
+        let mut proof = level.repeat(MAX_PROOF_BYTES / level.len());
+        proof.resize(MAX_PROOF_BYTES, 0);
+        proof
+    }
+
+    // The decode of these bytes calls itself once for each level. On the
+    // 8 MiB stack that the server gives the verifier it overflows the stack,
+    // and a stack overflow ends the process: `no_panic` does not catch it.
+    #[test]
+    fn nested_composite_receipts_are_refused_before_the_decode() {
+        let proof = nested_composite_receipts();
+        let answer = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                let mut account = [0u8; 20];
+                let read = read_account(&proof, &mut account);
+                let verified = verify(&proof, &SECP256K1_SEED_BINDING, &mut account);
+                (
+                    decode(&proof, MAX_PROOF_BYTES).err(),
+                    read,
+                    verified,
+                    account,
+                )
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(answer, (Some(Refusal::Kind), false, false, [0u8; 20]));
     }
 
     #[test]

@@ -205,9 +205,29 @@ TEST(SeedProof, dev_mode_variable_changes_no_answer)
 
 TEST(SeedProof, length_prefix_over_the_limit_refused)
 {
-    // A composite receipt whose list of segments claims 2^62 entries.
+    // A succinct receipt whose seal claims 2^62 words.
     Blob proof(76, 0);
+    proof[0] = 1;
     proof[11] = 0x40;
+    EXPECT_FALSE(verify(proof, unhex(kSecp256k1Seed.binding)).has_value());
+}
+
+TEST(SeedProof, nested_composite_receipts_refused)
+{
+    // A composite receipt with no segment and one assumption receipt, which is such a receipt
+    // again, as deep as the size limit allows: 20 bytes for each level. A decode of these bytes
+    // calls itself once for each level.
+    std::array<std::uint8_t, 20> const level{0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                             0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    Blob proof;
+    proof.reserve(kMaxRecoveryProofBytes);
+    while (proof.size() + level.size() <= kMaxRecoveryProofBytes)
+        proof.insert(proof.end(), level.begin(), level.end());
+    proof.resize(kMaxRecoveryProofBytes, 0);
+
+    AccountID account;
+    EXPECT_FALSE(
+        rs::recover::read_account({proof.data(), proof.size()}, {account.data(), account.size()}));
     EXPECT_FALSE(verify(proof, unhex(kSecp256k1Seed.binding)).has_value());
 }
 
