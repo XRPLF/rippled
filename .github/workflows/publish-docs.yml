@@ -41,7 +41,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: ghcr.io/xrplf/xrpld/nix-ubuntu:sha-d10aba2
+    container: ghcr.io/xrplf/xrpld/nix-ubuntu:sha-753c659
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,7 +69,7 @@ jobs:
         run: |
           mkdir -p "${BUILD_DIR}"
           cd "${BUILD_DIR}"
-          cmake -Donly_docs=ON ..
+          cmake -Ddocs_only=ON ..
           cmake --build . --target docs --parallel ${BUILD_NPROC}
 
       - name: Create documentation artifact

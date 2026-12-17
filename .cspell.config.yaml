@@ -2,7 +2,6 @@ ignorePaths:
   - build/**
   - src/libxrpl/crypto
   - .git-blame-ignore-revs # commit titles cannot be edited
-  - cmake/CodeCoverage.cmake # vendored from https://github.com/bilke/cmake-modules
   - CMakeUserPresets.json
   - Doxyfile
   - docs/**/*.puml
@@ -188,6 +187,7 @@ words:
   - isystem
   - itype
   - jemalloc
+  - jeprof
   - jlog
   - jtnofill
   - keylet
@@ -409,6 +409,7 @@ words:
   - superpeer
   - superpeers
   - Swatinem
+  - symbolizer
   - sysusers
   - takergets
   - takerpays
