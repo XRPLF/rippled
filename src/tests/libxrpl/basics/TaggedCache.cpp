@@ -1,9 +1,10 @@
+// cspell:words refetched
 #include <xrpl/basics/TaggedCache.h>
 
 #include <xrpl/basics/IntrusivePointer.h>
 #include <xrpl/basics/IntrusiveRefCounts.h>
-#include <xrpl/basics/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/detail/TaggedCache.ipp>  // IWYU pragma: keep
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/protocol/Protocol.h>
 

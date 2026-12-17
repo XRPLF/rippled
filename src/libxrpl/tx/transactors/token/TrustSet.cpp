@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
@@ -76,14 +77,12 @@ TrustSet::preflight(PreflightContext const& ctx)
     auto& tx = ctx.tx;
     auto& j = ctx.j;
 
-    if (!ctx.rules.enabled(featureDeepFreeze))
+    // Even though the deep freeze flags are included in the
+    // `tfTrustSetMask`, they are not valid if the amendment is not enabled.
+    if (!ctx.rules.enabled(featureDeepFreeze) &&
+        (tx.getFlags() & (tfSetDeepFreeze | tfClearDeepFreeze)) != 0u)
     {
-        // Even though the deep freeze flags are included in the
-        // `tfTrustSetMask`, they are not valid if the amendment is not enabled.
-        if ((tx.getFlags() & (tfSetDeepFreeze | tfClearDeepFreeze)) != 0u)
-        {
-            return temINVALID_FLAG;
-        }
+        return temINVALID_FLAG;
     }
 
     STAmount const saLimitAmount(tx.getFieldAmount(sfLimitAmount));
@@ -204,9 +203,9 @@ TrustSet::preclaim(PreclaimContext const& ctx)
             {
                 // pass
             }
-            else if (auto const ammSle = ctx.view.read({ltAMM, sleDst->getFieldH256(sfAMMID)}))
+            else if (AMMEntryR const ammEntry(sleDst->at(sfAMMID), ctx.view); ammEntry)
             {
-                auto const lpTokens = ammSle->getFieldAmount(sfLPTokenBalance);
+                auto const lpTokens = ammEntry->at(sfLPTokenBalance);
                 if (lpTokens == beast::kZero)
                 {
                     return tecAMM_EMPTY;
@@ -321,7 +320,7 @@ TrustSet::doApply()
     auto const sponsorSle = *sponsorExp;
 
     auto const getSponsor = [&sponsorSle, this](AccountID const& account) {
-        return (sponsorSle && account == accountID_) ? sponsorSle : SLE::pointer();
+        return (sponsorSle && account == accountID_) ? sponsorSle : SLE::Pointer();
     };
 
     // The "free-tier" shortcut (ownerCount < 2) only applies when there is no sponsor.
@@ -349,7 +348,7 @@ TrustSet::doApply()
 
     auto const viewJ = ctx_.registry.get().getJournal("View");
 
-    SLE::pointer const sleDst = view().peek(keylet::account(uDstAccountID));
+    SLE::Pointer const sleDst = view().peek(keylet::account(uDstAccountID));
 
     if (!sleDst)
     {
@@ -360,7 +359,7 @@ TrustSet::doApply()
     STAmount saLimitAllow = saLimitAmount;
     saLimitAllow.get<Issue>().account = accountID_;
 
-    SLE::pointer const sleRippleState =
+    SLE::Pointer const sleRippleState =
         view().peek(keylet::trustLine(accountID_, uDstAccountID, currency));
 
     if (sleRippleState)
@@ -529,7 +528,7 @@ TrustSet::doApply()
 
         if (bLowReserveSet && !bLowReserved)
         {
-            SLE::pointer const lowSponsor = getSponsor(uLowAccountID);
+            SLE::Pointer const lowSponsor = getSponsor(uLowAccountID);
 
             if (view().rules().enabled(featureSponsor))
             {
@@ -568,7 +567,7 @@ TrustSet::doApply()
 
         if (bHighReserveSet && !bHighReserved)
         {
-            SLE::pointer const highSponsor = getSponsor(uHighAccountID);
+            SLE::Pointer const highSponsor = getSponsor(uHighAccountID);
 
             // should be checked PreFunded Sponsor before increaseOwnerCount()
             // For PreFunded sponsors, we need to check if there are sufficient reserves before
