@@ -3,6 +3,8 @@
 Tests for stack_cancel.py, against a fake GitHub API.
 """
 
+import contextlib
+import io
 import sys
 import urllib.error
 from email.message import Message
@@ -159,12 +161,17 @@ def main() -> int:
     )
     failed = 0
     for name, fn in tests:
+        # The output of a test is only shown when it fails, because GitHub turns
+        # the `::notice::` lines of the script into annotations of the run.
+        output = io.StringIO()
         try:
-            fn()
+            with contextlib.redirect_stdout(output):
+                fn()
             print(f"PASS {name}")
         except Exception as exc:  # noqa: BLE001
             failed += 1
             print(f"FAIL {name}: {exc!r}")
+            print(output.getvalue().replace("::", ": :"), end="")
     print(f"\n{len(tests) - failed}/{len(tests)} passed")
     return 1 if failed else 0
 
