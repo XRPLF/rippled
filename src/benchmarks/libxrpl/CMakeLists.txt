@@ -1,26 +1,32 @@
-include(XrplAddBenchmark)
-
-# Benchmark requirements.
 find_package(benchmark REQUIRED)
 
-# Custom target for all benchmarks defined in this file.
 add_custom_target(xrpl.benchmarks)
 
-# Common library dependencies for every benchmark module. `benchmark_main`
-# supplies a `main()` that parses the standard Google Benchmark CLI flags
-# (`--benchmark_filter`, `--benchmark_format`, ...), so no per-module main.cpp
-# is needed.
-add_library(xrpl.imports.bench INTERFACE)
-target_link_libraries(
-    xrpl.imports.bench
-    INTERFACE benchmark::benchmark_main xrpl.libxrpl
-)
-
-# One benchmark executable for each module.
-xrpl_add_benchmark(nodestore)
-target_link_libraries(xrpl.bench.nodestore PRIVATE xrpl.imports.bench)
-add_dependencies(xrpl.benchmarks xrpl.bench.nodestore)
-
-xrpl_add_benchmark(shamap)
-target_link_libraries(xrpl.bench.shamap PRIVATE xrpl.imports.bench)
-add_dependencies(xrpl.benchmarks xrpl.bench.shamap)
+# One benchmark executable per module,
+# with sources in ${module}/ or ${module}.cpp.
+# `benchmark_main` supplies a `main()` that parses the standard Google Benchmark command line.
+foreach(module nodestore shamap)
+    set(target xrpl.bench.${module})
+    file(
+        GLOB_RECURSE sources
+        CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/${module}/*.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/${module}.cpp"
+    )
+    add_executable(${target} ${sources})
+    # Google Benchmark's static registrars are internal-linkage entities,
+    # which collide in a unity translation unit.
+    set_target_properties(${target} PROPERTIES UNITY_BUILD OFF)
+    # The benchmark's own headers are included as <benchmarks/libxrpl/${module}/...>.
+    xrpl_isolate_headers(
+        ${target}
+        "${PROJECT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/${module}"
+        PRIVATE
+    )
+    target_link_libraries(
+        ${target}
+        PRIVATE benchmark::benchmark_main xrpl.libxrpl
+    )
+    add_dependencies(xrpl.benchmarks ${target})
+endforeach()
