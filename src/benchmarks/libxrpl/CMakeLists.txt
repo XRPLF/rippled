@@ -2,9 +2,9 @@ find_package(benchmark REQUIRED)
 
 add_custom_target(xrpl.benchmarks)
 
-# One benchmark executable per module, with sources in ${module}/ or
-# ${module}.cpp. `benchmark_main` supplies a `main()` that parses the standard
-# Google Benchmark command line.
+# One benchmark executable per module,
+# with sources in ${module}/ or ${module}.cpp.
+# `benchmark_main` supplies a `main()` that parses the standard Google Benchmark command line.
 foreach(module nodestore shamap)
     set(target xrpl.bench.${module})
     file(
@@ -17,8 +17,7 @@ foreach(module nodestore shamap)
     # Google Benchmark's static registrars are internal-linkage entities,
     # which collide in a unity translation unit.
     set_target_properties(${target} PROPERTIES UNITY_BUILD OFF)
-    # The benchmark's own headers are included as
-    # <benchmarks/libxrpl/${module}/...>.
+    # The benchmark's own headers are included as <benchmarks/libxrpl/${module}/...>.
     xrpl_isolate_headers(
         ${target}
         "${PROJECT_SOURCE_DIR}/src"
