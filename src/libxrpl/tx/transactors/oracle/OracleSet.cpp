@@ -67,7 +67,13 @@ OracleSet::preclaim(PreclaimContext const& ctx)
 {
     AccountRootEntryR const sleSetter(ctx.tx.getAccountID(sfAccount), ctx.view, ctx.j);
     if (!sleSetter)
-        return terNO_ACCOUNT;  // LCOV_EXCL_LINE
+    {
+        // checkSeqProxy runs before preclaim and returns terNO_ACCOUNT for a missing account.
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::OracleSet::preclaim : source account exists");
+        return terNO_ACCOUNT;
+        // LCOV_EXCL_STOP
+    }
 
     // lastUpdateTime must be within maxLastUpdateTimeDelta seconds
     // of the last closed ledger
@@ -188,7 +194,13 @@ adjustOracleOwnerCount(ApplyContext& ctx, int count)
 
     AccountRootEntryW sleAccount(ctx.tx[sfAccount], ctx.view(), ctx.journal);
     if (!sleAccount)
-        return false;  // LCOV_EXCL_LINE
+    {
+        // The source account pays the fee and consumes the sequence before doApply.
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::adjustOracleOwnerCount : source account exists");
+        return false;
+        // LCOV_EXCL_STOP
+    }
 
     if (count > 0)
     {

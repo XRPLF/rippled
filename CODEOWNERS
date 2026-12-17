@@ -7,3 +7,8 @@
 
 # The C++ guideline maintainers should review changes to the C++ guidelines.
 /docs/cpp/ @bthomee @godexsoft @kuznetsss @mathbunnyru @nbougalis @ximinez
+
+# The CMake maintainers should review changes to the CMake files.
+/cmake/ @mathbunnyru
+CMakeLists.txt @mathbunnyru
+*.cmake @mathbunnyru
