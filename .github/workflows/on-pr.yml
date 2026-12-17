@@ -52,9 +52,24 @@ jobs:
         || contains(github.event.pull_request.labels.*.name, 'Full CI')
       }}
     runs-on: ubuntu-latest
+    # The step that cancels this run needs `actions: write`.
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A PR in a stack contains the code of the PR below it. When a build of the
+      # PR below has failed, this run would fail the same way, so it is cancelled.
+      # The PR below builds against the base of the stack and is skipped.
+      - name: Cancel this run when a build of the PR below has failed
+        if: ${{ github.event.pull_request.stack && github.event.pull_request.stack.base.ref != github.event.pull_request.base.ref }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { cancelIfBelowFailed } = require("./.github/scripts/stack-cancel.js");
+            await cancelIfBelowFailed({ github, context, core });
       - name: Determine changed files
         # This step checks whether any files have changed that should
         # cause the next jobs to run. We do it this way rather than
@@ -76,6 +91,7 @@ jobs:
           files: |
             # These paths are unique to `on-pr.yml`.
             .github/scripts/levelization/**
+            .github/scripts/stack-cancel.js
             .github/workflows/reusable-check-levelization.yml
             .github/workflows/on-pr.yml
 
@@ -174,6 +190,13 @@ jobs:
     needs: should-run
     if: ${{ needs.should-run.outputs.go == 'true' }}
     uses: ./.github/workflows/reusable-build-test.yml
+    # The `cancel-stack-above` job in `reusable-build-test-config.yml` needs these
+    # grants. The `build-and-test` job in that file sets its own permissions to
+    # `contents: read`, so the builds do not get `actions: write`.
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
     strategy:
       fail-fast: false
       matrix:

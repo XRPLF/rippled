@@ -95,6 +95,10 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     container: ${{ inputs.image != '' && inputs.image || null }}
     timeout-minutes: ${{ inputs.sanitizers != '' && 360 || 180 }}
+    # The job runs the code of the PR, so it gets no more than it needs, even when
+    # the caller grants more for the job below.
+    permissions:
+      contents: read
     # Within one PR stack, one build per configuration runs at a time, so that a
     # build can reuse the ccache objects of the builds before it. Other runs get
     # a unique group, so this does not hold them back.
@@ -508,3 +512,24 @@ jobs:
           plugins: noop
           token: ${{ secrets.CODECOV_TOKEN }}
           verbose: true
+
+  # When this configuration fails in a PR stack, the runs of the PRs above this
+  # PR are cancelled, because they contain the same failure. The job has no
+  # permissions block, so it gets the grants of the caller, which must include
+  # `actions: write` and `pull-requests: read` for the cancel to work.
+  cancel-stack-above:
+    needs: build-and-test
+    if: ${{ failure() && github.event.pull_request.stack }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Cancel the runs of the PRs above
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { cancelAbove } = require("./.github/scripts/stack-cancel.js");
+            await cancelAbove({ github, context, core });
