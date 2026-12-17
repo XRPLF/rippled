@@ -63,13 +63,18 @@ jobs:
       # A PR in a stack contains the code of the PR below it. When a build of the
       # PR below has failed, this run would fail the same way, so it is cancelled.
       # The PR below builds against the base of the stack and is skipped.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Test the stack cancel script
+        working-directory: .github/scripts/stack-cancel
+        run: ./test_stack_cancel.py
       - name: Cancel this run when a build of the PR below has failed
         if: ${{ github.event.pull_request.stack && github.event.pull_request.stack.base.ref != github.event.pull_request.base.ref }}
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const { cancelIfBelowFailed } = require("./.github/scripts/stack-cancel.js");
-            await cancelIfBelowFailed({ github, context, core });
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./.github/scripts/stack-cancel/stack_cancel.py if-below-failed
       - name: Determine changed files
         # This step checks whether any files have changed that should
         # cause the next jobs to run. We do it this way rather than
@@ -91,7 +96,7 @@ jobs:
           files: |
             # These paths are unique to `on-pr.yml`.
             .github/scripts/levelization/**
-            .github/scripts/stack-cancel.js
+            .github/scripts/stack-cancel/**
             .github/workflows/reusable-check-levelization.yml
             .github/workflows/on-pr.yml
 

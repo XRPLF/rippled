@@ -525,11 +525,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/scripts
+          sparse-checkout: .github/scripts/stack-cancel
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
 
       - name: Cancel the runs of the PRs above
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const { cancelAbove } = require("./.github/scripts/stack-cancel.js");
-            await cancelAbove({ github, context, core });
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./.github/scripts/stack-cancel/stack_cancel.py above
