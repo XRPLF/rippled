@@ -92,6 +92,7 @@ endif()
 include(XrplCompiler)
 include(XrplSanitizers)
 include(XrplInterface)
+include(XrplAllocator)
 
 option(only_docs "Include only the docs target?" FALSE)
 include(XrplDocs)
