@@ -1846,9 +1846,9 @@ public:
 
         using namespace jtx;
 
-        // Legacy lending behavior is enough here and avoids the V1_1/V1_2 rules.
+        // Legacy lending behavior is enough here and avoids the V1_1/V1_3 rules.
         Env env{
-            *this, testableAmendments() - featureLendingProtocolV1_1 - featureLendingProtocolV1_2};
+            *this, testableAmendments() - featureLendingProtocolV1_1 - featureLendingProtocolV1_3};
 
         Account const alice{"alice"};
         Account const borrower{"borrower"};

@@ -42,7 +42,7 @@
 
 namespace xrpl::test {
 
-// Vault and Lending transactions used as Batch inners under LendingProtocolV1_2.
+// Vault and Lending transactions used as Batch inners under LendingProtocolV1_3.
 class LendingBatch_test : public LoanTestBase
 {
 private:
@@ -835,8 +835,8 @@ public:
     void
     run() override
     {
-        // Batch rejects Vault and Lending inners before LendingProtocolV1_2.
-        FeatureBitset const lendingBatch{all_ | featureLendingProtocolV1_2};
+        // Batch rejects Vault and Lending inners before LendingProtocolV1_3.
+        FeatureBitset const lendingBatch{all_ | featureLendingProtocolV1_3};
         for (auto const& features : {lendingBatch, lendingBatch | featureLendingProtocolV1_1})
         {
             testVaultLifecycle(features);

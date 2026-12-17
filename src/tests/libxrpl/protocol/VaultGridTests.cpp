@@ -52,7 +52,7 @@ TEST(VaultGrid, base_and_live_scale)
     EXPECT_EQ(getVaultBaseScale(coarsened), -6);
 }
 
-TEST(VaultGrid, pre_v12_behavior_is_preserved)
+TEST(VaultGrid, pre_fixed_precision_behavior_is_preserved)
 {
     test::Account const issuer{"issuer"};
     Issue const iou{toCurrency("USD"), issuer.id()};
@@ -82,7 +82,7 @@ TEST(VaultGrid, pre_v12_behavior_is_preserved)
     }
 }
 
-TEST(VaultGrid, pre_v12_credit_clamp_floors_posterior_total)
+TEST(VaultGrid, pre_fixed_precision_credit_clamp_floors_posterior_total)
 {
     test::Account const issuer{"issuer"};
     Issue const iou{toCurrency("USD"), issuer.id()};
@@ -176,6 +176,57 @@ TEST(VaultGrid, optional_inflow_capacity_boundaries)
         makeVault(iou, Number{9'999'999'999'999'999, -6}, VaultVersion::FixedPrecision, 6);
     STAmount const coarseningDelta{iou, Number{21, -6}};
     EXPECT_EQ(checkOptionalVaultInflow(coarsening, coarseningDelta), tecLIMIT_EXCEEDED);
+}
+
+// AssetsTotal counts the principal that is lent out, so AssetsTotal plus an
+// inflow can pass the largest amount an XRP or MPT asset is able to hold. Such
+// an inflow is over the Open limit.
+TEST(VaultGrid, optional_inflow_above_asset_range_rejected)
+{
+    test::Account const issuer{"issuer"};
+
+    for (auto const& row : makeAboveAssetRangeRows(MPTIssue{makeMptID(1, issuer.id())}))
+    {
+        SCOPED_TRACE(row.name);
+        auto const vault = makeVault(
+            row.asset,
+            Number{0},
+            VaultVersion::FixedPrecision,
+            0,
+            row.assetsDeployed,
+            row.assetsAvailable);
+        STAmount const inflow{row.asset, row.inflow};
+
+        TER const result = checkOptionalVaultInflow(vault, inflow);
+
+        EXPECT_EQ(result, tecLIMIT_EXCEEDED);
+    }
+}
+
+// The same at the edge of the MPT range, 2^63 - 1, where Number keeps 18
+// digits: the sum must be refused, not thrown, one unit either side of it.
+TEST(VaultGrid, optional_inflow_at_mpt_range_edge_rejected)
+{
+    test::Account const issuer{"issuer"};
+    MPTIssue const mpt{makeMptID(1, issuer.id())};
+    // 9.21 * 10^18 + 4.5 * 10^15 + 8'872'036'854'775'807 = 2^63 - 1.
+    auto const vault = makeVault(
+        mpt,
+        Number{0},
+        VaultVersion::FixedPrecision,
+        0,
+        Number{4'500'000'000'000'000LL},
+        Number{9'210'000'000'000'000'000LL});
+
+    for (std::int64_t const above : {-1, 0, 1, 2, 5, 10})
+    {
+        SCOPED_TRACE(above);
+        STAmount const inflow{mpt, Number{8'872'036'854'775'807LL} + above};
+
+        TER const result = checkOptionalVaultInflow(vault, inflow);
+
+        EXPECT_EQ(result, tecLIMIT_EXCEEDED);
+    }
 }
 
 TEST(VaultGrid, optional_inflow_includes_yield_unrealized)
@@ -333,35 +384,55 @@ TEST(VaultGrid, get_vault_default_version)
             .expected = VaultVersion::CashBasis,
         },
         {
-            .name = "V1_1 and V1_2 without the cleanups: CashBasis",
-            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_2},
+            .name = "V1_1 and fixCleanup3_4_0 without fixLendingProtocolV1_2: CashBasis",
+            .enabled = {featureLendingProtocolV1_1, fixCleanup3_4_0},
             .expected = VaultVersion::CashBasis,
         },
         {
-            .name = "V1_1, V1_2 and fixCleanup3_2_0 without fixCleanup3_4_0: CashBasis",
-            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_2, fixCleanup3_2_0},
+            .name = "V1_1 and fixLendingProtocolV1_2 without fixCleanup3_4_0: CashBasis",
+            .enabled = {featureLendingProtocolV1_1, fixLendingProtocolV1_2},
             .expected = VaultVersion::CashBasis,
         },
         {
-            .name = "V1_1, V1_2 and fixCleanup3_4_0: FixedPrecision",
-            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_2, fixCleanup3_4_0},
+            .name = "V1_1, fixCleanup3_4_0 and fixLendingProtocolV1_2: FixedPrecision",
+            .enabled = {featureLendingProtocolV1_1, fixCleanup3_4_0, fixLendingProtocolV1_2},
             .expected = VaultVersion::FixedPrecision,
         },
         {
-            .name = "V1_2 and both cleanups without V1_1: Legacy",
-            .enabled = {featureLendingProtocolV1_2, fixCleanup3_2_0, fixCleanup3_4_0},
-            .expected = VaultVersion::Legacy,
+            .name = "V1_1, V1_3 and fixCleanup3_4_0 without fixLendingProtocolV1_2: FixedPrecision "
+                    "(3.5.0)",
+            .enabled = {featureLendingProtocolV1_1, featureLendingProtocolV1_3, fixCleanup3_4_0},
+            .expected = VaultVersion::FixedPrecision,
         },
         {
-            .name = "V1_1, V1_2 and both cleanups: FixedPrecision",
+            .name = "V1_1, fixCleanup3_4_0 and fixCleanup3_5_0 without fixLendingProtocolV1_2: "
+                    "CashBasis",
+            .enabled = {featureLendingProtocolV1_1, fixCleanup3_4_0, fixCleanup3_5_0},
+            .expected = VaultVersion::CashBasis,
+        },
+        {
+            .name = "V1_1, V1_3 and fixLendingProtocolV1_2 without fixCleanup3_4_0: CashBasis",
+            .enabled =
+                {featureLendingProtocolV1_1, featureLendingProtocolV1_3, fixLendingProtocolV1_2},
+            .expected = VaultVersion::CashBasis,
+        },
+        {
+            .name = "V1_1, V1_3, fixCleanup3_2_0, fixCleanup3_4_0 and fixLendingProtocolV1_2: "
+                    "FixedPrecision",
             .enabled =
                 {
                     featureLendingProtocolV1_1,
-                    featureLendingProtocolV1_2,
+                    featureLendingProtocolV1_3,
                     fixCleanup3_2_0,
                     fixCleanup3_4_0,
+                    fixLendingProtocolV1_2,
                 },
             .expected = VaultVersion::FixedPrecision,
+        },
+        {
+            .name = "fixCleanup3_4_0 and fixLendingProtocolV1_2 without V1_1: Legacy",
+            .enabled = {fixCleanup3_4_0, fixLendingProtocolV1_2},
+            .expected = VaultVersion::Legacy,
         },
     };
     for (auto const& row : rows)

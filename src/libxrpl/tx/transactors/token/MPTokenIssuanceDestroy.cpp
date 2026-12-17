@@ -1,6 +1,7 @@
 #include <xrpl/tx/transactors/token/MPTokenIssuanceDestroy.h>
 
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -35,6 +36,11 @@ MPTokenIssuanceDestroy::preclaim(PreclaimContext const& ctx)
 
     if ((*sleMPT)[~sfLockedAmount].value_or(0) != 0)
         return tecHAS_OBLIGATIONS;  // LCOV_EXCL_LINE
+
+    // A loan is owed in this MPT even when no account holds any of it, and it
+    // could never be repaid without the issuance.
+    if (ctx.view.rules().enabled(fixLendingProtocolV1_2) && sleMPT->at(sfReferenceCount) != 0)
+        return tecHAS_OBLIGATIONS;
 
     return tesSUCCESS;
 }

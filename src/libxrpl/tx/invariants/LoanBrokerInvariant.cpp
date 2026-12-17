@@ -220,7 +220,7 @@ ValidLoanBroker::finalize(
 
         auto const& before = broker.brokerBefore;
 
-        if (view.rules().enabled(featureLendingProtocolV1_2))
+        if (view.rules().enabled(featureLendingProtocolV1_3))
         {
             auto const domainID = after->at(~sfDomainID);
             if (domainID && !after->isFlag(lsfLoanBrokerPrivate))

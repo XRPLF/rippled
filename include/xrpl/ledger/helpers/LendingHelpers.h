@@ -10,7 +10,9 @@
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/LedgerFormats.h>  // IWYU pragma: keep
+#include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
@@ -20,13 +22,59 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/Units.h>
 
+#include <concepts>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace xrpl {
+
+/**
+ * Runs a lending computation and returns its result, or `std::nullopt` if a
+ * value it builds is too large for the asset.
+ *
+ * Such a value throws `AmountOutOfRange` or `std::overflow_error`, depending
+ * on which check it reaches first. See `AmountOutOfRange`. Any other exception
+ * passes through. `std::overflow_error` also covers a `Number` computation
+ * that overflows on its own, so use this only where that should get the same
+ * result code.
+ *
+ * Without fixLendingProtocolV1_2 both exceptions pass through, as before the
+ * amendment.
+ *
+ * @param rules The rules of the ledger the transaction applies to.
+ * @param compute The computation to run. It takes no arguments and returns a
+ *                value.
+ *
+ * @return The result of `compute`, or `std::nullopt` if it threw one of the
+ *         two exceptions while fixLendingProtocolV1_2 is enabled.
+ */
+template <std::invocable Compute>
+    requires(!std::is_void_v<std::invoke_result_t<Compute>>)
+[[nodiscard]] std::optional<std::invoke_result_t<Compute>>
+computeIfRepresentable(Rules const& rules, Compute&& compute)
+{
+    if (!rules.enabled(fixLendingProtocolV1_2))
+        return std::invoke(std::forward<Compute>(compute));
+
+    try
+    {
+        return std::invoke(std::forward<Compute>(compute));
+    }
+    catch (AmountOutOfRange const&)
+    {
+        return std::nullopt;
+    }
+    catch (std::overflow_error const&)
+    {
+        return std::nullopt;
+    }
+}
 
 /**
  * Broker cover preclaim precision guard (fixCleanup3_2_0).
@@ -122,16 +170,74 @@ creditToPosteriorBrokerCoverScale(
  *
  * LoanPay's fee redirect into cover is a mandatory inflow and does not call
  * this check, so it can push CoverAvailable past the Open zone limit this
- * check enforces. Once that happens, every subsequent LoanBrokerCoverDeposit
- * returns tecLIMIT_EXCEEDED until the owner withdraws cover back under the
- * limit; LoanBrokerCoverWithdraw and LoanBrokerCoverClawback are unaffected.
+ * check enforces (see getVaultOpenLimit for the other uncapped inflows). Once that happens, every
+ * subsequent LoanBrokerCoverDeposit returns tecLIMIT_EXCEEDED until the owner withdraws cover back
+ * under the limit; LoanBrokerCoverWithdraw and LoanBrokerCoverClawback are unaffected.
+ *
+ * The check runs before the depositor's balance is looked at, so CoverAvailable
+ * plus the amount can pass the largest amount an XRP or MPT asset is able to
+ * hold. Post-fixLendingProtocolV1_2 such an inflow is rejected with
+ * tecLIMIT_EXCEEDED. Before it, AmountOutOfRange or std::overflow_error is
+ * thrown.
+ *
+ * @param rules The rules of the ledger the transaction applies to.
+ * @param vault The vault SLE.
+ * @param broker The LoanBroker SLE.
+ * @param amount The inflow to check. Must be in the Vault's asset and not
+ *               negative.
  */
 [[nodiscard]] TER
-checkOptionalBrokerCoverInflow(SLE::ConstRef vault, SLE::ConstRef broker, STAmount const& amount);
+checkOptionalBrokerCoverInflow(
+    Rules const& rules,
+    SLE::ConstRef vault,
+    SLE::ConstRef broker,
+    STAmount const& amount);
 
 // Lending protocol has dependencies, so capture them here.
 bool
 checkLendingProtocolDependencies(Rules const& rules, STTx const& tx);
+
+/**
+ * The LoanBroker that a Loan belongs to, and the Vault that this LoanBroker lends from.
+ */
+struct LoanBrokerAndVault
+{
+    SLE::ConstPointer broker;
+    SLE::ConstPointer vault;
+};
+
+/**
+ * Reads the LoanBroker of a Loan and the Vault of that LoanBroker.
+ *
+ * @param view Ledger view to read the two entries from.
+ * @param loanSle The Loan ledger entry.
+ * @return The two entries. Each one is null when it cannot be found.
+ */
+[[nodiscard]] LoanBrokerAndVault
+readLoanBrokerAndVault(ReadView const& view, SLE::ConstRef loanSle);
+
+/**
+ * The MPT whose issuance counts the Loans of a Vault in sfReferenceCount.
+ *
+ * A Loan is counted when fixLendingProtocolV1_2 is enabled, its Vault is FixedPrecision and
+ * the Vault's asset is an MPT. LoanSet adds the reference, the LoanPay that pays the Loan
+ * off or the LoanManage that defaults it releases the reference, and
+ * ValidMPTIssuanceReferenceCount checks both. All of them decide with this function, so
+ * that a Loan is released exactly when it was counted.
+ *
+ * This relies on every Loan of a FixedPrecision Vault being created with
+ * fixLendingProtocolV1_2 enabled. A FixedPrecision Vault needs that amendment or
+ * featureLendingProtocolV1_3 (see getVaultDefaultVersion), so featureLendingProtocolV1_3,
+ * or any later amendment that creates FixedPrecision Vaults, must not be enabled before
+ * fixLendingProtocolV1_2. A Loan of a Legacy or CashBasis Vault is never counted,
+ * whenever it was created.
+ *
+ * @param rules The active ledger rules.
+ * @param vaultSle The Vault that the Loan's LoanBroker lends from.
+ * @return The Vault's MPT if its Loans are counted, otherwise nullopt.
+ */
+[[nodiscard]] std::optional<MPTIssue>
+loanCountedIssue(Rules const& rules, SLE::ConstRef vaultSle);
 
 /**
  * The accounts and asset that LoanManage::defaultLoan's fixCleanup3_4_0
@@ -392,13 +498,19 @@ constructLoanState(SLE::ConstRef loan);
 
 Number
 computeManagementFee(
+    Rules const& rules,
     Asset const& asset,
     Number const& interest,
     TenthBips32 managementFeeRate,
     std::int32_t scale);
 
+// With fixLendingProtocolV1_2 enabled in rules, the interest is evaluated rounding
+// down, so the result is never above the exact value for the given inputs.
+// computeFullPayment rounds it up to the loan scale. Its theoretical principal
+// can be just above the exact one, so the payoff can still charge one unit more.
 Number
 computeFullPaymentInterest(
+    Rules const& rules,
     Number const& theoreticalPrincipalOutstanding,
     Number const& periodicRate,
     NetClock::TimePoint parentCloseTime,
@@ -407,9 +519,9 @@ computeFullPaymentInterest(
     std::uint32_t startDate,
     TenthBips32 closeInterestRate);
 
-// Returns true if the loan's next payment is late per protocol rules. The
-// boundary is amendment-gated: with fixCleanup3_4_0 the due date must be
-// strictly in the past, otherwise the exact due-date instant counts as late.
+// Returns true if the loan has a payment left and that payment is late. With
+// fixCleanup3_4_0 the due date must be strictly in the past, otherwise the
+// exact due-date instant counts as late.
 [[nodiscard]] bool
 isPaymentLate(ReadView const& view, SLE::ConstRef loanSle);
 
@@ -633,11 +745,33 @@ tryOverpayment(
     TenthBips16 const managementFeeRate,
     beast::Journal j);
 
+/**
+ * (1 + r)^n - 1 by binomial expansion; avoids cancellation near r = 0.
+ * @deprecated Used only by computePowerMinusOneHybrid; remove with it.
+ */
 [[nodiscard]] Number
 computePowerMinusOne(Number const& periodicRate, std::uint32_t paymentsRemaining);
 
+/**
+ * (1 + r)^n - 1 with the pre-fixLendingProtocolV1_2 evaluator.
+ * @deprecated Replays pre-amendment state; remove once fixLendingProtocolV1_2 is canonical.
+ */
 [[nodiscard]] Number
 computePowerMinusOneHybrid(Number const& periodicRate, std::uint32_t paymentsRemaining);
+
+/**
+ * (1 + r)^n - 1 in exact integer arithmetic, independent of the caller's rounding mode.
+ * Relative error is below 2^-80 before conversion, so on the Large mantissa scale the result is
+ * the nearest Number except within 2^-80 of a rounding boundary; the Small scale rounds twice.
+ * Cost grows with r * n (intermediates have about 1.44 * r * n bits).
+ * @param r The periodic rate. Must not be negative (asserted); a release build returns 0 for a
+ *        negative r.
+ * @param n The number of periods.
+ * @return (1 + r)^n - 1: 0 when r == 0 or n == 0, and r itself when n == 1.
+ * @throws std::overflow_error if r * n exceeds 75,000.
+ */
+[[nodiscard]] Number
+computePowerMinusOneExact(Number const& r, std::uint32_t n);
 
 [[nodiscard]] Number
 computePaymentFactor(
@@ -647,6 +781,7 @@ computePaymentFactor(
 
 std::pair<Number, Number>
 computeInterestAndFeeParts(
+    Rules const& rules,
     Asset const& asset,
     Number const& interest,
     TenthBips16 managementFeeRate,
@@ -672,6 +807,18 @@ loanLatePaymentInterest(
     TenthBips32 lateInterestRate,
     NetClock::TimePoint parentCloseTime,
     std::uint32_t nextPaymentDueDate);
+
+// Late interest charged once per overdue second over a catch-up of several late
+// instalments: principalOutstanding for at most one paymentInterval, and
+// principalRepaid (the principal this payment repays) for the rest.
+Number
+loanLatePaymentInterest(
+    Number const& principalOutstanding,
+    Number const& principalRepaid,
+    TenthBips32 lateInterestRate,
+    NetClock::time_point parentCloseTime,
+    std::uint32_t nextPaymentDueDate,
+    std::uint32_t paymentInterval);
 
 Number
 loanAccruedInterest(
@@ -716,6 +863,31 @@ operator-(LoanState const& lhs, detail::LoanStateDeltas const& rhs);
 LoanState
 operator+(LoanState const& lhs, detail::LoanStateDeltas const& rhs);
 
+/**
+ * Scheduled TotalValueOutstanding: periodicPayment * paymentsRemaining on loanScale,
+ * rounded as LoanSet does (upward with interest, to nearest when periodicRate == 0).
+ *
+ * This is the value at a point in the payment schedule. A new loan's value comes from
+ * computeLoanProperties instead: post-fixLendingProtocolV1_2 a zero-interest loan is worth its
+ * principal, which this product can miss by a unit.
+ *
+ * @param asset The loan asset.
+ * @param periodicPayment The unrounded payment due each period.
+ * @param periodicRate The interest rate per period. Only selects the rounding: upward when it is
+ *        not zero, to nearest when it is zero.
+ * @param paymentsRemaining The number of payments left.
+ * @param loanScale The exponent an IOU result is rounded to. XRP and MPT results are whole units.
+ * @return The product, first rounded to an amount of the asset and then to loanScale, both in the
+ *         rounding direction periodicRate selects.
+ */
+Number
+scheduledValue(
+    Asset const& asset,
+    Number const& periodicPayment,
+    Number const& periodicRate,
+    std::uint32_t paymentsRemaining,
+    std::int32_t loanScale);
+
 LoanProperties
 computeLoanProperties(
     Rules const& rules,
@@ -739,6 +911,20 @@ computeLoanProperties(
 
 bool
 isRounded(Asset const& asset, Number const& value, std::int32_t scale);
+
+/**
+ * @brief Checks that a payment total is within the size limit for the asset.
+ *
+ * An IOU total must be below 10^(16 + loanScale), an MPT total at most kMaxMpTokenAmount, and an
+ * XRP total at most kInitialXrp in drops.
+ *
+ * @param asset The loan asset. Selects the limit.
+ * @param total The total to check, in units of the asset (drops for XRP).
+ * @param loanScale The loan scale, an exponent. Only used for an IOU.
+ * @return true if the total is within the limit.
+ */
+[[nodiscard]] bool
+fitsAtLoanScale(Asset const& asset, Number const& total, std::int32_t loanScale);
 
 // Indicates what type of payment is being made.
 // regular, late, and full are mutually exclusive.
