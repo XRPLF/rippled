@@ -16,7 +16,7 @@ runs:
   using: composite
   steps:
     # A tag names its own version. Anything else is a development build named by
-    # its commit hash, matching what cmake/XrplVersion.cmake derives: the head of
+    # its commit hash, matching what cmake/Version.cmake derives: the head of
     # a pull request rather than the merge commit GitHub creates for it.
     - name: Determine version
       id: version
