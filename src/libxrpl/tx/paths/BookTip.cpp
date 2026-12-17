@@ -24,7 +24,7 @@ BookTip::step(beast::Journal j)
     {
         if (entry_)
         {
-            // TODO: Handle the result of removeFromLedger.
+            // TODO: Handle the result of removeFromLedger (XRPLF/xrpld#8979).
             std::ignore = OfferEntryW(entry_->key(), view_, j).removeFromLedger();
             entry_ = nullptr;
         }

@@ -2057,8 +2057,7 @@ private:
                 {
                     if (OfferEntryW ok(o, sb, flowJournal); ok)
                     {
-                        // TODO: Handle the result of removeFromLedger.
-                        std::ignore = ok.removeFromLedger();
+                        BEAST_EXPECT(isTesSuccess(ok.removeFromLedger()));
                     }
                 }
                 sb.apply(view);

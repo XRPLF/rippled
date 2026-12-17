@@ -48,7 +48,6 @@
 #include <set>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <vector>
 
 namespace xrpl::test {
@@ -521,8 +520,7 @@ struct Flow_test : public beast::unit_test::Suite
                 {
                     if (OfferEntryW ok(o, sb, flowJournal); ok)
                     {
-                        // TODO: Handle the result of removeFromLedger.
-                        std::ignore = ok.removeFromLedger();
+                        BEAST_EXPECT(isTesSuccess(ok.removeFromLedger()));
                     }
                 }
                 sb.apply(view);

@@ -44,7 +44,6 @@
 #include <initializer_list>
 #include <optional>
 #include <string>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -382,8 +381,7 @@ struct FlowMPT_test : public beast::unit_test::Suite
                     {
                         if (OfferEntryW ok(o, sb, flowJournal); ok)
                         {
-                            // TODO: Handle the result of removeFromLedger.
-                            std::ignore = ok.removeFromLedger();
+                            BEAST_EXPECT(isTesSuccess(ok.removeFromLedger()));
                         }
                     }
                     sb.apply(view);

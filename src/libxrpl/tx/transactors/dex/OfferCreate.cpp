@@ -589,12 +589,12 @@ OfferCreate::flowCross(
                 : EraseMode::Persistent;
             if (OfferEntryW otr(toRemove, psb, j_); otr)
             {
-                // TODO: Handle the result of removeFromLedger.
+                // TODO: Handle the result of removeFromLedger (XRPLF/xrpld#8979).
                 std::ignore = otr.removeFromLedger(eraseMode);
             }
             if (OfferEntryW otr(toRemove, psbCancel, j_); otr)
             {
-                // TODO: Handle the result of removeFromLedger.
+                // TODO: Handle the result of removeFromLedger (XRPLF/xrpld#8979).
                 std::ignore = otr.removeFromLedger(eraseMode);
             }
         }

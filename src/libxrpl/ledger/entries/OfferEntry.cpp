@@ -1,5 +1,6 @@
 #include <xrpl/ledger/entries/OfferEntry.h>
 
+#include <xrpl/basics/Log.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
@@ -37,6 +38,8 @@ OfferEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
     {
         // LCOV_EXCL_START
         UNREACHABLE("xrpl::OfferEntry::removeFromLedger : owner directory removal failed");
+        JLOG(this->journal().fatal())
+            << "OfferEntry::removeFromLedger: Unable to delete Offer from owner directory.";
         return tefBAD_LEDGER;
         // LCOV_EXCL_STOP
     }
@@ -45,6 +48,8 @@ OfferEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
     {
         // LCOV_EXCL_START
         UNREACHABLE("xrpl::OfferEntry::removeFromLedger : book directory removal failed");
+        JLOG(this->journal().fatal())
+            << "OfferEntry::removeFromLedger: Unable to delete Offer from book directory.";
         return tefBAD_LEDGER;
         // LCOV_EXCL_STOP
     }
@@ -68,6 +73,8 @@ OfferEntry<ViewT>::removeFromLedger(EraseMode eraseMode)
                 UNREACHABLE(
                     "xrpl::OfferEntry::removeFromLedger : additional book directory removal "
                     "failed");
+                JLOG(this->journal().fatal()) << "OfferEntry::removeFromLedger: Unable to delete "
+                                                 "Offer from additional book directory.";
                 return tefBAD_LEDGER;
                 // LCOV_EXCL_STOP
             }

@@ -1338,7 +1338,7 @@ removeUnfundedOffers(ApplyView& view, std::vector<UInt256> const& offers, beast:
         if (auto sleOffer = OfferEntryW(index, view, viewJ))
         {
             // offer is unfunded
-            // TODO: Handle the result of removeFromLedger.
+            // TODO: Handle the result of removeFromLedger (XRPLF/xrpld#8979).
             std::ignore = sleOffer.removeFromLedger();
             if (++removed == kUnfundedOfferRemoveLimit)
                 return;
@@ -1615,7 +1615,7 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
         switch (sle->getType())
         {
             case ltOFFER:
-                // TODO: Handle the result of removeFromLedger.
+                // TODO: Handle the result of removeFromLedger (XRPLF/xrpld#8979).
                 std::ignore = OfferEntryW(key, view(), viewJ).removeFromLedger();
                 break;
             case ltNFTOKEN_OFFER:
