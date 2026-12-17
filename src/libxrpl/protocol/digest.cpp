@@ -605,7 +605,7 @@ struct HashState
 {
     std::array<typename Algorithm::Word, Algorithm::kInit.size()> words;
     std::array<unsigned char, Algorithm::kBlockSize> buffer;
-    std::uint64_t length;  // The number of bytes appended so far.
+    std::uint64_t length;  // The number of bytes appended so far. Messages stay below 2^64 bytes.
 };
 
 /**
@@ -709,11 +709,17 @@ finishMessage(HashState<Algorithm>& state) noexcept
         pos = 0;
     }
     std::memset(state.buffer.data() + pos, 0, kBlock - pos);
-    // The length is in the last 8 bytes of the block. The SHA-512 length field is 16 bytes wide,
-    // and its first 8 bytes stay zero.
+    // The length in bits is the byte count times 8. Its low 64 bits are in the last 8 bytes of the
+    // block. The SHA-512 length field is 16 bytes wide, and its first 8 bytes get the high bits.
     std::uint64_t const bits =
-        conditional_reverse<order::native, Algorithm::kOrder>(state.length * 8);
+        conditional_reverse<order::native, Algorithm::kOrder>(state.length << 3);
     std::memcpy(state.buffer.data() + kBlock - sizeof(bits), &bits, sizeof(bits));
+    if constexpr (Algorithm::kLengthSize == 16)
+    {
+        std::uint64_t const high =
+            conditional_reverse<order::native, Algorithm::kOrder>(state.length >> 61);
+        std::memcpy(state.buffer.data() + kBlock - 16, &high, sizeof(high));
+    }
     Algorithm::compress(state.words.data(), state.buffer.data(), 1);
 
     std::array<std::uint8_t, Algorithm::kDigestWords * sizeof(typename Algorithm::Word)> digest{};
