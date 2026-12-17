@@ -57,9 +57,6 @@ endfunction()
 function(_verify_add_headers target dir)
 endfunction()
 
-function(setup_protocol_autogen)
-endfunction()
-
 function(target_link_modules parent scope)
 endfunction()
 

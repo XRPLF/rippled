@@ -189,7 +189,7 @@ install ccache --version 4.11.3 --allow-downgrade`.
 The protocol wrapper classes in `include/xrpl/protocol_autogen/` are generated
 from macro definition files in `include/xrpl/protocol/detail/`. If you modify
 the macro files (e.g. `transactions.macro`, `ledger_entries.macro`) or the
-generation scripts/templates in `cmake/scripts/codegen/`, you need to regenerate the
+generation scripts/templates in `codegen/`, you need to regenerate the
 files:
 
 ```
@@ -201,7 +201,7 @@ The same targets are also available as a standalone project, which does not
 need the dependencies to be configured first:
 
 ```
-cmake -S cmake/codegen -B build/codegen
+cmake -S codegen -B build/codegen
 cmake --build build/codegen --target setup_code_gen
 cmake --build build/codegen --target code_gen
 ```
