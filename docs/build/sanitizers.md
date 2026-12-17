@@ -10,6 +10,8 @@ Corresponding suppression files are located in the `sanitizers/suppressions` dir
 > Do not mix Address and Thread sanitizers - they are incompatible.
 > Memory sanitizer cannot be mixed with either of them, and it needs Clang on Linux.
 > Also, we don't yet support MSVC sanitizers, so this is only for Clang/GCC builds.
+> Sanitizer builds use the system allocator, so they cannot enable the
+> [`jemalloc`](../../BUILD.md#jemalloc) option.
 
 - [Sanitizer Configuration for Xrpld](#sanitizer-configuration-for-xrpld)
   - [Building with Sanitizers](#building-with-sanitizers)

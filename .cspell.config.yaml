@@ -190,6 +190,7 @@ words:
   - isystem
   - itype
   - jemalloc
+  - jeprof
   - jlog
   - journalctl
   - jtnofill
