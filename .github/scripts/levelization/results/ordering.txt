@@ -99,6 +99,7 @@ test.consensus > xrpl.protocol
 test.consensus > xrpl.shamap
 test.consensus > xrpl.tx
 test.core > test.jtx
+test.core > tests.libxrpl
 test.core > test.unit_test
 test.core > xrpl.basics
 test.core > xrpl.config
