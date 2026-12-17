@@ -1005,6 +1005,20 @@ TRANSACTION(ttCONFIDENTIAL_MPT_CLAWBACK, 89, ConfidentialMPTClawback,
     {sfZKProof, SoeRequired},
 }))
 
+/** This transaction type moves an EC-ElGamal confidential MPT balance to a lattice one. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/token/ConfidentialMPTMigrate.h>
+#endif
+TRANSACTION(ttCONFIDENTIAL_MPT_MIGRATE, 254, ConfidentialMPTMigrate,
+    ({.amendment = featureConfidentialMPTMigration}),
+    ({
+    {sfMPTokenIssuanceID, SoeRequired},
+    {sfHolderEncryptionKey, SoeRequired},
+    {sfHolderEncryptedAmount, SoeRequired},
+    {sfIssuerEncryptedAmount, SoeRequired},
+    {sfZKProof, SoeRequired},
+}))
+
 /** This transaction transfers sponsorship on an object/account. */
 #if TRANSACTION_INCLUDE
 #   include <xrpl/tx/transactors/sponsor/SponsorshipTransfer.h>

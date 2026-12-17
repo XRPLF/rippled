@@ -14,6 +14,7 @@
 #include <xrpl/protocol/STBlob.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
@@ -33,6 +34,7 @@
 #include <initializer_list>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace xrpl {
@@ -145,6 +147,35 @@ getRefreshContextHash(
     s.add32(sequence);
     s.add32(version);
     return sha512Half(s.slice());
+}
+
+UInt256
+getMigrateBinding(STTx const& tx, SLE const& issuance, SLE const& mptoken)
+{
+    Serializer s(58);
+    s.add16(safeCast<std::uint16_t>(ttCONFIDENTIAL_MPT_MIGRATE));
+    s.addBitString(tx[sfAccount]);
+    s.addBitString(tx[sfMPTokenIssuanceID]);
+    s.add32(tx.getSeqProxy().value());
+    s.add32(mptoken[~sfConfidentialBalanceVersion].value_or(0));
+    auto const context = sha512Half(s.slice());
+
+    // SHA-256, because the program of the receipt computes this hash too, and
+    // its virtual machine has that hash built in.
+    static constexpr std::string_view kDomain = "XRPL-ConfidentialMPTMigrate-v1";
+    Sha256Hasher hasher;
+    hasher(kDomain.data(), kDomain.size());
+    hasher(context.data(), context.size());
+    for (Slice const field :
+         {Slice{mptoken[sfHolderEncryptionKey]},
+          Slice{mptoken[sfConfidentialBalanceSpending]},
+          Slice{mptoken[sfConfidentialBalanceInbox]},
+          Slice{tx[sfHolderEncryptionKey]},
+          Slice{issuance[sfIssuerEncryptionKey]},
+          Slice{tx[sfHolderEncryptedAmount]},
+          Slice{tx[sfIssuerEncryptedAmount]}})
+        hasher(field.data(), field.size());
+    return UInt256::fromVoid(static_cast<Sha256Hasher::result_type>(hasher).data());
 }
 
 UInt256

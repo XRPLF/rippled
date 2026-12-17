@@ -23,8 +23,24 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <initializer_list>
 
 namespace xrpl {
+
+namespace {
+
+// Under ConfidentialMPTMigration and ConfidentialTransferLattice: the issuance
+// holds an issuer key that is not a lattice key. A lattice key may replace it.
+bool
+isIssuerKeyMigration(ReadView const& view, SLE const& issuance)
+{
+    return view.rules().enabled(featureConfidentialMPTMigration) &&
+        view.rules().enabled(featureConfidentialTransferLattice) &&
+        issuance.isFieldPresent(sfIssuerEncryptionKey) &&
+        !readLatticeKey(issuance, sfIssuerEncryptionKey);
+}
+
+}  // namespace
 
 bool
 MPTokenIssuanceSet::checkExtraFeatures(PreflightContext const& ctx)
@@ -268,6 +284,12 @@ MPTokenIssuanceSet::preclaim(PreclaimContext const& ctx)
     bool const sleHasIssuerKey = sleMptIssuance->isFieldPresent(sfIssuerEncryptionKey);
     bool const sleHasAuditorKey = sleMptIssuance->isFieldPresent(sfAuditorEncryptionKey);
 
+    // Under ConfidentialMPTMigration, a lattice key replaces a stored key that
+    // is not a lattice key, at any confidential outstanding amount. Each
+    // holder then moves its balance with a ConfidentialMPTMigrate.
+    bool const migratesIssuerKey =
+        txHasIssuerKey && isIssuerKeyMigration(ctx.view, *sleMptIssuance);
+
     if (canRotateKey)
     {
         // Post-ConfidentialMPTKeyRotation amendment, the encryption keys can be updated.
@@ -304,7 +326,7 @@ MPTokenIssuanceSet::preclaim(PreclaimContext const& ctx)
     {
         // Pre-ConfidentialMPTKeyRotation amendment, the encryption keys can not be updated.
         // cannot update issuer public key
-        if (txHasIssuerKey && sleHasIssuerKey)
+        if (txHasIssuerKey && sleHasIssuerKey && !migratesIssuerKey)
             return tecNO_PERMISSION;
 
         // cannot update auditor public key
@@ -337,8 +359,16 @@ MPTokenIssuanceSet::preclaim(PreclaimContext const& ctx)
 
     // Pre-ConfidentialMPTKeyRotation amendment, keys cannot be uploaded while
     // COA > 0. Post-amendment they can be uploaded even if COA > 0.
-    if (!canRotateKey && (txHasIssuerKey || txHasAuditorKey) && hasConfidentialOA)
+    if (!canRotateKey && (txHasIssuerKey || txHasAuditorKey) && hasConfidentialOA &&
+        !migratesIssuerKey)
         return tecNO_PERMISSION;  // LCOV_EXCL_LINE
+
+    // After the key moves, the confidential amount rises only by a lattice
+    // Convert, which holds the same cap. So no balance that moves passes what
+    // a lattice ciphertext holds.
+    if (migratesIssuerKey &&
+        (*sleMptIssuance)[~sfConfidentialOutstandingAmount].value_or(0) > kLatticeMaxAmount)
+        return tecLIMIT_EXCEEDED;
 
     // Enabling confidential balances when COA > 0 is not permitted, regardless of
     // ConfidentialMPTKeyRotation.
@@ -496,6 +526,20 @@ MPTokenIssuanceSet::doApply()
         // this should be under the amendment guard.
         if (canRotateKey && sle->getType() != ltMPTOKEN_ISSUANCE)
             return tecINTERNAL;  // LCOV_EXCL_LINE
+
+        // The move to a lattice key. The lattice path has no auditor and no
+        // key rotation, so the fields of both go.
+        if (keyField == sfIssuerEncryptionKey && isIssuerKeyMigration(view(), *sle))
+        {
+            (*sle)[keyField] = *pubKey;
+            for (auto const* field : std::initializer_list<SField const*>{
+                     &sfAuditorEncryptionKey,
+                     &sfIssuerKeyEpoch,
+                     &sfAuditorKeyEpoch,
+                     &sfInitialIssuerEncryptionKey})
+                sle->makeFieldAbsent(*field);
+            return tesSUCCESS;
+        }
 
         // NOTE: presence must be checked before the key is overwritten below.
         if (sle->isFieldPresent(keyField))

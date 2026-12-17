@@ -9,6 +9,7 @@
 #include <xrpl/protocol/STInteger.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/UintTypes.h>
@@ -195,6 +196,32 @@ getRefreshContextHash(
     UInt192 const& issuanceID,
     std::uint32_t sequence,
     std::uint32_t version);
+
+/**
+ * @brief Generates the binding of a ConfidentialMPTMigrate: the value that
+ * the receipt in its sfZKProof must hold as its output.
+ *
+ * SHA-256 of these bytes in this order: the 30 ASCII bytes
+ * "XRPL-ConfidentialMPTMigrate-v1"; the context (32 bytes); the stored
+ * sfHolderEncryptionKey, sfConfidentialBalanceSpending and
+ * sfConfidentialBalanceInbox of the MPToken; the sfHolderEncryptionKey of the
+ * transaction; the sfIssuerEncryptionKey of the issuance; the
+ * sfHolderEncryptedAmount and the sfIssuerEncryptedAmount of the
+ * transaction. The context is the SHA-512 half of the 58 bytes:
+ * ttCONFIDENTIAL_MPT_MIGRATE (2 bytes), the account, the issuance ID, the
+ * sequence and the balance version (4 bytes each), big-endian.
+ *
+ * No length is hashed, so the caller checks the length of each field first:
+ * 33, 66 and 66 bytes for the stored EC values, and the lattice lengths for
+ * the others.
+ *
+ * @param tx       The ConfidentialMPTMigrate transaction.
+ * @param issuance The MPTokenIssuance, with a lattice sfIssuerEncryptionKey.
+ * @param mptoken  The holder's MPToken, with its EC key and balances.
+ * @return The binding.
+ */
+UInt256
+getMigrateBinding(STTx const& tx, SLE const& issuance, SLE const& mptoken);
 
 /**
  * @brief Parses an ElGamal ciphertext into two secp256k1 public key components.

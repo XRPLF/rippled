@@ -614,6 +614,13 @@ constexpr std::size_t kLatticeMaxProofLength = 49'152;
 constexpr std::uint32_t kLatticeFeeMultiplier = 34;
 
 /**
+ * Under ConfidentialMPTMigration, the length of the receipt that starts the
+ * sfZKProof of a ConfidentialMPTMigrate: each receipt of its program has this
+ * length. The register proof of the new key follows it.
+ */
+constexpr std::size_t kMigrateReceiptLength = 223'290;
+
+/**
  * Maximum value a confidential MPT key epoch may reach.
  */
 constexpr std::uint32_t kMaxKeyEpoch = std::numeric_limits<std::uint32_t>::max();
