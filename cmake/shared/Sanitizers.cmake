@@ -12,6 +12,8 @@
    The flags apply to every target created afterwards.
    The runtime options and suppressions in sanitizers/suppressions
    are compiled into every executable.
+   With Clang, sanitizers/suppressions/sanitizer-ignorelist.txt is the ignore list.
+   All these files are required.
 #]===================================================================]
 
 include_guard(GLOBAL)
@@ -38,12 +40,16 @@ set(suppressions_dir "${PROJECT_SOURCE_DIR}/sanitizers/suppressions")
 
 if(is_any_clang)
     set(project_ignorelist "${suppressions_dir}/sanitizer-ignorelist.txt")
-    if(EXISTS "${project_ignorelist}")
-        list(
-            APPEND sanitizers_compiler_flags
-            "-fsanitize-ignorelist=${project_ignorelist}"
+    if(NOT EXISTS "${project_ignorelist}")
+        message(
+            FATAL_ERROR
+            "Sanitizer ignore list not found: ${project_ignorelist}"
         )
     endif()
+    list(
+        APPEND sanitizers_compiler_flags
+        "-fsanitize-ignorelist=${project_ignorelist}"
+    )
 
     # The check reports defined behavior, which the dependencies use by design.
     # The project compiles the headers of the dependencies,
