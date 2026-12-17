@@ -14,6 +14,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/DelegateEntry.h>
 #include <xrpl/ledger/entries/SignerListEntry.h>
+#include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
@@ -489,8 +490,7 @@ Transactor::checkSponsor(ReadView const& view, STTx const& tx)
 
     // If the transaction contains sfDelegate, the Sponsorship object should be
     // between the sponsor and the delegate.
-    auto const sponsorshipSle =
-        view.read(keylet::sponsorship(tx.getAccountID(sfSponsor), tx.getInitiator()));
+    SponsorshipEntryR const sponsorshipSle(tx.getAccountID(sfSponsor), tx.getInitiator(), view);
 
     // sponsorship object missing for pre-funded (no co-signing) tx
     if (!sponsorshipSle)
