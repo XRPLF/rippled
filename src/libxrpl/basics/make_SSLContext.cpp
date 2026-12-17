@@ -20,6 +20,7 @@
 #include <openssl/x509v3.h>
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <ctime>
 #include <exception>
@@ -47,7 +48,7 @@ namespace openssl::detail {
  * @note If you increase the number of bits you need to generate new
  *       default DH parameters and update defaultDH  accordingly.
  */
-int gDefaultRsaKeyBits = 2048;
+constexpr std::size_t kDefaultRsaKeyBits = 2048;
 
 /**
  * The default DH parameters.
@@ -103,7 +104,7 @@ initAnonymous(boost::asio::ssl::context& context)
 
     // The key uses the default public exponent 65537 (RSA_F4).
     static auto kDefaultEphemeralPrivateKey = [] {
-        auto pkey = EVP_RSA_gen(static_cast<unsigned int>(gDefaultRsaKeyBits));
+        auto pkey = EVP_RSA_gen(kDefaultRsaKeyBits);
 
         if (pkey == nullptr)
             logicError("EVP_RSA_gen failed");
