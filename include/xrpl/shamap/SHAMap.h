@@ -368,12 +368,36 @@ public:
     std::vector<std::pair<SHAMapNodeID, UInt256>>
     getMissingNodes(int maxNodes, SHAMapSyncFilter const* filter);
 
+    /**
+     * @brief Collect a node and some of its descendants in wire form for a peer.
+     *
+     * The walk descends `depth` levels below `wanted`, and follows an inner
+     * node with a single child without spending a level. It appends nodes to
+     * `data` until `data` holds `maxNodes` of them, so the reply stays bounded
+     * however the tree below `wanted` fans out. The requester asks for a node
+     * left out on a later round trip.
+     *
+     * @note `maxNodes` counts the nodes that `data` holds at the call.
+     *
+     * @param wanted The position of the node asked for.
+     * @param data Receives the nodes, the one asked for first. It is unchanged
+     *        when the result is false.
+     * @param fatLeaves Whether to include the leaves that the walk reaches
+     *        below `wanted`.
+     * @param depth How many levels below `wanted` to include.
+     * @param maxNodes The size that `data` does not grow past.
+     * @return false if `wanted` is not in the map or is an empty inner node,
+     *         true otherwise, also when `data` has no room for a node.
+     * @throws SHAMapMissingNode If a node of the walk is not in the node
+     *         store. `data` then holds the nodes collected before it.
+     */
     [[nodiscard]] bool
     getNodeFat(
         SHAMapNodeID const& wanted,
         std::vector<SHAMapNodeData>& data,
         bool fatLeaves,
-        std::uint32_t depth) const;
+        std::uint32_t depth,
+        std::size_t maxNodes) const;
 
     /**
      * Get the proof path of the key. The proof path is every node on the path

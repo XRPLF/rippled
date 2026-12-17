@@ -27,6 +27,7 @@ C++ conventions: see [docs/cpp/guidelines.md](./docs/cpp/guidelines.md).
 Formatting: see [docs/cpp/formatting.md](./docs/cpp/formatting.md).
 `XRPL_ASSERT`/`UNREACHABLE` contracts: see [docs/cpp/antithesis.md](./docs/cpp/antithesis.md).
 Commit messages: see [CONTRIBUTING.md](./CONTRIBUTING.md#good-commit-messages).
+CMake files: see [cmake/AGENTS.md](./cmake/AGENTS.md).
 
 Comment rules: see [docs/cpp/guidelines.md](./docs/cpp/guidelines.md#comments); they apply to comments in any language.
 
@@ -37,6 +38,10 @@ The "Trivial" label means a PR needs one approval instead of two (see [CONTRIBUT
 ## Architecture
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the directory-by-directory map of the codebase.
+
+## Naming
+
+The project, the server, and its binary are named `xrpld`. Use `xrpld` in new code, comments, and docs.
 
 ## Keeping docs current
 
