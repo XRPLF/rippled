@@ -2958,10 +2958,11 @@ NetworkOPsImp::setMode(OperatingMode om, std::string_view reason)
     if ((om > OperatingMode::CONNECTED) && isBlocked())
         om = OperatingMode::CONNECTED;
 
-    if (mode_ == om)
+    OperatingMode const prevMode = mode_.exchange(om, std::memory_order_relaxed);
+    if (prevMode == om)
         return;
 
-    auto const sink = om < mode_ ? journal_.warn() : journal_.info();
+    auto const sink = om < prevMode ? journal_.warn() : journal_.info();
     mode_ = om;
 
     accounting_.mode(om);
