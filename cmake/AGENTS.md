@@ -71,4 +71,4 @@ Format and lint with `prek run --files <files>` (`gersemi` and `cspell`).
 Then configure in a fresh build directory, build,
 and run `cmake --build . --target verify-headers`.
 Also configure the variants your change affects,
-for example `-Dcoverage=ON`, `-Dunity=ON`, `-Donly_docs=ON` or a sanitizer build.
+for example `-Dcoverage=ON`, `-Dunity=ON`, `-Ddocs_only=ON` or a sanitizer build.

@@ -282,7 +282,7 @@ Options passed with `-D` take precedence.
 | `benchmark`         | ON      | Build the benchmarks.             |
 | `rust`              | OFF     | Build the Rust crates.            |
 | `validator_keys`    | OFF     | Build the `validator-keys` tool.  |
-| `only_docs`         | OFF     | Configure only the `docs` target. |
+| `docs_only`         | OFF     | Configure only the `docs` target. |
 | `BUILD_SHARED_LIBS` | OFF     | Build shared libraries (Linux).   |
 
 #### Rust crates
