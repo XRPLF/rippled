@@ -1,0 +1,28 @@
+[package]
+name = "recover-guest"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+risc0-zkvm = { version = "=3.2.0", default-features = false, features = ["std"] }
+sha2 = { version = "0.10", default-features = false }
+ripemd = { version = "0.1", default-features = false }
+k256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdsa"] }
+curve25519-dalek = { version = "4", default-features = false }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+
+[profile.release]
+opt-level = 3
+lto = true
+
+# The vendor's forks of the curve crates. They call the zkVM big-integer precompile:
+# the secp256k1 seed form runs 307,031 cycles with them and 6,759,022 without.
+# The patched k256 needs the `ecdsa` feature to compile.
+[patch.crates-io]
+k256 = { git = "https://github.com/risc0/RustCrypto-elliptic-curves", tag = "k256/v0.13.4-risczero.1" }
+curve25519-dalek = { git = "https://github.com/risc0/curve25519-dalek", tag = "curve25519-4.1.3-risczero.0" }
+crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", tag = "v0.5.5-risczero.0" }

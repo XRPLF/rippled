@@ -38,6 +38,14 @@ constexpr std::size_t kTxMinSizeBytes = 32;
 constexpr std::size_t kTxMaxSizeBytes = megabytes(1);
 
 /**
+ * The largest seed proof, in bytes, that a QuantumRecover transaction carries in ZKProof.
+ *
+ * A proof is a RISC Zero succinct receipt of 223,330 bytes; the limit is that size plus 10%.
+ * `MAX_PROOF_BYTES` of crates/recover holds the same value.
+ */
+constexpr std::size_t kMaxRecoveryProofBytes = 245'663;
+
+/**
  * The maximum number of unfunded offers to delete at once
  */
 constexpr std::size_t kUnfundedOfferRemoveLimit = 1000;

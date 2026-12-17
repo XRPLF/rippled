@@ -1,0 +1,22 @@
+[package]
+name = "recover-prove"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+members = ["methods"]
+
+[dependencies]
+anyhow = "1"
+bincode = "1.3"
+bs58 = { version = "0.5", features = ["check"] }
+hex = "0.4"
+recover-methods = { path = "methods" }
+risc0-zkvm = { version = "=3.2.0" }
+sha2 = "0.10"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+
+[profile.release]
+opt-level = 3

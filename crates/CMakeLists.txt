@@ -83,4 +83,5 @@ function(add_xrpl_crate name)
 endfunction()
 
 add_xrpl_crate(rs_hello_world CRATE rs_hello_world FILES lib.rs)
+add_xrpl_crate(rs_recover CRATE rs_recover FILES lib.rs)
 add_xrpl_crate(rs_shrincs CRATE rs_shrincs FILES lib.rs)

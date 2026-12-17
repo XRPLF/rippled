@@ -12,6 +12,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 rs-hello_world = { path = "../hello_world" }
+rs-recover = { path = "../recover" }
 rs-shrincs = { path = "../shrincs" }
 
 [lints]

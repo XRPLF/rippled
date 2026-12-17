@@ -72,6 +72,7 @@ target_link_libraries(
         secp256k1::secp256k1
         sphincs::sphincs
         NIH::dilithium2_ref
+        rs_recover_cxxbridge
         rs_shrincs_cxxbridge
         xrpl.libpb
         xxHash::xxhash

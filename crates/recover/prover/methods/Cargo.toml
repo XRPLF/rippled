@@ -1,0 +1,13 @@
+[package]
+name = "recover-methods"
+version = "0.1.0"
+edition = "2024"
+
+[build-dependencies]
+risc0-build = "=3.0.8"
+
+[package.metadata.risc0]
+methods = ["../../guest"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }

@@ -1,5 +1,8 @@
 [workspace]
-members = ["hello_world", "shrincs", "xrpl"]
+members = ["hello_world", "recover", "shrincs", "xrpl"]
+# The derivation program and the prover of crates/recover need the RISC Zero
+# toolchain. Each is a workspace of its own, so the xrpld build does not.
+exclude = ["recover/guest", "recover/prover"]
 resolver = "3"
 
 [workspace.dependencies]

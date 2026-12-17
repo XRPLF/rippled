@@ -2,4 +2,5 @@
 
 // Links each crate, with the C++ functions of its cxx bridge, into this static library.
 pub use rs_hello_world;
+pub use rs_recover;
 pub use rs_shrincs;
