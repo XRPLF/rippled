@@ -25,82 +25,124 @@ namespace xrpl {
 //------------------------------------------------------------------------------
 
 /**
- * RIPEMD-160 digest
+ * @brief RIPEMD-160 digest.
  *
- * @note This uses the OpenSSL implementation
+ * The state is a fixed-size buffer inside the object, so the hasher needs no heap and a copy
+ * continues the same message.
  */
-struct OpensslRipemd160Hasher
+struct Ripemd160Hasher
 {
+private:
+    alignas(std::uint64_t) unsigned char ctx_[96]{};
+
 public:
     static constexpr auto kEndian = boost::endian::order::native;
 
     using ResultType = std::array<std::uint8_t, 20>;
 
-    OpensslRipemd160Hasher();
+    /**
+     * @brief Start a new message.
+     */
+    Ripemd160Hasher();
 
+    /**
+     * @brief Append bytes to the message.
+     *
+     * @param data The bytes to append. May be null if size is zero.
+     * @param size The number of bytes to append.
+     */
     void
     operator()(void const* data, std::size_t size) noexcept;
 
+    /**
+     * @brief Finish the message and return its digest.
+     *
+     * @return The RIPEMD-160 digest of all bytes appended so far.
+     * @note The hasher is finished afterwards. Do not append to it or convert it again.
+     */
     explicit
     operator ResultType() noexcept;
-
-private:
-    char ctx_[96]{};
 };
 
 /**
- * SHA-512 digest
+ * @brief SHA-512 digest.
  *
- * @note This uses the OpenSSL implementation
+ * The state is a fixed-size buffer inside the object, so the hasher needs no heap and a copy
+ * continues the same message.
  */
-struct OpensslSha512Hasher
+struct Sha512Hasher
 {
+private:
+    alignas(std::uint64_t) unsigned char ctx_[216]{};
+
 public:
     static constexpr auto kEndian = boost::endian::order::native;
 
     using ResultType = std::array<std::uint8_t, 64>;
 
-    OpensslSha512Hasher();
+    /**
+     * @brief Start a new message.
+     */
+    Sha512Hasher();
 
+    /**
+     * @brief Append bytes to the message.
+     *
+     * @param data The bytes to append. May be null if size is zero.
+     * @param size The number of bytes to append.
+     */
     void
     operator()(void const* data, std::size_t size) noexcept;
 
+    /**
+     * @brief Finish the message and return its digest.
+     *
+     * @return The SHA-512 digest of all bytes appended so far.
+     * @note The hasher is finished afterwards. Do not append to it or convert it again.
+     */
     explicit
     operator ResultType() noexcept;
-
-private:
-    char ctx_[216]{};
 };
 
 /**
- * SHA-256 digest
+ * @brief SHA-256 digest.
  *
- * @note This uses the OpenSSL implementation
+ * The state is a fixed-size buffer inside the object, so the hasher needs no heap and a copy
+ * continues the same message.
  */
-struct OpensslSha256Hasher
+struct Sha256Hasher
 {
+private:
+    alignas(std::uint64_t) unsigned char ctx_[112]{};
+
 public:
     static constexpr auto kEndian = boost::endian::order::native;
 
     using ResultType = std::array<std::uint8_t, 32>;
 
-    OpensslSha256Hasher();
+    /**
+     * @brief Start a new message.
+     */
+    Sha256Hasher();
 
+    /**
+     * @brief Append bytes to the message.
+     *
+     * @param data The bytes to append. May be null if size is zero.
+     * @param size The number of bytes to append.
+     */
     void
     operator()(void const* data, std::size_t size) noexcept;
 
+    /**
+     * @brief Finish the message and return its digest.
+     *
+     * @return The SHA-256 digest of all bytes appended so far.
+     * @note The hasher is finished afterwards. Do not append to it or convert it again.
+     */
     explicit
     operator ResultType() noexcept;
-
-private:
-    char ctx_[112]{};
 };
-
-//------------------------------------------------------------------------------
-
-using Ripemd160Hasher = OpensslRipemd160Hasher;
-using Sha256Hasher = OpensslSha256Hasher;
-using Sha512Hasher = OpensslSha512Hasher;
 
 //------------------------------------------------------------------------------
 
@@ -130,12 +172,23 @@ public:
 
     using ResultType = std::array<std::uint8_t, 20>;
 
+    /**
+     * @brief Append bytes to the message.
+     *
+     * @param data The bytes to append. May be null if size is zero.
+     * @param size The number of bytes to append.
+     */
     void
     operator()(void const* data, std::size_t size) noexcept
     {
         h_(data, size);
     }
 
+    /**
+     * @brief Finish the message and return its digest.
+     *
+     * @return The RIPEMD-160 digest of the SHA-256 digest of all bytes appended so far.
+     */
     explicit
     operator ResultType() noexcept
     {
@@ -155,6 +208,8 @@ namespace detail {
  *
  * The SHA512-Half is the first 256 bits of the
  * SHA-512 digest of the message.
+ *
+ * @tparam Secure If true, the destructor clears the hasher state with secureErase.
  */
 template <bool Secure>
 struct BasicSha512HalfHasher
@@ -172,12 +227,23 @@ public:
         erase(std::integral_constant<bool, Secure>{});
     }
 
+    /**
+     * @brief Append bytes to the message.
+     *
+     * @param data The bytes to append. May be null if size is zero.
+     * @param size The number of bytes to append.
+     */
     void
     operator()(void const* data, std::size_t size) noexcept
     {
         h_(data, size);
     }
 
+    /**
+     * @brief Finish the message and return its digest.
+     *
+     * @return The first 256 bits of the SHA-512 digest of all bytes appended so far.
+     */
     explicit
     operator ResultType() noexcept
     {
@@ -186,11 +252,17 @@ public:
     }
 
 private:
+    /**
+     * @brief Keep the hasher state, for the non-secure hasher.
+     */
     void
     erase(std::false_type)
     {
     }
 
+    /**
+     * @brief Clear the hasher state, for the secure hasher.
+     */
     void
     erase(std::true_type)
     {
@@ -209,6 +281,10 @@ using Sha512HalfHasherS = detail::BasicSha512HalfHasher<true>;
 
 /**
  * Returns the SHA512-Half of a series of objects.
+ *
+ * @tparam Args The types of the objects, each with a hash_append overload.
+ * @param args The objects to hash, in order.
+ * @return The first 256 bits of the SHA-512 digest of the objects.
  */
 template <class... Args>
 Sha512HalfHasher::ResultType
@@ -226,6 +302,10 @@ sha512Half(Args const&... args)
  * Postconditions:
  *     Temporary memory storing copies of
  *     input messages will be cleared.
+ *
+ * @tparam Args The types of the objects, each with a hash_append overload.
+ * @param args The objects to hash, in order.
+ * @return The first 256 bits of the SHA-512 digest of the objects.
  */
 template <class... Args>
 Sha512HalfHasherS::ResultType

@@ -293,6 +293,12 @@ cxxbridge bindings are generated, and the C++ tests that exercise the Rust
 interop are not compiled — so no Rust toolchain is needed. CI builds always pass
 `-Drust=ON`.
 
+The `rust` option also selects the SHA-256 and SHA-512 code in libxrpl. With
+`-Drust=ON`, the hashers in `include/xrpl/protocol/digest.h` use the RustCrypto
+`sha2` compression functions from `crates/digest`, which select the hardware code
+for the CPU at run time. With `-Drust=OFF`, they use the low-level OpenSSL
+functions. Both give the same digests.
+
 With `-Drust=ON` you need one extra dependency: a Rust toolchain (`cargo`,
 `rustc`) matching the channel pinned in
 [`rust-toolchain.toml`](./rust-toolchain.toml), which compiles the crates and

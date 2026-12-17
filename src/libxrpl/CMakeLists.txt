@@ -172,3 +172,9 @@ foreach(module IN LISTS module_dirs)
     endif()
     target_link_libraries(xrpl.libxrpl PUBLIC xrpl.libxrpl.${module})
 endforeach()
+
+# With the Rust crates, SHA-256 and SHA-512 use the RustCrypto sha2 kernels.
+if(rust)
+    target_compile_definitions(xrpl.libxrpl.protocol PRIVATE XRPL_DIGEST_RUST)
+    target_link_libraries(xrpl.libxrpl PUBLIC rs_digest)
+endif()

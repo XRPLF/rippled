@@ -1,5 +1,5 @@
 [workspace]
-members = ["hello_world"]
+members = ["digest", "hello_world"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -14,5 +14,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [ 'cfg(coverage)', 'cfg(coverage
 [profile.release]
 opt-level = 3
 overflow-checks = true
-lto = true
+# No LTO: each crate is a static library with its own copy of std, and LTO merges that copy into
+# one object, so a binary that links two crates gets duplicate symbols.
+lto = false
 debug = true
