@@ -2433,9 +2433,11 @@ NetworkOPsImp::beginConsensus(
         // this shouldn't happen unless we jump ledgers
         if (mode_ == OperatingMode::FULL)
         {
+            // LCOV_EXCL_START
             JLOG(journal_.warn()) << "beginConsensus Don't have LCL, going to tracking";
             setMode(OperatingMode::TRACKING, "beginConsensus: No LCL");
             CLOG(clog) << "beginConsensus Don't have LCL, going to tracking. ";
+            // LCOV_EXCL_STOP
         }
 
         CLOG(clog) << "beginConsensus no previous ledger. ";
