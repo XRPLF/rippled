@@ -175,11 +175,16 @@ Mold:
 MemorySanitizer toolchain:
   ✅ msan-clang
      clang version 23.1.5
-     /nix/store/2735rg1zppl24hw4sic988knsb13vy24-clang-wrapper-23.1.5/bin/clang
+     /nix/store/4w1z6y6fvhgpdky8v9nsd4anb6qi7brm-clang-wrapper-23.1.5/bin/clang
   ✅ msan-clang++
      clang version 23.1.5
-     /nix/store/2735rg1zppl24hw4sic988knsb13vy24-clang-wrapper-23.1.5/bin/clang++
+     /nix/store/4w1z6y6fvhgpdky8v9nsd4anb6qi7brm-clang-wrapper-23.1.5/bin/clang++
+
+Sanitizer tools:
+  ✅ llvm-symbolizer
+     LLVM version 23.1.5
+     /nix/store/hj4xmxq8s7zkxlk4hvc11ksy5wgygrwx-llvm-23.1.5/bin/llvm-symbolizer
 
 Skipping git-over-HTTPS check (CHECK_TOOLS_SKIP_CLONE is set).
 
-✅ All 56 checked tools are present and runnable.
+✅ All 57 checked tools are present and runnable.
