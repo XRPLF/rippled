@@ -23,6 +23,7 @@
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/OpenView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -30,6 +31,7 @@
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/Serializer.h>
@@ -347,6 +349,35 @@ class QuantumRecover_test : public beast::unit_test::Suite
             return;
         env.close();
 
+        // preclaim reads the authority and accepts. The regular key of Owner then changes in
+        // the view, and doApply reads the authority again and refuses.
+        {
+            OpenView overlay(&*env.closed());
+            auto const jt =
+                env.jt(recover(a.nova, a.bob, readProof(kEd25519Seed)), recoverFee(env));
+            if (!BEAST_EXPECT(jt.stx))
+                return;
+            auto const pf = preflight(env.app(), overlay.rules(), *jt.stx, TapNone, env.journal);
+            BEAST_EXPECTS(isTesSuccess(pf.ter), transToken(pf.ter));
+            auto const pc = preclaim(pf, env.app(), overlay);
+            BEAST_EXPECTS(isTesSuccess(pc.ter), transToken(pc.ter));
+
+            auto const original = overlay.read(keylet::account(a.bob.id()));
+            if (!BEAST_EXPECT(original))
+                return;
+            auto const changed = std::make_shared<SLE>(*original);
+            changed->at(sfRegularKey) = a.kate.id();
+            overlay.rawReplace(changed);
+
+            auto const result = doApply(pc, env.app(), overlay);
+            BEAST_EXPECTS(result.ter == tefBAD_AUTH, transToken(result.ter));
+            BEAST_EXPECT(!result.applied);
+            auto const after = overlay.read(keylet::account(a.bob.id()));
+            if (!BEAST_EXPECT(after))
+                return;
+            BEAST_EXPECT(after->at(~sfRegularKey) == a.kate.id());
+        }
+
         env(regkey(a.bob, a.kate), Msig(a.kate), Fee(2 * env.current()->fees().base));
         env(recover(a.nova, a.bob, readProof(kEd25519Seed)), recoverFee(env), Ter(tefBAD_AUTH));
         env.close();
@@ -395,8 +426,10 @@ class QuantumRecover_test : public beast::unit_test::Suite
             auto const jt = env.jt(recover(a.nova, a.master, proof), fee);
             if (BEAST_EXPECT(jt.stx))
             {
-                Blob reference(1 + a.nova.id().size(), 0xF1);
-                std::copy(a.nova.id().begin(), a.nova.id().end(), reference.begin() + 1);
+                // Account::id returns a copy, so the two ends of the range are of one object.
+                auto const id = a.nova.id();
+                Blob reference(1 + id.size(), 0xF1);
+                std::copy(id.begin(), id.end(), reference.begin() + 1);
                 STObject obj{*jt.stx};
                 obj.setFieldVL(sfSigningPubKey, reference);
                 STTx const tx{std::move(obj)};
@@ -433,6 +466,17 @@ class QuantumRecover_test : public beast::unit_test::Suite
 
         // Bytes that are not a proof.
         env(recover(a.kate, a.master, Blob(1'000, 0x5A)), fee, Ter(tecBAD_PROOF));
+
+        // A composite receipt with no segment and one assumption receipt, which is such a
+        // receipt again, as deep as the size limit allows: 20 bytes for each level.
+        {
+            Blob const level{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+            Blob nested;
+            nested.reserve(kMaxRecoveryProofBytes);
+            while (nested.size() + level.size() <= kMaxRecoveryProofBytes)
+                nested.insert(nested.end(), level.begin(), level.end());
+            env(recover(a.kate, a.master, nested), fee, Ter(tecBAD_PROOF));
+        }
 
         // A proof whose account has no authority over Owner: bob has no regular key.
         env(recover(a.kate, a.bob, readProof(kEd25519Seed)), fee, Ter(tefBAD_AUTH));
