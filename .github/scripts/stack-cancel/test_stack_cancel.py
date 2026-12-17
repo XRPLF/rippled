@@ -16,8 +16,10 @@ WORKFLOW_ID = 7
 CURRENT_RUN = 99
 BUILD_JOB = "build-test (linux) / build-test-config (gcc, -Dtests=ON) / gcc"
 CANCEL_JOB = (
-    "build-test (linux) / build-test-config (gcc, -Dtests=ON) / cancel-stack-above"
+    "build-test (linux) / build-test-config (gcc, -Dtests=ON)"
+    " / cancel-stack-above / cancel-stack-above"
 )
+CLANG_TIDY_CANCEL_JOB = "cancel-stack-above-clang-tidy / cancel-stack-above"
 
 
 def pull(head: str = "a", base_sha: str = "sha-below") -> sc.Json:
@@ -124,13 +126,32 @@ def test_below_failed_build_cancels_this_run() -> None:
     assert api.cancelled == [CURRENT_RUN]
 
 
+def test_below_failed_check_cancels_this_run() -> None:
+    checks = [
+        "check-autogen / autogen",
+        "check-levelization / levelization",
+        "clang-tidy / Run clang tidy",
+        "package / install deb",
+        "rust / clippy",
+    ]
+    for check in checks:
+        api = FakeApi(
+            runs_by_sha={"sha-below": [run(50)]},
+            jobs_by_run={50: [job(BUILD_JOB, "success"), job(check, "failure")]},
+        )
+        assert sc.cancel_if_below_failed(api, pull(), CURRENT_RUN), check
+        assert api.cancelled == [CURRENT_RUN], check
+
+
 def test_below_other_failures_do_not_cancel() -> None:
     api = FakeApi(
         runs_by_sha={"sha-below": [run(50)]},
         jobs_by_run={
             50: [
-                job("clang-tidy / run", "failure"),
+                job("notify-clio", "failure"),
+                job("passed", "failure"),
                 job(CANCEL_JOB, "failure"),
+                job(CLANG_TIDY_CANCEL_JOB, "failure"),
                 job(BUILD_JOB, None),
             ]
         },

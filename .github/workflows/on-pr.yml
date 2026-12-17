@@ -60,9 +60,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # A PR in a stack contains the code of the PR below it. When a build of the
-      # PR below has failed, this run would fail the same way, so it is cancelled.
-      # The PR below builds against the base of the stack and is skipped.
+      # A PR in a stack contains the code of the PR below it. When a build or a
+      # check of the PR below has failed, its fix commit will restack this PR and
+      # start a new run, so this run is cancelled. The lowest PR of the stack has
+      # no PR below it, so the step is skipped there.
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -70,7 +71,7 @@ jobs:
       - name: Test the stack cancel script
         working-directory: .github/scripts/stack-cancel
         run: ./test_stack_cancel.py
-      - name: Cancel this run when a build of the PR below has failed
+      - name: Cancel this run when a build or check of the PR below has failed
         if: ${{ github.event.pull_request.stack && github.event.pull_request.stack.base.ref != github.event.pull_request.base.ref }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -97,6 +98,7 @@ jobs:
             # These paths are unique to `on-pr.yml`.
             .github/scripts/levelization/**
             .github/scripts/stack-cancel/**
+            .github/workflows/reusable-stack-cancel.yml
             .github/workflows/reusable-check-levelization.yml
             .github/workflows/on-pr.yml
 
@@ -190,6 +192,56 @@ jobs:
       contents: read
     with:
       create_issue_on_failure: false
+
+  # A failed check in this PR needs a fix commit here, which restacks the PRs
+  # above and starts new runs for them, so their current runs are cancelled.
+  # Each check has its own job, so that the cancel does not wait for the other
+  # checks. Each job tests the result of its own check, because `failure()`
+  # is also true when an earlier job that the check needs has failed.
+  cancel-stack-above-autogen:
+    needs: check-autogen
+    if: ${{ !cancelled() && needs.check-autogen.result == 'failure' && github.event.pull_request.stack }}
+    uses: ./.github/workflows/reusable-stack-cancel.yml
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+
+  cancel-stack-above-levelization:
+    needs: check-levelization
+    if: ${{ !cancelled() && needs.check-levelization.result == 'failure' && github.event.pull_request.stack }}
+    uses: ./.github/workflows/reusable-stack-cancel.yml
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+
+  cancel-stack-above-clang-tidy:
+    needs: clang-tidy
+    if: ${{ !cancelled() && needs.clang-tidy.result == 'failure' && github.event.pull_request.stack }}
+    uses: ./.github/workflows/reusable-stack-cancel.yml
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+
+  cancel-stack-above-rust:
+    needs: rust
+    if: ${{ !cancelled() && needs.rust.result == 'failure' && github.event.pull_request.stack }}
+    uses: ./.github/workflows/reusable-stack-cancel.yml
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+
+  cancel-stack-above-package:
+    needs: package
+    if: ${{ !cancelled() && needs.package.result == 'failure' && github.event.pull_request.stack }}
+    uses: ./.github/workflows/reusable-stack-cancel.yml
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
 
   build-test:
     needs: should-run

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-Cancels the CI runs that a failed build in a PR stack makes useless.
+Cancels the CI runs that a failed build or check in a PR stack makes useless.
 
 A PR in a stack contains the code of the PRs below it, so when a build fails in
-one PR, the builds of the PRs above it will most likely fail the same way. The
-script has two commands:
+one PR, the builds of the PRs above it will most likely fail the same way. When
+a build or a check fails in one PR, its fix commit restacks the PRs above it and
+starts new runs for them in any case. The script has two commands:
 
 * `above`: cancels the runs of all PRs above the current PR in its stack.
-* `if-below-failed`: cancels the current run when a build job of the newest run
-  of the PR below has failed.
+* `if-below-failed`: cancels the current run when a build or check job of the
+  newest run of the PR below has failed.
 
 It reads the event and the run from the environment that GitHub Actions sets,
 and it calls the REST API with `GITHUB_TOKEN`, which needs `actions: write` and
@@ -28,9 +29,13 @@ from typing import Any, Protocol
 
 API_URL = "https://api.github.com"
 
-# The pattern that matches the names of the build jobs of a run, and the end of
-# the name of the job that cancels the runs above, which is no build job.
-BUILD_JOB_PATTERN = re.compile(r"/ build-test-config \(")
+# The pattern that matches the names of the build and check jobs of a run,
+# and the end of the names of the jobs that cancel the runs above, which the
+# pattern must not count.
+CANCELLING_JOB_PATTERN = re.compile(
+    r"/ build-test-config \("
+    r"|^(check-autogen|check-levelization|clang-tidy|package|rust) / "
+)
 CANCEL_JOB_SUFFIX = "/ cancel-stack-above"
 
 # The runs that this script looks at are those of the PR workflow.
@@ -254,19 +259,19 @@ def cancel_above(api: Api, pull: Json, run_id: int) -> list[int]:
     return cancelled
 
 
-def is_failed_build(job: Json) -> bool:
+def is_cancelling_failure(job: Json) -> bool:
     """
-    Tell whether a job is a build job that failed.
+    Tell whether a job is a build or check job that failed.
 
     Args:
         job: The job.
 
     Returns:
-        True when the job is a failed build job.
+        True when the job is a failed build or check job.
     """
     name = str(job["name"])
     return (
-        BUILD_JOB_PATTERN.search(name) is not None
+        CANCELLING_JOB_PATTERN.search(name) is not None
         and not name.endswith(CANCEL_JOB_SUFFIX)
         and job["conclusion"] == "failure"
     )
@@ -274,8 +279,8 @@ def is_failed_build(job: Json) -> bool:
 
 def cancel_if_below_failed(api: Api, pull: Json, run_id: int) -> bool:
     """
-    Cancel the current run when a build job of the newest run of the PR below
-    has failed. The PR below has the base SHA of the current PR as its head.
+    Cancel the current run when a build or check job of the newest run of the
+    PR below has failed. The PR below has the base SHA of the current PR as its head.
 
     Args:
         api: The API to call.
@@ -291,12 +296,14 @@ def cancel_if_below_failed(api: Api, pull: Json, run_id: int) -> bool:
         print(f"No run found for {sha}, the PR below.")
         return False
     below = runs[0]
-    failed = [job for job in api.jobs(below["id"]) if is_failed_build(job)]
+    failed = [job for job in api.jobs(below["id"]) if is_cancelling_failure(job)]
     if not failed:
-        print(f"No build job failed in run {below['html_url']} of the PR below.")
+        print(
+            f"No build or check job failed in run {below['html_url']} of the PR below."
+        )
         return False
     notice(
-        f'Cancelling this run, because build job "{failed[0]["name"]}" failed '
+        f'Cancelling this run, because job "{failed[0]["name"]}" failed '
         f"in run {below['html_url']} of the PR below."
     )
     api.cancel(run_id)
@@ -311,7 +318,7 @@ def main() -> int:
         The exit code.
     """
     parser = argparse.ArgumentParser(
-        description="Cancel the CI runs that a failed build in a PR stack makes useless."
+        description="Cancel the CI runs that a failed build or check in a PR stack makes useless."
     )
     parser.add_argument("command", choices=["above", "if-below-failed"])
     args = parser.parse_args()
