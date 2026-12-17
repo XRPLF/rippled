@@ -1095,6 +1095,18 @@ TRANSACTION(ttPQ_KEY_SET, 242, PQKeySet,
     {sfPQKeySignature, SoeOptional},
 }))
 
+/** This transaction moves the authority of a secp256k1 or an ed25519 key over Owner to the
+    sending account, by a zero-knowledge proof of the seed that the key came from. */
+#if TRANSACTION_INCLUDE
+#   include <xrpl/tx/transactors/account/QuantumRecover.h>
+#endif
+TRANSACTION(ttQUANTUM_RECOVER, 198, QuantumRecover,
+    ({.amendment = featureQuantumSunset}),
+    ({
+    {sfOwner, SoeRequired},
+    {sfZKProof, SoeRequired},
+}))
+
 /** This transaction publishes a validator manifest in the ledger. It carries
     no account signature: its authority is the manifest's own master and
     ephemeral signatures. sfAccount is supplied by TxFormats::commonFields;
