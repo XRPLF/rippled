@@ -188,6 +188,7 @@ words:
   - isystem
   - itype
   - jemalloc
+  - jeprof
   - jlog
   - jtnofill
   - keylet
@@ -409,6 +410,7 @@ words:
   - superpeer
   - superpeers
   - Swatinem
+  - symbolizer
   - sysusers
   - takergets
   - takerpays
