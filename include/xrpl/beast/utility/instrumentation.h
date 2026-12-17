@@ -68,3 +68,6 @@ namespace xrpl {
 // Test probe for the CI stack build queue. Do not merge.
 inline constexpr int ciStackBuildQueueProbe1 = 1;
 }  // namespace xrpl
+
+// Test probe for the CI stack build queue. Do not merge.
+static_assert(false, "This PR breaks the build on purpose to test the CI stack cancel.");
