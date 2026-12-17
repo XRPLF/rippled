@@ -130,9 +130,9 @@ CheckOptions:
 HeaderFilterRegex: '^.*\.(h|hpp|ipp)$'
 # Skip headers reached via xrpl_isolate_headers' symlinks,
 # both the modules' (<build-dir>/src/libxrpl/modules/xrpl.lib*/...)
-# and the test directories' (<build-dir>/src/tests/libxrpl/modules/xrpl_tests.*/...).
+# and the test directories' (<build-dir>/src/tests/libxrpl/modules/xrpl.tests.*/...).
 # xrpl_verify_headers already checks each one under its real path,
 # so reporting it twice would also apply its fixes twice.
 # .ipp files are kept: they are only ever reached via the symlink.
-ExcludeHeaderFilterRegex: '^.*/modules/xrpl(\.lib|_tests\.)[^/]+/.*\.(h|hpp)$'
+ExcludeHeaderFilterRegex: '^.*/modules/xrpl\.(lib|tests\.)[^/]+/.*\.(h|hpp)$'
 WarningsAsErrors: "*"

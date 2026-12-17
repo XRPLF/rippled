@@ -28,14 +28,14 @@ if(rust)
     target_link_libraries(xrpl_tests PRIVATE rs_hello_world_cxxbridge)
 endif()
 
-# Compile ${CMAKE_CURRENT_SOURCE_DIR}/${name} into the object library xrpl_tests.${name},
+# Compile ${CMAKE_CURRENT_SOURCE_DIR}/${name} into the object library xrpl.tests.${name},
 # expose its headers under their canonical path,
 # verify them against that target,
 # and add the objects to xrpl_tests.
 #
 # xrpl_add_test_dir(name)
 function(xrpl_add_test_dir name)
-    set(target xrpl_tests.${name})
+    set(target xrpl.tests.${name})
     file(
         GLOB_RECURSE sources
         CONFIGURE_DEPENDS
@@ -54,7 +54,7 @@ function(xrpl_add_test_dir name)
         PRIVATE GTest::gtest GTest::gmock xrpl.libxrpl
     )
     if(NOT name STREQUAL "helpers")
-        target_link_libraries(${target} PRIVATE xrpl_tests.helpers)
+        target_link_libraries(${target} PRIVATE xrpl.tests.helpers)
     endif()
     xrpl_isolate_headers(
         ${target}
@@ -104,9 +104,9 @@ foreach(module IN LISTS test_modules)
 endforeach()
 
 # Dependencies between test directories, beyond the shared helpers.
-target_link_libraries(xrpl_tests.consensus PRIVATE xrpl_tests.csf)
+target_link_libraries(xrpl.tests.consensus PRIVATE xrpl.tests.csf)
 if(rust)
-    target_link_libraries(xrpl_tests.basics PRIVATE rs_hello_world_cxxbridge)
+    target_link_libraries(xrpl.tests.basics PRIVATE rs_hello_world_cxxbridge)
 endif()
 
 gtest_discover_tests(xrpl_tests DISCOVERY_TIMEOUT 60)
