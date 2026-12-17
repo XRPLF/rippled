@@ -4,6 +4,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -110,8 +111,8 @@ AccountRootEntry<ViewT>::checkReserve(
             XRPL_ASSERT(
                 &ctx.view == &sponsor->readView(),
                 "xrpl::AccountRootEntry::checkReserve : context view is the view of the sponsor");
-            auto const sle = ctx.view.read(
-                keylet::sponsorship((*sponsor)->at(sfAccount), this->sleRef().at(sfAccount)));
+            SponsorshipEntryR const sle(
+                (*sponsor)->at(sfAccount), this->sleRef().at(sfAccount), ctx.view, this->journal());
 
             // A reserve-sponsored tx must carry a sponsor signature
             // (cosigning path) and/or have a pre-existing sponsorship SLE
