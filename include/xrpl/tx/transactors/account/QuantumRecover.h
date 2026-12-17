@@ -22,7 +22,7 @@ namespace xrpl {
  *
  * The proof is bound to the network, Owner, Account and the sequence of the transaction, so it
  * is of no use in another transaction. The master key of Account signs, and it is a post-quantum
- * key: the authority goes to that key alone.
+ * key. The authority goes to the AccountID of Account: its master key, and a key reference to it.
  */
 class QuantumRecover : public Transactor
 {
