@@ -45,7 +45,7 @@ parseBase58(TokenType type, std::string const& s)
 
 namespace detail {
 
-KeyBytes::KeyBytes(Slice const& bytes) : size_(bytes.size())
+KeyBytes::KeyBytes(Slice bytes) : size_(bytes.size())
 {
     if (size_ <= kInlineSize)
     {
@@ -64,7 +64,7 @@ KeyBytes::KeyBytes(Slice const& bytes) : size_(bytes.size())
 
 // Refuse a slice that is not a public key before its bytes are copied.
 static Slice
-checkedPublicKey(Slice const& slice)
+checkedPublicKey(Slice slice)
 {
     if (slice.size() < minPublicKeySize())
     {
@@ -139,7 +139,8 @@ verifyDigest(
     if (algorithm == nullptr || algorithm->operations->verifyDigest == nullptr)
         logicError("verifyDigest: the algorithm of this key cannot verify a digest");
 
-    return algorithm->operations->verifyDigest(publicKey, digest, sig, mustBeFullyCanonical);
+    return algorithm->operations->verifyDigest(
+        publicKey, digest, sig, mustBeFullyCanonical ? FullyCanonical::Yes : FullyCanonical::No);
 }
 
 bool

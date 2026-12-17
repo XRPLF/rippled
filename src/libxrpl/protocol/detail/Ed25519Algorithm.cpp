@@ -59,7 +59,7 @@ ed25519Canonical(Slice sig) noexcept
 }
 
 Buffer
-ed25519SignMessage(PublicKey const& pk, SecretKey const& sk, Slice const& m)
+ed25519SignMessage(PublicKey const& pk, SecretKey const& sk, Slice m)
 {
     Buffer b(64);
     ed25519_sign(m.data(), m.size(), sk.data(), pk.data() + 1, b.data());
@@ -67,7 +67,7 @@ ed25519SignMessage(PublicKey const& pk, SecretKey const& sk, Slice const& m)
 }
 
 bool
-ed25519VerifyMessage(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
+ed25519VerifyMessage(PublicKey const& publicKey, Slice m, Slice sig) noexcept
 {
     if (!ed25519Canonical(sig))
         return false;

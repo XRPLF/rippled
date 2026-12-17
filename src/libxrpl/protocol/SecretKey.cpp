@@ -34,7 +34,7 @@ namespace xrpl {
 
 namespace detail {
 
-SecretKeyBytes::SecretKeyBytes(Slice const& bytes) : size_(bytes.size())
+SecretKeyBytes::SecretKeyBytes(Slice bytes) : size_(bytes.size())
 {
     if (size_ <= kInlineSize)
     {
@@ -105,7 +105,7 @@ SecretKey::SecretKey(std::array<std::uint8_t, kSize> const& key)
 
 // Refuse a slice that is not a secret key before its bytes are copied.
 static Slice
-checkedSecretKey(Slice const& slice)
+checkedSecretKey(Slice slice)
 {
     if (!isSecretKeySize(slice.size()))
         logicError("SecretKey::SecretKey: invalid size");

@@ -31,7 +31,7 @@ public:
      *
      * @param bytes The bytes to hold. The slice can be empty.
      */
-    explicit KeyBytes(Slice const& bytes);
+    explicit KeyBytes(Slice bytes);
 
     // There are no move members: a move is a copy, so the source of a move
     // keeps its bytes.

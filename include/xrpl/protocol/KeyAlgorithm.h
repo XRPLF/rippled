@@ -1,6 +1,7 @@
 #pragma once
 
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/protocol/KeyType.h>
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -80,6 +82,12 @@ intersects(KeyRole lhs, KeyRole rhs)
 }
 
 /**
+ * Whether a signature must be in the one form that its algorithm calls fully
+ * canonical.
+ */
+enum class FullyCanonical : bool { No = false, Yes };
+
+/**
  * The cryptography of one signature algorithm.
  *
  * A pointer is null when the algorithm does not have the operation.
@@ -97,18 +105,18 @@ struct KeyOperations
     bool (*verifyDigest)(
         PublicKey const& pk,
         UInt256 const& digest,
-        Slice const& sig,
-        bool mustBeFullyCanonical) noexcept;
+        Slice sig,
+        FullyCanonical fullyCanonical) noexcept;
 
     /**
      * Sign a message.
      */
-    Buffer (*signMessage)(PublicKey const& pk, SecretKey const& sk, Slice const& m);
+    Buffer (*signMessage)(PublicKey const& pk, SecretKey const& sk, Slice m);
 
     /**
      * Verify a signature on a message.
      */
-    bool (*verifyMessage)(PublicKey const& pk, Slice const& m, Slice const& sig) noexcept;
+    bool (*verifyMessage)(PublicKey const& pk, Slice m, Slice sig) noexcept;
 
     /**
      * Derive the public key of a secret key.
@@ -174,7 +182,10 @@ template <class... H>
 [[nodiscard]] consteval std::array<std::uint8_t, sizeof...(H)>
 makeHeaders(H... h)
 {
-    return {static_cast<std::uint8_t>(h)...};
+    // A value that is not a byte stops the compilation.
+    if (((h < 0 || h > 0xFF) || ...))
+        throw std::out_of_range("makeHeaders: a header is not a byte");
+    return {unsafeCast<std::uint8_t>(h)...};
 }
 
 #pragma push_macro("KEY_ALGORITHM")
@@ -399,7 +410,7 @@ keyAlgorithm(KeyType type);
  * @return null if no algorithm has such keys.
  */
 [[nodiscard]] KeyAlgorithm const*
-keyAlgorithmOf(Slice const& publicKey);
+keyAlgorithmOf(Slice publicKey);
 
 /**
  * Returns the algorithm of `publicKey` if a site accepts the key.
@@ -411,7 +422,7 @@ keyAlgorithmOf(Slice const& publicKey);
  *         `roles`, or if `enabled` does not have the algorithm.
  */
 [[nodiscard]] KeyAlgorithm const*
-keyAlgorithmFor(Slice const& publicKey, KeyRole roles, EnabledAlgorithms enabled);
+keyAlgorithmFor(Slice publicKey, KeyRole roles, EnabledAlgorithms enabled);
 
 /**
  * Check whether a site accepts a public key.
@@ -423,7 +434,7 @@ keyAlgorithmFor(Slice const& publicKey, KeyRole roles, EnabledAlgorithms enabled
  *         `roles`.
  */
 [[nodiscard]] inline bool
-isKeyAllowed(Slice const& publicKey, KeyRole roles, EnabledAlgorithms enabled)
+isKeyAllowed(Slice publicKey, KeyRole roles, EnabledAlgorithms enabled)
 {
     return keyAlgorithmFor(publicKey, roles, enabled) != nullptr;
 }

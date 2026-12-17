@@ -34,7 +34,7 @@ public:
      * @throws std::bad_alloc if `bytes` is longer than 32 bytes and no
      *         memory is available.
      */
-    explicit SecretKeyBytes(Slice const& bytes);
+    explicit SecretKeyBytes(Slice bytes);
 
     /**
      * Copy the bytes of another object into bytes that this object owns.

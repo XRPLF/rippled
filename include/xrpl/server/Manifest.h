@@ -320,7 +320,8 @@ trustedManifestCount(std::optional<std::size_t> const& configured)
  * Constructs Manifest from serialized string
  *
  * @param s Serialized manifest string
- * @param enabled The algorithms a key of the manifest can have
+ * @param journal The journal that logs an exception thrown while the
+ *        manifest is parsed
  *
  * @return `std::nullopt` if string is invalid
  *

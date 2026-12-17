@@ -29,7 +29,7 @@ keyAlgorithm(KeyType type)
 }
 
 KeyAlgorithm const*
-keyAlgorithmOf(Slice const& publicKey)
+keyAlgorithmOf(Slice publicKey)
 {
     if (publicKey.empty())
         return nullptr;
@@ -42,7 +42,7 @@ keyAlgorithmOf(Slice const& publicKey)
 }
 
 KeyAlgorithm const*
-keyAlgorithmFor(Slice const& publicKey, KeyRole roles, EnabledAlgorithms enabled)
+keyAlgorithmFor(Slice publicKey, KeyRole roles, EnabledAlgorithms enabled)
 {
     auto const* const algorithm = keyAlgorithmOf(publicKey);
     if (algorithm == nullptr || !intersects(algorithm->roles, roles) ||

@@ -44,8 +44,8 @@ bool
 secp256k1VerifyDigest(
     PublicKey const& publicKey,
     UInt256 const& digest,
-    Slice const& sig,
-    bool mustBeFullyCanonical) noexcept
+    Slice sig,
+    FullyCanonical fullyCanonical) noexcept
 {
     // FIXME: The check against data() is purely defensive and should be
     //        removed after Slice handles nullptr better.
@@ -67,7 +67,7 @@ secp256k1VerifyDigest(
     // form. After this, the signature is fully canonical.
     if (bool const hadHighS =
             secp256k1_ecdsa_signature_normalize(secp256k1Context(), &signature, &signature) == 1;
-        mustBeFullyCanonical && hadHighS)
+        fullyCanonical == FullyCanonical::Yes && hadHighS)
     {
         return false;
     }
@@ -85,7 +85,7 @@ secp256k1VerifyDigest(
 
 // The message is first hashed with SHA512-Half, and the digest is signed.
 Buffer
-secp256k1SignMessage(PublicKey const&, SecretKey const& sk, Slice const& m)
+secp256k1SignMessage(PublicKey const&, SecretKey const& sk, Slice m)
 {
     Sha512HalfHasher h;
     h(m.data(), m.size());
@@ -93,9 +93,9 @@ secp256k1SignMessage(PublicKey const&, SecretKey const& sk, Slice const& m)
 }
 
 bool
-secp256k1VerifyMessage(PublicKey const& publicKey, Slice const& m, Slice const& sig) noexcept
+secp256k1VerifyMessage(PublicKey const& publicKey, Slice m, Slice sig) noexcept
 {
-    return secp256k1VerifyDigest(publicKey, sha512Half(m), sig, true);
+    return secp256k1VerifyDigest(publicKey, sha512Half(m), sig, FullyCanonical::Yes);
 }
 
 PublicKey

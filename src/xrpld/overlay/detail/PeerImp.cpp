@@ -2569,16 +2569,16 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
 
     auto const sig = makeSlice(set.signature());
 
-    // Preliminary check for the validity of the signature: A DER encoded
-    // signature can't be longer than 72 bytes.
-    if ((std::clamp<std::size_t>(sig.size(), 64, 72) != sig.size()) ||
-        (!isKeyAllowed(
-            makeSlice(set.nodepubkey()),
-            KeyRole::ValidatorSigning,
-            EnabledAlgorithms::alwaysEnabled())))
+    // Preliminary check for the validity of the signature: the key must be a
+    // validator signing key, and the signature can't be longer than the
+    // largest signature of the key's algorithm.
+    auto const* const algorithm = keyAlgorithmFor(
+        makeSlice(set.nodepubkey()), KeyRole::ValidatorSigning, EnabledAlgorithms::alwaysEnabled());
+    if ((algorithm == nullptr) ||
+        (std::clamp<std::size_t>(sig.size(), 64, algorithm->maxSignatureSize) != sig.size()))
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
-        fee_.update(resource::kFeeInvalidSignature, " signature can't be longer than 72 bytes");
+        fee_.update(resource::kFeeInvalidSignature, " signature or key is malformed");
         return;
     }
 

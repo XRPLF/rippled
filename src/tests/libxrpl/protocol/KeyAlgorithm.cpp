@@ -32,7 +32,7 @@ namespace {
  * byte of 0xED (Ed25519) or of 0x02 or 0x03 (secp256k1).
  */
 std::optional<KeyType>
-typeBeforeTable(Slice const& slice)
+typeBeforeTable(Slice slice)
 {
     if (slice.size() == 33)
     {
@@ -306,7 +306,7 @@ TEST(KeyAlgorithm, operations_sign_and_verify)
             auto const digestSig = operations.signDigest(sk, digest);
             EXPECT_LE(digestSig.size(), row.maxSignatureSize);
             EXPECT_EQ(digestSig, signDigest(pk, sk, digest));
-            EXPECT_TRUE(operations.verifyDigest(pk, digest, digestSig, true));
+            EXPECT_TRUE(operations.verifyDigest(pk, digest, digestSig, FullyCanonical::Yes));
             EXPECT_TRUE(verifyDigest(pk, digest, digestSig));
             EXPECT_FALSE(verifyDigest(otherPk, digest, digestSig));
         }
