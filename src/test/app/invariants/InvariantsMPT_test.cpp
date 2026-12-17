@@ -1670,6 +1670,26 @@ class InvariantsMPT_test : public InvariantsBase
             {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
             precloseConfidential);
 
+        // ConfidentialMPTMigrate must not change public holder MPTAmount.
+        doInvariantCheck(
+            makeEnv(all_),
+            {
+                "Invariant failed: MPTAmount changed by confidential "
+                "transaction that should not modify this field.",
+            },
+            [&mptID](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const sleToken = ac.view().peek(keylet::mptoken(mptID, a2.id()));
+                if (!sleToken)
+                    return false;
+                sleToken->setFieldU64(sfMPTAmount, sleToken->getFieldU64(sfMPTAmount) + 1);
+                ac.view().update(sleToken);
+                return true;
+            },
+            XRPAmount{},
+            STTx{ttCONFIDENTIAL_MPT_MIGRATE, [](STObject&) {}},
+            {tecINVARIANT_FAILED, tefINVARIANT_FAILED},
+            precloseConfidential);
+
         // badVersion
         doInvariantCheck(
             makeEnv(all_),

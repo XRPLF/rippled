@@ -492,7 +492,7 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
         expectLatticeRefused(s);
     }
 
-    // Test 2. Red: drop the amendment check; leave the doApply guard as it
+    // Test 2. Red: drop each amendment check; leave the doApply guard as it
     // is; drop the cap check.
     void
     testIssuerKey()
@@ -538,6 +538,21 @@ class ConfidentialMPTMigrate_test : public beast::unit_test::Suite
 
             // A lattice key is never replaced.
             env(s.issuerStep(lt::makeSecret(199)), Ter(tecNO_PERMISSION));
+        }
+        {
+            // Without ConfidentialTransferLattice the issuer's step does not
+            // exist: an EC key rotation keeps the auditor key and the epochs.
+            Env env{*this, ec_};
+            Migration s{env, {.lattice = false}};
+            auto const epoch = (*s.issuance())[sfIssuerKeyEpoch];
+            s.mpt.setKeyPair(s.alice, fixed(kEcPrivKeyLength, 0x13));
+            s.mpt.set({.account = s.alice, .issuerPubKey = s.mpt.getPubKey(s.alice)});
+            auto const issuance = s.issuance();
+            BEAST_EXPECT(issuance->isFieldPresent(sfAuditorEncryptionKey));
+            BEAST_EXPECT(issuance->isFieldPresent(sfInitialIssuerEncryptionKey));
+            BEAST_EXPECTS(
+                (*issuance)[~sfIssuerKeyEpoch] == epoch + 1,
+                std::to_string((*issuance)[~sfIssuerKeyEpoch].value_or(0)));
         }
         {
             // A confidential amount above what a lattice ciphertext holds.
