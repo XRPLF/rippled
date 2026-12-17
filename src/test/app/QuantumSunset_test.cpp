@@ -1,5 +1,6 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/JTx.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/balance.h>
@@ -26,6 +27,7 @@
 #include <xrpl/core/NetworkIDService.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
@@ -54,7 +56,6 @@
 #include <xrpl/tx/apply.h>
 #include <xrpl/tx/applySteps.h>
 
-#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -84,7 +85,7 @@ class QuantumSunset_test : public beast::unit_test::Suite
 
     // An Env without the amendment, with each account funded. The amendment retires the key of
     // the master account, so no case funds an account after it enables the amendment.
-    Accounts
+    static Accounts
     fund(jtx::Env& env)
     {
         using namespace jtx;
@@ -103,7 +104,7 @@ class QuantumSunset_test : public beast::unit_test::Suite
 
     // One transaction for each signature object, with the key of `signer` in that object and
     // a post-quantum key in each other one. The first entry signs with `signer` alone.
-    std::vector<std::pair<std::string, jtx::JTx>>
+    static std::vector<std::pair<std::string, jtx::JTx>>
     eachRole(jtx::Env& env, Accounts const& a, jtx::Account const& signer)
     {
         using namespace jtx;

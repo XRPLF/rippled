@@ -7,11 +7,11 @@
 #include <rs_recover_cxxbridge/lib.h>
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <ios>
 #include <iterator>
 #include <optional>
 #include <stdexcept>
@@ -37,24 +37,27 @@ struct Vector
 // rhyKhUprSx9a4hNyaEkqnH6Si6Bz8rBt67, sequence 10; the secp256k1 key of the family seed
 // snoPBrXtMeMyMHUVTgbuqAfg1SUTb.
 constexpr Vector kSecp256k1Seed{
-    "seed-proof-secp256k1.bin",
-    "521BD411451247C984C65C3C1778DDC4C7F5492992E7424978CDE965072C4267",
-    "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"};
+    .file = "seed-proof-secp256k1.bin",
+    .binding = "521BD411451247C984C65C3C1778DDC4C7F5492992E7424978CDE965072C4267",
+    .account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+};
 
 // NetworkID 0, Owner rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK, Account
 // rhyKhUprSx9a4hNyaEkqnH6Si6Bz8rBt67, sequence 10; the Ed25519 key of the same family seed.
 constexpr Vector kEd25519Seed{
-    "seed-proof-ed25519.bin",
-    "87A1114D52505A264AC204B5A07B80E462E525488208C1DE469416315E36E52D",
-    "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf"};
+    .file = "seed-proof-ed25519.bin",
+    .binding = "87A1114D52505A264AC204B5A07B80E462E525488208C1DE469416315E36E52D",
+    .account = "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+};
 
 // NetworkID 0, Owner rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf, Account
 // rshhxAoaNhfqzBupwXQZZ4AQ5FCcp9W1hx, sequence 10; the 32-byte Ed25519 secret
 // 93D09224D09221B8845E7A9772E0D6259CD01029C557CD95978CC674E0192B25.
 constexpr Vector kEd25519Secret{
-    "seed-proof-ed25519-secret.bin",
-    "A1C2FEEA55B2F5E618906C8418A6A15660AA336E2329A8E94400597E764130BB",
-    "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf"};
+    .file = "seed-proof-ed25519-secret.bin",
+    .binding = "A1C2FEEA55B2F5E618906C8418A6A15660AA336E2329A8E94400597E764130BB",
+    .account = "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf",
+};
 
 // The journal of seed-proof-other-program.bin ends with this binding, so only its image ID
 // refuses it.
@@ -64,7 +67,7 @@ constexpr char const* kOtherProgramBinding =
 Blob
 unhex(char const* hex)
 {
-    auto blob = strUnHex(std::string(hex));
+    auto blob = strUnHex(hex);
     if (!blob)
         throw std::invalid_argument("not hex");
     return *blob;
@@ -217,8 +220,9 @@ TEST(SeedProof, nested_composite_receipts_refused)
     // A composite receipt with no segment and one assumption receipt, which is such a receipt
     // again, as deep as the size limit allows: 20 bytes for each level. A decode of these bytes
     // calls itself once for each level.
-    std::array<std::uint8_t, 20> const level{0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                                             0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    // The variant index 0, a list of 0 segments and a list of 1 assumption receipt.
+    std::array<std::uint8_t, 20> level{};
+    level[12] = 1;
     Blob proof;
     proof.reserve(kMaxRecoveryProofBytes);
     while (proof.size() + level.size() <= kMaxRecoveryProofBytes)
@@ -255,6 +259,7 @@ TEST(SeedProof, eight_threads_agree)
     std::array<std::optional<AccountID>, 8> results;
     {
         std::vector<std::jthread> threads;
+        threads.reserve(results.size());
         for (auto& result : results)
             threads.emplace_back([&] { result = verify(proof, binding); });
     }

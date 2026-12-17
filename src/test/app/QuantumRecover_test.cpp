@@ -19,12 +19,11 @@
 #include <xrpld/core/Config.h>
 
 #include <xrpl/basics/Blob.h>
-#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
-#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/KeyType.h>
@@ -34,7 +33,6 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
-#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/XRPAmount.h>
@@ -45,6 +43,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <ios>
 #include <iterator>
 #include <memory>
 #include <stdexcept>
@@ -429,7 +428,7 @@ class QuantumRecover_test : public beast::unit_test::Suite
                 // Account::id returns a copy, so the two ends of the range are of one object.
                 auto const id = a.nova.id();
                 Blob reference(1 + id.size(), 0xF1);
-                std::copy(id.begin(), id.end(), reference.begin() + 1);
+                std::ranges::copy(id, reference.begin() + 1);
                 STObject obj{*jt.stx};
                 obj.setFieldVL(sfSigningPubKey, reference);
                 STTx const tx{std::move(obj)};
