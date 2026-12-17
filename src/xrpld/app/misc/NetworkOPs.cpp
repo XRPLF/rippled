@@ -551,7 +551,7 @@ public:
     isFull() override;
 
     void
-    setMode(OperatingMode om, char const* reason) override;
+    setMode(OperatingMode om, std::string_view reason) override;
 
     bool
     isBlocked() override;
@@ -2916,7 +2916,7 @@ NetworkOPsImp::pubPeerStatus(std::function<json::Value()> const& func)
 }
 
 void
-NetworkOPsImp::setMode(OperatingMode om, char const* reason)
+NetworkOPsImp::setMode(OperatingMode om, std::string_view reason)
 {
     using namespace std::chrono_literals;
     if (om == OperatingMode::CONNECTED)
