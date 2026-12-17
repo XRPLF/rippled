@@ -10,7 +10,9 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/entries/CredentialEntry.h>
+#include <xrpl/ledger/entries/DelegateEntry.h>
 #include <xrpl/ledger/entries/DepositPreauthEntry.h>
+#include <xrpl/ledger/entries/OracleEntry.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
@@ -28,9 +30,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/transactors/account/SignerListSet.h>
-#include <xrpl/tx/transactors/delegate/DelegateSet.h>
 #include <xrpl/tx/transactors/did/DIDDelete.h>
-#include <xrpl/tx/transactors/oracle/OracleDelete.h>
 #include <xrpl/tx/transactors/payment/DepositPreauth.h>
 
 #include <cstdint>
@@ -157,11 +157,11 @@ removeOracleFromLedger(
     ServiceRegistry&,
     ApplyView& view,
     AccountID const& account,
-    UInt256 const&,
-    SLE::Ref sleDel,
+    UInt256 const& delIndex,
+    SLE::Ref,
     beast::Journal j)
 {
-    return OracleDelete::deleteOracle(view, sleDel, account, j);
+    return OracleEntryW(Keylet(ltORACLE, delIndex), view, j).removeFromLedger();
 }
 
 TER
@@ -182,11 +182,12 @@ removeDelegateFromLedger(
     ServiceRegistry&,
     ApplyView& view,
     AccountID const&,
-    UInt256 const&,
-    SLE::Ref sleDel,
+    UInt256 const& delIndex,
+    SLE::Ref,
     beast::Journal j)
 {
-    return DelegateSet::deleteDelegate(view, sleDel, j);
+    DelegateEntryW entry(Keylet(ltDELEGATE, delIndex), view, j);
+    return entry.removeFromLedger();
 }
 
 // Return nullptr if the LedgerEntryType represents an obligation that can't

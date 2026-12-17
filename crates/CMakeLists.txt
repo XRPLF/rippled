@@ -5,7 +5,7 @@ corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml)
 # The generated C++ lands in the build tree, so put a .clang-tidy next to it to
 # keep clang-tidy from analyzing code we don't own.
 configure_file(
-    generated.clang-tidy
+    "${PROJECT_SOURCE_DIR}/cmake/generated.clang-tidy"
     "${CMAKE_CURRENT_BINARY_DIR}/.clang-tidy"
     COPYONLY
 )
