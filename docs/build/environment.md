@@ -51,7 +51,7 @@ Besides a compiler, building `xrpld` requires
 [Git](https://git-scm.com/downloads),
 [Python](https://www.python.org/downloads/),
 [Conan](https://conan.io/downloads.html),
-and [CMake](https://cmake.org/download/).
+and [CMake](https://cmake.org/download/) 4.0 or newer.
 Building with `-Drust=ON` additionally requires a Rust toolchain,
 see [Rust](#rust).
 
