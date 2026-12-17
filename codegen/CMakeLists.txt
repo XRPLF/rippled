@@ -12,11 +12,11 @@
      cmake --build build/codegen --target code_gen
 #]===================================================================]
 
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 4.0)
 
 project(xrpl_codegen LANGUAGES NONE)
 
-get_filename_component(xrpl_root "${CMAKE_CURRENT_SOURCE_DIR}" DIRECTORY)
+cmake_path(GET CMAKE_CURRENT_SOURCE_DIR PARENT_PATH xrpl_root)
 
 set(CODEGEN_VENV_DIR
     "${xrpl_root}/.venv"
@@ -34,7 +34,7 @@ find_package(Python3 COMPONENTS Interpreter)
 if(NOT Python3_Interpreter_FOUND)
     message(
         WARNING
-        "Python3 not found. The 'code_gen' and 'setup_code_gen' targets will not be available."
+        "Python3 not found; 'code_gen' and 'setup_code_gen' targets not available"
     )
     return()
 endif()

@@ -2,62 +2,13 @@
 # These stubs teach gersemi the signatures of project-specific commands
 # so it can format their invocations correctly.
 
-function(git_branch branch_val)
+function(xrpl_isolate_headers target root dir scope)
 endfunction()
 
-function(isolate_headers target A B scope)
+function(xrpl_add_module parent name)
 endfunction()
 
-function(create_symbolic_link target link)
-endfunction()
-
-function(xrpl_add_benchmark name)
-endfunction()
-
-macro(exclude_from_default target_)
-endmacro()
-
-macro(exclude_if_included target_)
-endmacro()
-
-function(target_protobuf_sources target prefix)
-    set(options APPEND_PATH DESCRIPTORS)
-    set(oneValueArgs
-        LANGUAGE
-        OUT_VAR
-        EXPORT_MACRO
-        TARGET
-        PROTOC_OUT_DIR
-        PLUGIN
-        PLUGIN_OPTIONS
-        PROTOC_EXE
-    )
-    set(multiValueArgs
-        PROTOS
-        IMPORT_DIRS
-        GENERATE_EXTENSIONS
-        PROTOC_OPTIONS
-        DEPENDENCIES
-    )
-    cmake_parse_arguments(
-        THIS_FUNCTION_PREFIX
-        "${options}"
-        "${oneValueArgs}"
-        "${multiValueArgs}"
-        ${ARGN}
-    )
-endfunction()
-
-function(add_module parent name)
-endfunction()
-
-function(verify_target_headers target headers_dir)
-endfunction()
-
-function(_verify_add_headers target dir)
-endfunction()
-
-function(target_link_modules parent scope)
+function(xrpl_verify_headers target headers_dir)
 endfunction()
 
 function(target_enable_coverage target scope)
@@ -67,33 +18,6 @@ function(add_coverage_report name)
     set(options)
     set(oneValueArgs FORMAT)
     set(multiValueArgs EXCLUDE DEPENDS EXTRA_ARGS)
-    cmake_parse_arguments(
-        THIS_FUNCTION_PREFIX
-        "${options}"
-        "${oneValueArgs}"
-        "${multiValueArgs}"
-        ${ARGN}
-    )
-endfunction()
-
-function(verbose_find_path variable name)
-    set(options
-        NO_CACHE
-        REQUIRED
-        OPTIONAL
-        NO_DEFAULT_PATH
-        NO_PACKAGE_ROOT_PATH
-        NO_CMAKE_PATH
-        NO_CMAKE_ENVIRONMENT_PATH
-        NO_SYSTEM_ENVIRONMENT_PATH
-        NO_CMAKE_SYSTEM_PATH
-        NO_CMAKE_INSTALL_PREFIX
-        CMAKE_FIND_ROOT_PATH_BOTH
-        ONLY_CMAKE_FIND_ROOT_PATH
-        NO_CMAKE_FIND_ROOT_PATH
-    )
-    set(oneValueArgs REGISTRY_VIEW VALIDATOR DOC)
-    set(multiValueArgs NAMES HINTS PATHS PATH_SUFFIXES)
     cmake_parse_arguments(
         THIS_FUNCTION_PREFIX
         "${options}"
@@ -162,7 +86,7 @@ function(corrosion_add_cxxbridge cxx_target)
     )
 endfunction()
 
-function(add_xrpl_crate name)
+function(xrpl_add_crate name)
     set(options)
     set(oneValueArgs CRATE)
     set(multiValueArgs FILES)

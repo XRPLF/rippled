@@ -14,11 +14,13 @@
                        [EXCLUDE <path>...]
                        [DEPENDS <target>...]
                        [EXTRA_ARGS <arg>...])
-     Add a target writing a report of the coverage data that running the
-     instrumented binaries collected; each run adds to it. The report goes to
-     <name>/index.html for html-details (the default), and to <name>.<format>
-     otherwise. EXCLUDE paths are relative to PROJECT_SOURCE_DIR, and DEPENDS
-     targets that do not exist are ignored.
+     Add a target writing a report of the coverage data
+     that running the instrumented binaries collected;
+     each run adds to it.
+     The report goes to <name>/index.html for html-details (the default),
+     and to <name>.<format> otherwise.
+     EXCLUDE paths are relative to PROJECT_SOURCE_DIR,
+     and DEPENDS targets that do not exist are ignored.
 #]===================================================================]
 
 include_guard(GLOBAL)
@@ -33,7 +35,7 @@ if(NOT coverage)
 endif()
 
 if(is_msvc)
-    message(FATAL_ERROR "Coverage is not supported with MSVC")
+    message(FATAL_ERROR "coverage=ON is not supported with MSVC")
 endif()
 
 set(coverage_compile_options --coverage -fprofile-update=atomic)
