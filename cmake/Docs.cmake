@@ -1,4 +1,4 @@
-# cspell:words cppreference plantuml tagfile tagfiles
+# cspell:words cppreference plantuml tagfiles
 #[===================================================================[
    The 'docs' target, configured with the docs_only option.
 #]===================================================================]
@@ -49,7 +49,7 @@ if(dot_executable)
 endif()
 
 # https://en.cppreference.com/w/Cppreference:Archives
-set(tagfile "${docs_dir}/cppreference-doxygen-web.tag.xml")
+set(tag_file "${docs_dir}/cppreference-doxygen-web.tag.xml")
 set(download_script "${docs_dir}/download-cppreference.cmake")
 file(
     WRITE "${download_script}"
@@ -61,7 +61,7 @@ file(ARCHIVE_EXTRACT INPUT \"${docs_dir}/cppreference.zip\" DESTINATION \"${docs
 "
 )
 add_custom_command(
-    OUTPUT "${tagfile}"
+    OUTPUT "${tag_file}"
     COMMAND "${CMAKE_COMMAND}" -P "${download_script}"
     WORKING_DIRECTORY "${docs_dir}"
     VERBATIM
@@ -72,12 +72,12 @@ add_custom_command(
     COMMAND
         "${CMAKE_COMMAND}" -E env "DOXYGEN_OUTPUT_DIRECTORY=${docs_dir}"
         "DOXYGEN_INCLUDE_PATH=${PROJECT_SOURCE_DIR}/src"
-        "DOXYGEN_TAGFILES=${tagfile}=http://en.cppreference.com/w/"
+        "DOXYGEN_TAGFILES=${tag_file}=http://en.cppreference.com/w/"
         "DOXYGEN_PLANTUML_JAR_PATH=$<$<BOOL:${plantuml_jar}>:${plantuml_jar}>"
         "DOXYGEN_DOT_PATH=${dot_dir}" "$<TARGET_FILE:Doxygen::doxygen>"
         "${doxyfile}"
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-    DEPENDS ${doxygen_input} "${doxyfile}" "${tagfile}"
+    DEPENDS ${doxygen_input} "${doxyfile}" "${tag_file}"
     VERBATIM
 )
 add_custom_target(docs DEPENDS "${index_file}")
