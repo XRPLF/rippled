@@ -13,6 +13,7 @@
 
 #include <boost/lexical_cast/bad_lexical_cast.hpp>
 
+#include <tests/libxrpl/helpers/CurrentPathGuard.h>
 #include <tests/libxrpl/helpers/StreamRedirectGuard.h>
 
 #include <array>
@@ -30,7 +31,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <typeinfo>
 #include <utility>
 #include <vector>
@@ -203,41 +203,6 @@ public:
 };
 
 #endif  // _MSC_VER
-
-namespace {
-
-/**
- * Restore the working directory of the process when done.
- */
-class CurrentPathGuard
-{
-private:
-    std::filesystem::path const saved_;
-
-public:
-    /**
-     * Change back to the saved working directory.
-     */
-    ~CurrentPathGuard()
-    {
-        // A destructor must not throw, so a failure is ignored.
-        std::error_code ec;
-        std::filesystem::current_path(saved_, ec);
-    }
-
-    /**
-     * Save the working directory of the process.
-     */
-    CurrentPathGuard() : saved_(std::filesystem::current_path())
-    {
-    }
-
-    CurrentPathGuard(CurrentPathGuard const&) = delete;
-    CurrentPathGuard&
-    operator=(CurrentPathGuard const&) = delete;
-};
-
-}  // namespace
 
 /**
  * Write an xrpld config file and remove when done.
@@ -432,7 +397,7 @@ port_wss_admin
 
         // Restore the working directory even when a call below throws, so that
         // the suites that run after this one do not start in a removed one.
-        detail::CurrentPathGuard const restoreCwd;
+        test::CurrentPathGuard const restoreCwd;
 
         // Config file in current directory.
         {
@@ -631,7 +596,7 @@ port_wss_admin
         // working directory is restored even when a call below throws, so that
         // td never deletes the directory the process is in.
         TempDir const td;
-        detail::CurrentPathGuard const restoreCwd;
+        test::CurrentPathGuard const restoreCwd;
         current_path(td.path());
         TempDir const home;
         TempDir const xdgConfig;
