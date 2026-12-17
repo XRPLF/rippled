@@ -21,7 +21,7 @@ namespace xrpl::build_info {
 
 namespace {
 
-// Set by cmake/XrplVersion.cmake, see http://semver.org/
+// Set by cmake/Version.cmake, see http://semver.org/
 constexpr char kVersionString[] = XRPLD_VERSION;
 
 std::string

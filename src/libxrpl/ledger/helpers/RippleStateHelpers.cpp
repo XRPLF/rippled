@@ -477,7 +477,7 @@ issueIOU(
 
     finalBalance.get<Issue>().account = noAccount();
 
-    auto receiverAccount = AccountRootEntryW(account, view);
+    AccountRootEntryW receiverAccount(account, view, j);
     if (!receiverAccount)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -486,7 +486,7 @@ issueIOU(
     // TODO: Pass the sponsor entry down from the callers.
     std::optional<AccountRootEntryW> sponsor;
     if (sponsorSle)
-        sponsor.emplace(sponsorSle->getAccountID(sfAccount), view);
+        sponsor.emplace(sponsorSle->getAccountID(sfAccount), view, j);
 
     return trustCreate(
         view,
