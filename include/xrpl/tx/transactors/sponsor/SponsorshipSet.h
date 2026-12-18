@@ -2,8 +2,8 @@
 
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/protocol/AccountID.h>
-#include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
@@ -51,9 +51,23 @@ public:
         beast::Journal const& j) override;
 
 private:
+    /**
+     * Creates the Sponsorship, links it into the sponsor's and sponsee's
+     * directories, and charges the sponsor for any pre-funded fee and reserve.
+     *
+     * @param sponsorship The not-yet-existing Sponsorship entry to create. Taken by
+     *     value: the caller's wrapper is not changed.
+     * @param sponsorID The sponsor, who owns the Sponsorship.
+     * @param sponseeID The sponsee.
+     * @param sponsorAccSle The sponsor's AccountRoot.
+     * @param reserveSponsorAccSle The AccountRoot that sponsors the reserve of
+     *     the Sponsorship.
+     * @return tesSUCCESS on success; tecUNFUNDED if the sponsor cannot fund the
+     *     FeeAmount or the reserve; tecDIR_FULL if a directory is full.
+     */
     TER
     createSponsorship(
-        Keylet const& sponsorshipKeylet,
+        SponsorshipEntryW sponsorship,
         AccountID const& sponsorID,
         AccountID const& sponseeID,
         SLE::Ref sponsorAccSle,

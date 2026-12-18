@@ -27,6 +27,7 @@ C++ conventions: see [docs/cpp/guidelines.md](./docs/cpp/guidelines.md).
 Formatting: see [docs/cpp/formatting.md](./docs/cpp/formatting.md).
 `XRPL_ASSERT`/`UNREACHABLE` contracts: see [docs/cpp/antithesis.md](./docs/cpp/antithesis.md).
 Commit messages: see [CONTRIBUTING.md](./CONTRIBUTING.md#good-commit-messages).
+CMake files: see [cmake/AGENTS.md](./cmake/AGENTS.md).
 
 Comment rules: see [docs/cpp/guidelines.md](./docs/cpp/guidelines.md#comments); they apply to comments in any language.
 
