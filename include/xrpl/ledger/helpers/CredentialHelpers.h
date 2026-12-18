@@ -2,7 +2,6 @@
 
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
-#include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -25,18 +24,6 @@ namespace credentials {
 // These function will be used by the code that use DepositPreauth / Credentials
 // (and any future pre-authorization modes) as part of authorization (all the
 // transfer funds transactions)
-
-/**
- * @brief Check whether a credential's sfExpiration has passed.
- *
- * @param sleCredential Credential entry to check.
- * @param closed Ledger close time to compare against, normally the parent
- *        close time.
- * @return true if the credential has an expiration at or before `closed`;
- *         false if it has no expiration or has not expired yet.
- */
-bool
-checkExpired(CredentialEntryR const& sleCredential, NetClock::TimePoint const& closed);
 
 /**
  * Options for deleteSLE().
