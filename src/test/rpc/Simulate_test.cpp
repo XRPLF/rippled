@@ -1579,7 +1579,7 @@ class Simulate_test : public beast::unit_test::Suite
 
         // Sanity check that applying the same transaction for real does
         // register the book -- this proves the checks above would fail
-        // without the TapDryRun guard in ApplyContext::addOrderBook.
+        // without the ApplyFlags::DryRun guard in ApplyContext::addOrderBook.
         env(offer(alice, usd(10), XRP(10)));
         env.close();
         BEAST_EXPECT(env.app().getOrderBookDB().isBookToXRP(asset));

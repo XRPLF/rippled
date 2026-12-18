@@ -157,7 +157,7 @@ class SuccMemo_test : public beast::unit_test::Suite
         std::uniform_int_distribution<int> coin(0, 1);
 
         // Layer 0: the immutable base. Random subset of 1..universe live.
-        ApplyViewImpl base(&*open, TapNone);
+        ApplyViewImpl base(&*open, ApplyFlags::None);
         Model model0;
         for (std::uint64_t id = 1; id <= universe; ++id)
         {
@@ -208,7 +208,7 @@ class SuccMemo_test : public beast::unit_test::Suite
             mismatches += check(ov, model1, rng, universe);
 
             // Layer 2: a transaction-level sandbox (ApplyStateTable memo).
-            Sandbox s1(&ov, TapNone);
+            Sandbox s1(&ov, ApplyFlags::None);
             Model model2 = model1;
 
             for (int tx = 0; tx < 6; ++tx)
@@ -292,7 +292,7 @@ class SuccMemo_test : public beast::unit_test::Suite
         auto const open = env.current();
 
         std::uint64_t const universe = 200;
-        ApplyViewImpl base(&*open, TapNone);
+        ApplyViewImpl base(&*open, ApplyFlags::None);
         for (std::uint64_t id = 1; id <= universe; ++id)
             base.rawInsert(sle(id));
 
