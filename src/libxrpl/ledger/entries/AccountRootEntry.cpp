@@ -335,7 +335,7 @@ AccountRootEntry<ViewT>::decreaseOwnerCount(
     if (count == 0 || count > std::numeric_limits<std::int32_t>::max())
         return;  // LCOV_EXCL_LINE
 
-    adjustOwnerCountSigned(sponsor, -static_cast<std::int32_t>(count));
+    adjustOwnerCountSigned(sponsor, -unsafeCast<std::int32_t>(count));
 }
 
 template class AccountRootEntry<ReadView>;
