@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/NFTokenPageEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
@@ -41,14 +42,19 @@ std::optional<STObject>
 findToken(ReadView const& view, AccountID const& owner, UInt256 const& nftokenID);
 
 /**
- * Finds the token in the owner's token directory.  Returns token and page.
+ * A token and the page of the owner's token directory that holds it.
  */
 struct TokenAndPage
 {
     STObject token;
-    SLE::Pointer page;
+    NFTokenPageEntryW page;
 
-    TokenAndPage(STObject token, SLE::Pointer page) : token(std::move(token)), page(std::move(page))
+    /**
+     * @param token the token.
+     * @param page the page that holds @p token.
+     */
+    TokenAndPage(STObject token, NFTokenPageEntryW page)
+        : token(std::move(token)), page(std::move(page))
     {
     }
 };
@@ -67,8 +73,17 @@ insertToken(ApplyView& view, AccountID owner, STObject&& nft);
 TER
 removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID);
 
+/**
+ * Removes the token from the given page of the owner's token directory.
+ *
+ * @param owner the account that owns the token.
+ * @param nftokenID the ID of the token to remove.
+ * @param page the page that is expected to hold the token.
+ * @return tesSUCCESS, or tecNO_ENTRY if @p page does not hold the token.
+ * @throws std::runtime_error if a link between pages is broken.
+ */
 TER
-removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID, SLE::Ref page);
+removeToken(AccountID const& owner, UInt256 const& nftokenID, NFTokenPageEntryW& page);
 
 /**
  * Options for deleteTokenOffer().
