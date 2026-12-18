@@ -292,6 +292,7 @@ jobs:
         working-directory: ${{ env.BUILD_DIR }}
         env:
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          MSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
