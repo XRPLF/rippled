@@ -138,6 +138,9 @@ compiler.libcxx=libc++
 tools.build:compiler_executables={'c':'msan-clang','cpp':'msan-clang++'}
 {# MSan cannot see the memory that the inline assembly of ed25519-donna writes. #}
 ed25519/*:tools.build:defines+=["ED25519_NO_INLINE_ASM"]
+{# MSan has no interceptor for statx, so Boost.Filesystem reads an unset struct. #}
+{# Without statx, it calls fstatat, which MSan intercepts. #}
+boost/*:tools.build:defines+=["BOOST_FILESYSTEM_DISABLE_STATX"]
 {% endif %}
 tools.build:defines+={{ defines }}
 tools.build:cflags+={{ sanitizer_compiler_flags }}

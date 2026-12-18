@@ -390,9 +390,9 @@ jobs:
           # Coverage builds are slower due to instrumentation; use fewer parallel jobs to avoid flakiness
           [ "$COVERAGE_ENABLED" = "true" ] && BUILD_NPROC=$((BUILD_NPROC - 2))
 
-          # Under TSan memory, not core count, is the ceiling: more than 4 jobs
+          # Under TSan and MSan memory, not core count, is the ceiling: more than 4 jobs
           # reach the OOM killer (exit 137) or lose contact with the runner.
-          [ "${TSAN_ENABLED}" = "true" ] && BUILD_NPROC=4
+          [ "${TSAN_ENABLED}" = "true" ] || [ "${MSAN_ENABLED}" = "true" ] && BUILD_NPROC=4
 
           # The resolver/preload workaround is only correct for the ASan build:
           # a regular build doesn't hit the __dn_expand interceptor bug, and must
