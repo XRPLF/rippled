@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -160,10 +161,10 @@ referenceDigest(char const* name, std::vector<std::uint8_t> const& m)
 {
     std::array<unsigned char, EVP_MAX_MD_SIZE> out{};
     unsigned int size = 0;
-    EVP_MD* md = EVP_MD_fetch(nullptr, name, nullptr);
+    std::unique_ptr<EVP_MD, decltype(&EVP_MD_free)> const md(
+        EVP_MD_fetch(nullptr, name, nullptr), &EVP_MD_free);
     bool const ok =
-        md != nullptr && EVP_Digest(m.data(), m.size(), out.data(), &size, md, nullptr) == 1;
-    EVP_MD_free(md);
+        md != nullptr && EVP_Digest(m.data(), m.size(), out.data(), &size, md.get(), nullptr) == 1;
     if (!ok)
         return "EVP_Digest failed";
     return boost::algorithm::to_lower_copy(strHex(out.begin(), out.begin() + size));

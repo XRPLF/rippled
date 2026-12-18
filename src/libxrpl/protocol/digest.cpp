@@ -714,11 +714,11 @@ finishMessage(HashState<Algorithm>& state) noexcept
     std::uint64_t const bits =
         conditional_reverse<order::native, Algorithm::kOrder>(state.length << 3);
     std::memcpy(state.buffer.data() + kBlock - sizeof(bits), &bits, sizeof(bits));
-    if constexpr (Algorithm::kLengthSize == 16)
+    if constexpr (Algorithm::kLengthSize > sizeof(bits))
     {
         std::uint64_t const high =
             conditional_reverse<order::native, Algorithm::kOrder>(state.length >> 61);
-        std::memcpy(state.buffer.data() + kBlock - 16, &high, sizeof(high));
+        std::memcpy(state.buffer.data() + kBlock - Algorithm::kLengthSize, &high, sizeof(high));
     }
     Algorithm::compress(state.words.data(), state.buffer.data(), 1);
 
