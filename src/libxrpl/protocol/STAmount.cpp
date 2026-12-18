@@ -875,12 +875,13 @@ STAmount::set(std::int64_t v)
     if (v < 0)
     {
         isNegative_ = true;
-        value_ = static_cast<std::uint64_t>(-v);
+        // The negation of v + 1 is in the range of the signed type for each negative v.
+        value_ = unsafeCast<std::uint64_t>(-(v + 1)) + 1;
     }
     else
     {
         isNegative_ = false;
-        value_ = static_cast<std::uint64_t>(v);
+        value_ = unsafeCast<std::uint64_t>(v);
     }
 }
 
