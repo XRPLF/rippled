@@ -12,8 +12,16 @@ limit="${2:?usage: $0 <log> <limit>}"
 # shellcheck source=.github/scripts/sanitizer-report-pattern.sh
 source "$(dirname "${BASH_SOURCE[0]}")/sanitizer-report-pattern.sh"
 
-awk -v log_file="${log}" -v limit="${limit}" -v pattern="${pattern}" -v not_a_report="${not_a_report}" '
-    BEGIN { printf "" > log_file }
+# awk reads the values from the environment, because it changes a backslash in
+# a -v value, and a Windows path has backslashes.
+LOG_FILE="${log}" LIMIT="${limit}" PATTERN="${pattern}" NOT_A_REPORT="${not_a_report}" awk '
+    BEGIN {
+        log_file = ENVIRON["LOG_FILE"]
+        limit = ENVIRON["LIMIT"] + 0
+        pattern = ENVIRON["PATTERN"]
+        not_a_report = ENVIRON["NOT_A_REPORT"]
+        printf "" > log_file
+    }
     $0 ~ pattern && $0 !~ not_a_report && ++reports > limit {
         message = "Stopped the tests after " limit " sanitizer reports."
         print "::error title=Sanitizer report limit::" message
