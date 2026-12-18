@@ -523,13 +523,16 @@ public:
     getValidatedRange(std::uint32_t& minVal, std::uint32_t& maxVal);
 
     /**
-     * Returns Ledgers we have all the nodes for: the contiguous resident range
-     * ending at the published ledger. The published ledger itself is assumed
-     * present, not checked.
+     * @brief Get the range of validated ledgers that we have all the nodes for.
+     *
+     * The range is the contiguous resident range that ends at the published
+     * ledger, or at the newest resident ledger below it when the published
+     * ledger was cleared.
      *
      * @param minVal Set to the lowest sequence of that range.
-     * @param maxVal Set to the published sequence.
-     * @return false when nothing has been published yet.
+     * @param maxVal Set to the highest sequence of that range.
+     * @return False when nothing has been published yet, or when no resident
+     *         ledger exists at or below the published ledger.
      */
     bool
     getFullValidatedRange(std::uint32_t& minVal, std::uint32_t& maxVal);
