@@ -19,7 +19,7 @@ target_link_libraries(
     PRIVATE GTest::gtest GTest::gmock xrpl.libxrpl rpcspec::rpcspec
 )
 
-set(test_modules overlay rpc)
+set(test_modules consensus overlay rpc)
 
 foreach(module IN LISTS test_modules)
     file(
@@ -30,5 +30,11 @@ foreach(module IN LISTS test_modules)
     )
     target_sources(xrpld_tests PRIVATE ${sources})
 endforeach()
+
+# RCLCxPeerPos.cpp needs only libxrpl, and xrpld is an executable the tests cannot link.
+target_sources(
+    xrpld_tests
+    PRIVATE "${CMAKE_SOURCE_DIR}/src/xrpld/app/consensus/RCLCxPeerPos.cpp"
+)
 
 gtest_discover_tests(xrpld_tests DISCOVERY_TIMEOUT 60)

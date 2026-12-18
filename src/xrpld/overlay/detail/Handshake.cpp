@@ -16,7 +16,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/protocol/BuildInfo.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/digest.h>
@@ -290,7 +290,7 @@ verifyHandshake(
 
             if (pk)
             {
-                if (publicKeyType(*pk) != KeyType::Secp256k1)
+                if (!isKeyAllowed(*pk, KeyRole::NodeIdentity, EnabledAlgorithms::alwaysEnabled()))
                     throw std::runtime_error("Unsupported public key type");
 
                 return *pk;

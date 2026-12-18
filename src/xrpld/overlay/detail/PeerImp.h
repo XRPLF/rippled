@@ -31,6 +31,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/STTx.h>
@@ -628,6 +629,7 @@ public:
     maxManifestsMessageSize() const
     {
         return maximumManifestsMessageSize(
+            EnabledAlgorithms::alwaysEnabled(),
             trustedManifestCount(app_.config().maxTrustedCount),
             untrustedManifestCount(app_.config().maxUntrustedCount));
     }

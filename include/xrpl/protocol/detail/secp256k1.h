@@ -10,8 +10,13 @@
 #include <array>
 #include <format>
 #include <string>
+#include <utility>
 
 namespace xrpl {
+
+class PublicKey;
+class SecretKey;
+class Seed;
 
 /**
  * The process-wide libsecp256k1 context.
@@ -74,5 +79,18 @@ secp256k1Context()
 
     return kContext;
 }
+
+namespace detail {
+
+/**
+ * Derive the first secp256k1 key pair of the family of a seed.
+ *
+ * @param seed The seed of the family.
+ * @return The key pair with ordinal 0.
+ */
+std::pair<PublicKey, SecretKey>
+secp256k1KeyPairFromSeed(Seed const& seed);
+
+}  // namespace detail
 
 }  // namespace xrpl

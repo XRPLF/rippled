@@ -18,6 +18,7 @@
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/Indexes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerHeader.h>
@@ -720,7 +721,7 @@ Ledger::negativeUNL() const
             {
                 auto const d = n.getFieldVL(sfPublicKey);
                 auto const s = makeSlice(d);
-                if (!publicKeyType(s))
+                if (!isKeyAllowed(s, KeyRole::ValidatorMaster, rules()))
                 {
                     continue;
                 }
@@ -739,7 +740,7 @@ Ledger::validatorToDisable() const
     {
         auto const d = sle->getFieldVL(sfValidatorToDisable);
         auto const s = makeSlice(d);
-        if (publicKeyType(s))
+        if (isKeyAllowed(s, KeyRole::ValidatorMaster, rules()))
             return PublicKey(s);
     }
 
@@ -754,7 +755,7 @@ Ledger::validatorToReEnable() const
     {
         auto const d = sle->getFieldVL(sfValidatorToReEnable);
         auto const s = makeSlice(d);
-        if (publicKeyType(s))
+        if (isKeyAllowed(s, KeyRole::ValidatorMaster, rules()))
             return PublicKey(s);
     }
 

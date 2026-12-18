@@ -7,6 +7,7 @@
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/RPCErr.h>
@@ -73,7 +74,7 @@ walletPropose(json::Value const& params)
 
         keyType = keyTypeFromString(params[jss::key_type].asString());
 
-        if (!keyType)
+        if (!keyType || !intersects(keyAlgorithm(*keyType)->roles, KeyRole::Account))
             return rpcError(RpcInvalidParams);
     }
 

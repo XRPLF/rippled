@@ -4,68 +4,24 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
 #include <xrpl/basics/strHex.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/KeyType.h>
-#include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/UintTypes.h>
-#include <xrpl/protocol/detail/secp256k1.h>
+#include <xrpl/protocol/detail/KeyBytes.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/protocol/tokens.h>
-
-#include <ed25519.h>
-#include <secp256k1.h>
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <utility>
 
 namespace xrpl {
-
-namespace {
-
-/**
- * Check whether an Ed25519 signature is in canonical form.
- *
- * An Ed25519 signature is 64 bytes and is composed of two parts:
- * - a 32-byte encoded curve point (R); followed by
- * - a 32-byte little-endian scalar (S).
- *
- * The scalar is only meaningful modulo the order of the curve's
- * prime-order subgroup (L). For any valid scalar S, S + L would
- * verify as well. This would make signatures malleable.
- *
- * To prevent this, RFC 8032 5.1.7 requires a verifier to reject
- * any signatures where the scalar is not strictly less than the
- * subgroup order (S < L). The ed25519-donna library does not do
- * this check internally, so we do it ourselves, before we check
- * the signature for validity.
- *
- * @param sig The signature to check.
- * @return true if sig is exactly 64 bytes and its scalar component is
- *         less than the subgroup order; false otherwise.
- */
-bool
-ed25519Canonical(Slice sig) noexcept
-{
-    // The order of the prime-order subgroup of Ed25519 (L in RFC 8032),
-    // in hexadecimal.
-    static constexpr UInt256 ed25519SubgroupOrder{
-        "1000000000000000000000000000000014DEF9DEA2F79CD65812631A5CF5D3ED"};
-
-    if (sig.size() != 64)
-        return false;
-
-    // The second half of the signature is the scalar, in little-endian. It
-    // is canonical only if it is strictly less than the subgroup order.
-    std::array<std::uint8_t, UInt256::kBytes> scalar{};
-    std::ranges::reverse_copy(sig + 32, scalar.begin());
-
-    return UInt256::fromRaw(scalar) < ed25519SubgroupOrder;
-}
-}  // namespace
 
 std::ostream&
 operator<<(std::ostream& os, PublicKey const& pk)
@@ -87,34 +43,43 @@ parseBase58(TokenType type, std::string const& s)
 
 //------------------------------------------------------------------------------
 
-PublicKey::PublicKey(Slice const& slice)
+namespace detail {
+
+KeyBytes::KeyBytes(Slice bytes) : size_(bytes.size())
 {
-    if (slice.size() < kSize)
+    if (size_ <= kInlineSize)
+    {
+        // The data pointer of an empty slice can be null.
+        if (!bytes.empty())
+            std::memcpy(inline_, bytes.data(), size_);
+        return;
+    }
+
+    auto heap = std::make_shared_for_overwrite<std::uint8_t[]>(size_);
+    std::memcpy(heap.get(), bytes.data(), size_);
+    heap_ = std::move(heap);
+}
+
+}  // namespace detail
+
+// Refuse a slice that is not a public key before its bytes are copied.
+static Slice
+checkedPublicKey(Slice slice)
+{
+    if (slice.size() < minPublicKeySize())
     {
         logicError(
             "PublicKey::PublicKey - Input slice cannot be an undersized "
             "buffer");
     }
 
-    if (!publicKeyType(slice))
+    if (keyAlgorithmOf(slice) == nullptr)
         logicError("PublicKey::PublicKey invalid type");
-    std::memcpy(buf_, slice.data(), kSize);
+    return slice;
 }
 
-PublicKey::PublicKey(PublicKey const& other)
+PublicKey::PublicKey(Slice const& slice) : bytes_(checkedPublicKey(slice))
 {
-    std::memcpy(buf_, other.buf_, kSize);
-}
-
-PublicKey&
-PublicKey::operator=(PublicKey const& other)
-{
-    if (this != &other)
-    {
-        std::memcpy(buf_, other.buf_, kSize);
-    }
-
-    return *this;
 }
 
 //------------------------------------------------------------------------------
@@ -156,14 +121,9 @@ isWeakEd25519Key(Slice const keyData)
 std::optional<KeyType>
 publicKeyType(Slice const& slice) noexcept
 {
-    if (slice.size() == 33)
-    {
-        if (slice[0] == 0xED)
-            return KeyType::Ed25519;
-
-        if (slice[0] == kEcCompressedPrefixEvenY || slice[0] == kEcCompressedPrefixOddY)
-            return KeyType::Secp256k1;
-    }
+    if (auto const* const algorithm =
+            keyAlgorithmFor(slice, KeyRole::Account, EnabledAlgorithms::compiled()))
+        return algorithm->type;
 
     return std::nullopt;
 }
@@ -175,64 +135,22 @@ verifyDigest(
     Slice sig,
     bool mustBeFullyCanonical) noexcept
 {
-    if (publicKeyType(publicKey) != KeyType::Secp256k1)
-        logicError("verifyDigest: secp256k1 required for digest verification");
+    auto const* const algorithm = keyAlgorithmOf(publicKey);
+    if (algorithm == nullptr || algorithm->operations->verifyDigest == nullptr)
+        logicError("verifyDigest: the algorithm of this key cannot verify a digest");
 
-    // FIXME: The check against data() is purely defensive and should be
-    //        removed after Slice handles nullptr better.
-    if (sig.empty() || sig.data() == nullptr)
-        return false;
-
-    // Strict DER parsing: an R or an S that is out-of-range (or 0) will parse,
-    // but libsecp256k1 guarantees that such signatures will fail verification
-    // with every message and every key in secp256k1_ecdsa_verify.
-    secp256k1_ecdsa_signature signature;
-
-    if (secp256k1_ecdsa_signature_parse_der(
-            secp256k1Context(), &signature, sig.data(), sig.size()) != 1)
-    {
-        return false;
-    }
-
-    // We must *always* normalize the signature, ensuring that it is in lower-S
-    // form. After this, the signature is fully canonical.
-    if (bool const hadHighS =
-            secp256k1_ecdsa_signature_normalize(secp256k1Context(), &signature, &signature) == 1;
-        mustBeFullyCanonical && hadHighS)
-    {
-        return false;
-    }
-
-    secp256k1_pubkey pubkeyImp;
-
-    if (secp256k1_ec_pubkey_parse(
-            secp256k1Context(), &pubkeyImp, publicKey.data(), publicKey.size()) != 1)
-    {
-        return false;
-    }
-
-    return secp256k1_ecdsa_verify(secp256k1Context(), &signature, digest.data(), &pubkeyImp) == 1;
+    return algorithm->operations->verifyDigest(
+        publicKey, digest, sig, mustBeFullyCanonical ? FullyCanonical::Yes : FullyCanonical::No);
 }
 
 bool
 verify(PublicKey const& publicKey, Slice msg, Slice sig) noexcept
 {
-    if (auto const type = publicKeyType(publicKey))
-    {
-        if (*type == KeyType::Secp256k1)
-            return verifyDigest(publicKey, sha512Half(msg), sig);
+    auto const* const algorithm = keyAlgorithmOf(publicKey);
+    if (algorithm == nullptr || algorithm->operations->verifyMessage == nullptr)
+        return false;
 
-        if (*type == KeyType::Ed25519)
-        {
-            if (!ed25519Canonical(sig))
-                return false;
-
-            // We prefix Ed25519 public keys with a 0xED byte to distinguish
-            // them from secp256k1 keys, which we have to skip.
-            return ed25519_sign_open(msg.data(), msg.size(), publicKey.data() + 1, sig.data()) == 0;
-        }
-    }
-    return false;
+    return algorithm->operations->verifyMessage(publicKey, msg, sig);
 }
 
 NodeID

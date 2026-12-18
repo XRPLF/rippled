@@ -12,6 +12,7 @@
 #include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/protocol/HashPrefix.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/PublicKey.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SOTemplate.h>
@@ -71,7 +72,7 @@ namespace {
  * Building the object to find out costs an exception and a log line for each run of bytes a peer
  * sends that is not a manifest.
  *
- * @param slice The serialized object, no larger than kMaxManifestBytes.
+ * @param slice The serialized object, no larger than the largest manifest of this build.
  * @param format The template. Its fields must be UINT16, UINT32 or VL.
  * @return true if the object can be built and the template applied.
  */
@@ -79,9 +80,9 @@ bool
 fitsTemplate(Slice const slice, SOTemplate const& format)
 {
     // A 3-byte VL header gives a length no manifest has room for, so such a field never fits.
-    static_assert(kMaxManifestBytes < Serializer::kMinValueOfLengthFor3ByteHeader);
-    XRPL_ASSERT(
-        slice.size() <= kMaxManifestBytes, "xrpl::fitsTemplate : no larger than a manifest");
+    static constexpr auto kLargestManifest = maxManifestBytes(EnabledAlgorithms::compiled());
+    static_assert(kLargestManifest < Serializer::kMinValueOfLengthFor3ByteHeader);
+    XRPL_ASSERT(slice.size() <= kLargestManifest, "xrpl::fitsTemplate : no larger than a manifest");
 
     static constexpr std::size_t kMaxFields{16};
     if (format.size() > kMaxFields)
@@ -190,9 +191,12 @@ deserializeManifest(Slice s, beast::Journal journal)
     if (s.empty())
         return std::nullopt;
 
+    // A manifest is parsed with no ledger, so no amendment is read here.
+    auto const enabled = EnabledAlgorithms::compiled();
+
     // A valid manifest has a fixed maximum size, so reject anything larger
     // before parsing it.
-    if (s.size() > kMaxManifestBytes)
+    if (s.size() > maxManifestBytes(enabled))
         return std::nullopt;
 
     static SOTemplate const kManifestFormat{
@@ -238,7 +242,7 @@ deserializeManifest(Slice s, beast::Journal journal)
 
         auto const pk = st.getFieldVL(sfPublicKey);
 
-        if (!publicKeyType(makeSlice(pk)))
+        if (!isKeyAllowed(makeSlice(pk), KeyRole::ValidatorMaster | KeyRole::PublisherKey, enabled))
             return std::nullopt;
 
         PublicKey const masterKey = PublicKey(makeSlice(pk));
@@ -283,7 +287,8 @@ deserializeManifest(Slice s, beast::Journal journal)
 
             auto const spk = st.getFieldVL(sfSigningPubKey);
 
-            if (!publicKeyType(makeSlice(spk)))
+            if (!isKeyAllowed(
+                    makeSlice(spk), KeyRole::ValidatorSigning | KeyRole::PublisherKey, enabled))
                 return std::nullopt;
 
             signingKey.emplace(makeSlice(spk));

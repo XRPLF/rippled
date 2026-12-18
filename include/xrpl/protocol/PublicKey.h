@@ -12,11 +12,13 @@
 #include <xrpl/protocol/STBlob.h>
 #include <xrpl/protocol/STExchange.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/detail/KeyBytes.h>
 #include <xrpl/protocol/json_get_or_throw.h>
 #include <xrpl/protocol/tokens.h>
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -37,26 +39,13 @@ namespace xrpl {
  * information needed to determine the cryptosystem
  * parameters used is stored inside the key.
  *
- * As of this writing two systems are supported:
- *
- *     secp256k1
- *     ed25519
- *
- * secp256k1 public keys consist of a 33 byte
- * compressed public key, with the lead byte equal
- * to 0x02 or 0x03.
- *
- * The ed25519 public keys consist of a 1 byte
- * prefix constant 0xED, followed by 32 bytes of
- * public key data.
+ * The size of a key, and its first byte when the row has header bytes,
+ * select its row of key_algorithms.macro; no two rows accept one key.
  */
 class PublicKey
 {
-protected:
-    // All the constructed public keys are valid, non-empty and contain 33
-    // bytes of data.
-    static constexpr std::size_t kSize = 33;
-    std::uint8_t buf_[kSize]{};  // should be large enough
+private:
+    detail::KeyBytes bytes_;
 
 public:
     using ConstIterator = std::uint8_t const*;
@@ -64,58 +53,59 @@ public:
 public:
     PublicKey() = delete;
 
-    PublicKey(PublicKey const& other);
+    // A copy shares the bytes of a long key, so a move is a copy.
+    PublicKey(PublicKey const&) noexcept = default;
     PublicKey&
-    operator=(PublicKey const& other);
+    operator=(PublicKey const&) noexcept = default;
 
     /**
      * Create a public key.
      *
      * Preconditions:
-     *     publicKeyType(slice) != std::nullopt
+     *     keyAlgorithmOf(slice) != nullptr
      */
     explicit PublicKey(Slice const& slice);
 
     [[nodiscard]] std::uint8_t const*
     data() const noexcept
     {
-        return buf_;
+        return bytes_.data();
     }
 
-    static std::size_t
-    size() noexcept
+    [[nodiscard]] std::size_t
+    size() const noexcept
     {
-        return kSize;
+        return bytes_.size();
     }
 
     [[nodiscard]] ConstIterator
     begin() const noexcept
     {
-        return buf_;
+        return bytes_.data();
     }
 
     [[nodiscard]] ConstIterator
     cbegin() const noexcept
     {
-        return buf_;
+        return bytes_.data();
     }
 
     [[nodiscard]] ConstIterator
     end() const noexcept
     {
-        return buf_ + kSize;
+        return bytes_.data() + bytes_.size();
     }
 
     [[nodiscard]] ConstIterator
     cend() const noexcept
     {
-        return buf_ + kSize;
+        return bytes_.data() + bytes_.size();
     }
 
     [[nodiscard]] Slice
     slice() const noexcept
     {
-        return {buf_, kSize};
+        return {bytes_.data(), bytes_.size()};
     }
 
     operator Slice() const noexcept
@@ -133,7 +123,7 @@ operator<<(std::ostream& os, PublicKey const& pk);
 inline bool
 operator==(PublicKey const& lhs, PublicKey const& rhs)
 {
-    return std::memcmp(lhs.data(), rhs.data(), rhs.size()) == 0;
+    return lhs.size() == rhs.size() && std::memcmp(lhs.data(), rhs.data(), lhs.size()) == 0;
 }
 
 inline bool
@@ -185,6 +175,10 @@ parseBase58(TokenType type, std::string const& s);
 /**
  * Returns the type of public key.
  *
+ * The lookup reads no rules, so it accepts a key whose algorithm needs an
+ * amendment. A site with a ledger calls isKeyAllowed() with the rules of the
+ * ledger.
+ *
  * @return std::nullopt If the public key does not
  *         represent a known type.
  */
@@ -208,25 +202,17 @@ publicKeyType(PublicKey const& publicKey) noexcept
 isWeakEd25519Key(Slice const keyData);
 
 /**
- * Verify a secp256k1 ECDSA signature on the digest of a message.
+ * Verify a signature on the digest of a message.
  *
- * The digest is used as-is; this function does not hash. verify() is the
- * message-level entry point and computes the digest itself.
+ * The algorithm of the key must be able to verify a digest. If it cannot,
+ * the program stops.
  *
- * @param publicKey The public key the signature is checked against.
- * @param digest The 256-bit digest of the message that was signed.
- * @param sig The DER-encoded ECDSA signature to check.
- * @param mustBeFullyCanonical If `true`, the signature must be fully
- *        canonical: strict DER with S in the lower half of the group
- *        order. If `false`, a canonical signature with a high S value
- *        is also accepted.
- *
- * @return `true` if @p sig is a valid signature on @p digest for
- *         @p publicKey and meets the canonicality requirement; `false`
- *         otherwise.
- *
- * @pre @p publicKey is a secp256k1 key. Passing any other key type is a
- *      logic error and terminates the process.
+ * @param publicKey The key of the signer.
+ * @param digest The digest that was signed.
+ * @param sig The signature.
+ * @param mustBeFullyCanonical `true` to refuse a signature that is valid but
+ *        not in the one form that the algorithm calls fully canonical.
+ * @return `true` if `sig` is a signature of `digest` by the key.
  */
 [[nodiscard]] bool
 verifyDigest(
@@ -238,20 +224,11 @@ verifyDigest(
 /**
  * Verify a signature on a message.
  *
- * The signature scheme is selected by the type of @p publicKey:
- *
- * - secp256k1: @p message is hashed with SHA512-Half and the signature is
- *                 checked against the resulting digest (see verifyDigest()).
- * - Ed25519: the signature is checked against @p message directly, with
- *   no pre-hashing.
- *
- * @param publicKey The public key the signature is checked against.
- * @param message The raw message that was signed (not a digest).
- * @param sig The signature to check.
- *
- * @return `true` if @p sig is a valid signature on @p message for
- *         @p publicKey; `false` otherwise, including when the key type
- *         is not recognized.
+ * @param publicKey The key of the signer.
+ * @param message The message that was signed.
+ * @param sig The signature.
+ * @return `true` if `sig` is a signature of `message` by the key. `false` if the
+ *         algorithm of the key cannot verify a message.
  */
 [[nodiscard]] bool
 verify(PublicKey const& publicKey, Slice message, Slice sig) noexcept;

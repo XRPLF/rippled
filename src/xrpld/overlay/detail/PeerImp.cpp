@@ -55,7 +55,7 @@
 #include <xrpl/peerfinder/Slot.h>
 #include <xrpl/peerfinder/Types.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/KeyType.h>
+#include <xrpl/protocol/KeyAlgorithm.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/PublicKey.h>
@@ -2569,13 +2569,16 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMProposeSet> const& m)
 
     auto const sig = makeSlice(set.signature());
 
-    // Preliminary check for the validity of the signature: A DER encoded
-    // signature can't be longer than 72 bytes.
-    if ((std::clamp<std::size_t>(sig.size(), 64, 72) != sig.size()) ||
-        (publicKeyType(makeSlice(set.nodepubkey())) != KeyType::Secp256k1))
+    // Preliminary check for the validity of the signature: the key must be a
+    // validator signing key, and the signature can't be longer than the
+    // largest signature of the key's algorithm.
+    auto const* const algorithm = keyAlgorithmFor(
+        makeSlice(set.nodepubkey()), KeyRole::ValidatorSigning, EnabledAlgorithms::alwaysEnabled());
+    if ((algorithm == nullptr) ||
+        (std::clamp<std::size_t>(sig.size(), 64, algorithm->maxSignatureSize) != sig.size()))
     {
         JLOG(pJournal_.warn()) << "Proposal: malformed";
-        fee_.update(resource::kFeeInvalidSignature, " signature can't be longer than 72 bytes");
+        fee_.update(resource::kFeeInvalidSignature, " signature or key is malformed");
         return;
     }
 
@@ -2930,9 +2933,12 @@ PeerImp::onValidatorListMessage(
     }
 
     // Reject oversized manifests before hashing or applying the message.
-    if (manifest.size() > kMaxManifestBase64 ||
+    if (manifest.size() >
+            base64::encodedSize(maxManifestBytes(EnabledAlgorithms::alwaysEnabled())) ||
         std::ranges::any_of(blobs, [](ValidatorBlobInfo const& b) {
-            return b.manifest && b.manifest->size() > kMaxManifestBase64;
+            return b.manifest &&
+                b.manifest->size() >
+                base64::encodedSize(maxManifestBytes(EnabledAlgorithms::alwaysEnabled()));
         }))
     {
         JLOG(pJournal_.warn()) << "Ignored " << messageType << " with oversized manifest";
@@ -3863,7 +3869,10 @@ PeerImp::onMessage(std::shared_ptr<protocol::TMSquelch> const& m)
         }
         auto const validator = m->validatorpubkey();
         auto const slice{makeSlice(validator)};
-        if (!publicKeyType(slice))
+        if (!isKeyAllowed(
+                slice,
+                KeyRole::ValidatorMaster | KeyRole::ValidatorSigning,
+                EnabledAlgorithms::alwaysEnabled()))
         {
             self->fee_.update(resource::kFeeInvalidData, "squelch bad pubkey");
             return;
