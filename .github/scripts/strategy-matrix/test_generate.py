@@ -303,6 +303,8 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
         g.sanitizer_variant(compiler, "Release", sanitizer)
         for compiler in ("gcc", "clang")
         for sanitizer in g._SANITIZER_SUFFIX
+        # GCC has no MSan.
+        if (compiler, sanitizer) != ("gcc", "memory")
     } == set(build_pkg.SANITIZER_VARIANTS)
     for event in EVENTS:
         for entry in packaged(event):

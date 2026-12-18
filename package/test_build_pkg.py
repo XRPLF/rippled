@@ -30,6 +30,7 @@ def test_sanitizer_names_are_those_the_build_defines() -> None:
         f"{compiler}-release-{sanitizer}": name
         for compiler in ("gcc", "clang")
         for sanitizer, name in REPORTED.items()
+        if (compiler, sanitizer) != ("gcc", "msan")
     }, b.SANITIZER_VARIANTS
 
 
