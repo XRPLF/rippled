@@ -4,6 +4,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/SignerListEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STTx.h>
@@ -82,8 +83,14 @@ private:
     TER
     destroySignerList();
 
+    /**
+     * Writes the quorum, flags, and signer entries from the transaction into a SignerList entry.
+     *
+     * @param ledgerEntry The SignerList entry to populate.
+     * @param flags The flags to set on the entry.
+     */
     void
-    writeSignersToSLE(SLE::Pointer const& ledgerEntry, std::uint32_t flags) const;
+    writeSignersToSLE(SignerListEntryW& ledgerEntry, std::uint32_t flags) const;
 };
 
 }  // namespace xrpl

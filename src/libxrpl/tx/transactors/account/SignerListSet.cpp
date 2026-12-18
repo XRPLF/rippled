@@ -6,6 +6,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/SignerListEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
@@ -28,7 +29,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -175,6 +175,19 @@ signerCountBasedOwnerCountDelta(std::size_t entryCount, Rules const& rules)
     return 2 + static_cast<int>(entryCount);
 }
 
+/**
+ * Removes an account's SignerList from the ledger, if one exists.
+ *
+ * @param registry The service registry, used to get the view journal.
+ * @param view The view to modify.
+ * @param accountKeylet The keylet of the account that owns the SignerList.
+ * @param ownerDirKeylet The keylet of the account's owner directory.
+ * @param signerListKeylet The keylet of the SignerList to remove.
+ * @param j The journal to log to.
+ *
+ * @return tesSUCCESS if the SignerList was removed or did not exist; tefBAD_LEDGER if the
+ * entry could not be removed from the owner directory.
+ */
 static TER
 removeSignersFromLedger(
     ServiceRegistry& registry,
@@ -186,7 +199,7 @@ removeSignersFromLedger(
 {
     // We have to examine the current SignerList so we know how much to
     // reduce the OwnerCount.
-    SLE::Pointer const signers = view.peek(signerListKeylet);
+    SignerListEntryW signers(signerListKeylet, view, j);
 
     // If the signer list doesn't exist we've already succeeded in deleting it.
     if (!signers)
@@ -214,9 +227,13 @@ removeSignersFromLedger(
     }
 
     decreaseOwnerCountForObject(
-        view, view.peek(accountKeylet), signers, removeFromOwnerCount, registry.getJournal("View"));
+        view,
+        view.peek(accountKeylet),
+        signers.mutableRawSle(),
+        removeFromOwnerCount,
+        registry.getJournal("View"));
 
-    view.erase(signers);
+    signers.eraseFromView();
 
     return tesSUCCESS;
 }
@@ -329,8 +346,9 @@ SignerListSet::replaceSignerList()
         return ret;
 
     // Everything's ducky.  Add the ltSIGNER_LIST to the ledger.
-    auto const signerList = std::make_shared<SLE>(signerListKeylet);
-    view().insert(signerList);
+    SignerListEntryW signerList(signerListKeylet, view(), j_);
+    signerList.newSle();
+    signerList.insertIntoView();
     writeSignersToSLE(signerList, flags);
 
     auto const viewJ = ctx_.registry.get().getJournal("View");
@@ -349,7 +367,7 @@ SignerListSet::replaceSignerList()
     // If we succeeded, the new entry counts against the
     // creator's reserve.
     increaseOwnerCount(ctx_.getApplyViewContext(), sle, kAddedOwnerCount, viewJ);
-    addSponsorToLedgerEntry(ctx_.getApplyViewContext(), signerList);
+    addSponsorToLedgerEntry(ctx_.getApplyViewContext(), signerList.mutableRawSle());
     return tesSUCCESS;
 }
 
@@ -373,7 +391,7 @@ SignerListSet::destroySignerList()
 }
 
 void
-SignerListSet::writeSignersToSLE(SLE::Pointer const& ledgerEntry, std::uint32_t flags) const
+SignerListSet::writeSignersToSLE(SignerListEntryW& ledgerEntry, std::uint32_t flags) const
 {
     // Assign the quorum, default SignerListID, and flags.
     if (ctx_.view().rules().enabled(fixIncludeKeyletFields))
