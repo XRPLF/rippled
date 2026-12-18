@@ -35,8 +35,10 @@ AMMLiquidity<TIn, TOut>::AMMLiquidity(
     Asset const& in,
     Asset const& out,
     AMMContext& ammContext,
+    bool offerCrossing,
     beast::Journal j)
     : ammContext_(ammContext)
+    , offerCrossing_(offerCrossing)
     , ammAccountID_(ammAccountID)
     , tradingFee_(tradingFee)
     , assetIn_(in)
@@ -207,10 +209,11 @@ AMMLiquidity<TIn, TOut>::getOffer(ReadView const& view, std::optional<Quality> c
     {
         // getRate() returns 0 on overflow, which Quality treats as the best
         // quality. That matters where the offer's quality is compared: against
-        // the CLOB tip, or against other strands on a multi-path payment.
+        // the CLOB tip, against other strands on a multi-path payment, or
+        // against the limit quality of offer crossing.
         // Pre-fixCleanup3_6_0: the offer is returned and ranks first.
         // Post-fixCleanup3_6_0: no offer in those cases.
-        if (fix360Enabled && (clobQuality || ammContext_.multiPath()) &&
+        if (fix360Enabled && (clobQuality || ammContext_.multiPath() || offerCrossing_) &&
             !tryQuality(offer->amount()))
         {
             JLOG(j_.debug()) << "AMMLiquidity::getOffer, quality overflow "
