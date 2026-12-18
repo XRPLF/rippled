@@ -224,6 +224,10 @@ TaggedPointer::destroyHashesAndChildren()
 inline std::optional<unsigned int>
 TaggedPointer::getChildIndex(std::uint16_t isBranch, unsigned int i) const
 {
+    XRPL_ASSERT(
+        i < SHAMapInnerNode::kBranchFactor,
+        "xrpl::TaggedPointer::getChildIndex : valid branch input");
+
     if (isDense())
         return i;
 
@@ -336,6 +340,7 @@ inline TaggedPointer::TaggedPointer(
                     ++srcDstIndex;
                 }
             }
+            // NOLINTNEXTLINE(readability-redundant-nested-if) keep one branch per inSrc/inDst case
             else if (!inSrc && !inDst)
             {
                 // in neither
@@ -441,7 +446,6 @@ inline TaggedPointer::TaggedPointer(
     SHAMapTreeNodePtr* newChildren = nullptr;
     SHAMapTreeNodePtr* oldChildren = nullptr;
     std::uint8_t newNumAllocated = 0;
-    // structured bindings can't be captured in c++ 17; use tie instead
     std::tie(newNumAllocated, newHashes, newChildren) = newHashesAndChildren.getHashesAndChildren();
     std::tie(std::ignore, oldHashes, oldChildren) = getHashesAndChildren();
 

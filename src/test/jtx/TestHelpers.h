@@ -15,15 +15,19 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/AccountID.h>
+#include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Book.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/PathAsset.h>
 #include <xrpl/protocol/Quality.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STPathSet.h>
 #include <xrpl/protocol/SeqProxy.h>
@@ -61,7 +65,7 @@ namespace xrpl::test::jtx {
 template <
     class SField,
     // NOLINTNEXTLINE(readability-redundant-typename): typename required by MSVC
-    class StoredValue = typename SField::type::value_type,
+    class StoredValue = typename SField::Type::ValueType,
     class OutputValue = StoredValue>
 struct JTxField
 {
@@ -113,11 +117,11 @@ public:
     }
 };
 
-struct TimePointField : public JTxField<SF_UINT32, NetClock::time_point, NetClock::rep>
+struct TimePointField : public JTxField<SF_UINT32, NetClock::TimePoint, NetClock::Rep>
 {
     using SF = SF_UINT32;
-    using SV = NetClock::time_point;
-    using OV = NetClock::rep;
+    using SV = NetClock::TimePoint;
+    using OV = NetClock::Rep;
     using Base = JTxField<SF, SV, OV>;
 
 protected:
@@ -228,7 +232,7 @@ struct ValueUnitField : public JTxField<SField, unit::ValueUnit<UnitTag, ValueTy
     using OV = ValueType;
     using Base = JTxField<SF, SV, OV>;
 
-    static_assert(std::is_same_v<OV, typename SField::type::value_type>);
+    static_assert(std::is_same_v<OV, typename SField::Type::ValueType>);
 
 protected:
     using Base::value_;
@@ -301,11 +305,11 @@ public:
 };
 
 // NOLINTNEXTLINE(readability-redundant-typename): typename required by MSVC
-template <class SField, class UnitTag, class ValueType = typename SField::type::value_type>
+template <class SField, class UnitTag, class ValueType = typename SField::Type::ValueType>
 using ValueUnitWrapper = JTxFieldWrapper<ValueUnitField<SField, UnitTag, ValueType>>;
 
 // NOLINTNEXTLINE(readability-redundant-typename): typename required by MSVC
-template <class SField, class StoredValue = typename SField::type::value_type>
+template <class SField, class StoredValue = typename SField::Type::ValueType>
 using SimpleField = JTxFieldWrapper<JTxField<SField, StoredValue>>;
 
 /**
@@ -362,6 +366,35 @@ getAccountLines(Env& env, AccountID const& acctId, IOU... ious)
 
 [[nodiscard]] bool
 checkArraySize(json::Value const& val, unsigned int size);
+
+/**
+ * Reports whether @p reply carries the version 2 envelope: `jsonrpc` equal to
+ * rpc::kJsonRpcVersion and `ripplerpc` equal to rpc::kRippleRpcVersion2, both
+ * present.
+ *
+ * @param reply The reply to inspect.
+ * @return True when both members are present with those values.
+ */
+[[nodiscard]]
+inline bool
+hasEnvelope2(json::Value const& reply)
+{
+    return reply.isMember(jss::jsonrpc) && reply[jss::jsonrpc] == rpc::kJsonRpcVersion &&
+        reply.isMember(jss::ripplerpc) && reply[jss::ripplerpc] == rpc::kRippleRpcVersion2;
+}
+
+/**
+ * Sets the version 2 envelope on @p request: `jsonrpc` to rpc::kJsonRpcVersion
+ * and `ripplerpc` to rpc::kRippleRpcVersion2.
+ *
+ * @param request The request to stamp.
+ */
+inline void
+setEnvelope2(json::Value& request)
+{
+    request[jss::jsonrpc] = rpc::kJsonRpcVersion;
+    request[jss::ripplerpc] = rpc::kRippleRpcVersion2;
+}
 
 // Helper function that returns the owner count on an account.
 std::uint32_t
@@ -575,6 +608,12 @@ expectOffers(
     AccountID const& account,
     std::uint16_t size,
     std::vector<Amounts> const& toMatch = {});
+
+/**
+ * Return the ledger entries in an account's owner directory.
+ */
+std::vector<SLE::ConstPointer>
+ownerDirEntries(ReadView const& view, AccountID const& account);
 
 json::Value
 ledgerEntryRoot(Env& env, Account const& acct);
@@ -924,7 +963,7 @@ private:
     std::uint32_t const expiry_;
 
 public:
-    explicit Expiration(NetClock::time_point const& expiry)
+    explicit Expiration(NetClock::TimePoint const& expiry)
         : expiry_{expiry.time_since_epoch().count()}
     {
     }

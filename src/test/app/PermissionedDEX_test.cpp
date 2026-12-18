@@ -191,7 +191,7 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             auto const& [gw, domainOwner, alice, bob, carol, usd, domainID, credType] =
                 PermissionedDEX(env);
 
-            env(offer(bob, XRP(10), usd(10)), Domain(domainID), Ter(temDISABLED));
+            env(offer(bob, XRP(20), usd(20)), Domain(domainID), Ter(temDISABLED));
             env.close();
 
             env.enableFeature(featurePermissionedDEX);
@@ -839,7 +839,6 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             env(credentials::deleteCred(domainOwner, bob, domainOwner, credType));
             env.close();
 
-            // bob's offer is unfunded now due to expired cred
             env(pay(alice, carol, usd(5)),
                 Path(~usd),
                 Sendmax(XRP(5)),
@@ -1087,13 +1086,13 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             auto const& [gw, domainOwner, alice, bob, carol, usd, domainID, credType] =
                 PermissionedDEX(env);
 
-            env(offer(bob, XRP(10), usd(10)),
+            env(offer(bob, XRP(20), usd(20)),
                 Domain(domainID),
                 Txflags(tfHybrid),
                 Ter(temDISABLED));
             env.close();
 
-            env(offer(bob, XRP(10), usd(10)), Txflags(tfHybrid), Ter(temINVALID_FLAG));
+            env(offer(bob, XRP(20), usd(20)), Txflags(tfHybrid), Ter(temINVALID_FLAG));
             env.close();
 
             env.enableFeature(featurePermissionedDEX);
@@ -1326,7 +1325,6 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             env.close();
             BEAST_EXPECT(checkOffer(env, bob, hybridOfferSeq, XRP(5), usd(5), lsfHybrid, true));
 
-            // hybrid offer can't be consumed since bob is not in domain anymore
             env(pay(alice, carol, usd(5)), Path(~usd), Sendmax(XRP(5)));
             env.close();
 
@@ -1377,7 +1375,6 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             env.close();
             BEAST_EXPECT(checkOffer(env, bob, hybridOfferSeq, XRP(5), usd(5), lsfHybrid, true));
 
-            // hybrid offer can't be consumed since bob is not in domain anymore
             env(pay(alice, carol, usd(5)), Path(~usd), Sendmax(XRP(5)));
             env.close();
 
@@ -1842,6 +1839,76 @@ class PermissionedDEX_test : public beast::unit_test::Suite
     }
 
     void
+    testExpiredCredentialAfterPathDry(FeatureBitset features)
+    {
+        // A payment that passes the domain check with one credential, while a
+        // second credential has expired, and then fails on the path. With
+        // fixCleanup3_6_0, the expired credential is deleted. Before it, only
+        // tecEXPIRED keeps credential deletions.
+        testcase << "Expired credential after a path failure"
+                 << (features[fixCleanup3_6_0] ? " (fixCleanup3_6_0 enabled)"
+                                               : " (fixCleanup3_6_0 disabled)");
+
+        Env env(*this, features);
+        auto const& [gw, domainOwner, alice, bob, carol, usd, domainID, credType] =
+            PermissionedDEX(env);
+
+        Account const issuer("issuer2");
+        Account const devin("devin");
+        env.fund(XRP(1000), issuer, devin);
+        env.close();
+
+        std::string const validType = "valid";
+        std::string const expiringType = "expiring";
+        env(pdomain::setTx(
+            issuer,
+            {
+                {.issuer = issuer, .credType = validType},
+                {.issuer = issuer, .credType = expiringType},
+            }));
+        env.close();
+        auto const domains = pdomain::getObjects(issuer, env);
+        if (!BEAST_EXPECT(!domains.empty()))
+            return;
+        auto const domain2 = domains.begin()->first;
+
+        for (auto const& account : {alice, devin})
+        {
+            env(credentials::create(account, issuer, validType));
+            env(credentials::accept(account, issuer, validType));
+        }
+        auto jv = credentials::create(devin, issuer, expiringType);
+        jv[sfExpiration.jsonName] =
+            env.current()->header().parentCloseTime.time_since_epoch().count() + 20;
+        env(jv);
+        env(credentials::accept(devin, issuer, expiringType));
+        env.close();
+        auto const expiredKey =
+            keylet::credential(devin.id(), issuer.id(), makeSlice(expiringType));
+        BEAST_EXPECT(env.le(expiredKey));
+
+        env.close(std::chrono::seconds(20));
+
+        // The credential is expired in the ledger that the payment applies to.
+        auto const sleCred = env.le(expiredKey);
+        if (!BEAST_EXPECT(sleCred))
+            return;
+        BEAST_EXPECT(
+            (*sleCred)[sfExpiration] <=
+            env.current()->parentCloseTime().time_since_epoch().count());
+
+        // The domain has no offers, so the payment fails on the path.
+        env(pay(devin, alice, usd(10)),
+            Path(~usd),
+            Sendmax(XRP(10)),
+            Domain(domain2),
+            Ter(tecPATH_PARTIAL));
+        env.close();
+
+        BEAST_EXPECT(static_cast<bool>(env.le(expiredKey)) != features[fixCleanup3_6_0]);
+    }
+
+    void
     testHybridMalformedOffer(FeatureBitset features)
     {
         bool const fixEnabled = features[fixCleanup3_1_3];
@@ -2049,6 +2116,15 @@ class PermissionedDEX_test : public beast::unit_test::Suite
             auto extraOwner = ledger_state_fix::bookExchangeRate(carol, UInt256{1});
             extraOwner[sfOwner.jsonName] = carol.human();
             env(extraOwner, Ter(temINVALID));
+
+            // Post-fixCleanup3_5_0, a zero BookDirectory is malformed. The
+            // pre-fix path is not testable: preclaim would read a zero key,
+            // which trips a contract in Ledger::read.
+            if (features[fixCleanup3_5_0])
+            {
+                UInt256 const zeroBookDir{};
+                env(ledger_state_fix::bookExchangeRate(carol, zeroBookDir), Ter(temINVALID));
+            }
         }
 
         {
@@ -2428,6 +2504,9 @@ public:
         testAutoBridge(all);
         testExpiredCredentialCleanup(all);
         testExpiredCredentialCleanup(all - fixCleanup3_4_0);
+        testExpiredCredentialCleanup(all - fixCleanup3_6_0);
+        testExpiredCredentialAfterPathDry(all);
+        testExpiredCredentialAfterPathDry(all - fixCleanup3_6_0);
 
         // Test hybrid offers
         testHybridOfferCreate(all);
