@@ -709,7 +709,7 @@ directSendNoFeeIOU(
     AccountID const& uReceiverID,
     STAmount const& saAmount,
     bool bCheckIssuer,
-    SLE::Ref sponsorSle,
+    AccountRootEntryW* sponsor,
     beast::Journal j)
 {
     AccountID const& issuer = saAmount.getIssuer();
@@ -833,11 +833,6 @@ directSendNoFeeIOU(
 
     bool const noRipple = !sleAccount->isFlag(lsfDefaultRipple);
 
-    // TODO: Pass the sponsor entry down from the callers.
-    std::optional<AccountRootEntryW> sponsor;
-    if (sponsorSle)
-        sponsor.emplace(sponsorSle->getAccountID(sfAccount), view, j);
-
     return trustCreate(
         view,
         bSenderHigh,
@@ -853,7 +848,7 @@ directSendNoFeeIOU(
         saReceiverLimit,
         0,
         0,
-        sponsorPtr(sponsor),
+        sponsor,
         j);
 }
 
@@ -868,7 +863,7 @@ directSendNoLimitIOU(
     STAmount const& saAmount,
     STAmount& saActual,
     beast::Journal j,
-    SLE::Ref sponsorSle,
+    AccountRootEntryW* sponsor,
     WaiveTransferFee waiveFee)
 {
     auto const& issuer = saAmount.getIssuer();
@@ -882,7 +877,7 @@ directSendNoLimitIOU(
     {
         // Direct send: redeeming IOUs and/or sending own IOUs.
         auto const ter =
-            directSendNoFeeIOU(view, uSenderID, uReceiverID, saAmount, false, sponsorSle, j);
+            directSendNoFeeIOU(view, uSenderID, uReceiverID, saAmount, false, sponsor, j);
         if (!isTesSuccess(ter))
             return ter;
         saActual = saAmount;
@@ -900,11 +895,11 @@ directSendNoLimitIOU(
                     << to_string(uReceiverID) << " : deliver=" << saAmount.getFullText()
                     << " cost=" << saActual.getFullText();
 
-    TER terResult = directSendNoFeeIOU(view, issuer, uReceiverID, saAmount, true, sponsorSle, j);
+    TER terResult = directSendNoFeeIOU(view, issuer, uReceiverID, saAmount, true, sponsor, j);
 
     if (tesSUCCESS == terResult)
     {
-        terResult = directSendNoFeeIOU(view, uSenderID, issuer, saActual, true, sponsorSle, j);
+        terResult = directSendNoFeeIOU(view, uSenderID, issuer, saActual, true, sponsor, j);
     }
 
     return terResult;
@@ -1015,7 +1010,7 @@ accountSendIOU(
     AccountID const& uReceiverID,
     STAmount const& saAmount,
     beast::Journal j,
-    SLE::Ref sponsorSle,
+    AccountRootEntryW* sponsor,
     WaiveTransferFee waiveFee)
 {
     if (saAmount < beast::kZero || saAmount.holds<MPTIssue>())
@@ -1040,7 +1035,7 @@ accountSendIOU(
                         << to_string(uReceiverID) << " : " << saAmount.getFullText();
 
         return directSendNoLimitIOU(
-            view, uSenderID, uReceiverID, saAmount, saActual, j, sponsorSle, waiveFee);
+            view, uSenderID, uReceiverID, saAmount, saActual, j, sponsor, waiveFee);
     }
 
     /* XRP send which does not check reserve and can do pure adjustment.
@@ -1059,10 +1054,10 @@ accountSendIOU(
         std::string receiverBal("-");
 
         if (sender)
-            senderBal = (*sender)->at(sfBalance).value().getFullText();
+            senderBal = (*sender)->getFieldAmount(sfBalance).getFullText();
 
         if (receiver)
-            receiverBal = (*receiver)->at(sfBalance).value().getFullText();
+            receiverBal = (*receiver)->getFieldAmount(sfBalance).getFullText();
 
         stream << "accountSendIOU> " << to_string(uSenderID) << " (" << senderBal << ") -> "
                << to_string(uReceiverID) << " (" << receiverBal << ") : " << saAmount.getFullText();
@@ -1070,7 +1065,7 @@ accountSendIOU(
 
     if (sender)
     {
-        if ((*sender)->at(sfBalance) < saAmount)
+        if ((*sender)->getFieldAmount(sfBalance) < saAmount)
         {
             // VFALCO Its laborious to have to mutate the
             //        TER based on params everywhere
@@ -1080,7 +1075,7 @@ accountSendIOU(
         }
         else
         {
-            STAmount const sndBal = (*sender)->at(sfBalance);
+            STAmount const sndBal = (*sender)->getFieldAmount(sfBalance);
             view.creditHookIOU(uSenderID, xrpAccount(), saAmount, sndBal);
 
             // Decrement XRP balance.
@@ -1092,7 +1087,7 @@ accountSendIOU(
     if (tesSUCCESS == terResult && receiver)
     {
         // Increment XRP balance.
-        STAmount const rcvBal = (*receiver)->at(sfBalance);
+        STAmount const rcvBal = (*receiver)->getFieldAmount(sfBalance);
         (*receiver)->setFieldAmount(sfBalance, rcvBal + saAmount);
         view.creditHookIOU(xrpAccount(), uReceiverID, saAmount, -rcvBal);
 
@@ -1105,10 +1100,10 @@ accountSendIOU(
         std::string receiverBal("-");
 
         if (sender)
-            senderBal = (*sender)->at(sfBalance).value().getFullText();
+            senderBal = (*sender)->getFieldAmount(sfBalance).getFullText();
 
         if (receiver)
-            receiverBal = (*receiver)->at(sfBalance).value().getFullText();
+            receiverBal = (*receiver)->getFieldAmount(sfBalance).getFullText();
 
         stream << "accountSendIOU< " << to_string(uSenderID) << " (" << senderBal << ") -> "
                << to_string(uReceiverID) << " (" << receiverBal << ") : " << saAmount.getFullText();
@@ -1151,7 +1146,7 @@ accountSendMultiIOU(
         std::string senderBal("-");
 
         if (sender)
-            senderBal = (*sender)->at(sfBalance).value().getFullText();
+            senderBal = (*sender)->getFieldAmount(sfBalance).getFullText();
 
         stream << "accountSendMultiIOU> " << to_string(senderID) << " (" << senderBal << ") -> "
                << receivers.size() << " receivers.";
@@ -1182,7 +1177,7 @@ accountSendMultiIOU(
             std::string receiverBal("-");
 
             if (receiver)
-                receiverBal = (*receiver)->at(sfBalance).value().getFullText();
+                receiverBal = (*receiver)->getFieldAmount(sfBalance).getFullText();
 
             stream << "accountSendMultiIOU> " << to_string(senderID) << " -> "
                    << to_string(receiverID) << " (" << receiverBal
@@ -1196,7 +1191,7 @@ accountSendMultiIOU(
                 return tecINTERNAL;
 
             // Increment XRP balance.
-            STAmount const rcvBal = (*receiver)->at(sfBalance);
+            STAmount const rcvBal = (*receiver)->getFieldAmount(sfBalance);
             (*receiver)->setFieldAmount(sfBalance, rcvBal + amount);
             view.creditHookIOU(xrpAccount(), receiverID, amount, -rcvBal);
 
@@ -1211,7 +1206,7 @@ accountSendMultiIOU(
             std::string receiverBal("-");
 
             if (receiver)
-                receiverBal = (*receiver)->at(sfBalance).value().getFullText();
+                receiverBal = (*receiver)->getFieldAmount(sfBalance).getFullText();
 
             stream << "accountSendMultiIOU< " << to_string(senderID) << " -> "
                    << to_string(receiverID) << " (" << receiverBal
@@ -1221,11 +1216,11 @@ accountSendMultiIOU(
 
     if (sender)
     {
-        if ((*sender)->at(sfBalance) < takeFromSender)
+        if ((*sender)->getFieldAmount(sfBalance) < takeFromSender)
         {
             return TER{tecFAILED_PROCESSING};
         }
-        STAmount const sndBal = (*sender)->at(sfBalance);
+        STAmount const sndBal = (*sender)->getFieldAmount(sfBalance);
         view.creditHookIOU(senderID, xrpAccount(), takeFromSender, sndBal);
 
         // Decrement XRP balance.
@@ -1238,7 +1233,7 @@ accountSendMultiIOU(
         std::string senderBal("-");
 
         if (sender)
-            senderBal = (*sender)->at(sfBalance).value().getFullText();
+            senderBal = (*sender)->getFieldAmount(sfBalance).getFullText();
 
         stream << "accountSendMultiIOU< " << to_string(senderID) << " (" << senderBal << ") -> "
                << receivers.size() << " receivers.";
@@ -1617,13 +1612,13 @@ accountSend(
     AccountID const& uReceiverID,
     STAmount const& saAmount,
     beast::Journal j,
-    SLE::Ref sponsorSle,
+    AccountRootEntryW* sponsor,
     WaiveTransferFee waiveFee,
     AllowMPTOverflow allowOverflow)
 {
     return saAmount.asset().visit(
         [&](Issue const&) {
-            return accountSendIOU(view, uSenderID, uReceiverID, saAmount, j, sponsorSle, waiveFee);
+            return accountSendIOU(view, uSenderID, uReceiverID, saAmount, j, sponsor, waiveFee);
         },
         [&](MPTIssue const&) {
             return accountSendMPT(
@@ -1672,7 +1667,7 @@ transferXRP(
     JLOG(j.trace()) << "transferXRP: " << to_string(from) << " -> " << to_string(to)
                     << ") : " << amount.getFullText();
 
-    if (sender->at(sfBalance) < amount)
+    if (sender->getFieldAmount(sfBalance) < amount)
     {
         // VFALCO Its unfortunate we have to keep
         //        mutating these TER everywhere
@@ -1683,10 +1678,10 @@ transferXRP(
     }
 
     // Decrement XRP balance.
-    sender->setFieldAmount(sfBalance, sender->at(sfBalance) - amount);
+    sender->setFieldAmount(sfBalance, sender->getFieldAmount(sfBalance) - amount);
     sender.updateInView();
 
-    receiver->setFieldAmount(sfBalance, receiver->at(sfBalance) + amount);
+    receiver->setFieldAmount(sfBalance, receiver->getFieldAmount(sfBalance) + amount);
     receiver.updateInView();
 
     return tesSUCCESS;
