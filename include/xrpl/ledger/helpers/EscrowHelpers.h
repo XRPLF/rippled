@@ -132,6 +132,11 @@ escrowUnlockPreclaimHelper<MPTIssue>(
 // claim: an MPT claim then delivers the amount the whole balance delivers
 // less the amount the old balance delivered, so the total delivered does not
 // depend on how the claims are split. IOU unlocks ignore it.
+//
+// For a refund (sender == receiver), lockSponsor is the reserve sponsor of the
+// escrow or channel being removed, or null. An IOU refund that re-creates the
+// owner's trust line gives the line that sponsor, so the reserve the sponsor
+// paid for the lock pays for the line, and the refund checks no reserve.
 template <ValidIssueType T>
 TER
 escrowUnlockApplyHelper(
@@ -145,7 +150,8 @@ escrowUnlockApplyHelper(
     AccountID const& receiver,
     bool createAsset,
     beast::Journal journal,
-    std::optional<STAmount> const& paidBefore = std::nullopt);
+    std::optional<STAmount> const& paidBefore = std::nullopt,
+    SLE::Ref lockSponsor = nullptr);
 
 template <>
 TER
@@ -160,7 +166,8 @@ escrowUnlockApplyHelper<Issue>(
     AccountID const& receiver,
     bool createAsset,
     beast::Journal journal,
-    std::optional<STAmount> const& paidBefore);
+    std::optional<STAmount> const& paidBefore,
+    SLE::Ref lockSponsor);
 
 template <>
 TER
@@ -175,7 +182,8 @@ escrowUnlockApplyHelper<MPTIssue>(
     AccountID const& receiver,
     bool createAsset,
     beast::Journal journal,
-    std::optional<STAmount> const& paidBefore);
+    std::optional<STAmount> const& paidBefore,
+    SLE::Ref lockSponsor);
 
 /**
  * Smart escrow kill switches, driven by the voted FeeSettings.

@@ -12,6 +12,8 @@
 #include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/rate.h>
+#include <test/jtx/sig.h>
+#include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/txflags.h>
@@ -1270,6 +1272,107 @@ struct EscrowToken_test : public beast::unit_test::Suite
         {
             BEAST_EXPECT(env.le(escrowKey) != nullptr);
             BEAST_EXPECT(env.balance(alice, usd) == usd(9'000));
+        }
+    }
+
+    void
+    testIOUCancelSponsoredLock(FeatureBitset features)
+    {
+        testcase("IOU Cancel Sponsored Lock");
+        using namespace jtx;
+        using namespace std::literals;
+
+        // A third party cancels a sponsored escrow after its owner deleted its
+        // trust line and fell below its reserve. The refund re-creates the
+        // line under the escrow's sponsor, so no reserve is checked and the
+        // counts of the owner and the sponsor do not change.
+        for (bool const prefunded : {false, true})
+        {
+            Env env{*this, features};
+            auto const alice = Account("alice");
+            auto const bob = Account("bob");
+            auto const carol = Account("carol");
+            auto const sponsor = Account("sponsor");
+            auto const gw = Account("gw");
+            auto const usd = gw["USD"];
+            env.fund(XRP(10'000), alice, bob, carol, sponsor, gw);
+            env.close();
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.trust(usd(10'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const cancelAfter = env.now() + 100s;
+            auto const seq = env.seq(alice);
+            if (prefunded)
+            {
+                // The escrow uses the only count the Sponsorship holds.
+                env(sponsor::set(sponsor, 0, 1), sponsor::SponseeAcc(alice));
+                env.close();
+                env(escrow::create(alice, bob, usd(10'000)),
+                    escrow::kFinishTime(env.now() + 1s),
+                    escrow::kCancelTime(cancelAfter),
+                    sponsor::As(sponsor, spfSponsorReserve));
+            }
+            else
+            {
+                env(escrow::create(alice, bob, usd(10'000)),
+                    escrow::kFinishTime(env.now() + 1s),
+                    escrow::kCancelTime(cancelAfter),
+                    sponsor::As(sponsor, spfSponsorReserve),
+                    Sig(sfSponsorSignature, sponsor));
+            }
+            env.close();
+
+            auto const remaining = [&]() -> std::optional<std::uint32_t> {
+                auto const sle = env.le(keylet::sponsorship(sponsor, alice));
+                if (!sle)
+                    return std::nullopt;
+                return sle->getFieldU32(sfRemainingOwnerCount);
+            };
+            if (prefunded)
+                BEAST_EXPECT(remaining() == 0u);
+
+            auto const trustLineKey = keylet::trustLine(alice.id(), gw.id(), usd.currency);
+            env(trust(alice, usd(0)));
+            env.close();
+            BEAST_EXPECT(!env.current()->exists(trustLineKey));
+
+            auto const baseFee = env.current()->fees().base;
+            auto const target = env.current()->fees().accountReserve(env.ownerCount(alice), 1);
+            env(pay(alice, gw, env.balance(alice) - baseFee - target));
+            env(noop(alice));
+            env.close();
+            BEAST_EXPECT(env.balance(alice) < target);
+
+            auto const aliceOwners = env.ownerCount(alice);
+            auto const aliceSponsored = env.sponsoredOwnerCount(alice);
+            auto const sponsorSponsoring = env.sponsoringOwnerCount(sponsor);
+            auto const remainingBefore = remaining();
+
+            for (; env.now() < cancelAfter; env.close())
+            {
+            }
+            env.close();
+
+            env(escrow::cancel(carol, alice, seq), Ter(tesSUCCESS));
+            env.close();
+
+            BEAST_EXPECT(!env.le(keylet::escrow(alice.id(), SeqProxy::rawSequence(seq))));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(10'000));
+            auto const line = env.le(trustLineKey);
+            BEAST_EXPECT(line);
+            if (line)
+            {
+                auto const& field = alice.id() < gw.id() ? sfLowSponsor : sfHighSponsor;
+                BEAST_EXPECT(
+                    line->isFieldPresent(field) && line->getAccountID(field) == sponsor.id());
+            }
+            BEAST_EXPECT(env.ownerCount(alice) == aliceOwners);
+            BEAST_EXPECT(env.sponsoredOwnerCount(alice) == aliceSponsored);
+            BEAST_EXPECT(env.sponsoringOwnerCount(sponsor) == sponsorSponsoring);
+            BEAST_EXPECT(remaining() == remainingBefore);
         }
     }
 
@@ -4792,6 +4895,10 @@ public:
         // Without fixCleanup3_2_0 a third-party cancel keeps its old result.
         testIOUCancelThirdPartyZeroLimit(all - fixCleanup3_2_0);
         testIOUCancelThirdPartyDeletedLine(all - fixCleanup3_2_0);
+        // With fixCleanup3_4_0 the cancel releases the escrow's reserve before
+        // the refund, and without it after.
+        testIOUCancelSponsoredLock(all);
+        testIOUCancelSponsoredLock(all - fixCleanup3_4_0);
     }
 };
 

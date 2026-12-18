@@ -5783,7 +5783,8 @@ public:
         // the source's balance in the one-increment window
         // [reserve(1), reserve(2)), the finish succeeds only when the escrow
         // reserve is released before delivery, which either featureSponsor or
-        // fixCleanup3_4_0 does.
+        // fixCleanup3_4_0 does, or when the finish is a refund, which
+        // featureTokenPaychan makes it.
         auto const runTest = [&](FeatureBitset features, TER expected) {
             Account const alice("alice");
             Account const gw("gw");
@@ -5848,7 +5849,12 @@ public:
             }
         };
 
-        runTest(testableAmendments() - featureSponsor - fixCleanup3_4_0, tecNO_LINE_INSUF_RESERVE);
+        runTest(
+            testableAmendments() - featureSponsor - fixCleanup3_4_0 - featureTokenPaychan,
+            tecNO_LINE_INSUF_RESERVE);
+        // With featureTokenPaychan a self-escrow finish is a refund of the
+        // owner's own tokens, so it checks no reserve for the line.
+        runTest(testableAmendments() - featureSponsor - fixCleanup3_4_0, tesSUCCESS);
         runTest(testableAmendments() - featureSponsor, tesSUCCESS);
         runTest(testableAmendments() - fixCleanup3_4_0, tesSUCCESS);
         runTest(testableAmendments(), tesSUCCESS);

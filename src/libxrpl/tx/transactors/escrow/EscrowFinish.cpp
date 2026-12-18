@@ -13,6 +13,7 @@
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/EscrowHelpers.h>
+#include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Concepts.h>
 #include <xrpl/protocol/Feature.h>
@@ -442,7 +443,9 @@ EscrowFinish::doApply()
                     account,
                     destID,
                     createAsset,
-                    j_);
+                    j_,
+                    std::nullopt,
+                    getLedgerEntryReserveSponsor(ctx_.view(), escrow.mutableRawSle()));
             });
             !isTesSuccess(ret))
             return ret;

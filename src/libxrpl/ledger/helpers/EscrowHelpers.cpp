@@ -27,6 +27,8 @@
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 
+#include <cstdint>
+#include <limits>
 #include <optional>
 
 namespace xrpl {
@@ -302,7 +304,8 @@ escrowUnlockApplyHelper<Issue>(
     AccountID const& receiver,
     bool createAsset,
     beast::Journal journal,
-    std::optional<STAmount> const&)
+    std::optional<STAmount> const&,
+    SLE::Ref lockSponsor)
 {
     bool const senderIssuer = issuer == sender;
     bool const receiverIssuer = issuer == receiver;
@@ -328,9 +331,15 @@ escrowUnlockApplyHelper<Issue>(
         if (!sponsorSle)
             return sponsorSle.error();  // LCOV_EXCL_LINE
 
+        // A refund of a sponsored lock gives the line the lock's sponsor, so
+        // the reserve that sponsor paid for the lock pays for the line.
+        bool const keepsLockSponsor = refund && lockSponsor;
+        SLE::pointer const lineSponsor = keepsLockSponsor ? lockSponsor : *sponsorSle;
+
         // Can the account, or its reserve sponsor, cover the trust line's
-        // reserve? A refund the owner pays for itself needs no check.
-        if (!refund || *sponsorSle)
+        // reserve? A refund the owner, or the lock's sponsor, already paid
+        // for needs no check.
+        if (!refund || (!keepsLockSponsor && *sponsorSle))
         {
             if (auto const ret = checkReserve(
                     ctx,
@@ -346,6 +355,20 @@ escrowUnlockApplyHelper<Issue>(
                                          "Insufficient reserve to create line.";
                 return ret;
             }
+        }
+
+        // The line takes the reserve the lock released, not a new one, so the
+        // prefunded count of the sponsor's Sponsorship must not change.
+        // Creating the line takes one count: add it first, so the count never
+        // goes below 0, and set the count back after.
+        SLE::pointer const sponsorship = keepsLockSponsor
+            ? ctx.view.peek(keylet::sponsorship(lockSponsor->getAccountID(sfAccount), receiver))
+            : SLE::pointer();
+        std::uint32_t const remaining = sponsorship ? sponsorship->at(sfRemainingOwnerCount) : 0;
+        if (sponsorship && remaining < std::numeric_limits<std::uint32_t>::max())
+        {
+            sponsorship->at(sfRemainingOwnerCount) = remaining + 1;
+            ctx.view.update(sponsorship);
         }
 
         Currency const currency = issue.currency;
@@ -367,11 +390,18 @@ escrowUnlockApplyHelper<Issue>(
                 Issue(currency, receiver),           // limit of zero
                 0,                                   // quality in
                 0,                                   // quality out
-                *sponsorSle,                         // sponsor
+                lineSponsor,                         // sponsor
                 journal);                            // journal
             !isTesSuccess(ter))
         {
             return ter;  // LCOV_EXCL_LINE
+        }
+
+        if (sponsorship)
+        {
+            // Assigned through at(), which removes the field at its default.
+            sponsorship->at(sfRemainingOwnerCount) = remaining;
+            ctx.view.update(sponsorship);
         }
 
         ctx.view.update(sleDest);
@@ -536,7 +566,8 @@ escrowUnlockApplyHelper<MPTIssue>(
     AccountID const& receiver,
     bool createAsset,
     beast::Journal journal,
-    std::optional<STAmount> const& paidBefore)
+    std::optional<STAmount> const& paidBefore,
+    SLE::Ref)
 {
     bool const senderIssuer = issuer == sender;
     bool const receiverIssuer = issuer == receiver;

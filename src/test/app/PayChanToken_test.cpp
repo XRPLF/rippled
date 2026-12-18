@@ -10,6 +10,8 @@
 #include <test/jtx/pay.h>
 #include <test/jtx/paychan.h>
 #include <test/jtx/rate.h>
+#include <test/jtx/sig.h>
+#include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/txflags.h>
@@ -1463,6 +1465,103 @@ struct PayChanToken_test : public beast::unit_test::Suite
             env.close();
             BEAST_EXPECT(paychan::channelBalance(*env.current(), chan) == first);
             BEAST_EXPECT(env.balance(bob, usd) == first);
+        }
+    }
+
+    void
+    testIOUCloseRefundSponsoredLock(FeatureBitset features)
+    {
+        testcase("IOU Close Refund Sponsored Lock");
+        using namespace test::jtx;
+        using namespace std::literals;
+
+        if (!features[featureSponsor])
+            return;
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const sponsor = Account("sponsor");
+        auto const gw = Account{"gateway"};
+        auto const usd = gw["USD"];
+
+        // tesSUCCESS: the source of a sponsored channel deletes its line and
+        // falls below its reserve; the destination's close re-creates the line
+        // under the channel's sponsor, so no reserve is checked and the counts
+        // of the source and the sponsor do not change.
+        for (bool const prefunded : {false, true})
+        {
+            Env env{*this, features};
+            auto const baseFee = env.current()->fees().base;
+            env.fund(XRP(5'000), alice, bob, sponsor, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(10'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            if (prefunded)
+            {
+                // The channel uses the only count the Sponsorship holds.
+                env(sponsor::set(sponsor, 0, 1), sponsor::SponseeAcc(alice));
+                env.close();
+                env(paychan::create(alice, bob, usd(1), 100s, alice.pk()),
+                    sponsor::As(sponsor, spfSponsorReserve));
+            }
+            else
+            {
+                env(paychan::create(alice, bob, usd(1), 100s, alice.pk()),
+                    sponsor::As(sponsor, spfSponsorReserve),
+                    Sig(sfSponsorSignature, sponsor));
+            }
+            env.close();
+            BEAST_EXPECT(paychan::channelExists(*env.current(), chan));
+
+            auto const remaining = [&]() -> std::optional<std::uint32_t> {
+                auto const sle = env.le(keylet::sponsorship(sponsor, alice));
+                if (!sle)
+                    return std::nullopt;
+                return sle->getFieldU32(sfRemainingOwnerCount);
+            };
+            if (prefunded)
+                BEAST_EXPECT(remaining() == 0u);
+
+            env(pay(alice, gw, usd(9'999)));
+            env(trust(alice, usd(0)));
+            env.close();
+            auto const trustLineKey = keylet::trustLine(alice.id(), gw.id(), usd.currency);
+            BEAST_EXPECT(!env.current()->exists(trustLineKey));
+
+            // Leave alice below the reserve of the objects she counts.
+            auto const target = env.current()->fees().accountReserve(ownerCount(env, alice), 1);
+            env(pay(alice, gw, env.balance(alice) - baseFee - target));
+            env(noop(alice));
+            env.close();
+            BEAST_EXPECT(env.balance(alice) < target);
+
+            auto const aliceOwners = ownerCount(env, alice);
+            auto const aliceSponsored = sponsoredOwnerCount(env, alice);
+            auto const sponsorSponsoring = sponsoringOwnerCount(env, sponsor);
+            auto const remainingBefore = remaining();
+
+            env(paychan::claim(bob, chan), Txflags(tfClose), Ter(tesSUCCESS));
+            env.close();
+
+            BEAST_EXPECT(!paychan::channelExists(*env.current(), chan));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(1));
+            auto const line = env.le(trustLineKey);
+            BEAST_EXPECT(line);
+            if (line)
+            {
+                auto const& field = alice.id() < gw.id() ? sfLowSponsor : sfHighSponsor;
+                BEAST_EXPECT(
+                    line->isFieldPresent(field) && line->getAccountID(field) == sponsor.id());
+            }
+            BEAST_EXPECT(ownerCount(env, alice) == aliceOwners);
+            BEAST_EXPECT(sponsoredOwnerCount(env, alice) == aliceSponsored);
+            BEAST_EXPECT(sponsoringOwnerCount(env, sponsor) == sponsorSponsoring);
+            BEAST_EXPECT(remaining() == remainingBefore);
         }
     }
 
@@ -6102,6 +6201,7 @@ struct PayChanToken_test : public beast::unit_test::Suite
         testIOUClaimDoApply(features);
         testIOUClaimClosePreclaim(features);
         testIOUCloseRefundAnySubmitter(features);
+        testIOUCloseRefundSponsoredLock(features);
         testIOUClaimDisallowIncomingTrustline(features);
         testIOUBalances(features);
         testIOUMetaAndOwnership(features);

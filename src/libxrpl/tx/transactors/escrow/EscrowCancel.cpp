@@ -6,6 +6,7 @@
 #include <xrpl/ledger/entries/EscrowEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/EscrowHelpers.h>
+#include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Concepts.h>
 #include <xrpl/protocol/Feature.h>
@@ -20,6 +21,8 @@
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
+
+#include <optional>
 
 namespace xrpl {
 
@@ -149,7 +152,9 @@ EscrowCancel::doApply()
                     account,  // sender and receiver are the same
                     account,
                     createAsset,
-                    j_);
+                    j_,
+                    std::nullopt,
+                    getLedgerEntryReserveSponsor(ctx_.view(), escrow.mutableRawSle()));
             });
             !isTesSuccess(ret))
             return ret;

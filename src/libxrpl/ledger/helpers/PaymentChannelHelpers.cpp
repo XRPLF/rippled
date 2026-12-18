@@ -10,6 +10,7 @@
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/EscrowHelpers.h>
+#include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Concepts.h>
@@ -179,7 +180,9 @@ closeChannel(
                         src,
                         src,
                         /*createAsset=*/true,
-                        j);
+                        j,
+                        std::nullopt,
+                        getLedgerEntryReserveSponsor(view, slep));
                 });
                 !isTesSuccess(ret))
                 return ret;
