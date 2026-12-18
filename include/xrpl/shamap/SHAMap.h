@@ -4,6 +4,7 @@
 #include <xrpl/basics/IntrusivePointer.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/SHAMapHash.h>
+#include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -98,20 +99,6 @@ enum class SHAMapState : std::uint8_t {
  *
  * See https://en.wikipedia.org/wiki/Merkle_tree
  */
-
-/**
- * Holds a SHAMap node's identity, leaf status, and serialized data. Used by
- * getNodeFat to return node data for peer synchronization.
- */
-struct SHAMapNodeData
-{
-    SHAMapNodeID nodeID;
-    // The `data` field (a Blob, 8-byte aligned) needs 4 bytes of padding after the `nodeID` field
-    // (36 bytes, 4-byte aligned) regardless of what comes between them, so `isLeaf` costs nothing
-    // extra here. Moving it after `data` would add 8 bytes to the size of this struct instead.
-    bool isLeaf;
-    Blob data;
-};
 
 class SHAMap
 {
@@ -369,35 +356,42 @@ public:
     getMissingNodes(int maxNodes, SHAMapSyncFilter const* filter);
 
     /**
-     * @brief Collect a node and some of its descendants in wire form for a peer.
+     * @brief Walk a node and some of its descendants in wire form for a peer.
      *
      * The walk descends `depth` levels below `wanted`, and follows an inner
-     * node with a single child without spending a level. It appends nodes to
-     * `data` until `data` holds `maxNodes` of them, so the reply stays bounded
-     * however the tree below `wanted` fans out. The requester asks for a node
-     * left out on a later round trip.
+     * node with a single child without spending a level. It serializes each
+     * node and passes it to `visit` in depth-first order: the one asked for
+     * first, each parent before its children, and siblings in branch order.
+     * It stops at once when `visit` returns false, so the caller decides how
+     * large its reply grows. The requester asks for a node left out on a
+     * later round trip.
      *
-     * @note `maxNodes` counts the nodes that `data` holds at the call.
+     * The walk reads the nodes on the path to `wanted`. Below `wanted` it
+     * reads a node only when it reaches it in the order above, and it
+     * serializes only the nodes that it visits. Without `fatLeaves` it reads
+     * a leaf that it reaches and then skips it, because an inner node knows
+     * only the hashes of its children.
      *
      * @param wanted The position of the node asked for.
-     * @param data Receives the nodes, the one asked for first. It is unchanged
-     *        when the result is false.
      * @param fatLeaves Whether to include the leaves that the walk reaches
      *        below `wanted`.
      * @param depth How many levels below `wanted` to include.
-     * @param maxNodes The size that `data` does not grow past.
+     * @param visit Receives the position of each node, whether it is a leaf,
+     *        and its wire form, which is valid only during the call. Returns
+     *        whether the walk continues.
      * @return false if `wanted` is not in the map or is an empty inner node,
-     *         true otherwise, also when `data` has no room for a node.
-     * @throws SHAMapMissingNode If a node of the walk is not in the node
-     *         store. `data` then holds the nodes collected before it.
+     *         and `visit` is then not called, true otherwise.
+     * @throws SHAMapMissingNode If a node that the walk reads is not in the
+     *         node store. The walk reads a node when it reaches it, so a walk
+     *         that `visit` stops first does not throw for a node after the
+     *         stop. `visit` received the nodes before the missing node.
      */
     [[nodiscard]] bool
     getNodeFat(
         SHAMapNodeID const& wanted,
-        std::vector<SHAMapNodeData>& data,
         bool fatLeaves,
         std::uint32_t depth,
-        std::size_t maxNodes) const;
+        std::function<bool(SHAMapNodeID const&, bool, Slice)> const& visit) const;
 
     /**
      * Get the proof path of the key. The proof path is every node on the path

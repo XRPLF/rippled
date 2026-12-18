@@ -14,6 +14,8 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/xor_shift_engine.h>
 #include <xrpl/ledger/Ledger.h>
+#include <xrpl/nodestore/Database.h>
+#include <xrpl/nodestore/NodeObject.h>
 #include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Rules.h>
@@ -31,7 +33,7 @@
 
 #include <gtest/gtest.h>
 
-#include <array>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -40,8 +42,9 @@
 #include <list>
 #include <map>
 #include <optional>
+#include <ranges>
+#include <set>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <unordered_set>
 #include <utility>
@@ -93,64 +96,168 @@ tallyIs(SHAMapAddNode const& san, int good, int bad, int duplicate)
 }
 
 /**
- * @brief Check that two nodes of a getNodeFat() reply are the same.
+ * @brief A node that a getNodeFat() walk passed to its visitor.
+ */
+struct FatNode
+{
+    SHAMapNodeID nodeID;
+    bool isLeaf;
+    Blob data;
+};
+
+/**
+ * @brief Walk with getNodeFat() and keep each node that the walk visits.
  *
- * @param actual The node that the reply holds.
- * @param expected The node that the reply must hold at that position.
+ * @param map The map to walk.
+ * @param wanted The position of the node asked for.
+ * @param fatLeaves Whether to include the leaves below `wanted`.
+ * @param depth How many levels below `wanted` to include.
+ * @param out Receives the nodes after those it holds.
+ * @param stopAfter How many nodes the walk visits before the visitor stops it.
+ * @return What getNodeFat() returns.
+ */
+[[nodiscard]] bool
+collectFat(
+    SHAMap const& map,
+    SHAMapNodeID const& wanted,
+    bool fatLeaves,
+    std::uint32_t depth,
+    std::vector<FatNode>& out,
+    std::size_t stopAfter = std::numeric_limits<std::size_t>::max())
+{
+    auto visited = 0uz;
+    return map.getNodeFat(
+        wanted, fatLeaves, depth, [&](SHAMapNodeID const& id, bool isLeaf, Slice wire) {
+            out.push_back({.nodeID = id, .isLeaf = isLeaf, .data = Blob{wire.begin(), wire.end()}});
+            return ++visited < stopAfter;
+        });
+}
+
+/**
+ * @brief Check that two nodes of a getNodeFat() walk are the same.
+ *
+ * @param actual The node that the walk visited.
+ * @param expected The node that the walk must visit at that position.
  */
 void
-expectSameNode(SHAMapNodeData const& actual, SHAMapNodeData const& expected)
+expectSameNode(FatNode const& actual, FatNode const& expected)
 {
     EXPECT_EQ(actual.nodeID, expected.nodeID);
     EXPECT_EQ(actual.isLeaf, expected.isLeaf);
     EXPECT_EQ(actual.data, expected.data);
 }
 
-// The cap of the getNodeFat() cases, and how many nodes a partly filled reply holds at the call.
-constexpr auto kFatCap = 5uz;
-constexpr auto kFatHeld = 2uz;
-
 /**
- * @brief How full a reply is when getNodeFat() is called, and how full it is after.
+ * @brief A node that the reference walk of a getNodeFat() walk reaches.
  */
-struct FatCapCase
+struct RefNode
 {
-    std::string_view name;
-    // How many nodes the reply holds at the call.
-    std::size_t heldNodes;
-    std::size_t maxNodes;
-    // How many nodes the reply holds after the call.
-    std::size_t expectedNodes;
+    SHAMapNodeID nodeID;
+    bool isLeaf;
+    // Whether the walk visits the node. A leaf that it skips is read but not
+    // visited.
+    bool visited;
 };
 
-constexpr auto kFatCapCases = std::to_array<FatCapCase>({
+/**
+ * @brief Count the keys below each position of a map.
+ *
+ * A map holds an inner node at each position with more than one key below it
+ * and a leaf at the top position with one key, so the counts give the shape of
+ * the map without the map.
+ *
+ * @param keys The keys of the map.
+ * @return The number of keys below each position that has one.
+ */
+[[nodiscard]] std::map<SHAMapNodeID, std::size_t>
+countKeys(std::vector<UInt256> const& keys)
+{
+    std::map<SHAMapNodeID, std::size_t> counts;
+    for (auto const& key : keys)
     {
-        .name = "empty_reply",
-        .heldNodes = 0,
-        .maxNodes = kFatCap,
-        .expectedNodes = kFatCap,
-    },
-    // The held nodes count toward the cap, so the call appends only the difference.
+        for (auto d = 0uz; d <= SHAMap::kLeafDepth; ++d)
+            ++counts[SHAMapNodeID::createID(static_cast<unsigned int>(d), key)];
+    }
+    return counts;
+}
+
+/**
+ * @brief Walk a map shape by the rules of getNodeFat(), in depth-first order.
+ *
+ * The walk visits `id`. If `id` is an inner node, it then takes each child in
+ * branch order. It walks an inner child the same way if `depth` is more than 1
+ * or `id` has one child, and else visits the child, or skips it if it is a
+ * leaf and `fatLeaves` is false. The child of a node with one child keeps
+ * `depth`, the others get `depth - 1`. Below a node at depth 0 with more than
+ * one child the walk takes no child.
+ *
+ * @param counts The shape of the map, from countKeys().
+ * @param id The position to visit.
+ * @param fatLeaves Whether the walk visits the leaves below the start.
+ * @param depth How many levels below `id` to include.
+ * @param out Receives each node that the walk reaches, in order.
+ */
+void
+referenceWalk(
+    std::map<SHAMapNodeID, std::size_t> const& counts,
+    SHAMapNodeID const& id,
+    bool fatLeaves,
+    std::uint32_t depth,
+    std::vector<RefNode>& out)
+{
+    auto const countAt = [&](SHAMapNodeID const& n) {
+        auto const it = counts.find(n);
+        return (it == counts.end()) ? 0uz : it->second;
+    };
+
+    auto const isLeaf = countAt(id) == 1;
+    out.push_back({.nodeID = id, .isLeaf = isLeaf, .visited = true});
+    if (isLeaf)
+        return;
+
+    auto bc = 0uz;
+    for (auto b = 0uz; b < SHAMap::kBranchFactor; ++b)
     {
-        .name = "partly_filled_reply",
-        .heldNodes = kFatHeld,
-        .maxNodes = kFatCap,
-        .expectedNodes = kFatCap,
-    },
-    // A reply with no room is left as it is, and the call still reports that the node exists.
+        if (countAt(id.getChildNodeID(static_cast<unsigned int>(b))) != 0)
+            ++bc;
+    }
+    if ((depth == 0) && (bc > 1))
+        return;
+
+    for (auto b = 0uz; b < SHAMap::kBranchFactor; ++b)
     {
-        .name = "full_reply",
-        .heldNodes = kFatCap,
-        .maxNodes = kFatCap,
-        .expectedNodes = kFatCap,
-    },
-    {
-        .name = "zero_cap",
-        .heldNodes = 0,
-        .maxNodes = 0,
-        .expectedNodes = 0,
-    },
-});
+        auto const child = id.getChildNodeID(static_cast<unsigned int>(b));
+        auto const count = countAt(child);
+        if (count == 0)
+            continue;
+
+        if ((count > 1) && ((depth > 1) || (bc == 1)))
+        {
+            referenceWalk(counts, child, fatLeaves, (bc > 1) ? (depth - 1) : depth, out);
+        }
+        else
+        {
+            out.push_back(
+                {.nodeID = child, .isLeaf = count == 1, .visited = (count > 1) || fatLeaves});
+        }
+    }
+}
+
+/**
+ * @brief Add an item for each key to a map.
+ *
+ * @param map The map to fill.
+ * @param keys The keys of the items. Each item holds its key as data.
+ * @return Whether the map took every item.
+ */
+[[nodiscard]] bool
+addKeys(SHAMap& map, std::vector<UInt256> const& keys)
+{
+    return std::ranges::all_of(keys, [&](UInt256 const& key) {
+        return map.addItem(
+            SHAMapNodeType::TnAccountState, makeShamapitem(key, Slice{key.data(), key.size()}));
+    });
+}
 
 }  // namespace
 
@@ -170,6 +277,66 @@ public:
         for (auto word = 0uz; word < kWordsPerState; ++word)
             s.add32(randInt<std::uint32_t>(eng));
         return makeShamapitem(s.getSHA512Half(), s.slice());
+    }
+
+    /**
+     * @brief Make random keys.
+     *
+     * @param count How many keys to make.
+     * @return The keys.
+     */
+    std::vector<UInt256>
+    randomKeys(std::size_t count)
+    {
+        std::vector<UInt256> keys;
+        keys.reserve(count);
+        for (auto i = 0uz; i < count; ++i)
+            keys.push_back(makeRandomAS()->key());
+        return keys;
+    }
+
+    /**
+     * @brief Make keys for a map with chains of inner nodes with one child.
+     *
+     * Below branch 0 of the root, a chain of six nodes with one child leads to
+     * a node with four leaves. Below branch 1, a node holds a leaf and an inner
+     * child that starts a chain down to depth 30. Branch 2 holds a leaf, and
+     * branch 3 a subtree of random keys.
+     *
+     * @return The keys.
+     */
+    std::vector<UInt256>
+    chainKeys()
+    {
+        // The keys below branch 0 of the root.
+        static constexpr auto kFirstCount = 4uz;
+        // The keys below branches 1 and 2 of the root.
+        static constexpr auto kOtherCount = 4uz;
+        static constexpr auto kRandomCount = 40uz;
+
+        // Sets the nibble at `pos` of `key` to `value`.
+        auto const withNibble = [](UInt256 key, std::size_t pos, std::uint8_t value) {
+            auto& byte = *(key.begin() + (pos / 2));
+            byte = ((pos % 2) == 0) ? ((byte & 0x0F) | (value << 4)) : ((byte & 0xF0) | value);
+            return key;
+        };
+
+        auto const base = makeRandomAS()->key();
+        std::vector<UInt256> keys;
+        keys.reserve(kFirstCount + kOtherCount + kRandomCount);
+        for (auto v = 0uz; v < kFirstCount; ++v)
+            keys.push_back(withNibble(withNibble(base, 0, 0), 7, static_cast<std::uint8_t>(v)));
+
+        auto const second = withNibble(base, 0, 1);
+        keys.push_back(withNibble(second, 2, 0));
+        keys.push_back(withNibble(withNibble(second, 2, 1), 30, 0));
+        keys.push_back(withNibble(withNibble(second, 2, 1), 30, 1));
+
+        keys.push_back(withNibble(base, 0, 2));
+
+        for (auto i = 0uz; i < kRandomCount; ++i)
+            keys.push_back(withNibble(makeRandomAS()->key(), 0, 3));
+        return keys;
     }
 
     bool
@@ -1193,10 +1360,9 @@ TEST_F(SHAMapSyncTest, sync)
     destination.setSynching();
 
     {
-        std::vector<SHAMapNodeData> a;
+        std::vector<FatNode> a;
 
-        ASSERT_TRUE(source.getNodeFat(
-            SHAMapNodeID(), a, randBool(eng), randInt(eng, 2), kMaxNodesPerRequest));
+        ASSERT_TRUE(collectFat(source, SHAMapNodeID(), randBool(eng), randInt(eng, 2), a));
 
         ASSERT_FALSE(a.empty()) << "NodeSize";
 
@@ -1217,15 +1383,14 @@ TEST_F(SHAMapSyncTest, sync)
             break;
 
         // get as many nodes as possible based on this information
-        std::vector<SHAMapNodeData> b;
+        std::vector<FatNode> b;
 
         for (auto const& it : nodesMissing)
         {
             // Keep failures fatal here because this loop is data-dependent.
             // non-deterministic number of times and the number of tests run
             // should be deterministic
-            if (!source.getNodeFat(
-                    it.first, b, randBool(eng), randInt(eng, 2), kMaxNodesPerRequest))
+            if (!collectFat(source, it.first, randBool(eng), randInt(eng, 2), b))
                 FAIL() << "Unable to fetch node";
         }
 
@@ -1257,23 +1422,15 @@ TEST_F(SHAMapSyncTest, sync)
     destination.invariants();
 }
 
-/**
- * @brief A fixture for the cap of getNodeFat(), with one case of the table as its parameter.
- */
-struct GetNodeFatCapTest : SHAMapSyncTest, ::testing::WithParamInterface<FatCapCase>
-{
-};
-
-// A reply holds at most maxNodes nodes however the tree below the node asked for fans out, and the
-// nodes that it holds at the call count toward that. The cut keeps the order of the uncapped reply,
-// so the requester receives a prefix of what it would otherwise have been sent and asks for the
-// rest on a later round trip.
-TEST_P(GetNodeFatCapTest, the_reply_does_not_grow_past_max_nodes)
+// The walk stops on the node where the visitor returns false, wherever that node is in the walk:
+// the one asked for, a node whose children the walk includes, or a node on the last level.
+// Nothing is visited after it, and the nodes before it are a prefix of the whole walk, so the
+// requester receives a prefix of what it would otherwise have been sent and asks for the rest
+// later.
+TEST_F(SHAMapSyncTest, get_node_fat_stops_where_the_visitor_says_so)
 {
     static constexpr auto kItemCount = 300uz;
     static constexpr auto kDepth = 2u;
-
-    auto const& testCase = GetParam();
 
     TestNodeFamily family{j};
     SHAMap source{SHAMapType::FREE, family};
@@ -1281,39 +1438,182 @@ TEST_P(GetNodeFatCapTest, the_reply_does_not_grow_past_max_nodes)
         ASSERT_TRUE(source.addItem(SHAMapNodeType::TnAccountState, makeRandomAS()));
     ASSERT_TRUE(source.setImmutable());
 
-    // Control: with room to spare the same request returns more than the cap.
-    std::vector<SHAMapNodeData> whole;
-    ASSERT_TRUE(source.getNodeFat(SHAMapNodeID(), whole, true, kDepth, kMaxNodesPerRequest));
-    ASSERT_GT(whole.size(), testCase.maxNodes);
+    std::vector<FatNode> whole;
+    ASSERT_TRUE(collectFat(source, SHAMapNodeID(), true, kDepth, whole));
 
-    // Each held node has its own content, which no node of the map has. The content is one byte,
-    // so the count of held nodes must fit in it.
-    ASSERT_LE(testCase.heldNodes, std::numeric_limits<std::uint8_t>::max());
-    std::vector<SHAMapNodeData> held;
-    held.reserve(testCase.heldNodes);
-    for (auto i = 0uz; i < testCase.heldNodes; ++i)
+    // At this depth the walk includes the children of the nodes one level below the root, and not
+    // the children of the nodes two levels below. Both must be cut points.
+    auto const isPopped = [](FatNode const& n) { return n.nodeID.getDepth() == 1; };
+    auto const isChild = [](FatNode const& n) { return n.nodeID.getDepth() == 2; };
+    ASSERT_TRUE(std::ranges::any_of(whole | std::views::drop(1), isPopped));
+    ASSERT_TRUE(std::ranges::any_of(whole, isChild));
+
+    for (auto stopAfter = 1uz; stopAfter <= whole.size(); ++stopAfter)
     {
-        held.push_back(
-            {.nodeID = SHAMapNodeID{}, .isLeaf = true, .data = Blob{unsafeCast<std::uint8_t>(i)}});
+        SCOPED_TRACE(stopAfter);
+        std::vector<FatNode> cut;
+        ASSERT_TRUE(collectFat(source, SHAMapNodeID(), true, kDepth, cut, stopAfter));
+        ASSERT_EQ(cut.size(), stopAfter);
+        for (auto i = 0uz; i < cut.size(); ++i)
+            expectSameNode(cut[i], whole[i]);
     }
-
-    auto reply = held;
-    ASSERT_TRUE(source.getNodeFat(SHAMapNodeID(), reply, true, kDepth, testCase.maxNodes));
-    ASSERT_EQ(reply.size(), testCase.expectedNodes);
-    ASSERT_GE(reply.size(), held.size());
-
-    for (auto i = 0uz; i < held.size(); ++i)
-        expectSameNode(reply[i], held[i]);
-
-    for (auto i = held.size(); i < reply.size(); ++i)
-        expectSameNode(reply[i], whole[i - held.size()]);
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    GetNodeFatCap,
-    GetNodeFatCapTest,
-    ::testing::ValuesIn(kFatCapCases),
-    [](::testing::TestParamInfo<FatCapCase> const& info) { return std::string{info.param.name}; });
+// An uncapped walk visits the nodes of the reference walk, which follows the rules of getNodeFat()
+// on the shape of the map alone: the same set of nodes, in depth-first order with each parent
+// before its children and the siblings in branch order. The walks start at each node in the top
+// three levels, cover depths 0 to 3 and both values of fatLeaves, and one map has chains of inner
+// nodes with one child.
+TEST_F(SHAMapSyncTest, get_node_fat_visits_the_nodes_of_the_reference_walk)
+{
+    static constexpr auto kMaxDepth = 3u;
+    static constexpr auto kMaxWantedDepth = 2u;
+
+    for (auto const& keys : {randomKeys(300), randomKeys(3000), chainKeys()})
+    {
+        TestNodeFamily family{j};
+        SHAMap source{SHAMapType::FREE, family};
+        ASSERT_TRUE(addKeys(source, keys));
+        ASSERT_TRUE(source.setImmutable());
+        auto const counts = countKeys(keys);
+
+        // The positions of the map: the root, and each position with a key below it whose parent
+        // is an inner node.
+        std::vector<SHAMapNodeID> wanted{SHAMapNodeID()};
+        for (auto const& [id, count] : counts)
+        {
+            if ((id.getDepth() > 0) && (id.getDepth() <= kMaxWantedDepth) &&
+                (counts.at(SHAMapNodeID::createID(id.getDepth() - 1, id.getNodeID())) > 1))
+                wanted.push_back(id);
+        }
+
+        for (auto const& w : wanted)
+        {
+            for (auto const fatLeaves : {false, true})
+            {
+                for (auto d = 0uz; d <= kMaxDepth; ++d)
+                {
+                    auto const depth = static_cast<std::uint32_t>(d);
+                    SCOPED_TRACE(
+                        to_string(w) + " fatLeaves " + std::to_string(fatLeaves) + " depth " +
+                        std::to_string(depth));
+
+                    std::vector<RefNode> reference;
+                    referenceWalk(counts, w, fatLeaves, depth, reference);
+                    std::vector<SHAMapNodeID> expected;
+                    for (auto const& r : reference)
+                    {
+                        if (r.visited)
+                            expected.push_back(r.nodeID);
+                    }
+
+                    std::vector<FatNode> walked;
+                    ASSERT_TRUE(collectFat(source, w, fatLeaves, depth, walked));
+                    std::vector<SHAMapNodeID> actual;
+                    for (auto const& n : walked)
+                    {
+                        actual.push_back(n.nodeID);
+                        EXPECT_EQ(n.isLeaf, counts.at(n.nodeID) == 1);
+                    }
+
+                    EXPECT_EQ(
+                        std::set<SHAMapNodeID>(actual.begin(), actual.end()),
+                        std::set<SHAMapNodeID>(expected.begin(), expected.end()));
+                    EXPECT_EQ(actual, expected);
+                }
+            }
+        }
+    }
+}
+
+// A walk that the visitor stops reads no node below the one asked for that it did not reach. The
+// map is loaded from the node store with an empty tree node cache, so each read is a node-store
+// fetch that the test counts. The walk reads each node that it visits, and without fatLeaves each
+// leaf that it skips, and nothing after the node where it stops. The reference walk gives the
+// exact number.
+TEST_F(SHAMapSyncTest, get_node_fat_reads_only_the_nodes_it_reaches)
+{
+    for (auto const& keys : {randomKeys(500), chainKeys()})
+    {
+        auto const counts = countKeys(keys);
+
+        TestNodeFamily family{j};
+        SHAMapHash rootHash;
+        {
+            SHAMap source{SHAMapType::STATE, family};
+            ASSERT_TRUE(addKeys(source, keys));
+            source.flushDirty(NodeObjectType::AccountNode);
+            rootHash = source.getHash();
+        }
+
+        for (auto const fatLeaves : {false, true})
+        {
+            for (auto const depth : {2u, 3u})
+            {
+                std::vector<RefNode> reference;
+                referenceWalk(counts, SHAMapNodeID(), fatLeaves, depth, reference);
+
+                // The number of nodes that the walk reads up to and with each visit. The root is
+                // read by fetchRoot() before the walk.
+                std::vector<std::size_t> readsAtVisit;
+                for (auto i = 0uz; i < reference.size(); ++i)
+                {
+                    if (reference[i].visited)
+                        readsAtVisit.push_back(i);
+                }
+                ASSERT_TRUE(std::ranges::any_of(reference, &RefNode::isLeaf));
+
+                for (auto stopAfter = 1uz; stopAfter <= readsAtVisit.size(); ++stopAfter)
+                {
+                    SCOPED_TRACE(
+                        "fatLeaves " + std::to_string(fatLeaves) + " depth " +
+                        std::to_string(depth) + " stopAfter " + std::to_string(stopAfter));
+
+                    // Empty the tree node cache, so that each read of the walk goes to the node
+                    // store.
+                    family.reset();
+                    SHAMap loaded{SHAMapType::STATE, rootHash.asUInt256(), family};
+                    ASSERT_TRUE(loaded.fetchRoot(rootHash, nullptr));
+
+                    auto const fetchesBefore = family.db().getFetchTotalCount();
+                    std::vector<FatNode> cut;
+                    ASSERT_TRUE(
+                        collectFat(loaded, SHAMapNodeID(), fatLeaves, depth, cut, stopAfter));
+                    auto const fetches = family.db().getFetchTotalCount() - fetchesBefore;
+
+                    ASSERT_EQ(cut.size(), stopAfter);
+                    EXPECT_EQ(fetches, readsAtVisit[stopAfter - 1]);
+                }
+            }
+        }
+    }
+}
+
+// A node that the map does not hold is not walked, so the visitor sees nothing.
+TEST_F(SHAMapSyncTest, get_node_fat_visits_nothing_for_a_node_not_in_the_map)
+{
+    TestNodeFamily family{j};
+    SHAMap source{SHAMapType::FREE, family};
+    ASSERT_TRUE(source.addItem(SHAMapNodeType::TnAccountState, makeRandomAS()));
+    ASSERT_TRUE(source.setImmutable());
+
+    // The root holds one leaf, so one of its branches is the leaf and the others are empty.
+    auto found = 0uz;
+    for (auto branch = 0u; branch < SHAMap::kBranchFactor; ++branch)
+    {
+        std::vector<FatNode> nodes;
+        if (collectFat(source, SHAMapNodeID().getChildNodeID(branch), true, 1, nodes))
+        {
+            ++found;
+            EXPECT_EQ(nodes.size(), 1u);
+        }
+        else
+        {
+            EXPECT_TRUE(nodes.empty());
+        }
+    }
+    EXPECT_EQ(found, 1u);
+}
 
 // The duplicate verdict also answers for a node that did not need to be added, which is the half
 // of incDuplicate()'s contract that "already held" does not cover. addKnownNode() reaches it when

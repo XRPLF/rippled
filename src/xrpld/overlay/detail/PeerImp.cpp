@@ -20,6 +20,7 @@
 #include <xrpld/overlay/Squelch.h>
 #include <xrpld/overlay/detail/Budget.h>
 #include <xrpld/overlay/detail/Handshake.h>
+#include <xrpld/overlay/detail/LedgerNodeSink.h>
 #include <xrpld/overlay/detail/MessageLimits.h>
 #include <xrpld/overlay/detail/OverlayImpl.h>
 #include <xrpld/overlay/detail/ProtocolMessage.h>
@@ -29,7 +30,6 @@
 #include <xrpld/overlay/detail/TrafficCount.h>
 #include <xrpld/overlay/detail/Tuning.h>
 
-#include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/SHAMapHash.h>
 #include <xrpl/basics/Slice.h>
@@ -4572,58 +4572,32 @@ PeerImp::processLedgerRequest(
         std::uint32_t const defaultDepth = isHighLatency() ? 2 : 1;
         auto const queryDepth{m->has_querydepth() ? m->querydepth() : defaultDepth};
 
-        std::vector<SHAMapNodeData> data;
-        data.reserve(tuning::kSoftMaxReplyNodes);
-        auto const useLedgerNodeDepth = supportsFeature(ProtocolFeature::LedgerNodeDepth);
-
-        auto budget = Budget{tuning::kSoftMaxReplyBytes};
+        auto sink = LedgerNodeSink{
+            ledgerData,
+            {
+                .softNodes = tuning::kSoftMaxReplyNodes,
+                .hardNodes = tuning::kHardMaxReplyNodes,
+                .bytes = tuning::kSoftMaxReplyBytes,
+            },
+            supportsFeature(ProtocolFeature::LedgerNodeDepth)};
+        auto const addNode = [&sink](SHAMapNodeID const& id, bool isLeaf, Slice wire) {
+            return sink.add(id, isLeaf, wire);
+        };
 
         for (auto const& nodeID : nodeIDs)
         {
-            if (ledgerData.nodes_size() >= tuning::kSoftMaxReplyNodes || budget.isExhausted())
+            if (!sink.takesRequest())
                 break;
 
-            data.clear();
-
+            // The map stops the walk where the reply stops taking nodes. If a node of the walk is
+            // missing, the nodes before it stay in the reply.
+            auto const held = ledgerData.nodes_size();
             try
             {
-                // The reply has room for this many more nodes, so the map stops collecting there.
-                // The soft cap check above keeps the difference positive.
-                auto const maxNodes =
-                    static_cast<std::size_t>(tuning::kHardMaxReplyNodes - ledgerData.nodes_size());
-                if (map->getNodeFat(nodeID, data, fatLeaves, queryDepth, maxNodes))
+                if (map->getNodeFat(nodeID, fatLeaves, queryDepth, addNode))
                 {
-                    JLOG(pJournal_.trace())
-                        << "processLedgerRequest: getNodeFat got " << data.size() << " nodes";
-
-                    for (auto const& d : data)
-                    {
-                        if (ledgerData.nodes_size() >= tuning::kHardMaxReplyNodes ||
-                            budget.isExhausted())
-                            break;
-
-                        protocol::TMLedgerNode* node{ledgerData.add_nodes()};
-                        node->set_nodedata(d.data.data(), d.data.size());
-                        budget.spend(d.data.size());
-
-                        // When the LedgerNodeDepth protocol feature is not supported by the peer,
-                        // we always set the `nodeid` field. However, when it is supported then we
-                        // set the `id` field for inner nodes and the `depth` field for leaf nodes.
-                        if (!useLedgerNodeDepth)
-                        {
-                            node->set_nodeid(d.nodeID.getRawString());
-                        }
-                        else if (d.isLeaf)
-                        {
-                            REACHABLE("xrpl::PeerImp : emit leaf depth in reply");
-                            node->set_depth(d.nodeID.getDepth());
-                        }
-                        else
-                        {
-                            REACHABLE("xrpl::PeerImp : emit inner id in reply");
-                            node->set_id(d.nodeID.getRawString());
-                        }
-                    }
+                    JLOG(pJournal_.trace()) << "processLedgerRequest: getNodeFat got "
+                                            << (ledgerData.nodes_size() - held) << " nodes";
                 }
                 else
                 {
@@ -4668,7 +4642,7 @@ PeerImp::processLedgerRequest(
 
         JLOG(pJournal_.debug()) << "processLedgerRequest: Got request for " << m->nodeids_size()
                                 << " distinct node IDs at depth " << queryDepth << ", return "
-                                << ledgerData.nodes_size() << " nodes, " << budget.spent()
+                                << ledgerData.nodes_size() << " nodes, " << sink.spent()
                                 << " bytes";
     }
 
