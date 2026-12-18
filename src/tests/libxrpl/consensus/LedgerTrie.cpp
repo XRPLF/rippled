@@ -1,7 +1,8 @@
 // cspell:words largestseq
 #include <xrpl/consensus/LedgerTrie.h>
 
-#include <csf/ledgers.h>
+#include <tests/libxrpl/csf/ledgers.h>
+
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -18,9 +19,9 @@ namespace xrpl::test {
  * unqualified `Ledger` in those sources, such as the return type of
  * TxTest::getClosedLedger(). Class-scope aliases cannot leak.
  */
-class LedgerTrieTest : public ::testing::Test
+struct LedgerTrieTest : public ::testing::Test
 {
-protected:
+public:
     using Ledger = csf::Ledger;
     using LedgerHistoryHelper = csf::LedgerHistoryHelper;
     using Seq = Ledger::Seq;

@@ -81,7 +81,7 @@ protected:
     // resolved once so that each offer only checks its owner's authorization.
     std::expected<std::optional<std::pair<Asset, Asset>>, TER> const lpTokenIn_;
     std::expected<std::optional<std::pair<Asset, Asset>>, TER> const lpTokenOut_;
-    NetClock::time_point const expire_;
+    NetClock::TimePoint const expire_;
     BookTip tip_;
     TOffer<TIn, TOut> offer_;
     std::optional<TOut> ownerFunds_;
@@ -107,7 +107,7 @@ public:
         ApplyView& view,
         ApplyView& cancelView,
         Book const& book,
-        NetClock::time_point when,
+        NetClock::TimePoint when,
         StepCounter& counter,
         beast::Journal journal);
 
@@ -186,6 +186,7 @@ class FlowOfferStream : public TOfferStreamBase<TIn, TOut>
 {
 private:
     boost::container::flat_set<UInt256> permToRemove_;
+    boost::container::flat_set<UInt256> selfCrossed_;
 
 public:
     using TOfferStreamBase<TIn, TOut>::TOfferStreamBase;
@@ -201,6 +202,24 @@ public:
     permToRemove() const
     {
         return permToRemove_;
+    }
+
+    /**
+     * Remove an offer that the taker crossed with its own new offer. The
+     * removal is also in permToRemove(), but it is caused by the transaction,
+     * so it is not kept after a `tec` reset.
+     */
+    void
+    rmSelfCrossedOffer(UInt256 const& offerIndex)
+    {
+        permRmOffer(offerIndex);
+        selfCrossed_.insert(offerIndex);
+    }
+
+    [[nodiscard]] boost::container::flat_set<UInt256> const&
+    selfCrossed() const
+    {
+        return selfCrossed_;
     }
 };
 }  // namespace xrpl

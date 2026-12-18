@@ -3,10 +3,10 @@
 #include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/beast/clock/manual_clock.h>
 
-#include <boost/container/pmr/monotonic_buffer_resource.hpp>
 #include <boost/intrusive/set.hpp>
 
 #include <chrono>
+#include <memory_resource>
 #include <type_traits>
 #include <utility>
 
@@ -29,9 +29,9 @@ class Scheduler
 public:
     using ClockType = beast::ManualClock<std::chrono::steady_clock>;
 
-    using duration = ClockType::duration;
+    using Duration = ClockType::duration;
 
-    using time_point = ClockType::time_point;
+    using TimePoint = ClockType::time_point;
 
 private:
     using ByWhenHook =
@@ -39,7 +39,7 @@ private:
 
     struct Event : ByWhenHook
     {
-        time_point when;
+        TimePoint when;
 
         Event(Event const&) = delete;
         Event&
@@ -51,7 +51,15 @@ private:
         virtual void
         operator()() const = 0;
 
-        Event(time_point when) : when(when)
+        /**
+         * Destroy this unlinked event and free its memory.
+         *
+         * @param resource The resource that allocated this event.
+         */
+        virtual void
+        destroy(std::pmr::monotonic_buffer_resource& resource) = 0;
+
+        Event(TimePoint when) : when(when)
         {
         }
 
@@ -74,7 +82,7 @@ private:
         operator=(EventImpl const&) = delete;
 
         template <class DeducedHandler>
-        EventImpl(time_point when, DeducedHandler&& h)
+        EventImpl(TimePoint when, DeducedHandler&& h)
             : Event(when), h_(std::forward<DeducedHandler>(h))
         {
         }
@@ -84,6 +92,13 @@ private:
         {
             h_();
         }
+
+        void
+        destroy(std::pmr::monotonic_buffer_resource& resource) override
+        {
+            this->~EventImpl();
+            resource.deallocate(this, sizeof(EventImpl));
+        }
     };
 
     class QueueType
@@ -92,38 +107,41 @@ private:
         using ByWhenSet = boost::intrusive::
             make_multiset<Event, boost::intrusive::constant_time_size<false>>::type;
         // alloc_ is owned by the scheduler
-        boost::container::pmr::monotonic_buffer_resource* alloc_;
+        std::pmr::monotonic_buffer_resource* alloc_;
         ByWhenSet byWhen_;
 
     public:
-        using iterator = ByWhenSet::iterator;
+        using Iterator = ByWhenSet::iterator;
 
         QueueType(QueueType const&) = delete;
         QueueType&
         operator=(QueueType const&) = delete;
 
-        explicit QueueType(boost::container::pmr::monotonic_buffer_resource* alloc);
+        explicit QueueType(std::pmr::monotonic_buffer_resource* alloc);
 
+        /**
+         * Destroy every event in the queue.
+         */
         ~QueueType();
 
         [[nodiscard]] bool
         empty() const;
 
-        iterator
+        Iterator
         begin();
 
-        iterator
+        Iterator
         end();
 
         template <class Handler>
         ByWhenSet::iterator
-        emplace(time_point when, Handler&& h);
+        emplace(TimePoint when, Handler&& h);
 
-        iterator
-        erase(iterator iter);
+        Iterator
+        erase(Iterator iter);
     };
 
-    boost::container::pmr::monotonic_buffer_resource alloc_{kilobytes(256)};
+    std::pmr::monotonic_buffer_resource alloc_{kilobytes(256)};
     QueueType queue_;
 
     // Aged containers that rely on this clock take a non-const reference =(
@@ -147,7 +165,7 @@ public:
      *
      * @note The epoch is unspecified
      */
-    time_point
+    TimePoint
     now() const;
 
     // Used to cancel timers
@@ -164,7 +182,7 @@ public:
      */
     template <class Function>
     CancelToken
-    at(time_point const& when, Function&& f);
+    at(TimePoint const& when, Function&& f);
 
     /**
      * Schedule an event after a specified duration passes
@@ -177,7 +195,7 @@ public:
      */
     template <class Function>
     CancelToken
-    in(duration const& delay, Function&& f);
+    in(Duration const& delay, Function&& f);
 
     /**
      * Cancel a timer.
@@ -245,7 +263,7 @@ public:
      * @return `true` if any event remain.
      */
     bool
-    stepUntil(time_point const& until);
+    stepUntil(TimePoint const& until);
 
     /**
      * Run the scheduler until time has elapsed.
@@ -264,20 +282,14 @@ public:
 
 //------------------------------------------------------------------------------
 
-inline Scheduler::QueueType::QueueType(boost::container::pmr::monotonic_buffer_resource* alloc)
-    : alloc_(alloc)
+inline Scheduler::QueueType::QueueType(std::pmr::monotonic_buffer_resource* alloc) : alloc_(alloc)
 {
 }
 
 inline Scheduler::QueueType::~QueueType()
 {
-    for (auto iter = byWhen_.begin(); iter != byWhen_.end();)
-    {
-        auto e = &*iter;
-        ++iter;
-        e->~Event();
-        alloc_->deallocate(e, sizeof(e));  // NOLINT(bugprone-sizeof-expression)
-    }
+    // Unlink each event before its destruction.
+    byWhen_.clear_and_dispose([this](Event* e) { e->destroy(*alloc_); });
 }
 
 inline bool
@@ -287,20 +299,20 @@ Scheduler::QueueType::empty() const
 }
 
 inline auto
-Scheduler::QueueType::begin() -> iterator
+Scheduler::QueueType::begin() -> Iterator
 {
     return byWhen_.begin();
 }
 
 inline auto
-Scheduler::QueueType::end() -> iterator
+Scheduler::QueueType::end() -> Iterator
 {
     return byWhen_.end();
 }
 
 template <class Handler>
 inline auto
-Scheduler::QueueType::emplace(time_point when, Handler&& h) -> ByWhenSet::iterator
+Scheduler::QueueType::emplace(TimePoint when, Handler&& h) -> ByWhenSet::iterator
 {
     using EventType = EventImpl<std::decay_t<Handler>>;
     auto const p = alloc_->allocate(sizeof(EventType));
@@ -309,12 +321,11 @@ Scheduler::QueueType::emplace(time_point when, Handler&& h) -> ByWhenSet::iterat
 }
 
 inline auto
-Scheduler::QueueType::erase(iterator iter) -> ByWhenSet::iterator
+Scheduler::QueueType::erase(Iterator iter) -> ByWhenSet::iterator
 {
     auto& e = *iter;
     auto const next = byWhen_.erase(iter);
-    e.~Event();
-    alloc_->deallocate(&e, sizeof(e));
+    e.destroy(*alloc_);
     return next;
 }
 
@@ -322,7 +333,7 @@ Scheduler::QueueType::erase(iterator iter) -> ByWhenSet::iterator
 struct Scheduler::CancelToken
 {
 private:
-    QueueType::iterator iter_;
+    QueueType::Iterator iter_;
 
 public:
     CancelToken() = delete;
@@ -332,7 +343,7 @@ public:
 
 private:
     friend class Scheduler;
-    CancelToken(QueueType::iterator iter) : iter_(iter)
+    CancelToken(QueueType::Iterator iter) : iter_(iter)
     {
     }
 };
@@ -349,21 +360,21 @@ Scheduler::clock() const -> ClockType&
 }
 
 inline auto
-Scheduler::now() const -> time_point
+Scheduler::now() const -> TimePoint
 {
     return clock_.now();
 }
 
 template <class Function>
 inline auto
-Scheduler::at(time_point const& when, Function&& f) -> CancelToken
+Scheduler::at(TimePoint const& when, Function&& f) -> CancelToken
 {
     return queue_.emplace(when, std::forward<Function>(f));
 }
 
 template <class Function>
 inline auto
-Scheduler::in(duration const& delay, Function&& f) -> CancelToken
+Scheduler::in(Duration const& delay, Function&& f) -> CancelToken
 {
     return at(clock_.now() + delay, std::forward<Function>(f));
 }
@@ -410,7 +421,7 @@ Scheduler::stepWhile(Function&& f)
 }
 
 inline bool
-Scheduler::stepUntil(time_point const& until)
+Scheduler::stepUntil(TimePoint const& until)
 {
     // VFALCO This routine needs optimizing
     if (queue_.empty())

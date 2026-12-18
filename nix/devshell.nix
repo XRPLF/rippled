@@ -128,11 +128,17 @@ let
       {
         packages =
           (if plain then commonPackages else customCommonPackages) ++ versionedLinks ++ extraPackages;
-        # Marks a managed dev shell, so the build (XrplSanity.cmake) can tell an
+        # Marks a managed dev shell, so the build (cmake/Options.cmake) can tell an
         # intentional Nix toolchain from one leaked into a bare shell.
         XRPL_DEVSHELL = shellName;
         # Nix store files all share one mtime, so ccache must hash the compiler.
         CCACHE_COMPILERCHECK = "content";
+        # The CI images put the compilers on PATH and start no Nix shell, so the
+        # compiler wrappers add no hardening flags there. Those flags also hide
+        # findings from the sanitizers: one makes signed overflow wrap, which
+        # removes UBSan's check for it, and MSan does not intercept the __*_chk
+        # functions of _FORTIFY_SOURCE.
+        hardeningDisable = [ "all" ];
         shellHook = ''
           echo "Welcome to xrpld development shell";
           ${compilerVersionHook}
@@ -192,6 +198,7 @@ rec {
 # The *-plain shells (stock nixpkgs toolchain) exist only on Linux: on darwin
 # gcc/clang are already plain, so these would be redundant and are omitted, which
 # makes `nix develop .#gcc-plain` fail there rather than silently aliasing gcc.
+# MemorySanitizer is Linux only, and so is the clang-msan shell.
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
   gcc-plain = makeShell {
     shellName = "gcc-plain";
@@ -210,5 +217,18 @@ rec {
     version = llvmVersion;
     versionedTools = clangVersionedTools;
     plain = true;
+  };
+
+  # The clang shell plus msan-clang and msan-clang++, for a SANITIZERS=memory
+  # build. clang and clang++ stay the default compilers, because the tools that
+  # run during a build are not instrumented and cannot link the MSan libc++. A
+  # shell of its own, so that only this one builds the libc++.
+  clang-msan = makeShell {
+    shellName = "clang-msan";
+    stdenv = customClangStdenv;
+    compilerName = "clang";
+    version = llvmVersion;
+    versionedTools = clangVersionedTools;
+    extraPackages = [ linux.msanClangLinks ];
   };
 }

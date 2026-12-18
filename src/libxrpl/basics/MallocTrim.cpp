@@ -7,7 +7,15 @@
 
 #include <string_view>
 
-#if defined(__GLIBC__) && BOOST_OS_LINUX
+// glibc's malloc_trim only reaches glibc's own heap, which a jemalloc build
+// does not allocate from.
+#if defined(__GLIBC__) && BOOST_OS_LINUX && !defined(XRPL_JEMALLOC)
+#define XRPL_MALLOC_TRIM_SUPPORTED 1
+#else
+#define XRPL_MALLOC_TRIM_SUPPORTED 0
+#endif
+
+#if XRPL_MALLOC_TRIM_SUPPORTED
 #include <sys/resource.h>
 
 #include <malloc.h>
@@ -43,7 +51,7 @@ namespace detail {
 
 // cSpell:ignore statm
 
-#if defined(__GLIBC__) && BOOST_OS_LINUX
+#if XRPL_MALLOC_TRIM_SUPPORTED
 
 inline int
 mallocTrimWithPad(std::size_t padBytes)
@@ -69,7 +77,7 @@ parseStatmRSSkB(std::string const& statm)
     return (resident * pageSize) / 1024;
 }
 
-#endif  // __GLIBC__ && BOOST_OS_LINUX
+#endif  // XRPL_MALLOC_TRIM_SUPPORTED
 
 }  // namespace detail
 
@@ -80,7 +88,9 @@ mallocTrim(std::string_view tag, beast::Journal journal)
 
     MallocTrimReport report;
 
-#if !(defined(__GLIBC__) && BOOST_OS_LINUX)
+#ifdef XRPL_JEMALLOC
+    JLOG(journal.debug()) << "malloc_trim disabled: jemalloc is the allocator (tag=" << tag << ")";
+#elif !XRPL_MALLOC_TRIM_SUPPORTED
     JLOG(journal.debug()) << "malloc_trim not supported on this platform (tag=" << tag << ")";
 #else
     // Keep glibc malloc_trim padding at 0 (default): 12h Mainnet tests across 0/256KB/1MB/16MB

@@ -198,14 +198,11 @@ SQLiteDatabase::getLedgerCountMinMax()
 bool
 SQLiteDatabase::saveValidatedLedger(std::shared_ptr<Ledger const> const& ledger, bool current)
 {
-    if (existsLedger())
-    {
-        if (!detail::saveValidatedLedger(
-                *ledgerDb_, txdb_, registry_.get().getApp(), ledger, current))
-            return false;
-    }
+    if (!existsLedger())
+        return true;
 
-    return true;
+    return detail::saveValidatedLedger(
+        *ledgerDb_, txdb_, registry_.get().getApp(), ledger, current);
 }
 
 std::optional<LedgerHeader>
@@ -551,10 +548,12 @@ SQLiteDatabase::getTransaction(
 }
 
 SQLiteDatabase::SQLiteDatabase(SQLiteDatabase&& rhs) noexcept
-    : registry_(rhs.registry_), useTxTables_(rhs.useTxTables_), j_(rhs.j_)
+    : registry_(rhs.registry_)
+    , useTxTables_(rhs.useTxTables_)
+    , j_(rhs.j_)
+    , ledgerDb_(std::move(rhs.ledgerDb_))
+    , txdb_(std::move(rhs.txdb_))
 {
-    std::exchange(ledgerDb_, std::move(rhs.ledgerDb_));
-    std::exchange(txdb_, std::move(rhs.txdb_));
 }
 
 bool

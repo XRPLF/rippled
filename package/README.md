@@ -46,8 +46,6 @@ config with a sanitizer has no `variant`: the generator names it after the
 compiler, the build type and the sanitizer of the build. The generator fails
 when two configs build the same package name in one format, since the jobs
 that install and publish the packages download them all into one directory.
-An optional `"publish": false` keeps a package out of the repositories: its
-publish job is a dry run on every event, and its config cannot list `tag`.
 
 | Package type | Image (`image.package` in `linux.json`)          | Tools required                                                 |
 | ------------ | ------------------------------------------------ | -------------------------------------------------------------- |
@@ -83,25 +81,32 @@ apt-get install xrpld-assert # apt removes the plain package itself
 dnf swap xrpld xrpld-VARIANT # 'dnf install' alone stops at the conflict
 ```
 
-Only the DEB packages carry a variant today, each from a `debian` config:
-`xrpld-assert` from the `-Dassert=ON` build, and `xrpld-clang-release-asan`,
-`xrpld-clang-release-ubsan` and `xrpld-clang-release-tsan` from the clang
-Release builds with one sanitizer each and asserts on. A sanitizer variant
-names the compiler, the build type and the sanitizer of its build, because a
-different compiler or build type reports different findings. There is no call
-for them on RHEL-based distributions, but the RPM side works the same way if
-one is added. The ASan and UBSan packages are built wherever the plain packages
-are, except on a tag: in the merge queue, on a push, for a pull request labeled
-"Ready to merge" or "Merge CI", nightly and on a manual run of the Trigger
-workflow. The TSan package, the slowest CI job by far, is built only on the
-Trigger workflow's weekday schedule and on a manual run of it.
+Only the DEB packages carry a variant today, each built by a `debian` config
+in `linux.json` (all Release builds with asserts on):
 
-No sanitizer package is published yet. Each sets `"publish": false`, so CI
-builds it, installs it on every Debian and Ubuntu image and lists the upload it
-would make. A sanitizer package does not ship the runtime options and the
-suppressions that CI runs its tests with, so an installed service would run
-with the sanitizer's defaults. The packages are to be published once they
-carry those options.
+| Package                     | Compiler | Sanitizer | Published |
+| --------------------------- | -------- | --------- | --------- |
+| `xrpld-assert`              | gcc      | none      | yes       |
+| `xrpld-gcc-release-asan`    | gcc      | ASan      | yes       |
+| `xrpld-gcc-release-ubsan`   | gcc      | UBSan     | yes       |
+| `xrpld-clang-release-asan`  | clang    | ASan      | yes       |
+| `xrpld-clang-release-ubsan` | clang    | UBSan     | yes       |
+| `xrpld-clang-release-tsan`  | clang    | TSan      | no        |
+
+The published variants are built on every event that builds the plain DEB
+package, and published with it. The TSan package, the slowest CI job by far, is built only
+on the Trigger workflow's weekday schedule and on a manual run of it, neither of
+which publishes.
+
+A sanitizer variant names the compiler, the build type and the sanitizer of its
+build, because a different compiler or build type reports different findings.
+There is no call for variants on RHEL-based distributions, but the RPM side
+works the same way if one is added.
+
+A sanitizer binary has the runtime options and the suppressions that CI runs
+its tests with compiled in (see `cmake/shared/Sanitizers.cmake`), so an
+installed package needs no extra files or environment, and its install test
+fails on any sanitizer report from `xrpld --version`.
 
 `docs/build/sanitizers.md` describes what the binaries report and how to read
 it. A TSan binary re-executes itself with ASLR disabled when the kernel's address
@@ -170,7 +175,7 @@ same config, so a packaged config must keep `-Dvalidator_keys=ON`. Those configs
 do not list `pull_request`, so `on-pr.yml` only packages a labeled PR.
 
 `validator-keys` is fetched from an exact commit pinned in
-[`cmake/XrplValidatorKeys.cmake`](../cmake/XrplValidatorKeys.cmake), so a given
+[`cmake/ValidatorKeys.cmake`](../cmake/ValidatorKeys.cmake), so a given
 `xrpld` version always packages the same tool; bump that commit deliberately.
 
 ### Locally (mirrors CI)
@@ -220,7 +225,7 @@ cmake \
 cmake --build . --target package # deb on Debian/Ubuntu, rpm on RHEL
 ```
 
-The `cmake/XrplPackaging.cmake` module defines the `package` target only if at
+The `cmake/Packaging.cmake` module defines the `package` target only if at
 least one of `rpmbuild` / `dpkg-buildpackage` is present and both the `xrpld` and
 `validator-keys` targets exist (`-Dxrpld=ON -Dvalidator_keys=ON`); the target
 builds both binaries before packaging, passing `--package-type deb` when
@@ -288,10 +293,9 @@ Publishing is its own job, gated behind the install tests, uploading from the sa
 image that built the packages with the `publish_pkg.py` shipped in it — the
 same copy other repositories run. Without `publish: true` the job is a
 `--dry-run`, listing the uploads it would make without needing credentials, so
-any run that builds packages also exercises the upload routing. It is a dry run
-on every event for a config whose `package` map sets `"publish": false`.
+any run that builds packages also exercises the upload routing.
 `on-trigger.yml`
-passes `publish: true` for develop pushes in `XRPLF/rippled` and `on-tag.yml`
+passes `publish: true` for develop pushes in `XRPLF/xrpld` and `on-tag.yml`
 for tags in any `XRPLF` repository, both authenticating with the
 `NEXUS_REMOTE_USERNAME` / `NEXUS_REMOTE_PASSWORD` secrets already used for the
 Conan remote; `on-pr.yml` never publishes.
@@ -429,7 +433,7 @@ and shared support files into the staging area, and invokes the platform build
 tool. Both binaries must be present in the build directory and must run in the
 packaging environment; a missing or non-runnable one fails early. That runtime
 check is what catches a binary still linked against the Nix store's ELF loader (see
-`patch_nix_binary` in `cmake/PatchNixBinary.cmake`).
+`patch_nix_binary` in `cmake/shared/PatchNixBinary.cmake`).
 
 ### RPM
 

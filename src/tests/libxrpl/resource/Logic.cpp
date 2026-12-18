@@ -1,5 +1,7 @@
 #include <xrpl/resource/detail/Logic.h>
 
+#include <tests/libxrpl/helpers/TestSink.h>
+
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/random.h>
@@ -15,7 +17,6 @@
 #include <boost/utility/base_from_member.hpp>
 
 #include <gtest/gtest.h>
-#include <helpers/TestSink.h>
 
 #include <algorithm>
 #include <chrono>
@@ -26,10 +27,10 @@
 
 namespace xrpl::resource {
 
-class ResourceManagerTest : public ::testing::Test
+struct ResourceManagerTest : public ::testing::Test
 {
-protected:
-    beast::Journal const j_{TestSink::instance()};
+public:
+    beast::Journal const j{TestSink::instance()};
 
     class TestLogic : private boost::base_from_member<TestStopwatch>, public Logic
     {
@@ -85,7 +86,7 @@ protected:
 
 TEST_F(ResourceManagerTest, limited_warn_drop)
 {
-    TestLogic logic{j_};
+    TestLogic logic{j};
 
     Charge const fee{kDropThreshold + 1};
     beast::ip::Endpoint const addr{beast::ip::Endpoint::fromString("192.0.2.2")};
@@ -117,7 +118,7 @@ TEST_F(ResourceManagerTest, limited_warn_drop)
             {
                 dropped = true;
                 // Disconnect abusive Consumer
-                EXPECT_TRUE(c.disconnect(j_));
+                EXPECT_TRUE(c.disconnect(j));
                 break;
             }
             logic.advance();
@@ -157,7 +158,7 @@ TEST_F(ResourceManagerTest, limited_warn_drop)
 
 TEST_F(ResourceManagerTest, unlimited_warn_drop)
 {
-    TestLogic logic{j_};
+    TestLogic logic{j};
 
     Charge const fee{kDropThreshold + 1};
     beast::ip::Endpoint const addr{beast::ip::Endpoint::fromString("192.0.2.2")};
@@ -184,18 +185,18 @@ TEST_F(ResourceManagerTest, charges)
 {
     static constexpr auto kDecayTicks = 128uz;
 
-    TestLogic logic{j_};
+    TestLogic logic{j};
 
     {
         beast::ip::Endpoint const address{beast::ip::Endpoint::fromString("192.0.2.1")};
         Consumer c{logic.newInboundEndpoint(address)};
         Charge const fee{1000};
-        JLOG(j_.info()) << "Charging " << c.toString() << " " << fee << " per second";
+        JLOG(j.info()) << "Charging " << c.toString() << " " << fee << " per second";
         c.charge(fee);
         for (auto tick = 0uz; tick < kDecayTicks; ++tick)
         {
-            JLOG(j_.info()) << "Time= " << logic.clock().now().time_since_epoch().count()
-                            << ", Balance = " << c.balance();
+            JLOG(j.info()) << "Time= " << logic.clock().now().time_since_epoch().count()
+                           << ", Balance = " << c.balance();
             logic.advance();
         }
     }
@@ -204,12 +205,12 @@ TEST_F(ResourceManagerTest, charges)
         beast::ip::Endpoint const address{beast::ip::Endpoint::fromString("192.0.2.2")};
         Consumer c{logic.newInboundEndpoint(address)};
         Charge const fee{1000};
-        JLOG(j_.info()) << "Charging " << c.toString() << " " << fee << " per second";
+        JLOG(j.info()) << "Charging " << c.toString() << " " << fee << " per second";
         for (auto tick = 0uz; tick < kDecayTicks; ++tick)
         {
             c.charge(fee);
-            JLOG(j_.info()) << "Time= " << logic.clock().now().time_since_epoch().count()
-                            << ", Balance = " << c.balance();
+            JLOG(j.info()) << "Time= " << logic.clock().now().time_since_epoch().count()
+                           << ", Balance = " << c.balance();
             logic.advance();
         }
     }
@@ -217,7 +218,7 @@ TEST_F(ResourceManagerTest, charges)
 
 TEST_F(ResourceManagerTest, imports)
 {
-    TestLogic logic{j_};
+    TestLogic logic{j};
 
     static constexpr auto kGossipSources = 5uz;
     std::ranges::for_each(std::views::iota(0uz, kGossipSources), [&](auto const i) {
@@ -227,7 +228,7 @@ TEST_F(ResourceManagerTest, imports)
 
 TEST_F(ResourceManagerTest, import)
 {
-    TestLogic logic{j_};
+    TestLogic logic{j};
 
     Gossip g;
     Gossip::Item item;

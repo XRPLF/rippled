@@ -169,7 +169,7 @@ OrderBookDBImpl::update(std::shared_ptr<ReadView const> const& ledger)
                 {
                     XRPL_ASSERT(
                         sle->isFieldPresent(sfTakerPaysMPT),
-                        "OrderBookDB::update, must be TakerPaysMPT");
+                        "xrpl::OrderBookDBImpl::update : must be TakerPaysMPT");
                     book.in = sle->getFieldH192(sfTakerPaysMPT);
                 }
                 if (sle->isFieldPresent(sfTakerGetsCurrency))
@@ -183,7 +183,7 @@ OrderBookDBImpl::update(std::shared_ptr<ReadView const> const& ledger)
                 {
                     XRPL_ASSERT(
                         sle->isFieldPresent(sfTakerGetsMPT),
-                        "OrderBookDB::update, must be TakerGetsMPT");
+                        "xrpl::OrderBookDBImpl::update : must be TakerGetsMPT");
                     book.out = sle->getFieldH192(sfTakerGetsMPT);
                 }
                 book.domain = (*sle)[~sfDomainID];
