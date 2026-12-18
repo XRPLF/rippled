@@ -17,12 +17,24 @@ namespace xrpl {
 namespace detail {
 
 /**
- * @brief Frees an OpenSSL digest context.
+ * @brief Gives an OpenSSL digest context back when its hasher ends.
+ *
+ * A context that belongs to a cache goes into the cache of the current thread, which holds at most
+ * one context for each algorithm. A context without a cache, and a context that does not fit into
+ * the cache, is freed.
  */
 struct EvpMdCtxDeleter
 {
     /**
-     * @brief Free a context. OpenSSL clears the hash state before it releases the memory.
+     * @brief The per-thread cache that takes a context back.
+     */
+    enum class Cache : std::uint8_t { None, Sha256, Sha512 };
+
+    Cache cache{Cache::None};
+
+    /**
+     * @brief Give a context back. A freed context is cleared by OpenSSL before its memory is
+     *        released. A cached context is not cleared.
      *
      * @param ctx The context. May be null.
      */
@@ -90,8 +102,12 @@ public:
  * @brief SHA-512 digest.
  *
  * The hasher owns an OpenSSL digest context on the heap, which holds the state. The hasher can be
- * moved but not copied. A moved-from hasher can only be destroyed or assigned to. OpenSSL clears
- * the state when the hasher is destroyed.
+ * moved but not copied. A moved-from hasher can only be destroyed or assigned to.
+ *
+ * On Linux, when a hasher ends, its context goes into a cache of the thread that destroys the
+ * hasher, and the next hasher of that thread takes it. The cache holds one context. A hasher that
+ * is not secure leaves its state in the cached context until the next hasher starts. A secure
+ * hasher never caches its context, so OpenSSL clears the state when the hasher is destroyed.
  *
  * @note If OpenSSL fails (for example, no memory for the context), the hasher stops the process
  *       with logicError. It never returns a wrong digest.
@@ -110,6 +126,14 @@ public:
      * @brief Start a new message.
      */
     Sha512Hasher();
+
+    /**
+     * @brief Start a new message.
+     *
+     * @param secure If true, the context is never cached, so OpenSSL clears the state when the
+     *        hasher is destroyed.
+     */
+    explicit Sha512Hasher(bool secure);
 
     /**
      * @brief Append bytes to the message.
@@ -134,8 +158,11 @@ public:
  * @brief SHA-256 digest.
  *
  * The hasher owns an OpenSSL digest context on the heap, which holds the state. The hasher can be
- * moved but not copied. A moved-from hasher can only be destroyed or assigned to. OpenSSL clears
- * the state when the hasher is destroyed.
+ * moved but not copied. A moved-from hasher can only be destroyed or assigned to.
+ *
+ * On Linux, when a hasher ends, its context goes into a cache of the thread that destroys the
+ * hasher, and the next hasher of that thread takes it. The cache holds one context. The state stays
+ * in the cached context until the next hasher starts, so do not use this hasher for secret data.
  *
  * @note If OpenSSL fails (for example, no memory for the context), the hasher stops the process
  *       with logicError. It never returns a wrong digest.
@@ -239,15 +266,15 @@ namespace detail {
  * The SHA512-Half is the first 256 bits of the
  * SHA-512 digest of the message.
  *
- * The SHA-512 hasher clears its state when it is destroyed, for both values of Secure.
- *
- * @tparam Secure If true, the hasher also clears its temporary copy of the full SHA-512 digest.
+ * @tparam Secure If true, the SHA-512 context is never cached, so the state is cleared when the
+ *         hasher is destroyed, and the hasher also clears its temporary copy of the full SHA-512
+ *         digest.
  */
 template <bool Secure>
 struct BasicSha512HalfHasher
 {
 private:
-    Sha512Hasher h_;
+    Sha512Hasher h_{Secure};
 
 public:
     static constexpr auto kEndian = boost::endian::order::big;
