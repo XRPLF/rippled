@@ -51,6 +51,8 @@ config=/etc/xrpld/xrpld.cfg
 xrpld --standalone --silent --conf "${config}" >"${work}/server.log" 2>&1 &
 server=$!
 answered=false
+# The client log must exist when the server stops before the first request.
+: >"${work}/client.log"
 while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
     client_status=0
     output="$(xrpld --conf "${config}" server_info 2>"${work}/client.log")" || client_status=$?
@@ -68,11 +70,15 @@ for ((second = 0; second < 60; second++)); do
     sleep 1
 done
 if kill -KILL "${server}" 2>/dev/null; then
+    # The client log can show the cause.
+    cat "${work}/client.log"
     fail "The server did not stop." "${work}/server.log"
 fi
 status=0
 wait "${server}" || status=$?
 if [[ "${answered}" == false ]]; then
+    # The client log can show the cause.
+    cat "${work}/client.log"
     fail "The server did not answer." "${work}/server.log"
 fi
 # The client is the same binary, so it can have a finding of its own.
