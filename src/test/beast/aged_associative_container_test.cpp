@@ -622,14 +622,6 @@ public:
     template <bool IsUnordered, bool IsMulti, bool IsMap>
     void
     testMaybeUnorderedMultiMap();
-
-    template <bool IsUnordered, bool IsMulti>
-    void
-    testMaybeUnorderedMulti();
-
-    template <bool IsUnordered>
-    void
-    testMaybeUnordered();
 };
 
 //------------------------------------------------------------------------------

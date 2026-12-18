@@ -255,20 +255,6 @@ private:
         std::optional<boost::asio::ip::tcp::endpoint>
         getClientEndpoint();
 
-        // If the request was proxied through
-        // another xrpld node, returns the ip of the originating client.
-        // Empty optional if request was not proxied or there was an error
-        // decoding the client ip
-        std::optional<boost::asio::ip::address>
-        getProxiedClientIpAddress();
-
-        // If the request was proxied through
-        // another xrpld node, returns the endpoint of the originating client.
-        // Empty optional if request was not proxied or there was an error
-        // decoding the client endpoint
-        std::optional<boost::asio::ip::tcp::endpoint>
-        getProxiedClientEndpoint();
-
         // Returns the user specified in the request. Empty optional if no user
         // was specified
         std::optional<std::string>
@@ -282,15 +268,6 @@ private:
         // True if the client is exempt from resource controls
         bool
         clientIsUnlimited();
-
-        // True if the request was proxied through another xrpld node prior
-        // to arriving here
-        bool
-        wasForwarded();
-
-        // forward request to a p2p node
-        void
-        forwardToP2p(rpc::GRPCContext<Request>& context);
 
     };  // CallData
 

@@ -61,8 +61,6 @@ doOwnerInfo(rpc::JsonContext&);
 json::Value
 doPathFind(rpc::JsonContext&);
 json::Value
-doPause(rpc::JsonContext&);
-json::Value
 doPeers(rpc::JsonContext&);
 json::Value
 doPing(rpc::JsonContext const&);
@@ -70,8 +68,6 @@ json::Value
 doPrint(rpc::JsonContext&);
 json::Value
 doRandom(rpc::JsonContext const&);
-json::Value
-doResume(rpc::JsonContext&);
 json::Value
 doPeerReservationsAdd(rpc::JsonContext&);
 json::Value
