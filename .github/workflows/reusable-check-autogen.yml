@@ -33,7 +33,7 @@ jobs:
       # the same targets as the main build without needing its dependencies or
       # a compiler, which keeps this job down to a few seconds.
       - name: Configure CMake
-        run: cmake -S cmake/codegen -B "${BUILD_DIR}"
+        run: cmake -S codegen -B "${BUILD_DIR}"
 
       - name: Install code generation dependencies
         run: cmake --build "${BUILD_DIR}" --target setup_code_gen
@@ -54,7 +54,7 @@ jobs:
             the regenerated files. This needs neither the dependencies nor a
             compiler. See include/xrpl/protocol_autogen/README.md for more info.
 
-              cmake -S cmake/codegen -B build/codegen
+              cmake -S codegen -B build/codegen
               cmake --build build/codegen --target setup_code_gen
               cmake --build build/codegen --target code_gen
 

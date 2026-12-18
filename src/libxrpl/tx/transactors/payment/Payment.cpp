@@ -282,6 +282,12 @@ Payment::preflight(PreflightContext const& ctx)
         }
     }
 
+    if (ctx.rules.enabled(fixCleanup3_5_0) && hasPaths && !isCanonical(tx.getFieldPathSet(sfPaths)))
+    {
+        JLOG(j.trace()) << "Malformed transaction: non-canonical path element.";
+        return temBAD_PATH;
+    }
+
     if (auto const err = credentials::checkFields(ctx.tx, ctx.rules, ctx.j); !isTesSuccess(err))
         return err;
 
@@ -416,23 +422,21 @@ Payment::preclaim(PreclaimContext const& ctx)
             if (ctx.parentBatchId && ctx.view.rules().enabled(featureBatchV1_1))
                 return tefNO_DST_PARTIAL;
         }
-        if (dstAmount < STAmount(ctx.view.fees().reserve))
+        // accountReserve is the minimum amount that an account can have.
+        // Reserve is not scaled by load.
+        if (dstAmount < STAmount(ctx.view.fees().reserve) &&
+            !ctx.tx.isFlag(tfSponsorCreatedAccount))
         {
-            // accountReserve is the minimum amount that an account can have.
-            // Reserve is not scaled by load.
-            if (!ctx.tx.isFlag(tfSponsorCreatedAccount))
-            {
-                // The minimum amount when creating a Sponsored Account is 1 drop.
-                // Since the reserve is covered by the sponsor, you don't need to hold the
-                // 1-increment reserve yourself.
-                JLOG(ctx.j.trace()) << "Delay transaction: Destination account does not exist. "
-                                    << "Insufficient payment to create account.";
+            // The minimum amount when creating a Sponsored Account is 1 drop.
+            // Since the reserve is covered by the sponsor, you don't need to hold the
+            // 1-increment reserve yourself.
+            JLOG(ctx.j.trace()) << "Delay transaction: Destination account does not exist. "
+                                << "Insufficient payment to create account.";
 
-                // TODO: de-dupe
-                // Another transaction could create the account and then this
-                // transaction would succeed.
-                return tecNO_DST_INSUF_XRP;
-            }
+            // TODO: de-dupe
+            // Another transaction could create the account and then this
+            // transaction would succeed.
+            return tecNO_DST_INSUF_XRP;
         }
     }
     else if (ctx.tx.isFlag(tfSponsorCreatedAccount))
@@ -565,7 +569,7 @@ Payment::doApply()
 
     // Open a ledger for editing.
     auto const k = keylet::account(dstAccountID);
-    SLE::pointer sleDst = view().peek(k);
+    SLE::Pointer sleDst = view().peek(k);
 
     if (!sleDst)
     {

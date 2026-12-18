@@ -1,13 +1,13 @@
 #pragma once
 
+#include <tests/libxrpl/helpers/Account.h>
+
 #include <xrpl/basics/Number.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/UintTypes.h>
-
-#include <helpers/Account.h>
 
 #include <string>
 #include <string_view>
@@ -41,7 +41,8 @@ public:
     IOU(std::string_view currencyCode, Account const& issuer)
         : currency_(toCurrency(std::string(currencyCode))), issuer_(issuer.id())
     {
-        XRPL_ASSERT(!isXRP(currency_), "IOU: currency code must not resolve to XRP");
+        XRPL_ASSERT(
+            !isXRP(currency_), "xrpl::test::IOU::IOU : currency code must not resolve to XRP");
     }
 
     /**
@@ -51,7 +52,9 @@ public:
      */
     IOU(Currency currency, Account const& issuer) : currency_(currency), issuer_(issuer.id())
     {
-        XRPL_ASSERT(!isXRP(currency_), "IOU: currency code must not resolve to XRP");
+        XRPL_ASSERT(
+            !isXRP(currency_),
+            "xrpl::test::IOU::IOU(Currency) : currency code must not resolve to XRP");
     }
 
     /**

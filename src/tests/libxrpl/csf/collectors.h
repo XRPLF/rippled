@@ -1,12 +1,12 @@
 #pragma once
 
-#include <xrpl/basics/UnorderedContainers.h>
+#include <tests/libxrpl/csf/Histogram.h>
+#include <tests/libxrpl/csf/SimTime.h>
+#include <tests/libxrpl/csf/Tx.h>
+#include <tests/libxrpl/csf/Validation.h>
+#include <tests/libxrpl/csf/events.h>
 
-#include <csf/Histogram.h>
-#include <csf/SimTime.h>
-#include <csf/Tx.h>
-#include <csf/Validation.h>
-#include <csf/events.h>
+#include <xrpl/basics/UnorderedContainers.h>
 
 #include <algorithm>
 #include <cassert>
@@ -344,9 +344,9 @@ struct TxCollector
                 << "txLatencySubmitToAccept10Pctl" << ","
                 << "txLatencySubmitToAccept50Pctl" << ","
                 << "txLatencySubmitToAccept90Pctl" << ","
-                << "txLatencySubmitToValidatet10Pctl" << ","
-                << "txLatencySubmitToValidatet50Pctl" << ","
-                << "txLatencySubmitToValidatet90Pctl" << std::endl;
+                << "txLatencySubmitToValidate10Pctl" << ","
+                << "txLatencySubmitToValidate50Pctl" << ","
+                << "txLatencySubmitToValidate90Pctl" << std::endl;
         }
 
         log << tag

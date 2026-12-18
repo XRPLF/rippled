@@ -38,6 +38,9 @@ public:
     preflightSigValidated(PreflightContext const& ctx);
 
     static NotTEC
+    checkSeqProxy(ReadView const& view, STTx const& tx, beast::Journal j);
+
+    static NotTEC
     checkSign(PreclaimContext const& ctx);
 
     static TER

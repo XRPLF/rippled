@@ -12,12 +12,12 @@
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
-#include <xrpl/protocol/TxMeta.h>
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstddef>
 #include <functional>
 #include <optional>
+#include <set>
 
 namespace xrpl {
 
@@ -51,7 +51,9 @@ public:
         beast::Journal journal = beast::Journal{beast::Journal::getNullSink()})
         : ApplyContext(registry, base, std::nullopt, tx, preclaimResult, baseFee, flags, journal)
     {
-        XRPL_ASSERT((flags & TapBatch) == 0, "Batch apply flag should not be set");
+        XRPL_ASSERT(
+            (flags & TapBatch) == 0,
+            "xrpl::ApplyContext::ApplyContext : Batch apply flag should not be set");
     }
 
     // viewRef_ points into view_, so a copied or moved context would alias the original.
@@ -105,9 +107,22 @@ public:
     discard();
 
     /**
-     * Apply the transaction result to the base.
+     * Keys of entries erased with ApplyView::erasePersistent that were
+     * not discarded.
      */
-    std::optional<TxMeta> apply(TER);
+    [[nodiscard]] std::set<uint256> const&
+    persistentKeys() const
+    {
+        return viewRef_.get().persistentKeys();
+    }
+
+    /**
+     * Apply the transaction result to the base.
+     *
+     * If the outcome says the metadata is too large to record, nothing was
+     * written. Call discard() before touching the view again.
+     */
+    [[nodiscard]] ApplyOutcome apply(TER);
 
     /**
      * Get the number of unapplied changes.
