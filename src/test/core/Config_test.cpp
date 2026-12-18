@@ -1,5 +1,6 @@
 #include <test/jtx/TestSuite.h>
 #include <test/unit_test/FileDirGuard.h>
+#include <tests/libxrpl/helpers/StreamRedirectGuard.h>
 
 #include <xrpld/core/Config.h>
 
@@ -13,8 +14,6 @@
 #include <xrpl/server/Port.h>
 
 #include <boost/lexical_cast/bad_lexical_cast.hpp>
-
-#include <tests/libxrpl/helpers/StreamRedirectGuard.h>
 
 #include <array>
 #include <cstddef>
