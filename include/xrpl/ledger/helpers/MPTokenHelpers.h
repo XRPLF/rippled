@@ -275,6 +275,19 @@ removeEmptyHolding(
 //
 //------------------------------------------------------------------------------
 
+/**
+ * Locks @p saAmount of an MPT for an escrow: moves it from the holder's
+ * MPTAmount to the holder's LockedAmount, and adds it to the issuance's
+ * LockedAmount. The issuance's OutstandingAmount does not change.
+ *
+ * @param view The apply view to modify.
+ * @param uGrantorID The holder that funds the escrow. Must not be the issuer.
+ * @param saAmount The MPT amount to lock.
+ * @param j Journal for logging.
+ * @return tesSUCCESS, tecOBJECT_NOT_FOUND if the issuance or the holder's
+ *         MPToken does not exist, or tecINTERNAL if @p uGrantorID is the
+ *         issuer or a locked amount would overflow
+ */
 TER
 lockEscrowMPT(
     ApplyView& view,

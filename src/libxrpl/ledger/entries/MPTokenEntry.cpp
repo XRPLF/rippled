@@ -1,5 +1,6 @@
 #include <xrpl/ledger/entries/MPTokenEntry.h>
 
+#include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
@@ -13,6 +14,7 @@
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/UintTypes.h>
@@ -90,6 +92,53 @@ MPTokenEntry<ViewT>::hasObligations() const
         sle.isFieldPresent(sfConfidentialBalanceSpending) ||
         sle.isFieldPresent(sfIssuerEncryptedBalance) ||
         sle.isFieldPresent(sfAuditorEncryptedBalance);
+}
+
+template <typename ViewT>
+TER
+MPTokenEntry<ViewT>::lockEscrow(STAmount const& amount)
+    requires Base::kIsWritable
+{
+    auto const j = this->journal();
+    auto const mptIssue = amount.get<MPTIssue>();
+    AccountID const holder = this->sleRef().at(sfAccount);
+
+    std::uint64_t const amt = this->sleRef().at(sfMPTAmount);
+    auto const pay = amount.mpt().value();
+
+    // Underflow check for subtraction.
+    if (!canSubtract(STAmount(mptIssue, amt), STAmount(mptIssue, pay)))
+    {  // LCOV_EXCL_START
+        JLOG(j.error()) << "MPTokenEntry::lockEscrow: insufficient MPTAmount for "
+                        << to_string(holder) << ": " << amt << " < " << pay;
+        UNREACHABLE("xrpl::MPTokenEntry::lockEscrow : insufficient MPTAmount");
+        return tecINTERNAL;
+    }  // LCOV_EXCL_STOP
+
+    this->sleRef()[sfMPTAmount] = amt - pay;
+
+    // Overflow check for addition.
+    uint64_t const locked = this->sleRef()[~sfLockedAmount].valueOr(0);
+
+    if (!canAdd(STAmount(mptIssue, locked), STAmount(mptIssue, pay)))
+    {  // LCOV_EXCL_START
+        JLOG(j.error()) << "MPTokenEntry::lockEscrow: overflow on locked amount for "
+                        << to_string(holder) << ": " << locked << " + " << pay;
+        UNREACHABLE("xrpl::MPTokenEntry::lockEscrow : locked amount overflow");
+        return tecINTERNAL;
+    }  // LCOV_EXCL_STOP
+
+    if (this->sleRef().isFieldPresent(sfLockedAmount))
+    {
+        this->sleRef().at(sfLockedAmount) += pay;
+    }
+    else
+    {
+        this->sleRef().setFieldU64(sfLockedAmount, pay);
+    }
+
+    this->updateInView();
+    return tesSUCCESS;
 }
 
 template class MPTokenEntry<ReadView>;
