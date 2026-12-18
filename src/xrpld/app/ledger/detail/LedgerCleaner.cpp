@@ -59,8 +59,6 @@ class LedgerCleanerImp : public LedgerCleaner
 
     std::thread thread_;
 
-    enum class State : char { NotCleaning = 0, Cleaning };
-    State state_ = State::NotCleaning;
     bool shouldExit_ = false;
 
     // The lowest ledger in the range we're checking.
@@ -214,7 +212,8 @@ public:
             if (params.isMember(jss::stop) && params[jss::stop].asBool())
                 minRange_ = maxRange_ = 0;
 
-            state_ = State::Cleaning;
+            // A range wakes the thread. The thread clears the range only under this mutex, when it
+            // ends a pass, so a request made at any other time is never lost.
             wakeup_.notify_one();
         }
     }
@@ -228,8 +227,11 @@ private:
     /**
      * @brief Run the body of the cleaner thread.
      *
-     * Parks until clean() or stop() wakes it, then runs one cleaning pass. A pass that throws is
-     * logged and abandoned, and the thread parks again, so no exception leaves this thread.
+     * Parks until a range is set (by clean()) or stop() is called, then runs one cleaning pass.
+     * The range is the only record of a request. A pass clears it under the mutex when it ends,
+     * and the thread tests it under the same mutex before it parks, so a request that arrives
+     * between two passes is not lost. A pass that throws is logged and abandoned, and the thread
+     * parks again, so no exception leaves this thread.
      */
     void
     run()
@@ -241,11 +243,9 @@ private:
         {
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                state_ = State::NotCleaning;
-                wakeup_.wait(lock, [this] { return (shouldExit_ || state_ == State::Cleaning); });
+                wakeup_.wait(lock, [this] { return shouldExit_ || maxRange_ != 0; });
                 if (shouldExit_)
                     break;
-                XRPL_ASSERT(state_ == State::Cleaning, "xrpl::LedgerCleanerImp::run : is cleaning");
             }
 
             // The thread's only exception boundary. The loop above then parks the thread.

@@ -1,4 +1,5 @@
 #include <test/app/AcquireTestHelpers.h>
+#include <test/app/ThrowingNodeStore.h>
 #include <test/jtx/Env.h>
 
 #include <xrpld/app/ledger/InboundLedger.h>
@@ -22,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -669,6 +671,49 @@ struct InboundLedger_test : public beast::unit_test::Suite
     }
 
     void
+    testThrowingReadIsNotKept()
+    {
+        testcase("An acquire whose local read throws can be repeated");
+
+        // Declared before the Env, which reads through it until the Env is gone.
+        ThrowingNodeStore store;
+        jtx::Env env{*this, store.makeConfig()};
+
+        auto const chain = DeepChain::toLeaf(2, nextSeed());
+        auto const header = makeHeader(chain);
+        auto& inboundLedgers = env.app().getInboundLedgers();
+
+        // Nothing is stored yet, so the read misses the node database cache and reaches the
+        // backend, which throws.
+        store.arm(true);
+        try
+        {
+            inboundLedgers.acquire(header.hash, header.seq, InboundLedger::Reason::GENERIC);
+            fail("The acquire must pass the read error on");
+        }
+        catch (std::runtime_error const&)
+        {
+            pass();
+        }
+        store.arm(false);
+        BEAST_EXPECT(store.thrown() == 1);
+
+        // The read error says nothing about the ledger, so the hash is neither tracked nor
+        // remembered as a failure.
+        BEAST_EXPECT(inboundLedgers.find(header.hash) == nullptr);
+        BEAST_EXPECT(!inboundLedgers.isFailure(header.hash));
+
+        // The whole ledger is in the store, so an acquire that can read it finishes on the spot.
+        storeHeader(env, header);
+        storeStateNodes(env, header, chain, chain.deepestDepth);
+        auto const acquired =
+            inboundLedgers.acquire(header.hash, header.seq, InboundLedger::Reason::GENERIC);
+        BEAST_EXPECT(acquired != nullptr);
+        if (acquired)
+            BEAST_EXPECT(acquired->header().hash == header.hash);
+    }
+
+    void
     run() override
     {
         // One Env for the suite, since building one costs far more than any case here. Safe
@@ -684,6 +729,9 @@ struct InboundLedger_test : public beast::unit_test::Suite
 
         // Last: the only case that waits out a whole timeout chain.
         testTimerRetriesThenGivesUp(env);
+
+        // Has an Env of its own, because the node store of that Env must be able to throw.
+        testThrowingReadIsNotKept();
     }
 
 private:
