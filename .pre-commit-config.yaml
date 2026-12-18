@@ -101,28 +101,11 @@ repos:
       - id: prettier
         args: [--end-of-line=auto, --log-level=warn]
 
-  # Every Python file is checked except those listed, which have pre-existing
-  # findings or, for mypy, share a module name with another file. Fixing them
-  # is its own change.
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: 25bcf95026b96e2dd3c0aec3090c3d6ef6ca2e6c # frozen: v0.17.3
     hooks:
       - id: ruff-check
         args: [--fix]
-        exclude: |
-          (?x)^(
-            \.github/scripts/check-pr-description\.py|
-            \.github/scripts/format-inline-bash\.py|
-            \.github/scripts/levelization/generate\.py|
-            bin/pre-commit/check_doxygen_style\.py|
-            bin/pre-commit/clang_tidy_check\.py|
-            bin/pre-commit/test_fix_gtest_names\.py|
-            codegen/generate_ledger_classes\.py|
-            codegen/generate_tx_classes\.py|
-            codegen/macro_parser_common\.py|
-            conanfile\.py|
-            tests/conan/conanfile\.py
-          )$
 
   - repo: https://github.com/psf/black-pre-commit-mirror
     rev: a5439e9af2ff9371297bb1a76a01b8ad17989b88 # frozen: 26.10.1
@@ -133,20 +116,32 @@ repos:
     rev: ad26ebfa797fcb9b8f83275937c1c1d6e126719c # frozen: v2.4.1
     hooks:
       - id: mypy
-        args: [--strict, --python-version, "3.13"]
+        args:
+          - --strict
+          # pcpp has no type information.
+          - --disable-error-code=import-untyped
+          - --python-version=3.13
+        # The versions of codegen/requirements.txt.
+        additional_dependencies: [mako==1.4.3, pcpp==1.30, pyparsing==3.3.3]
+        # Two files named generate.py cannot share a mypy run, the base class
+        # of the Conan recipes has no type information, and the pin check
+        # needs the types of PyYAML.
         exclude: |
           (?x)^(
-            \.github/scripts/format-inline-bash\.py|
+            \.github/scripts/(test_)?check_mypy_pins\.py|
             \.github/scripts/levelization/generate\.py|
-            bin/pre-commit/clang_tidy_check\.py|
-            bin/pre-commit/fix_gtest_names\.py|
-            bin/pre-commit/test_fix_gtest_names\.py|
-            codegen/generate_ledger_classes\.py|
-            codegen/generate_tx_classes\.py|
-            codegen/macro_parser_common\.py|
             conanfile\.py|
             tests/conan/conanfile\.py
           )$
+      - id: mypy
+        name: mypy (levelization)
+        args: [--strict, --python-version, "3.13"]
+        files: ^\.github/scripts/levelization/generate\.py$
+      - id: mypy
+        name: mypy (pin check)
+        args: [--strict, --python-version, "3.13"]
+        additional_dependencies: [types-PyYAML==6.0.12.20261217]
+        files: ^\.github/scripts/(test_)?check_mypy_pins\.py$
 
   - repo: https://github.com/scop/pre-commit-shfmt
     rev: 479be5958357ba5ab65ce47172117348516860e9 # frozen: v3.14.1-1

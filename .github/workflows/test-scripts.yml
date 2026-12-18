@@ -1,0 +1,79 @@
+# cspell:words pyyaml
+# This workflow runs the tests of the Python scripts of this repository, and the
+# check that the mypy pins of .pre-commit-config.yaml match those of the code
+# generators. It runs when a file that a test reads changes.
+name: Test scripts
+
+on:
+  merge_group:
+    types:
+      - checks_requested
+  pull_request:
+    paths:
+      - ".github/scripts/**"
+      - ".github/workflows/test-scripts.yml"
+      - ".pre-commit-config.yaml"
+      - "bin/pre-commit/**"
+      - "cmake/**"
+      - "codegen/requirements.txt"
+      - "package/**"
+      - "sanitizers/**"
+      - "src/xrpld/app/main/**"
+  push:
+    branches:
+      - "develop"
+    paths:
+      - ".github/scripts/**"
+      - ".github/workflows/test-scripts.yml"
+      - ".pre-commit-config.yaml"
+      - "bin/pre-commit/**"
+      - "cmake/**"
+      - "codegen/requirements.txt"
+      - "package/**"
+      - "sanitizers/**"
+      - "src/xrpld/app/main/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install PyYAML
+        run: pip install pyyaml==6.0.5
+
+      - name: Test check_doxygen_style.py
+        run: ./bin/pre-commit/test_check_doxygen_style.py
+
+      - name: Test fix_gtest_names.py
+        run: ./bin/pre-commit/test_fix_gtest_names.py
+
+      - name: Test the matrix generator
+        run: ./.github/scripts/strategy-matrix/test_generate.py
+
+      - name: Test build_pkg.py
+        run: ./package/test_build_pkg.py
+
+      - name: Test check_mypy_pins.py
+        run: ./.github/scripts/test_check_mypy_pins.py
+
+      - name: Check the mypy pins
+        run: ./.github/scripts/check_mypy_pins.py
