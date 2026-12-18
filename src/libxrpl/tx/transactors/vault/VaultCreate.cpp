@@ -215,11 +215,11 @@ VaultCreate::doApply()
     if (auto ter = dirLink(view(), accountID_, vault))
         return ter;
     // We will create Vault and PseudoAccount, hence increase OwnerCount by 2
-    increaseOwnerCount(view(), owner, nullptr, 2, j_);
+    owner.increaseOwnerCount(2);
     if (preFeeBalance_ < owner.reserve())
         return tecINSUFFICIENT_RESERVE;
 
-    auto maybePseudo = createPseudoAccount(view(), vault->key(), sfVaultID);
+    auto maybePseudo = AccountRootEntryW::createPseudoAccount(view(), vault->key(), sfVaultID, j_);
     if (!maybePseudo)
         return maybePseudo.error();  // LCOV_EXCL_LINE
     auto const& pseudo = *maybePseudo;

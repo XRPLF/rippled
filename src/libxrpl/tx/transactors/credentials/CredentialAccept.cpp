@@ -98,13 +98,11 @@ CredentialAccept::doApply()
     if (!txSponsorSle)
         return txSponsorSle.error();  // LCOV_EXCL_LINE
 
-    if (auto const ret = checkReserve(
+    if (auto const ret = sleSubject.checkReserve(
             ctx_.getApplyViewContext(),
-            sleSubject,
             preFeeBalance_,
-            *txSponsorSle,
-            {.ownerCountDelta = 1},
-            j_);
+            sponsorPtr(*txSponsorSle),
+            {.ownerCountDelta = 1});
         !isTesSuccess(ret))
         return ret;
 
@@ -128,11 +126,11 @@ CredentialAccept::doApply()
     // Release the original creation sponsor from the credential (it covered
     // the issuer's reserve), then assign the accept tx's sponsor (if any) so
     // the credential reflects whoever is now covering the subject's reserve.
-    decreaseOwnerCountForObject(view(), sleIssuer, sleCred, 1, j_);
+    decreaseOwnerCountForObject(sleIssuer, sleCred, 1);
     removeSponsorFromLedgerEntry(sleCred);
 
     addSponsorToLedgerEntry(ctx_.getApplyViewContext(), sleCred);
-    increaseOwnerCount(ctx_.getApplyViewContext(), sleSubject, 1, j_);
+    sleSubject.increaseOwnerCount(ctx_.getApplyViewContext(), 1);
     view().update(sleCred);
 
     return tesSUCCESS;

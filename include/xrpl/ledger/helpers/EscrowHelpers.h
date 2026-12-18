@@ -8,7 +8,6 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
@@ -404,13 +403,11 @@ escrowUnlockApplyHelper<Issue>(
 
         auto& sponsor = *sponsorSle;
 
-        if (auto const ret = checkReserve(
+        if (auto const ret = destSle.checkReserve(
                 ctx,
-                destSle,
                 xrpBalance,
-                sponsor,
+                sponsorPtr(sponsor),
                 {.ownerCountDelta = 1},
-                journal,
                 tecNO_LINE_INSUF_RESERVE);
             !isTesSuccess(ret))
         {
@@ -548,7 +545,7 @@ escrowUnlockApplyHelper<MPTIssue>(
         auto& sponsor = *sponsorSle;
 
         if (auto const ret =
-                checkReserve(ctx, destSle, xrpBalance, sponsor, {.ownerCountDelta = 1}, journal);
+                destSle.checkReserve(ctx, xrpBalance, sponsorPtr(sponsor), {.ownerCountDelta = 1});
             !isTesSuccess(ret))
             return ret;
 
@@ -559,7 +556,7 @@ escrowUnlockApplyHelper<MPTIssue>(
         }
 
         // Update the owner count of the receiver.
-        increaseOwnerCount(ctx.view, destSle, sponsorPtr(sponsor), 1, journal);
+        destSle.increaseOwnerCount(1, sponsorPtr(sponsor));
     }
 
     if (!ctx.view.exists(mptKeylet) && !receiverIssuer)

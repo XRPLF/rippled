@@ -9,7 +9,6 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/entries/SponsorshipEntry.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -332,13 +331,11 @@ SponsorshipTransfer::doApply()
 
             // Check if new sponsor has sufficient balance
             // NOLINTNEXTLINE(readability-suspicious-call-argument)
-            if (auto const ter = checkReserve(
+            if (auto const ter = sponseeSle.checkReserve(
                     ctx_.getApplyViewContext(),
-                    sponseeSle,
                     sponseeSle->getFieldAmount(sfBalance).xrp(),
-                    std::optional<AccountRootEntryR>{newSponsorSle},
-                    {.ownerCountDelta = ownerCountDelta},
-                    ctx_.journal);
+                    &newSponsorSle,
+                    {.ownerCountDelta = ownerCountDelta});
                 !isTesSuccess(ter))
                 return ter;
 
@@ -403,13 +400,11 @@ SponsorshipTransfer::doApply()
             // steps in (Reassign), or the object/account is deleted.
             if (view().rules().enabled(fixCleanup3_4_0))
             {
-                if (auto const ter = checkReserve(
+                if (auto const ter = sponseeSle.checkReserve(
                         ctx_.getApplyViewContext(),
-                        sponseeSle,
                         balanceBeforeFee(sponseeSle.rawSle()),
-                        std::nullopt,
-                        {.ownerCountDelta = ownerCountDelta},
-                        ctx_.journal);
+                        nullptr,
+                        {.ownerCountDelta = ownerCountDelta});
                     !isTesSuccess(ter))
                     return ter;
             }
@@ -449,13 +444,11 @@ SponsorshipTransfer::doApply()
             if (!newSponsorSle)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
-            if (auto const ter = checkReserve(
+            if (auto const ter = sponseeSle.checkReserve(
                     ctx_.getApplyViewContext(),
-                    sponseeSle,
                     sponseeSle->getFieldAmount(sfBalance).xrp(),
-                    std::optional<AccountRootEntryR>{newSponsorSle},
-                    {.accountCountDelta = 1},
-                    ctx_.journal);
+                    &newSponsorSle,
+                    {.accountCountDelta = 1});
                 !isTesSuccess(ter))
                 return ter;
 
@@ -496,13 +489,11 @@ SponsorshipTransfer::doApply()
 
             // The sponsee must be able to hold its own account reserve after
             // the sponsorship is removed.
-            if (auto const ter = checkReserve(
+            if (auto const ter = sponseeSle.checkReserve(
                     ctx_.getApplyViewContext(),
-                    sponseeSle,
                     balanceBeforeFee(sponseeSle.rawSle()),
-                    std::nullopt,
-                    {.accountCountDelta = 1},
-                    ctx_.journal);
+                    nullptr,
+                    {.accountCountDelta = 1});
                 !isTesSuccess(ter))
                 return ter;
 

@@ -7,7 +7,6 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AMMEntry.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AMMCore.h>
@@ -195,7 +194,7 @@ TrustSet::preclaim(PreclaimContext const& ctx)
     // enabled in the code section below, for specific cases. This block is not
     // amendment-gated because sleDst will not have a pseudo-account designator
     // field populated, unless the appropriate amendment was already enabled.
-    if (sleDst && isPseudoAccount(sleDst))
+    if (sleDst && sleDst.isPseudoAccount())
     {
         // If destination is AMM and the trustline doesn't exist then only allow
         // TrustSet if the asset is AMM LP token and AMM is not in empty state.
@@ -533,14 +532,11 @@ TrustSet::doApply()
 
             if (view().rules().enabled(featureSponsor))
             {
-                if (auto const ret = checkReserve(
+                if (auto const ret = sleLowAccount.checkReserve(
                         ctx_.getApplyViewContext(),
-                        sleLowAccount,
                         preFeeBalance_,
-                        lowSponsor != nullptr ? std::optional<AccountRootEntryR>(*lowSponsor)
-                                              : std::nullopt,
+                        lowSponsor,
                         {.ownerCountDelta = 1},
-                        j_,
                         tecINSUF_RESERVE_LINE);
                     lowSponsor != nullptr && !isTesSuccess(ret))
                 {
@@ -549,7 +545,7 @@ TrustSet::doApply()
             }
 
             // Set reserve for low account.
-            increaseOwnerCount(view(), sleLowAccount, lowSponsor, 1, viewJ);
+            sleLowAccount.increaseOwnerCount(1, lowSponsor);
             uFlagsOut |= lsfLowReserve;
 
             if (lowSponsor != nullptr)
@@ -562,7 +558,7 @@ TrustSet::doApply()
         if (bLowReserveClear && bLowReserved)
         {
             // Clear reserve for low account.
-            decreaseOwnerCount(view(), sleLowAccount, sponsorPtr(currentLowSponsor), 1, viewJ);
+            sleLowAccount.decreaseOwnerCount(1, sponsorPtr(currentLowSponsor));
             uFlagsOut &= ~lsfLowReserve;
 
             removeSponsorFromLedgerEntry(sleRippleState, sfLowSponsor);
@@ -577,14 +573,11 @@ TrustSet::doApply()
             // calling increaseOwnerCount().
             if (view().rules().enabled(featureSponsor))
             {
-                if (auto const ret = checkReserve(
+                if (auto const ret = sleHighAccount.checkReserve(
                         ctx_.getApplyViewContext(),
-                        sleHighAccount,
                         preFeeBalance_,
-                        highSponsor != nullptr ? std::optional<AccountRootEntryR>(*highSponsor)
-                                               : std::nullopt,
+                        highSponsor,
                         {.ownerCountDelta = 1},
-                        j_,
                         tecINSUF_RESERVE_LINE);
                     highSponsor != nullptr && !isTesSuccess(ret))
                 {
@@ -593,7 +586,7 @@ TrustSet::doApply()
             }
 
             // Set reserve for high account.
-            increaseOwnerCount(view(), sleHighAccount, highSponsor, 1, viewJ);
+            sleHighAccount.increaseOwnerCount(1, highSponsor);
             uFlagsOut |= lsfHighReserve;
 
             if (highSponsor != nullptr)
@@ -606,7 +599,7 @@ TrustSet::doApply()
         if (bHighReserveClear && bHighReserved)
         {
             // Clear reserve for high account.
-            decreaseOwnerCount(view(), sleHighAccount, sponsorPtr(currentHighSponsor), 1, viewJ);
+            sleHighAccount.decreaseOwnerCount(1, sponsorPtr(currentHighSponsor));
             uFlagsOut &= ~lsfHighReserve;
 
             removeSponsorFromLedgerEntry(sleRippleState, sfHighSponsor);
@@ -626,14 +619,12 @@ TrustSet::doApply()
             }
             // Reserve is not scaled by load
             else if (
-                auto const ret = checkReserve(
+                auto const ret = sle.checkReserve(
                     ctx_.getApplyViewContext(),
-                    sle,
                     preFeeBalance_,
-                    sponsorSle,
+                    sponsorPtr(sponsorSle),
                     // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
                     {},
-                    j_,
                     tecINSUF_RESERVE_LINE);
                 !freeTrustLine && bReserveIncrease && !isTesSuccess(ret))
             {
@@ -701,13 +692,11 @@ TrustSet::doApply()
         terResult = tecNO_LINE_INSUF_RESERVE;
     }
     else if (
-        auto const ret = checkReserve(
+        auto const ret = sle.checkReserve(
             ctx_.getApplyViewContext(),
-            sle,
             preFeeBalance_,
-            sponsorSle,
+            sponsorPtr(sponsorSle),
             {.ownerCountDelta = 1},
-            j_,
             tecNO_LINE_INSUF_RESERVE);
         view().rules().enabled(featureSponsor) && !freeTrustLine &&
         !isTesSuccess(ret))  // Reserve is not scaled by load.

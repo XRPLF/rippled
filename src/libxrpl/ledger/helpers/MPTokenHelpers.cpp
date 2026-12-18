@@ -232,7 +232,7 @@ authorizeMPToken(
                     keylet::ownerDir(account), (*sleMpt)[sfOwnerNode], sleMpt->key(), false))
                 return tecINTERNAL;  // LCOV_EXCL_LINE
 
-            decreaseOwnerCountForObject(ctx.view, sleAcct, sleMpt, 1, journal);
+            decreaseOwnerCountForObject(sleAcct, sleMpt, 1);
 
             ctx.view.erase(sleMpt);
             return tesSUCCESS;
@@ -258,8 +258,8 @@ authorizeMPToken(
         // budget), so this check always runs for sponsored transactions.
         if (sponsorSle || sleAcct.ownerCount() >= 2)
         {
-            if (auto const ret = checkReserve(
-                    ctx, sleAcct, priorBalance, sponsorSle, {.ownerCountDelta = 1}, journal);
+            if (auto const ret = sleAcct.checkReserve(
+                    ctx, priorBalance, sponsorPtr(sponsorSle), {.ownerCountDelta = 1});
                 !isTesSuccess(ret))
                 return ret;
         }
@@ -286,7 +286,7 @@ authorizeMPToken(
         ctx.view.insert(mptoken);
 
         // Update owner count.
-        increaseOwnerCount(ctx.view, sleAcct, sponsorPtr(sponsorSle), 1, journal);
+        sleAcct.increaseOwnerCount(1, sponsorPtr(sponsorSle));
         addSponsorToLedgerEntry(mptoken, rawSleOrNull(sponsorSle));
 
         return tesSUCCESS;
@@ -1027,7 +1027,7 @@ checkCreateMPT(
             return tecINTERNAL;
         }
 
-        increaseOwnerCount(view, sleAcct, sponsor, 1, j);
+        sleAcct.increaseOwnerCount(1, sponsor);
     }
     return tesSUCCESS;
 }
