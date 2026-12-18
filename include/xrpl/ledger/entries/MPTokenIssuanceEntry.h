@@ -60,6 +60,16 @@ public:
     {
         return this->sleRef().isFlag(lsfMPTLocked);
     }
+
+    /**
+     * Returns the issuance's MaximumAmount, or the protocol maximum if the
+     * field is absent. Never exceeds 2**63-1.
+     *
+     * @return the maximum amount that may be outstanding for this issuance.
+     * @throws std::logic_error if the entry does not exist.
+     */
+    [[nodiscard]] std::int64_t
+    maxAmount() const;
 };
 
 using MPTokenIssuanceEntryR = MPTokenIssuanceEntry<ReadView>;

@@ -1063,7 +1063,7 @@ maxMPTAmount(ReadView const& view, MPTID const& mptID)
 std::int64_t
 availableMPTAmount(MPTokenIssuanceEntryR const& sleIssuance)
 {
-    auto const max = maxMPTAmount(*sleIssuance);
+    auto const max = sleIssuance.maxAmount();
     auto const outstanding = sleIssuance->at(sfOutstandingAmount);
     return max - outstanding;
 }
