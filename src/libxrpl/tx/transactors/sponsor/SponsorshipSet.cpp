@@ -9,7 +9,6 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/entries/SponsorshipEntry.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -134,7 +133,7 @@ SponsorshipSet::preclaim(PreclaimContext const& ctx)
         return tecNO_DST;
 
     // Pseudo-accounts cannot participate in sponsorship.
-    if (isPseudoAccount(sponsorAccSle) || isPseudoAccount(sponseeSle))
+    if (sponsorAccSle.isPseudoAccount() || sponseeSle.isPseudoAccount())
         return tecPSEUDO_ACCOUNT;
 
     SponsorshipEntryR const sponsorship(sponsorID, sponseeID, ctx.view, ctx.j);
