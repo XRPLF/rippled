@@ -60,14 +60,8 @@ bool
 isIndividualFrozen(ReadView const& view, AccountID const& account, MPTIssue const& mptIssue)
 {
     if (MPTokenEntryR const sle(mptIssue.getMptID(), account, view); sle)
-        return isIndividualFrozen(sle);
+        return sle.isIndividualFrozen();
     return false;
-}
-
-bool
-isIndividualFrozen(MPTokenEntryR const& mptSle)
-{
-    return mptSle->isFlag(lsfMPTLocked);
 }
 
 bool
