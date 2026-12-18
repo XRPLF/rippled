@@ -40,7 +40,9 @@ xrpld --standalone --silent --conf "${config}" >"${log}" 2>&1 &
 server=$!
 while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
     client_status=0
-    output="$(xrpld --conf "${config}" server_info 2>"${client_log}")" || client_status=$?
+    # The log keeps the output of each attempt, so that a crash of a client is
+    # not lost when a later attempt gets an answer.
+    output="$(xrpld --conf "${config}" server_info 2>>"${client_log}")" || client_status=$?
     if [[ "${output}" != *'"status" : "success"'* ]]; then
         sleep 2
         continue
