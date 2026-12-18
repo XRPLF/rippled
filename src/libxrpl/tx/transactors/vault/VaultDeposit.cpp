@@ -9,7 +9,6 @@
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
-#include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
@@ -26,63 +25,10 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 
-#include <algorithm>
 #include <optional>
 #include <stdexcept>
 
 namespace xrpl {
-
-// True if debiting `assets` would leave the depositor's balance where it started, so the deposit
-// would mint shares against a transfer that never happened. Asking the balance directly whether it
-// notices the debit avoids having to infer the rounding step: it has to be the stored balance that
-// answers, because that magnitude is what governs the rounding, and it is not the same as the
-// spendable amount, which also counts what the counterparty's limit allows.
-//
-// With fixLendingProtocolV1_2, "unchanged" is judged as ValidVault judges a deposit: the change
-// rounded to nearest on the coarser of the balance's grids before and after (a debit can move the
-// balance onto a finer grid yet round to zero on the coarser one). The issuer is skipped, as in
-// ValidVault; the vault side is not repeated. Kept independent of ValidVault::finalize's deposit
-// check on purpose; change both together.
-[[nodiscard]]
-static bool
-roundsToZeroForDepositor(
-    ReadView const& view,
-    AccountID const& account,
-    STAmount const& assets,
-    beast::Journal j)
-{
-    if (assets.integral())
-        return false;
-
-    auto const balance = accountHolds(
-        view,
-        account,
-        assets.asset(),
-        FreezeHandling::ZeroIfFrozen,
-        AuthHandling::ZeroIfUnauthorized,
-        j,
-        SpendableHandling::SimpleBalance);
-
-    STAmount const after = balance - assets;
-    bool const unchanged = [&] {
-        if (after == balance)
-            return true;
-        if (!view.rules().enabled(fixLendingProtocolV1_2) || account == assets.getIssuer())
-            return false;
-        auto const coarserScale = std::max(balance.exponent(), after.exponent());
-        return roundToAsset(
-                   assets.asset(),
-                   Number(after) - Number(balance),
-                   coarserScale,
-                   Number::RoundingMode::ToNearest) == beast::kZero;
-    }();
-    if (!unchanged)
-        return false;
-
-    JLOG(j.warn()) << "VaultDeposit: amount " << assets.getFullText()
-                   << " leaves the depositor's balance " << balance.getFullText() << " unchanged";
-    return true;
-}
 
 NotTEC
 VaultDeposit::preflight(PreflightContext const& ctx)

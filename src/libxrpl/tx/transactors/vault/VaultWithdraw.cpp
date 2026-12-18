@@ -458,7 +458,7 @@ VaultWithdraw::doApply()
         if (fixLending12Enabled)
             return getAssetsTotal(vault) != beast::kZero;
         return fix340Enabled && amount.asset() == share &&
-            assetsTotalForWithdrawal(vault, waiveUnrealizedLoss) != beast::kZero;
+            assetsTotalForWithdrawal(vault, view().rules(), waiveUnrealizedLoss) != beast::kZero;
     }();
 
     // Dust exit (see isDustExit): lets holders of worthless balances empty the vault. Only for a

@@ -2,10 +2,13 @@
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/beast/hash/uhash.h>
 #include <xrpl/protocol/Asset.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 // Needed for standalone compilation of sfScale/sfLEVersion assignment below;
 // full-TU builds already see it transitively, so misc-include-cleaner flags
@@ -20,9 +23,20 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 
 namespace xrpl {
+
+// Rules with fixLendingProtocolV1_2 enabled or not, and nothing else. Rules keeps a reference to
+// its preset set, so the sets are function statics.
+inline Rules
+rulesWithLendingFix(bool fixEnabled)
+{
+    static std::unordered_set<uint256, beast::Uhash<>> const kWithFix{fixLendingProtocolV1_2};
+    static std::unordered_set<uint256, beast::Uhash<>> const kWithoutFix{};
+    return Rules{fixEnabled ? kWithFix : kWithoutFix};
+}
 
 // Shared by VaultGridTests, VaultBalanceTests and LoanBrokerCoverTests. For
 // FixedPrecision, getAssetsTotal derives from AssetsAvailable plus

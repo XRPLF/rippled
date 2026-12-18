@@ -246,6 +246,30 @@ getVaultOpenLimit(SLE::ConstRef vault);
 checkOptionalVaultInflow(SLE::ConstRef vault, STAmount const& amount);
 
 /**
+ * True if debiting assets from account would leave its stored balance
+ * unchanged, so a deposit would be credited for a transfer that never
+ * happened. The stored balance is used, not the spendable amount, because its
+ * magnitude sets the rounding step.
+ *
+ * With fixLendingProtocolV1_2, "unchanged" matches ValidVault's deposit check:
+ * the change rounded to nearest on the coarser of the balance's grids before
+ * and after. The issuer is skipped, as in ValidVault. Change both together.
+ *
+ * Integral assets (XRP, MPT) never round, so this is always false for them.
+ *
+ * @param view The ledger view.
+ * @param account The depositor, whose balance is debited.
+ * @param assets The amount the depositor is debited.
+ * @param j Journal for the warning logged when the debit rounds away.
+ */
+[[nodiscard]] bool
+roundsToZeroForDepositor(
+    ReadView const& view,
+    AccountID const& account,
+    STAmount const& assets,
+    beast::Journal j);
+
+/**
  * Open-zone capacity after adding roundedAmount: AssetsTotal + YieldUnrealized
  * + roundedAmount, computed TowardsZero regardless of the caller's ambient
  * rounding mode. Defined only for FixedPrecision Vaults.
@@ -408,11 +432,18 @@ enum class WaiveUnrealizedLoss : bool { No = false, Yes = true };
  * unrealized loss is waived. Used by assetsToSharesWithdraw and
  * sharesToAssetsWithdraw as the numerator of the share/asset exchange rate.
  *
+ * On a FixedPrecision vault under fixLendingProtocolV1_2 the subtraction
+ * rounds down, so the result is never above the exact value. Both the sum and
+ * the difference are exact below 2^63 - 1 (about 9.22 * 10^18) base units;
+ * above that a Number mantissa must end in 0, so they round. Rounding down is
+ * a true floor only with fixCleanup3_3_0's rounding (MantissaRange Large330).
+ *
  * @param vault The vault SLE.
+ * @param rules The ledger rules.
  * @param waive Whether to skip subtracting the unrealized loss.
  */
 [[nodiscard]] Number
-assetsTotalForWithdrawal(SLE::ConstRef vault, WaiveUnrealizedLoss waive);
+assetsTotalForWithdrawal(SLE::ConstRef vault, Rules const& rules, WaiveUnrealizedLoss waive);
 
 /**
  * Reject a cash outflow that is dust (see debitIsNonZeroDust) or whose check

@@ -263,8 +263,9 @@ getAssetsTotal(SLE::ConstRef vault)
         return vault->at(sfAssetsTotal);
 
     // AssetsAvailable is at -Scale (or coarser) and AssetsDeployed is always at
-    // -Scale, so the sum is exact while it fits 19 digits. Fix the mode so a
-    // sum that does not fit rounds the same way for every caller.
+    // -Scale, so the sum is exact below 2^63 - 1 base units. Above that a
+    // Number mantissa must end in 0. Fix the mode so a sum that does not fit
+    // rounds the same way for every caller.
     NumberRoundModeGuard const rg(Number::RoundingMode::Downward);
     return vault->at(sfAssetsAvailable) + vault->at(sfAssetsDeployed);
 }
@@ -488,6 +489,46 @@ checkOptionalVaultInflow(SLE::ConstRef vault, STAmount const& amount)
     if (vaultOpenZoneCapacity(vault, rounded) > getVaultOpenLimit(vault))
         return tecLIMIT_EXCEEDED;
     return tesSUCCESS;
+}
+
+[[nodiscard]] bool
+roundsToZeroForDepositor(
+    ReadView const& view,
+    AccountID const& account,
+    STAmount const& assets,
+    beast::Journal j)
+{
+    if (assets.integral())
+        return false;
+
+    auto const balance = accountHolds(
+        view,
+        account,
+        assets.asset(),
+        FreezeHandling::ZeroIfFrozen,
+        AuthHandling::ZeroIfUnauthorized,
+        j,
+        SpendableHandling::SimpleBalance);
+
+    STAmount const after = balance - assets;
+    bool const unchanged = [&] {
+        if (after == balance)
+            return true;
+        if (!view.rules().enabled(fixLendingProtocolV1_2) || account == assets.getIssuer())
+            return false;
+        auto const coarserScale = std::max(balance.exponent(), after.exponent());
+        return roundToAsset(
+                   assets.asset(),
+                   Number(after) - Number(balance),
+                   coarserScale,
+                   Number::RoundingMode::ToNearest) == beast::kZero;
+    }();
+    if (!unchanged)
+        return false;
+
+    JLOG(j.warn()) << "Deposit amount " << assets.getFullText()
+                   << " leaves the depositor's balance " << balance.getFullText() << " unchanged";
+    return true;
 }
 
 [[nodiscard]] Number
@@ -727,12 +768,20 @@ checkAssetsMaximum(SLE::ConstRef vault, Number const& amount)
 }
 
 [[nodiscard]] Number
-assetsTotalForWithdrawal(SLE::ConstRef vault, WaiveUnrealizedLoss waive)
+assetsTotalForWithdrawal(SLE::ConstRef vault, Rules const& rules, WaiveUnrealizedLoss waive)
 {
-    Number assetTotal = getAssetsTotal(vault);
-    if (waive == WaiveUnrealizedLoss::No)
-        assetTotal -= vault->at(sfLossUnrealized);
-    return assetTotal;
+    Number const assetTotal = getAssetsTotal(vault);
+    if (waive == WaiveUnrealizedLoss::Yes)
+        return assetTotal;
+    Number const loss = vault->at(sfLossUnrealized);
+    // From 2^63 - 1 base units a Number mantissa must end in 0, so getAssetsTotal floors the sum,
+    // and overpayment interest can take an IOU vault there. Floor the difference as well, so
+    // shares are never priced above the exact value. Below that bound both are exact in any
+    // rounding mode. Downward is a true floor only with fixCleanup3_3_0's rounding (Large330).
+    NumberRoundModeGuard const rg(
+        fixLending12OnFixedPrecision(rules, vault) ? Number::RoundingMode::Downward
+                                                   : Number::getround());
+    return assetTotal - loss;
 }
 
 [[nodiscard]] std::optional<STAmount>
@@ -751,7 +800,7 @@ assetsToSharesWithdraw(
     if (assets.negative() || assets.asset() != vault->at(sfAsset))
         return std::nullopt;  // LCOV_EXCL_LINE
 
-    Number const assetTotal = assetsTotalForWithdrawal(vault, waive);
+    Number const assetTotal = assetsTotalForWithdrawal(vault, rules, waive);
     STAmount shares{vault->at(sfShareMPTID)};
     if (assetTotal == 0)
         return shares;
@@ -784,7 +833,7 @@ sharesToAssetsWithdraw(
     if (shares.negative() || shares.asset() != vault->at(sfShareMPTID))
         return std::nullopt;  // LCOV_EXCL_LINE
 
-    Number const assetTotal = assetsTotalForWithdrawal(vault, waive);
+    Number const assetTotal = assetsTotalForWithdrawal(vault, rules, waive);
     STAmount assets{vault->at(sfAsset)};
     if (assetTotal == 0)
         return assets;
@@ -849,7 +898,7 @@ isDustExit(
         return false;
 
     // Nothing backs the shares: that zero payout is fixCleanup3_4_0's, not a dust exit.
-    if (assetsTotalForWithdrawal(vault, WaiveUnrealizedLoss::Yes) == beast::kZero)
+    if (getAssetsTotal(vault) == beast::kZero)
         return false;
 
     MPTIssue const share{vault->at(sfShareMPTID)};

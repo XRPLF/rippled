@@ -1,3 +1,4 @@
+#include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
@@ -3632,9 +3633,11 @@ class LoanBroker_test : public beast::unit_test::Suite
             env.fund(XRP(100'000), issuer, alice);
             env.close();
 
+            // Below 10^10, so alice's balance moves in steps of at most 10^-6 and every deposit
+            // here is debited from it in full.
             PrettyAsset const iou = issuer["IOU"];
-            env(trust(alice, iou(Number{1, 20})));
-            env(pay(issuer, alice, iou(Number{1, 19})));
+            env(trust(alice, iou(Number{1, 10})));
+            env(pay(issuer, alice, iou(Number{95, 8})));
             env.close();
 
             Vault const vault{env};
@@ -3811,6 +3814,136 @@ class LoanBroker_test : public beast::unit_test::Suite
         runScenario(fixedPrecision, tecLIMIT_EXCEEDED);
     }
 
+    // A cover deposit the depositor's trust line cannot represent: the owner holds about 10^15 IOU,
+    // so its balance moves in steps of 0.1, while 0.001 is on the cover's grid. With
+    // fixLendingProtocolV1_2 the deposit fails with tecPRECISION_LOSS on every vault version.
+    // Before it, the cover is credited while the owner's balance stays where it was. A
+    // normal-size deposit is the control.
+    void
+    testCoverDepositBelowDepositorScale()
+    {
+        using namespace jtx;
+        using namespace loan_broker;
+
+        auto const run = [&](VaultVersion version, bool fixEnabled) {
+            std::string const versionName = [&] {
+                switch (version)
+                {
+                    case VaultVersion::Legacy:
+                        return "Legacy";
+                    case VaultVersion::CashBasis:
+                        return "CashBasis";
+                    case VaultVersion::FixedPrecision:
+                        return "FixedPrecision";
+                }
+                return "unknown";  // LCOV_EXCL_LINE
+            }();
+            testcase(
+                "Cover deposit below the depositor's scale (" + versionName +
+                (fixEnabled ? ", post-fixLendingProtocolV1_2)" : ", pre-fixLendingProtocolV1_2)"));
+
+            // Legacy: no LendingProtocolV1_1, open-ended vault. CashBasis: LendingProtocolV1_1,
+            // with fixLendingProtocolV1_2 enabled only after the vault exists. FixedPrecision:
+            // LendingProtocolV1_1 with fixLendingProtocolV1_2, or as 3.5.0 made it without.
+            FeatureBitset const lending{all_ | featureLendingProtocolV1_1};
+            FeatureBitset const features = [&] {
+                switch (version)
+                {
+                    case VaultVersion::Legacy:
+                        return fixEnabled ? all_ : all_ - fixLendingProtocolV1_2;
+                    case VaultVersion::CashBasis:
+                        return fixEnabled ? lending : lending - fixLendingProtocolV1_2;
+                    case VaultVersion::FixedPrecision:
+                        return fixEnabled ? lending : fixedPrecisionAsIn350(lending);
+                }
+                return all_;  // LCOV_EXCL_LINE
+            }();
+
+            Account const issuer{"issuer"};
+            Account const alice{"alice"};
+            Env env{
+                *this,
+                version == VaultVersion::CashBasis ? withoutFixedPrecision(features) : features};
+            env.fund(XRP(100'000), issuer, alice);
+            env.close();
+
+            PrettyAsset const iou = issuer["IOU"];
+            env(trust(alice, iou(Number{1, 16})));
+            env(pay(issuer, alice, iou(Number{1, 15})));
+            env.close();
+
+            Vault const vault{env};
+            Keylet vaultKeylet = keylet::vault(uint256{});
+            if (version == VaultVersion::Legacy)
+            {
+                auto [createTx, keylet] = vault.create({.owner = alice, .asset = iou});
+                env(createTx);
+                vaultKeylet = keylet;
+                env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = iou(100)}));
+                env.close();
+            }
+            else
+            {
+                auto [createTx, keylet, subscriptionDate] =
+                    vault.createClosedEnded({.owner = alice, .asset = iou});
+                createTx[sfScale] = 6;
+                env(createTx);
+                vaultKeylet = keylet;
+                env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = iou(100)}));
+                // Close first: the close in enableFixAfterCreate would otherwise replay the
+                // VaultCreate under the fix and make the vault FixedPrecision.
+                env.close();
+                if (version == VaultVersion::CashBasis)
+                    enableFixAfterCreate(*this, env, features, vaultKeylet);
+                vault.closePastSubscription(subscriptionDate);
+            }
+            if (auto const vaultSle = env.le(vaultKeylet); BEAST_EXPECT(vaultSle))
+                BEAST_EXPECT(getVaultVersion(vaultSle) == version);
+            BEAST_EXPECT(env.current()->rules().enabled(fixLendingProtocolV1_2) == fixEnabled);
+
+            auto const brokerKeylet =
+                keylet::loanBroker(alice.id(), SeqProxy::rawSequence(env.seq(alice)));
+            env(set(alice, vaultKeylet.key));
+            env.close();
+
+            auto const coverAvailable = [&] {
+                auto const broker = env.le(brokerKeylet);
+                BEAST_EXPECT(broker);
+                return broker ? broker->at(sfCoverAvailable) : Number{0};
+            };
+            auto const aliceBalance = [&] { return Number(env.balance(alice, iou).value()); };
+
+            // Control: a deposit the owner's balance can represent moves both sides.
+            {
+                Number const coverBefore = coverAvailable();
+                Number const aliceBefore = aliceBalance();
+                env(coverDeposit(alice, brokerKeylet.key, iou(10)));
+                env.close();
+                BEAST_EXPECT(aliceBefore - aliceBalance() == Number{10});
+                BEAST_EXPECT(coverAvailable() - coverBefore == Number{10});
+            }
+
+            // 10^-3 is on the cover's grid but below the owner's 0.1 step.
+            Number const dust{1, -3};
+            {
+                Number const coverBefore = coverAvailable();
+                Number const aliceBefore = aliceBalance();
+                env(coverDeposit(alice, brokerKeylet.key, iou(dust)),
+                    Ter(fixEnabled ? TER{tecPRECISION_LOSS} : TER{tesSUCCESS}));
+                env.close();
+                BEAST_EXPECT(aliceBalance() == aliceBefore);
+                BEAST_EXPECT(coverAvailable() - coverBefore == (fixEnabled ? Number{0} : dust));
+            }
+        };
+
+        for (auto const version :
+             {VaultVersion::Legacy, VaultVersion::CashBasis, VaultVersion::FixedPrecision})
+        {
+            run(version, false);
+            run(version, true);
+        }
+    }
+
     // Exercises canApplyToBrokerCover (fixCleanup3_2_0): a deposit, withdraw,
     // or clawback whose amount rounds to zero at sfCoverAvailable's precision
     // scale must be rejected with tecPRECISION_LOSS once the amendment is on,
@@ -3838,10 +3971,12 @@ class LoanBroker_test : public beast::unit_test::Suite
             env(fset(issuer, asfAllowTrustLineClawback));
             env.close();
 
+            // alice keeps 5 IOU after the 10 IOU cover deposit, so her balance (exponent -15) is
+            // on a finer grid than the cover's and every deposit below is debited from it.
             PrettyAsset const iou = issuer["IOU"];
             env(trust(alice, iou(1'000'000)));
             env.close();
-            env(pay(issuer, alice, iou(1'000)));
+            env(pay(issuer, alice, iou(15)));
             env.close();
 
             auto [createTx, vaultKeylet] = vault.create({.owner = alice, .asset = iou});
@@ -3869,9 +4004,13 @@ class LoanBroker_test : public beast::unit_test::Suite
                 auto const [brokerKeylet, iou] = setup(env);
                 PrettyAmount const subUlpAmt = iou(Number{1, -16});
                 auto const coverBefore = env.le(brokerKeylet)->at(sfCoverAvailable);
-                env(coverDeposit(alice, brokerKeylet.key, subUlpAmt), Ter(expected));
+                // 1e-16 is also below alice's 1e-15 step, so fixLendingProtocolV1_2 rejects it
+                // on the depositor's side even without fixCleanup3_2_0.
+                TER const depositExpected =
+                    features[fixLendingProtocolV1_2] ? TER{tecPRECISION_LOSS} : expected;
+                env(coverDeposit(alice, brokerKeylet.key, subUlpAmt), Ter(depositExpected));
                 env.close();
-                if (expected == tesSUCCESS)
+                if (depositExpected == tesSUCCESS)
                 {
                     if (auto const broker = env.le(brokerKeylet); BEAST_EXPECT(broker))
                         BEAST_EXPECT(broker->at(sfCoverAvailable) == coverBefore);
@@ -4338,6 +4477,7 @@ public:
         testFixedPrecisionCoverDepositAboveXrpRange();
         testFixedPrecisionCoverDepositAboveMptRange();
         testCoverPrecisionGuard();
+        testCoverDepositBelowDepositorScale();
 
         testLoanBrokerSetDebtMaximum();
         testLoanBrokerCoverDepositNullVault();
