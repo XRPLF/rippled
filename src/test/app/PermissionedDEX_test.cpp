@@ -1860,6 +1860,111 @@ class PermissionedDEX_test : public beast::unit_test::Suite
         BEAST_EXPECT(env.balance(dex.carol, dex.usd) - carolBalance == dex.usd(10));
     }
 
+    // A domain OfferCreate that crosses nothing walks past expired offers and
+    // past hybrid offers of an owner who left the domain, and fails. The
+    // expired offers are fewer than kMaxPersistentDeletes, and together with
+    // the hybrid offers they are more.
+    // Pre-fixCleanup3_6_0: all of them are deleted.
+    // Post-fixCleanup3_6_0: the expired offers are deleted first, and the
+    // hybrid offers become regular offers in the open book until the
+    // deletions and moves together reach kMaxPersistentDeletes.
+    void
+    testExMemberHybridOffersAndDeletesAtDomainTip(FeatureBitset features)
+    {
+        testcase("Ex-member hybrid offers and expired offers at the domain book tip");
+
+        constexpr std::uint32_t kExpiredOffers = kMaxPersistentDeletes / 2;
+        constexpr std::uint32_t kHybridOffers = kMaxOffersToConsume - kExpiredOffers;
+        static_assert(kExpiredOffers < kMaxPersistentDeletes);
+        static_assert(kExpiredOffers + kHybridOffers > kMaxPersistentDeletes);
+
+        Env env(*this, features);
+        PermissionedDEX const dex(env);
+        Account const devin("devin");
+        Account const erin("erin");
+
+        env.fund(XRP(100000), devin, erin);
+        env.close();
+        env.trust(dex.usd(1000), devin, erin);
+        env.close();
+        env(pay(dex.gw, devin, dex.usd(1000)));
+        env(pay(dex.gw, erin, dex.usd(1000)));
+        for (auto const& account : {devin, erin})
+            env(credentials::create(account, dex.domainOwner, dex.credType));
+        env.close();
+        for (auto const& account : {devin, erin})
+            env(credentials::accept(account, dex.domainOwner, dex.credType));
+        env.close();
+
+        auto const firstHybridSeq{env.seq(devin)};
+        for (std::uint32_t i = 0; i < kHybridOffers; ++i)
+        {
+            env(offer(devin, XRP(1), dex.usd(1)), Txflags(tfHybrid), Domain(dex.domainID));
+            if (i % 100 == 99)
+                env.close();
+        }
+        env.close();
+        auto const lastHybridSeq = firstHybridSeq + kHybridOffers - 1;
+
+        env(credentials::deleteCred(dex.domainOwner, devin, dex.domainOwner, dex.credType));
+        env.close();
+
+        std::uint32_t const expiration =
+            env.current()->header().parentCloseTime.time_since_epoch().count() + 100;
+        auto const firstExpiredSeq{env.seq(erin)};
+        for (std::uint32_t i = 0; i < kExpiredOffers; ++i)
+        {
+            auto jv = offer(erin, XRP(1), dex.usd(1));
+            jv[sfExpiration.jsonName] = expiration;
+            env(jv, Domain(dex.domainID));
+            if (i % 100 == 99)
+                env.close();
+        }
+        env.close();
+        auto const lastExpiredSeq = firstExpiredSeq + kExpiredOffers - 1;
+        env.close(std::chrono::seconds(100));
+
+        // alice can use none of the offers.
+        env(offer(dex.alice, dex.usd(1), XRP(1)),
+            Txflags(tfImmediateOrCancel),
+            Domain(dex.domainID),
+            Ter(tecKILLED));
+        env.close();
+
+        std::size_t expiredOffers = 0;
+        for (auto seq = firstExpiredSeq; seq <= lastExpiredSeq; ++seq)
+        {
+            if (offerExists(env, erin, seq))
+                ++expiredOffers;
+        }
+        std::size_t regularOffers = 0;
+        std::size_t hybridOffers = 0;
+        for (auto seq = firstHybridSeq; seq <= lastHybridSeq; ++seq)
+        {
+            if (checkOffer(env, devin, seq, XRP(1), dex.usd(1)))
+            {
+                ++regularOffers;
+            }
+            else if (checkOffer(env, devin, seq, XRP(1), dex.usd(1), lsfHybrid, true))
+            {
+                ++hybridOffers;
+            }
+        }
+
+        BEAST_EXPECT(expiredOffers == 0);
+        if (features[fixCleanup3_6_0])
+        {
+            // Deletions and moves share the kMaxPersistentDeletes limit.
+            BEAST_EXPECT(regularOffers == kMaxPersistentDeletes - kExpiredOffers);
+            BEAST_EXPECT(hybridOffers == kHybridOffers - regularOffers);
+        }
+        else
+        {
+            BEAST_EXPECT(regularOffers == 0);
+            BEAST_EXPECT(hybridOffers == 0);
+        }
+    }
+
     void
     testHybridOfferDirectories(FeatureBitset features)
     {
@@ -2830,6 +2935,8 @@ public:
         testExMemberHybridOfferCompetingPath(all - fixCleanup3_6_0);
         testExMemberHybridOffersAtDomainTip(all);
         testExMemberHybridOffersAtDomainTip(all - fixCleanup3_6_0);
+        testExMemberHybridOffersAndDeletesAtDomainTip(all);
+        testExMemberHybridOffersAndDeletesAtDomainTip(all - fixCleanup3_6_0);
         testHybridOfferDirectories(all);
         testHybridMalformedOffer(all);
         testHybridMalformedOffer(all - fixCleanup3_1_3);
