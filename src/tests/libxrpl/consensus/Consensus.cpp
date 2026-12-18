@@ -10,11 +10,11 @@
 #include <tests/libxrpl/csf/events.h>
 #include <tests/libxrpl/csf/random.h>
 #include <tests/libxrpl/csf/submitters.h>
+#include <tests/libxrpl/helpers/StreamRedirectGuard.h>
 #include <tests/libxrpl/helpers/TestSink.h>
 
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/chrono.h>
-#include <xrpl/basics/scope.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/consensus/ConsensusParms.h>
 #include <xrpl/consensus/ConsensusTypes.h>
@@ -951,8 +951,7 @@ TEST(ConsensusTest, failed_round_log)
 
     std::stringstream out;
     {
-        auto* const oldBuf = std::cout.rdbuf(out.rdbuf());
-        ScopeExit const restoreCout{[oldBuf] noexcept { std::cout.rdbuf(oldBuf); }};
+        StreamRedirectGuard const capture(std::cout);
         sim.run(1);
         for (Peer* peer : a + b)
         {
@@ -961,6 +960,7 @@ TEST(ConsensusTest, failed_round_log)
                 peer->openTxs.insert(Tx{static_cast<std::uint32_t>(to->id)});
         }
         sim.run(1);
+        out.str(capture.str());
     }
 
     // Keyed by "Peer N: ... ledger S": the rounds with a reason line, and how
