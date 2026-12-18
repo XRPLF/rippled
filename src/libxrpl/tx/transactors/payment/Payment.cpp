@@ -695,7 +695,13 @@ Payment::doApply()
 
         if (auto const ter = canTransfer(view(), mptIssue, accountID_, dstAccountID);
             !isTesSuccess(ter))
+        {
+            // A vault share inherits the transferability of the Vault's asset, so an IOU's
+            // terNO_RIPPLE can come back. Claim a fee, as the payment engine does above.
+            if (isTerRetry(ter) && view().rules().enabled(fixLendingProtocolV1_2))
+                return tecPATH_DRY;
             return ter;
+        }
 
         if (auto err = verifyDepositPreauth(
                 ctx_.tx, ctx_.view(), accountID_, dstAccountID, sleDst, ctx_.journal);

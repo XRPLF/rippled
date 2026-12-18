@@ -1209,12 +1209,234 @@ class VaultFixedPrecision_test : public VaultFixedPrecisionBase
                 to_string(sharesLeft));
     }
 
+    struct AboveOpenLimitCase
+    {
+        std::string name;
+        std::uint8_t scale = 0;
+        // No first deposit means the deposit goes into an empty vault.
+        std::optional<Number> first = std::nullopt;
+        Number deposit;
+        TER expected;
+    };
+
+    void
+    depositAboveOpenLimit(
+        FeatureBitset features,
+        std::string const& rules,
+        AboveOpenLimitCase const& c)
+    {
+        testcase("VaultDeposit far above Open: IOU, " + rules + ", " + c.name);
+        using namespace test::jtx;
+
+        Env env{*this, features};
+        Number const funds = c.first.value_or(Number{0}) + c.deposit;
+        auto const accounts =
+            setupIou(env, {.depositorTrust = Number{1, 20}, .depositorFunds = funds});
+        auto const [vault, vaultKeylet] =
+            createScaledVault(env, accounts.owner, accounts.asset, c.scale);
+
+        if (c.first)
+        {
+            env(vault.deposit({
+                .depositor = accounts.depositor,
+                .id = vaultKeylet.key,
+                .amount = accounts.asset(*c.first),
+            }));
+            env.close();
+        }
+        Number const totalBefore = c.first.value_or(Number{0});
+
+        env(vault.deposit({
+                .depositor = accounts.depositor,
+                .id = vaultKeylet.key,
+                .amount = accounts.asset(c.deposit),
+            }),
+            Ter(c.expected));
+        env.close();
+
+        auto const sleVault = env.le(vaultKeylet);
+        if (!BEAST_EXPECT(sleVault))
+            return;
+        Number const totalAfter = sleVault->at(sfAssetsTotal);
+        BEAST_EXPECT(
+            totalAfter == (isTesSuccess(c.expected) ? totalBefore + c.deposit : totalBefore));
+    }
+
+    void
+    depositAboveOpenLimitMpt(FeatureBitset features, std::string const& rules)
+    {
+        testcase("VaultDeposit far above Open: MPT, " + rules);
+        using namespace test::jtx;
+
+        Env env{*this, features};
+        std::uint64_t const first = 2;
+        std::uint64_t const large = 5'000'000'000'000'000'003ULL;
+        auto const accounts = setupMpt(
+            env,
+            {.maxAmt = kMaxMpTokenAmount, .withDepositor = true, .holderFunds = first + large});
+        Vault const vault{env};
+        auto const [create, vaultKeylet] =
+            vault.create({.owner = accounts.owner, .asset = accounts.asset});
+        env(create);
+        env.close();
+        env(vault.deposit({
+            .depositor = accounts.depositor,
+            .id = vaultKeylet.key,
+            .amount = accounts.asset(first),
+        }));
+        env.close();
+
+        env(vault.deposit({
+                .depositor = accounts.depositor,
+                .id = vaultKeylet.key,
+                .amount = accounts.asset(large),
+            }),
+            Ter(tecLIMIT_EXCEEDED));
+        env.close();
+    }
+
+    // The shares of a deposit are priced before the Open-limit check. An amount far above the
+    // limit needs more shares than an MPT amount can hold, and must still report the limit.
+    void
+    testDepositFarAboveOpenLimit()
+    {
+        // FixedPrecision vaults: fixLendingProtocolV1_2 without LendingProtocolV1_3, and with it.
+        for (auto const& [features, rules] : {
+                 std::pair{features(), std::string{"fixLendingProtocolV1_2"}},
+                 std::pair{test::jtx::testableAmendments(), std::string{"all amendments"}},
+             })
+        {
+            // Scale 10: the Open limit is 900,000 and the shares overflow above 922,337,203.
+            depositAboveOpenLimit(
+                features,
+                rules,
+                {
+                    .name = "10 then 1e9",
+                    .scale = 10,
+                    .first = Number{10},
+                    .deposit = Number{1'000'000'000},
+                    .expected = tecLIMIT_EXCEEDED,
+                });
+            depositAboveOpenLimit(
+                features,
+                rules,
+                {
+                    .name = "smallest overflow, 10 then 922,337,204",
+                    .scale = 10,
+                    .first = Number{10},
+                    .deposit = Number{922'337'204},
+                    .expected = tecLIMIT_EXCEEDED,
+                });
+            depositAboveOpenLimit(
+                features,
+                rules,
+                {
+                    .name = "largest without overflow, 10 then 922,337,203",
+                    .scale = 10,
+                    .first = Number{10},
+                    .deposit = Number{922'337'203},
+                    .expected = tecLIMIT_EXCEEDED,
+                });
+            depositAboveOpenLimit(
+                features,
+                rules,
+                {
+                    .name = "one step above the limit, 10 then 899,990.0000000001",
+                    .scale = 10,
+                    .first = Number{10},
+                    .deposit = Number{8'999'900'000'000'001, -10},
+                    .expected = tecLIMIT_EXCEEDED,
+                });
+            depositAboveOpenLimit(
+                features,
+                rules,
+                {
+                    .name = "exactly at the limit, 10 then 899,990",
+                    .scale = 10,
+                    .first = Number{10},
+                    .deposit = Number{899'990},
+                    .expected = tesSUCCESS,
+                });
+            depositAboveOpenLimit(
+                features,
+                rules,
+                {
+                    .name = "empty vault, 1e9",
+                    .scale = 10,
+                    .deposit = Number{1'000'000'000},
+                    .expected = tecLIMIT_EXCEEDED,
+                });
+            depositAboveOpenLimit(
+                features,
+                rules,
+                {
+                    .name = "empty vault, 900,000 at once",
+                    .scale = 10,
+                    .deposit = Number{900'000},
+                    .expected = tesSUCCESS,
+                });
+            // Scale 6, the default: the Open limit is 9e9 and the shares overflow above 9.22e12.
+            depositAboveOpenLimit(
+                features,
+                rules,
+                {
+                    .name = "Scale 6, 1 then 1e13",
+                    .scale = 6,
+                    .first = Number{1},
+                    .deposit = Number{1, 13},
+                    .expected = tecLIMIT_EXCEEDED,
+                });
+            // Scale 0: the Open limit is 9e15 and the shares overflow above 9.22e18.
+            depositAboveOpenLimit(
+                features,
+                rules,
+                {
+                    .name = "Scale 0, empty vault, 1e19",
+                    .scale = 0,
+                    .deposit = Number{1, 19},
+                    .expected = tecLIMIT_EXCEEDED,
+                });
+            depositAboveOpenLimitMpt(features, rules);
+        }
+
+        // Vaults that are not FixedPrecision have no Open limit, so the share overflow keeps its
+        // code.
+        for (auto const& [features, rules] : {
+                 std::pair{features() - fixLendingProtocolV1_2, std::string{"CashBasis"}},
+                 std::pair{
+                     features() - fixLendingProtocolV1_2 - featureLendingProtocolV1_1,
+                     std::string{"Legacy"}},
+             })
+        {
+            depositAboveOpenLimit(
+                features,
+                rules,
+                {
+                    .name = "10 then 1e9",
+                    .scale = 10,
+                    .first = Number{10},
+                    .deposit = Number{1'000'000'000},
+                    .expected = tecPATH_DRY,
+                });
+            depositAboveOpenLimit(
+                features,
+                rules,
+                {
+                    .name = "empty vault, 1e9",
+                    .scale = 10,
+                    .deposit = Number{1'000'000'000},
+                    .expected = tecPATH_DRY,
+                });
+        }
+    }
+
 public:
     void
     run() override
     {
         testCreate();
         testDepositAdmission();
+        testDepositFarAboveOpenLimit();
         testExistingCashBasisVault();
         testPartialTowardZeroRounding();
         testIntegralAssetCapacity();
