@@ -124,6 +124,7 @@ jobs:
       TSAN_ENABLED: ${{ contains(inputs.sanitizers, 'thread') }}
       UBSAN_ENABLED: ${{ contains(inputs.sanitizers, 'undefinedbehavior') }}
       # The names of the test logs, which the test steps write to the workspace.
+      VALIDATOR_KEYS_TESTS_LOG: validator-keys-tests.log
       XRPL_TESTS_LOG: xrpl-tests.log
       XRPLD_TESTS_LOG: xrpld-tests.log
       EMBEDDED_TESTS_LOG: embedded-tests.log
@@ -287,7 +288,13 @@ jobs:
       - name: Run the validator-keys tests
         if: ${{ env.VALIDATOR_KEYS_ENABLED == 'true' }}
         working-directory: ${{ env.BUILD_DIR }}
-        run: ./validator-keys --unittest
+        env:
+          ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
+          UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+        run: |
+          set -o pipefail
+          ./validator-keys --unittest 2>&1 | tee "${GITHUB_WORKSPACE}/${VALIDATOR_KEYS_TESTS_LOG}"
 
       - name: Upload the validator-keys binary
         if: ${{ env.PACKAGING_ARTIFACTS_ENABLED == 'true' && env.VALIDATOR_KEYS_ENABLED == 'true' }}
@@ -406,7 +413,7 @@ jobs:
       # the reports in the logs decide. A report fails the job.
       - name: Report the sanitizer findings
         if: ${{ !cancelled() && !inputs.build_only && env.SANITIZERS_ENABLED == 'true' }}
-        run: .github/scripts/report-sanitizer-findings.sh "${XRPL_TESTS_LOG}" "${XRPLD_TESTS_LOG}" "${EMBEDDED_TESTS_LOG}"
+        run: .github/scripts/report-sanitizer-findings.sh "${VALIDATOR_KEYS_TESTS_LOG}" "${XRPL_TESTS_LOG}" "${XRPLD_TESTS_LOG}" "${EMBEDDED_TESTS_LOG}"
 
       # A ThreadSanitizer report is long, and a new suppression is checked
       # against the complete reports.
@@ -416,6 +423,7 @@ jobs:
         with:
           name: tsan-logs-${{ inputs.config_name }}
           path: |
+            ${{ env.VALIDATOR_KEYS_TESTS_LOG }}
             ${{ env.XRPL_TESTS_LOG }}
             ${{ env.XRPLD_TESTS_LOG }}
             ${{ env.EMBEDDED_TESTS_LOG }}
