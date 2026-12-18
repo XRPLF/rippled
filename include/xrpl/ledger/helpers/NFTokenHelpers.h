@@ -90,7 +90,14 @@ TER
 insertToken(ApplyView& view, AccountID owner, STObject&& nft);
 
 /**
- * Remove the token from the owner's token directory.
+ * Removes the token from the owner's token directory. Merges or erases pages
+ * as needed.
+ *
+ * @param view the ledger view to modify.
+ * @param owner the account that owns the token.
+ * @param nftokenID the ID of the token to remove.
+ * @return tesSUCCESS, or tecNO_ENTRY if @p owner does not hold the token.
+ * @throws std::runtime_error if a link between pages is broken.
  */
 TER
 removeToken(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID);
