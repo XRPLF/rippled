@@ -3174,8 +3174,6 @@ public:
                     cfg->loadFromString(std::string("[") + Sections::kSigningSupport + "]\ntrue");
                     cfg->section(Sections::kTransactionQueue)
                         .set(Keys::kMinimumTxnInLedgerStandalone, "3");
-                    cfg->localLoadFeeUpdatesEnabled = false;
-
                     return cfg;
                 })};
         LoadFeeTrack const& feeTrackOuter = env.app().getFeeTrack();
