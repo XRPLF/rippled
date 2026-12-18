@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/Log.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -81,6 +82,38 @@ public:
     [[nodiscard]] TER
     removeFromLedger(EraseMode eraseMode = EraseMode::Normal)
         requires Base::kIsWritable;
+
+    /**
+     * @brief Check whether this credential belongs to `src` and is accepted.
+     *
+     * Expiration is checked separately by isExpired().
+     *
+     * @param src Account that must be the subject of the credential.
+     * @return tesSUCCESS if the credential belongs to `src` and is accepted;
+     *         tecBAD_CREDENTIALS otherwise.
+     * @throws STObject::FieldErr if sfSubject is missing.
+     */
+    [[nodiscard]] TER
+    isValid(AccountID const& src) const
+    {
+        if (this->sleRef().at(sfSubject) != src)
+        {
+            JLOG(this->journal().trace())
+                << "CredentialEntry::isValid: credential doesn't belong to the source account. "
+                   "Cred: "
+                << this->key();
+            return tecBAD_CREDENTIALS;
+        }
+
+        if (!this->sleRef().isFlag(lsfAccepted))
+        {
+            JLOG(this->journal().trace())
+                << "CredentialEntry::isValid: credential isn't accepted. Cred: " << this->key();
+            return tecBAD_CREDENTIALS;
+        }
+
+        return tesSUCCESS;
+    }
 };
 
 using CredentialEntryR = CredentialEntry<ReadView>;
