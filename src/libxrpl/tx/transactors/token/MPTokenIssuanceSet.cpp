@@ -81,9 +81,11 @@ MPTokenIssuanceSet::preflight(PreflightContext const& ctx)
 
     if ((ctx.rules.enabled(featureSingleAssetVault) || ctx.rules.enabled(featureDynamicMPT) ||
          ctx.rules.enabled(featureConfidentialTransfer)) &&
-        txFlags == 0 && !hasDomain && !hasIssuerElGamalKey && !hasAuditorElGamalKey && !isMutate)
+        (txFlags & tfUniversalMask) == 0 && !hasDomain && !hasIssuerElGamalKey &&
+        !hasAuditorElGamalKey && !isMutate)
     {
-        // Is this transaction actually changing anything ?
+        // Universal flags such as tfFullyCanonicalSig change no issuance state,
+        // so ignore them when deciding whether the transaction is a no-op.
         return temMALFORMED;
     }
 

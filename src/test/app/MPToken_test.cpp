@@ -647,6 +647,10 @@ class MPToken_test : public beast::unit_test::Suite
                 mptAlice.set(
                     {.account = alice, .holder = bob, .flags = 0x00000000, .err = temMALFORMED});
 
+                // a universal flag such as tfFullyCanonicalSig changes nothing,
+                // so a transaction carrying only that flag is still a no-op
+                mptAlice.set({.account = alice, .flags = tfFullyCanonicalSig, .err = temMALFORMED});
+
                 if (!features[featurePermissionedDomains] || !features[featureSingleAssetVault])
                 {
                     // cannot set DomainID since PD is not enabled
