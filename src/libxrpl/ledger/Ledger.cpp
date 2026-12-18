@@ -10,6 +10,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/LedgerTiming.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/FeeSettingsEntry.h>
@@ -48,6 +49,29 @@
 #include <vector>
 
 namespace xrpl {
+
+bool
+isTransientVerifyException(std::exception_ptr ex) noexcept
+{
+    if (!ex)
+        return false;
+    try
+    {
+        std::rethrow_exception(ex);
+    }
+    catch (SHAMapMissingNode const&)
+    {
+        return true;
+    }
+    catch (std::bad_alloc const&)
+    {
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
 
 CreateGenesisT const kCreateGenesis{};
 

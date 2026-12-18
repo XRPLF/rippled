@@ -203,6 +203,7 @@ applyBatchTransactions(
     ServiceRegistry& registry,
     OpenView& batchView,
     STTx const& batchTxn,
+    ApplyFlags flags,
     beast::Journal j)
 {
     XRPL_ASSERT(
@@ -211,11 +212,13 @@ applyBatchTransactions(
 
     auto const parentBatchId = batchTxn.getTransactionID();
     auto const mode = batchTxn.getFlags();
+    ApplyFlags const innerFlags = TapBatch | (flags & TapVerify);
 
-    auto const applyOneTransaction = [&registry, &j, &parentBatchId, &batchView](STTx const& tx) {
+    auto const applyOneTransaction = [&registry, &j, &parentBatchId, &batchView, innerFlags](
+                                         STTx const& tx) {
         OpenView perTxBatchView(kBatchView, batchView);
 
-        auto const ret = apply(registry, perTxBatchView, parentBatchId, tx, TapBatch, j);
+        auto const ret = apply(registry, perTxBatchView, parentBatchId, tx, innerFlags, j);
         XRPL_ASSERT(
             ret.applied == (isTesSuccess(ret.ter) || isTecClaim(ret.ter)),
             "xrpl::applyBatchTransactions::applyOneTransaction : applied flag matches result");
@@ -291,7 +294,7 @@ applyTransaction(
             {
                 OpenView wholeBatchView(kBatchView, view);
 
-                if (applyBatchTransactions(registry, wholeBatchView, txn, j))
+                if (applyBatchTransactions(registry, wholeBatchView, txn, flags, j))
                     wholeBatchView.apply(view);
             }
 
@@ -309,6 +312,8 @@ applyTransaction(
     }
     catch (std::exception const& ex)
     {
+        if ((flags & TapVerify) != TapNone && isTransientVerifyException(std::current_exception()))
+            throw;
         JLOG(j.warn()) << "Throws: " << ex.what();
         return ApplyTransactionResult::Fail;
     }

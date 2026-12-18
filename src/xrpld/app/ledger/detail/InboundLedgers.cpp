@@ -2,6 +2,7 @@
 #include <xrpld/app/ledger/InboundLedgers.h>
 
 #include <xrpld/app/ledger/InboundLedger.h>
+#include <xrpld/app/ledger/LedgerMaster.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/overlay/Peer.h>
 #include <xrpld/overlay/PeerSet.h>
@@ -77,6 +78,10 @@ public:
             XRPL_ASSERT(
                 hash.isNonZero(), "xrpl::InboundLedgersImp::acquire::doAcquire : nonzero hash");
 
+            if (!app_.config().standalone() && reason != InboundLedger::Reason::HISTORY &&
+                app_.getLedgerMaster().isLedgerInvalid(hash))
+                return {};
+
             // probably not the right rule
             if (app_.getOPs().isNeedNetworkLedger() && (reason != InboundLedger::Reason::GENERIC) &&
                 (reason != InboundLedger::Reason::CONSENSUS))
@@ -116,7 +121,31 @@ public:
             if (!inbound->isComplete())
                 return {};
 
-            return inbound->getLedger();
+            auto ledger = inbound->getLedger();
+            if (!ledger)
+                return {};
+
+            if (!app_.config().standalone() && reason != InboundLedger::Reason::HISTORY)
+            {
+                if (app_.getLedgerMaster().isLedgerInvalid(hash))
+                    return {};
+                auto const valSeq = app_.getLedgerMaster().getValidLedgerIndex();
+                if (valSeq != 0)
+                {
+                    if (ledger->header().seq > valSeq)
+                    {
+                        if (!app_.getLedgerMaster().isLedgerVerified(hash))
+                            return {};
+                    }
+                    else if (!app_.getLedgerMaster().isKnownValidatedHash(
+                                 ledger->header().seq, hash))
+                    {
+                        return {};
+                    }
+                }
+            }
+
+            return ledger;
         };
         using namespace std::chrono_literals;
         std::shared_ptr<Ledger const> ledger =

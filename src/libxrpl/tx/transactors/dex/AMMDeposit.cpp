@@ -731,6 +731,9 @@ AMMDeposit::equalDepositTokens(
     }
     catch (std::exception const& e)
     {
+        if ((ctx_.flags() & TapVerify) != TapNone &&
+            isTransientVerifyException(std::current_exception()))
+            throw;
         // LCOV_EXCL_START
         JLOG(j_.error()) << "AMMDeposit::equalDepositTokens exception " << e.what();
         return {tecINTERNAL, STAmount{}};

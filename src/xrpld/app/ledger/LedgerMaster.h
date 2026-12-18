@@ -13,6 +13,7 @@
 #include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/basics/RangeSet.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -33,10 +34,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -270,6 +274,90 @@ public:
      */
     bool
     storeLedger(std::shared_ptr<Ledger const> ledger);
+
+    /**
+     * Record a ledger as cryptographically verified (locally built from a
+     * verified parent, established as the initial validated bootstrap anchor,
+     * or verified via deterministic replay) and trigger verification of any
+     * pending child ledgers waiting on it.
+     *
+     * @param ledger Verified immutable ledger.
+     */
+    void
+    markLedgerVerified(std::shared_ptr<Ledger const> const& ledger, bool advanceTip = true);
+
+    /**
+     * Quarantine a ledger hash that failed transition verification and
+     * transitively quarantine any pending descendants referencing it.
+     *
+     * @param hash Hash of the invalid ledger.
+     * @param reason Human-readable diagnostic reason.
+     */
+    void
+    markLedgerInvalid(LedgerHash const& hash, std::string const& reason);
+
+    /**
+     * Report whether @p hash is in the verified-ledger cache.
+     *
+     * @param hash Ledger hash to check.
+     * @return true if @p hash has been verified.
+     */
+    bool
+    isLedgerVerified(LedgerHash const& hash) const;
+
+    /**
+     * Report whether @p hash has been quarantined as invalid.
+     *
+     * @param hash Ledger hash to check.
+     * @return true if @p hash is quarantined.
+     */
+    bool
+    isLedgerInvalid(LedgerHash const& hash) const;
+
+    /**
+     * Report whether @p seq is at or below validLedgerSeq_ and @p hash
+     * positively matches the validated chain.
+     */
+    bool
+    isKnownValidatedHash(LedgerIndex seq, LedgerHash const& hash);
+
+    /**
+     * Retry missing-parent fetches for parked unverified ledgers and prune
+     * expired entries.
+     */
+    void
+    sweepPendingVerify();
+
+    /**
+     * Verify an inbound peer ledger against its verified parent (or initiate a
+     * bounded ancestor walk / batched catch-up back to the verified chain).
+     * Inserts into LedgerHistory and returns true only once verified, for
+     * compatible historical ledgers at or below the validated tip, or during
+     * cold-start bootstrap before the first validated ledger is established.
+     *
+     * @param ledger Immutable peer ledger to verify.
+     * @return true if @p ledger was stored in LedgerHistory and is safe to accept/advance.
+     */
+    bool
+    verifyAndStoreInboundLedger(std::shared_ptr<Ledger const> const& ledger);
+
+    /**
+     * Schedule deduplicated asynchronous verification for a cached ledger that
+     * is not yet in the verified cache, advancing acceptance if it succeeds.
+     *
+     * @param ledger Immutable ledger candidate.
+     */
+    void
+    scheduleVerifyIfUnverified(std::shared_ptr<Ledger const> const& ledger);
+
+    /**
+     * Notify the verification queue that an inbound acquisition for @p hash
+     * failed or timed out so pending children can retry or expire cleanly.
+     *
+     * @param hash Hash of the failed acquisition.
+     */
+    void
+    onInboundLedgerFailed(LedgerHash const& hash);
 
     /**
      * A new ledger has been accepted as part of the trusted chain: mark it
@@ -1126,6 +1214,45 @@ private:
      * Time that the previous upgrade warning was issued.
      */
     TimeKeeper::time_point upgradeWarningPrevTime_;
+
+    static constexpr std::size_t kMaxVerifyCache = 4096;
+    static constexpr LedgerIndex kMaxVerifyWalk = 64;
+    static constexpr std::size_t kMaxPendingVerify = 192;
+    static constexpr std::chrono::seconds kPendingVerifyTTL{60};
+    static constexpr std::chrono::seconds kPendingVerifyMaxTTL{300};
+    static constexpr std::chrono::seconds kPendingRetryInterval{10};
+
+    struct PendingVerifyEntry
+    {
+        std::shared_ptr<Ledger const> ledger;
+        std::chrono::steady_clock::time_point addedAt;
+    };
+
+    struct PendingParentBucket
+    {
+        std::vector<PendingVerifyEntry> children;
+        LedgerIndex parentSeq{0};
+        std::chrono::steady_clock::time_point lastAcquireAt;
+    };
+
+    void
+    pruneExpiredPendingLocked(std::chrono::steady_clock::time_point now);
+
+    void
+    requestOrScheduleVerify(LedgerHash const& hash, LedgerIndex seq);
+
+    mutable std::mutex verifyMutex_;
+    HashSet<LedgerHash> verifiedLedgers_;
+    std::deque<LedgerHash> verifiedOrder_;
+    HashSet<LedgerHash> invalidLedgers_;
+    std::deque<LedgerHash> invalidOrder_;
+    HashSet<LedgerHash> inFlightVerify_;
+    HashSet<LedgerHash> activeVerify_;
+    HashMap<LedgerHash, PendingParentBucket> pendingByParent_;
+    std::size_t pendingVerifyCount_{0};
+    std::atomic<LedgerIndex> maxVerifiedSeq_{0};
+    std::chrono::steady_clock::time_point lastVerifyProgress_{};
+    HashMap<LedgerIndex, std::chrono::steady_clock::time_point> stepAcquireAt_;
 
 private:
     /**

@@ -148,6 +148,12 @@ RCLConsensus::Adaptor::Adaptor(
 std::optional<RCLCxLedger>
 RCLConsensus::Adaptor::acquireLedger(LedgerHash const& hash)
 {
+    if (ledgerMaster_.isLedgerInvalid(hash))
+    {
+        JLOG(j_.error()) << "Refusing to acquire quarantined invalid consensus ledger " << hash;
+        return std::nullopt;
+    }
+
     // we need to switch the ledger we're working from
     auto const built = ledgerMaster_.getLedgerByHash(hash);
     if (!built)
@@ -165,6 +171,12 @@ RCLConsensus::Adaptor::acquireLedger(LedgerHash const& hash)
                 app.getInboundLedgers().acquireAsync(id, 0, InboundLedger::Reason::CONSENSUS);
             });
         }
+        return std::nullopt;
+    }
+
+    if (ledgerMaster_.getValidLedgerIndex() != 0 && !ledgerMaster_.isLedgerVerified(hash))
+    {
+        ledgerMaster_.scheduleVerifyIfUnverified(built);
         return std::nullopt;
     }
 
@@ -309,6 +321,12 @@ RCLConsensus::Adaptor::getPrevLedger(
     UInt256 netLgr = vals.getPreferred(
         RCLValidatedLedger{ledger.ledger, vals.adaptor().journal()},
         ledgerMaster_.getValidLedgerIndex());
+
+    if (ledgerMaster_.isLedgerInvalid(netLgr))
+    {
+        JLOG(j_.error()) << "Ignoring consensus switch to quarantined invalid ledger " << netLgr;
+        return ledger.id();
+    }
 
     if (netLgr != ledgerID)
     {
@@ -822,6 +840,11 @@ RCLConsensus::Adaptor::buildLCL(
     else
     {
         JLOG(j_.debug()) << "Consensus built new ledger";
+    }
+    if (ledgerMaster_.isLedgerVerified(previousLedger.id()) ||
+        (previousLedger.seq() == 1 && ledgerMaster_.getHashBySeq(1) == previousLedger.id()))
+    {
+        ledgerMaster_.markLedgerVerified(built, /*advanceTip=*/false);
     }
     return RCLCxLedger{std::move(built)};
 }

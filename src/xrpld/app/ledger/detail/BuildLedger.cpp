@@ -10,24 +10,36 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/ledger/AmendmentTable.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/BuildReadView.h>
 #include <xrpl/ledger/CanonicalTXSet.h>
 #include <xrpl/ledger/Ledger.h>
+#include <xrpl/ledger/LedgerTiming.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/entries/FeeSettingsEntry.h>
 #include <xrpl/nodestore/NodeObject.h>
 #include <xrpl/protocol/Indexes.h>  // IWYU pragma: keep
+#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SystemParameters.h>  // IWYU pragma: keep
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TxFormats.h>
+#include <xrpl/shamap/SHAMapMissingNode.h>
 #include <xrpl/tx/apply.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <map>
 #include <memory>
 #include <set>
+#include <sstream>
+#include <string>
+#include <unordered_set>
+#include <utility>
 
 namespace xrpl {
 
@@ -46,7 +58,8 @@ buildLedgerImpl(
     NetClock::Duration closeResolution,
     Application& app,
     beast::Journal j,
-    ApplyTxs&& applyTxs)
+    ApplyTxs&& applyTxs,
+    bool const flushDirty = true)
 {
     auto built = std::make_shared<Ledger>(*parent, closeTime);
 
@@ -75,6 +88,7 @@ buildLedgerImpl(
     }
 
     built->updateSkipList();
+    if (flushDirty)
     {
         // Write the final version of all modified SHAMap
         // nodes to the node store to preserve the new LCL
@@ -269,6 +283,187 @@ buildLedger(
                 applyTransaction(app, accum, *tx.second, false, applyFlags, j);
             }
         });
+}
+
+LedgerVerifyDetail
+verifyLedgerTransition(
+    std::shared_ptr<Ledger const> const& parent,
+    std::shared_ptr<Ledger const> const& candidate,
+    Application& app,
+    beast::Journal j)
+{
+    if (!parent || !candidate || !parent->isImmutable() || !candidate->isImmutable())
+        return {LedgerVerifyStatus::Unavailable, "parent or candidate ledger is null or mutable"};
+
+    if (!parent->stateMap().isValid() ||
+        parent->stateMap().getHash().asUInt256() != parent->header().accountHash)
+        return {LedgerVerifyStatus::Unavailable, "parent stateMap is unavailable or incomplete"};
+    if (!candidate->txMap().isValid() ||
+        candidate->txMap().getHash().asUInt256() != candidate->header().txHash)
+        return {LedgerVerifyStatus::Unavailable, "candidate txMap is unavailable or incomplete"};
+
+    auto const& ph = parent->header();
+    auto const& ch = candidate->header();
+
+    if (ch.seq != ph.seq + 1)
+        return {LedgerVerifyStatus::Invalid, "sequence mismatch"};
+    if (ch.parentHash != ph.hash)
+        return {LedgerVerifyStatus::Invalid, "parentHash mismatch"};
+    if (ch.parentCloseTime != ph.closeTime)
+        return {LedgerVerifyStatus::Invalid, "parentCloseTime mismatch"};
+    if (ch.closeTime <= ph.closeTime)
+        return {LedgerVerifyStatus::Invalid, "closeTime does not advance past parentCloseTime"};
+    if ((ch.closeFlags & ~kSLcfNoConsensusTime) != 0)
+        return {LedgerVerifyStatus::Invalid, "unknown closeFlags bits set"};
+
+    auto const expectedRes =
+        getNextLedgerTimeResolution(ph.closeTimeResolution, getCloseAgree(ph), ch.seq);
+    if (ch.closeTimeResolution != expectedRes)
+        return {LedgerVerifyStatus::Invalid, "closeTimeResolution mismatch"};
+
+    std::map<std::uint32_t, std::shared_ptr<STTx const>> orderedTxns;
+    bool seenFee = false;
+    std::unordered_set<UInt256> seenAmendments;
+    std::shared_ptr<SLE const> parentAmendments;
+    bool parentAmendmentsLoaded = false;
+
+    try
+    {
+        for (auto const& item : candidate->txMap())
+        {
+            auto txPair = candidate->txRead(item.key());
+            if (!txPair.first || !txPair.second ||
+                !txPair.second->isFieldPresent(sfTransactionIndex))
+                return {
+                    LedgerVerifyStatus::Invalid,
+                    "malformed transaction or metadata entry in txMap"};
+
+            auto const txType = txPair.first->getTxnType();
+            if ((txType == ttAMENDMENT || txType == ttFEE) && !parent->isFlagLedger())
+                return {
+                    LedgerVerifyStatus::Invalid,
+                    "system pseudo-transaction outside post-flag ledger"};
+
+            if (txType == ttFEE)
+            {
+                if (seenFee)
+                    return {LedgerVerifyStatus::Invalid, "duplicate Fee pseudo-transaction"};
+                seenFee = true;
+            }
+            else if (txType == ttAMENDMENT)
+            {
+                if (!txPair.first->isFieldPresent(sfAmendment))
+                    return {
+                        LedgerVerifyStatus::Invalid,
+                        "EnableAmendment pseudo-transaction missing sfAmendment"};
+
+                auto const amendment = txPair.first->getFieldH256(sfAmendment);
+                if (!seenAmendments.insert(amendment).second)
+                    return {
+                        LedgerVerifyStatus::Invalid,
+                        "duplicate EnableAmendment for same amendment in ledger"};
+
+                // Enabling an amendment (no tfGotMajority/tfLostMajority flags)
+                // requires a matured sfMajorities entry already recorded in the
+                // parent ledger. This prevents a validator majority from
+                // bypassing the amendment majority maturation period.
+                if (!txPair.first->isFlag(tfGotMajority) && !txPair.first->isFlag(tfLostMajority))
+                {
+                    if (!parentAmendmentsLoaded)
+                    {
+                        parentAmendments = parent->read(keylet::amendments());
+                        parentAmendmentsLoaded = true;
+                    }
+                    bool matured = false;
+                    if (parentAmendments && parentAmendments->isFieldPresent(sfMajorities))
+                    {
+                        auto const reqTime = app.getAmendmentTable().getMajorityTime();
+                        for (auto const& entry : parentAmendments->getFieldArray(sfMajorities))
+                        {
+                            if (entry.getFieldH256(sfAmendment) == amendment)
+                            {
+                                NetClock::TimePoint const majorityTime{
+                                    NetClock::duration{entry[sfCloseTime]}};
+                                if (majorityTime + reqTime <= ph.closeTime)
+                                    matured = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!matured)
+                        return {
+                            LedgerVerifyStatus::Invalid,
+                            "enabling amendment without matured majority in parent ledger"};
+                }
+            }
+
+            auto const txIndex = (*txPair.second)[sfTransactionIndex];
+            if (!orderedTxns.emplace(txIndex, std::move(txPair.first)).second)
+                return {LedgerVerifyStatus::Invalid, "duplicate sfTransactionIndex in txMap"};
+        }
+    }
+    catch (SHAMapMissingNode const& ex)
+    {
+        return {
+            LedgerVerifyStatus::Unavailable,
+            std::string("missing SHAMap node reading candidate txMap: ") + ex.what()};
+    }
+    catch (std::exception const& ex)
+    {
+        // Local errors (e.g. std::bad_alloc, NodeStore backend failure, or an
+        // unrecognized future transaction type on an older binary) must not
+        // permanently quarantine a potentially honest ledger.
+        return {
+            LedgerVerifyStatus::Unavailable,
+            std::string("unable to read candidate txMap entry: ") + ex.what()};
+    }
+
+    try
+    {
+        auto const rebuilt = buildLedgerImpl(
+            parent,
+            ch.closeTime,
+            ((ch.closeFlags & kSLcfNoConsensusTime) == 0),
+            ch.closeTimeResolution,
+            app,
+            j,
+            [&](OpenView& accum, std::shared_ptr<Ledger> const&) {
+                for (auto const& [idx, tx] : orderedTxns)
+                {
+                    if (tx->isFlag(tfInnerBatchTxn))
+                        continue;
+                    applyTransaction(app, accum, *tx, false, TapVerify, j);
+                }
+            },
+            /*flushDirty=*/false);
+
+        if (!rebuilt)
+            return {LedgerVerifyStatus::Unavailable, "replay failed to construct ledger"};
+
+        auto const& rh = rebuilt->header();
+        if (rh.hash != ch.hash)
+        {
+            std::ostringstream oss;
+            oss << "deterministic replay hash mismatch for seq=" << ch.seq
+                << " expected_hash=" << rh.hash << " got_hash=" << ch.hash
+                << " expected_acct=" << rh.accountHash << " got_acct=" << ch.accountHash
+                << " expected_tx=" << rh.txHash << " got_tx=" << ch.txHash
+                << " expected_drops=" << rh.drops.drops() << " got_drops=" << ch.drops.drops();
+            return {LedgerVerifyStatus::Invalid, oss.str()};
+        }
+    }
+    catch (SHAMapMissingNode const& ex)
+    {
+        return {
+            LedgerVerifyStatus::Unavailable,
+            std::string("missing SHAMap node during replay: ") + ex.what()};
+    }
+    catch (std::exception const& ex)
+    {
+        return {LedgerVerifyStatus::Unavailable, std::string("local replay error: ") + ex.what()};
+    }
+
+    return {LedgerVerifyStatus::Valid, {}};
 }
 
 }  // namespace xrpl

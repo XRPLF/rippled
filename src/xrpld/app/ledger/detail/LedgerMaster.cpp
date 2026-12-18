@@ -1,6 +1,7 @@
 #include <xrpld/app/ledger/LedgerMaster.h>
 
 #include <xrpld/app/consensus/RCLValidations.h>
+#include <xrpld/app/ledger/BuildLedger.h>
 #include <xrpld/app/ledger/HeldTransactions.h>
 #include <xrpld/app/ledger/InboundLedger.h>
 #include <xrpld/app/ledger/InboundLedgers.h>
@@ -312,6 +313,7 @@ LedgerMaster::setValidLedger(std::shared_ptr<Ledger const> const& l)
         signTime = l->header().closeTime;
     }
 
+    bool const wasColdStart = (validLedgerSeq_.load() == 0);
     validLedger_.set(l);
     validLedgerSign_ = signTime.time_since_epoch().count();
     XRPL_ASSERT(
@@ -320,6 +322,22 @@ LedgerMaster::setValidLedger(std::shared_ptr<Ledger const> const& l)
         "xrpl::LedgerMaster::setValidLedger : valid ledger sequence");
     (void)maxLedgerDifference_;
     validLedgerSeq_ = l->header().seq;
+    if (wasColdStart)
+    {
+        // Clear any pre-sync verification entries or pending walks before
+        // anchoring on the first validated ledger.
+        {
+            std::scoped_lock const lock(verifyMutex_);
+            verifiedLedgers_.clear();
+            verifiedOrder_.clear();
+            pendingByParent_.clear();
+            pendingVerifyCount_ = 0;
+            maxVerifiedSeq_.store(0);
+            stepAcquireAt_.clear();
+            lastVerifyProgress_ = std::chrono::steady_clock::now();
+        }
+        markLedgerVerified(l);
+    }
 
     app_.getOPs().updateLocalTx(*l);
     app_.getSHAMapStore().onLedgerClosed(getValidatedLedger());
@@ -497,6 +515,653 @@ LedgerMaster::storeLedger(std::shared_ptr<Ledger const> ledger)
     bool const validated = ledger->header().validated;
     // Returns true if we already had the ledger
     return ledgerHistory_.insert(ledger, validated);
+}
+
+void
+LedgerMaster::pruneExpiredPendingLocked(std::chrono::steady_clock::time_point now)
+{
+    bool const progressStalled = (lastVerifyProgress_ == std::chrono::steady_clock::time_point{}) ||
+        ((now - lastVerifyProgress_) >= kPendingVerifyTTL);
+
+    for (auto it = pendingByParent_.begin(); it != pendingByParent_.end();)
+    {
+        auto& children = it->second.children;
+        auto const oldSize = children.size();
+        std::erase_if(children, [&](PendingVerifyEntry const& e) {
+            auto const age = now - e.addedAt;
+            return age >= kPendingVerifyMaxTTL || (progressStalled && age >= kPendingVerifyTTL);
+        });
+        pendingVerifyCount_ -= (oldSize - children.size());
+        if (children.empty())
+            it = pendingByParent_.erase(it);
+        else
+            ++it;
+    }
+}
+
+void
+LedgerMaster::requestOrScheduleVerify(LedgerHash const& hash, LedgerIndex seq)
+{
+    if (hash.isZero() || isLedgerInvalid(hash))
+        return;
+
+    // If InboundLedgers already holds this ledger as complete (e.g. an earlier
+    // verification returned Unavailable or the ledger was evicted from
+    // pendingByParent_), acquireAsync() would only refresh it without re-running
+    // done(). Re-schedule verification directly on the already-complete ledger.
+    if (auto const existing = app_.getInboundLedgers().find(hash);
+        existing && existing->isComplete())
+    {
+        if (auto const existingLedger = existing->getLedger())
+        {
+            scheduleVerifyIfUnverified(existingLedger);
+            return;
+        }
+    }
+
+    app_.getJobQueue().addJob(JtAdvance, "AcqVerifyParent", [this, hash, seq] {
+        app_.getInboundLedgers().acquireAsync(hash, seq, InboundLedger::Reason::GENERIC);
+    });
+}
+
+void
+LedgerMaster::sweepPendingVerify()
+{
+    if (standalone_)
+        return;
+
+    auto const now = std::chrono::steady_clock::now();
+    std::vector<std::pair<LedgerHash, LedgerIndex>> toRetry;
+    {
+        std::scoped_lock const lock(verifyMutex_);
+        pruneExpiredPendingLocked(now);
+        for (auto& [parentHash, bucket] : pendingByParent_)
+        {
+            if (bucket.children.empty() || bucket.parentSeq == 0)
+                continue;
+            if (bucket.lastAcquireAt == std::chrono::steady_clock::time_point{} ||
+                (now - bucket.lastAcquireAt) >= kPendingRetryInterval)
+            {
+                bucket.lastAcquireAt = now;
+                toRetry.emplace_back(parentHash, bucket.parentSeq);
+            }
+        }
+    }
+
+    for (auto const& [parentHash, parentSeq] : toRetry)
+    {
+        if (auto const localParent = ledgerHistory_.getLedgerByHash(parentHash))
+            scheduleVerifyIfUnverified(localParent);
+        else
+            requestOrScheduleVerify(parentHash, parentSeq);
+    }
+}
+
+void
+LedgerMaster::markLedgerVerified(std::shared_ptr<Ledger const> const& ledger, bool advanceTip)
+{
+    if (!ledger)
+        return;
+
+    auto const hash = ledger->header().hash;
+    auto const seq = ledger->header().seq;
+    auto const now = std::chrono::steady_clock::now();
+    std::vector<std::shared_ptr<Ledger const>> readyChildren;
+    {
+        std::scoped_lock const lock(verifyMutex_);
+        if (invalidLedgers_.contains(hash))
+            return;
+        lastVerifyProgress_ = now;
+        if (verifiedLedgers_.insert(hash).second)
+        {
+            verifiedOrder_.push_back(hash);
+            while (verifiedLedgers_.size() > kMaxVerifyCache && !verifiedOrder_.empty())
+            {
+                auto const oldest = verifiedOrder_.front();
+                verifiedOrder_.pop_front();
+                verifiedLedgers_.erase(oldest);
+            }
+            while (verifiedOrder_.size() > kMaxVerifyCache * 2)
+            {
+                auto const oldest = verifiedOrder_.front();
+                verifiedOrder_.pop_front();
+                if (verifiedLedgers_.size() > kMaxVerifyCache)
+                    verifiedLedgers_.erase(oldest);
+            }
+        }
+        if (advanceTip)
+        {
+            auto prevMax = maxVerifiedSeq_.load();
+            while (seq > prevMax && !maxVerifiedSeq_.compare_exchange_weak(prevMax, seq))
+            {
+            }
+        }
+        stepAcquireAt_.erase(seq);
+
+        if (auto it = pendingByParent_.find(hash); it != pendingByParent_.end())
+        {
+            pendingVerifyCount_ = (pendingVerifyCount_ >= it->second.children.size())
+                ? (pendingVerifyCount_ - it->second.children.size())
+                : 0;
+            readyChildren.reserve(it->second.children.size());
+            for (auto& entry : it->second.children)
+                readyChildren.push_back(std::move(entry.ledger));
+            pendingByParent_.erase(it);
+        }
+    }
+
+    for (auto& child : readyChildren)
+        scheduleVerifyIfUnverified(child);
+}
+
+void
+LedgerMaster::markLedgerInvalid(LedgerHash const& hash, std::string const& reason)
+{
+    std::deque<LedgerHash> toPoison;
+    toPoison.push_back(hash);
+    bool addedRoot = false;
+    std::vector<LedgerHash> addedDescendants;
+
+    {
+        std::scoped_lock const lock(verifyMutex_);
+        while (!toPoison.empty())
+        {
+            auto const cur = toPoison.front();
+            toPoison.pop_front();
+
+            verifiedLedgers_.erase(cur);
+            if (invalidLedgers_.insert(cur).second)
+            {
+                invalidOrder_.push_back(cur);
+                if (invalidOrder_.size() > kMaxVerifyCache)
+                {
+                    invalidLedgers_.erase(invalidOrder_.front());
+                    invalidOrder_.pop_front();
+                }
+                if (cur == hash)
+                    addedRoot = true;
+                else
+                    addedDescendants.push_back(cur);
+            }
+
+            if (auto it = pendingByParent_.find(cur); it != pendingByParent_.end())
+            {
+                pendingVerifyCount_ = (pendingVerifyCount_ >= it->second.children.size())
+                    ? (pendingVerifyCount_ - it->second.children.size())
+                    : 0;
+                for (auto const& entry : it->second.children)
+                    toPoison.push_back(entry.ledger->header().hash);
+                pendingByParent_.erase(it);
+            }
+        }
+    }
+
+    // Emit logs after releasing verifyMutex_ so a slow log sink cannot stall
+    // consensus verification-cache lookups.
+    if (addedRoot)
+    {
+        JLOG(journal_.error()) << "LEDGER_VERIFICATION_FAILED: quarantined invalid ledger " << hash
+                               << " (" << reason << ")";
+    }
+    for (auto const& desc : addedDescendants)
+    {
+        JLOG(journal_.error()) << "LEDGER_VERIFICATION_FAILED: transitively quarantined descendant "
+                               << desc << " of invalid ancestor " << hash;
+    }
+}
+
+bool
+LedgerMaster::isLedgerVerified(LedgerHash const& hash) const
+{
+    std::scoped_lock const lock(verifyMutex_);
+    return verifiedLedgers_.contains(hash);
+}
+
+bool
+LedgerMaster::isLedgerInvalid(LedgerHash const& hash) const
+{
+    std::scoped_lock const lock(verifyMutex_);
+    return invalidLedgers_.contains(hash);
+}
+
+bool
+LedgerMaster::isKnownValidatedHash(LedgerIndex seq, LedgerHash const& hash)
+{
+    auto const valSeq = validLedgerSeq_.load();
+    if (valSeq == 0 || seq == 0 || seq > valSeq || hash.isZero())
+        return false;
+
+    try
+    {
+        auto expectedHash = getHashBySeq(seq);
+        if (!expectedHash.isNonZero())
+        {
+            if (auto const walked = walkHashBySeq(seq, InboundLedger::Reason::GENERIC))
+                expectedHash = *walked;
+        }
+        return expectedHash.isNonZero() && expectedHash == hash;
+    }
+    catch (std::exception const& ex)
+    {
+        JLOG(journal_.warn()) << "Unable to resolve validated hash for historical seq " << seq
+                              << ": " << ex.what();
+        return false;
+    }
+}
+
+void
+LedgerMaster::scheduleVerifyIfUnverified(std::shared_ptr<Ledger const> const& ledger)
+{
+    if (!ledger || !ledger->isImmutable() || standalone_)
+        return;
+
+    auto const hash = ledger->header().hash;
+    {
+        std::scoped_lock const lock(verifyMutex_);
+        if (invalidLedgers_.contains(hash) || verifiedLedgers_.contains(hash))
+            return;
+        if (!inFlightVerify_.insert(hash).second)
+            return;
+    }
+
+    bool const queued =
+        app_.getJobQueue().addJob(JtLedgerData, "VerifyInbound", [this, l = ledger, hash] {
+            struct Guard
+            {
+                LedgerMaster& lm;
+                LedgerHash h;
+                ~Guard()
+                {
+                    std::scoped_lock const lock(lm.verifyMutex_);
+                    lm.inFlightVerify_.erase(h);
+                }
+            };
+            bool verified = false;
+            {
+                Guard const guard{*this, hash};
+                verified = verifyAndStoreInboundLedger(l);
+            }
+            if (verified)
+            {
+                checkAccept(l);
+                tryAdvance();
+            }
+        });
+
+    if (!queued)
+    {
+        std::scoped_lock const lock(verifyMutex_);
+        inFlightVerify_.erase(hash);
+    }
+}
+
+void
+LedgerMaster::onInboundLedgerFailed(LedgerHash const& hash)
+{
+    auto const now = std::chrono::steady_clock::now();
+    std::scoped_lock const lock(verifyMutex_);
+    pruneExpiredPendingLocked(now);
+    if (auto it = pendingByParent_.find(hash); it != pendingByParent_.end())
+        it->second.lastAcquireAt = {};
+}
+
+bool
+LedgerMaster::verifyAndStoreInboundLedger(std::shared_ptr<Ledger const> const& ledger)
+{
+    if (!ledger || !ledger->isImmutable())
+        return false;
+
+    auto const hash = ledger->header().hash;
+    auto const parentHash = ledger->header().parentHash;
+    auto const seq = ledger->header().seq;
+
+    if (standalone_)
+    {
+        storeLedger(ledger);
+        markLedgerVerified(ledger);
+        return true;
+    }
+
+    if (isLedgerInvalid(hash))
+        return false;
+
+    if (isLedgerVerified(hash))
+    {
+        storeLedger(ledger);
+        // Drain any children parked while this verified ledger was temporarily
+        // absent from LedgerHistory.
+        std::vector<std::shared_ptr<Ledger const>> readyChildren;
+        {
+            std::scoped_lock const lock(verifyMutex_);
+            if (auto it = pendingByParent_.find(hash); it != pendingByParent_.end())
+            {
+                pendingVerifyCount_ = (pendingVerifyCount_ >= it->second.children.size())
+                    ? (pendingVerifyCount_ - it->second.children.size())
+                    : 0;
+                readyChildren.reserve(it->second.children.size());
+                for (auto& entry : it->second.children)
+                    readyChildren.push_back(std::move(entry.ledger));
+                pendingByParent_.erase(it);
+            }
+        }
+        for (auto const& child : readyChildren)
+            scheduleVerifyIfUnverified(child);
+        return true;
+    }
+
+    // Prevent duplicate concurrent replays of the same hash across AcqDone,
+    // AcqLocalVerify, and scheduleVerifyIfUnverified.
+    {
+        std::scoped_lock const lock(verifyMutex_);
+        if (invalidLedgers_.contains(hash))
+            return false;
+        if (!activeVerify_.insert(hash).second)
+            return false;
+    }
+    struct ActiveGuard
+    {
+        LedgerMaster& lm;
+        LedgerHash h;
+        ~ActiveGuard()
+        {
+            std::scoped_lock const lock(lm.verifyMutex_);
+            lm.activeVerify_.erase(h);
+        }
+    };
+    ActiveGuard const activeGuard{*this, hash};
+
+    try
+    {
+        if (isLedgerInvalid(parentHash))
+        {
+            markLedgerInvalid(hash, "parent ledger " + to_string(parentHash) + " is invalid");
+            return false;
+        }
+
+        // Historical ledgers at or below validLedgerSeq_ cannot advance
+        // validation or consensus; preserve historical GENERIC fetches only
+        // when the hash positively matches the validated chain.
+        auto const valSeq = validLedgerSeq_.load();
+        if (valSeq != 0 && seq <= valSeq)
+        {
+            if (isKnownValidatedHash(seq, hash))
+            {
+                storeLedger(ledger);
+                return true;
+            }
+            return false;
+        }
+
+        auto verifyAgainstParent = [&](std::shared_ptr<Ledger const> const& p) -> bool {
+            auto const res = verifyLedgerTransition(p, ledger, app_, journal_);
+            switch (res.status)
+            {
+                case LedgerVerifyStatus::Valid:
+                    storeLedger(ledger);
+                    markLedgerVerified(ledger);
+                    return true;
+                case LedgerVerifyStatus::Invalid:
+                    markLedgerInvalid(hash, res.reason);
+                    return false;
+                case LedgerVerifyStatus::Unavailable:
+                    JLOG(journal_.warn()) << "Deferring verification of ledger " << seq << " ("
+                                          << hash << "): " << res.reason;
+                    return false;
+            }
+            return false;
+        };
+
+        auto const parent = ledgerHistory_.getLedgerByHash(parentHash);
+        bool const parentVerified = isLedgerVerified(parentHash) ||
+            (parent && parent->header().seq == 1 && getHashBySeq(1) == parentHash);
+
+        if (parent && parentVerified)
+            return verifyAgainstParent(parent);
+
+        if (!parent && parentVerified)
+        {
+            if (auto const existing = app_.getInboundLedgers().find(parentHash);
+                existing && existing->isComplete())
+            {
+                if (auto const existingParent = existing->getLedger())
+                    return verifyAgainstParent(existingParent);
+            }
+        }
+
+        // Cold-start bootstrap: before the node has any validated ledger anchor,
+        // allow inbound ledgers into LedgerHistory so the node can establish its
+        // first validated ledger (setValidLedger then clears and seeds
+        // verifiedLedgers_).
+        if (valSeq == 0 && !parent)
+        {
+            storeLedger(ledger);
+            return true;
+        }
+
+        // Batched catch-up when further than kMaxVerifyWalk ledgers ahead of our
+        // verified tip: use the candidate's skip list (hashOfSeq) to request an
+        // intermediate stepping-stone ledger so we verify forward in bounded
+        // batches without stalling after an extended disconnect.
+        LedgerIndex const verifiedTip = std::max(valSeq, maxVerifiedSeq_.load());
+
+        if (verifiedTip != 0 && seq > verifiedTip + kMaxVerifyWalk)
+        {
+            LedgerIndex stepSeq = verifiedTip + kMaxVerifyWalk;
+            std::optional<LedgerHash> stepHash;
+            try
+            {
+                if (seq - stepSeq <= 256)
+                {
+                    stepHash = hashOfSeq(*ledger, stepSeq, journal_);
+                }
+                else
+                {
+                    // For gaps > 256 ledgers, hashOfSeq can resolve any prior
+                    // flag ledger (multiple of 256) stored in the candidate's
+                    // long skip list, or step back by 256 ledgers at a time.
+                    LedgerIndex const nextFlag = ((verifiedTip / 256) + 1) * 256;
+                    if (nextFlag < seq)
+                    {
+                        stepSeq = nextFlag;
+                        stepHash = hashOfSeq(*ledger, stepSeq, journal_);
+                    }
+                    if (!stepHash)
+                    {
+                        stepSeq = seq - 256;
+                        stepHash = hashOfSeq(*ledger, stepSeq, journal_);
+                    }
+                }
+            }
+            catch (SHAMapMissingNode const& ex)
+            {
+                JLOG(journal_.warn()) << "Missing SHAMap node reading skip list of ledger " << seq
+                                      << ": " << ex.what();
+                return false;
+            }
+
+            if (stepHash && stepHash->isNonZero())
+            {
+                if (isLedgerInvalid(*stepHash))
+                {
+                    markLedgerInvalid(
+                        hash,
+                        "ancestor ledger " + std::to_string(stepSeq) + " (" + to_string(*stepHash) +
+                            ") is invalid");
+                    return false;
+                }
+
+                bool shouldAcquireStep = false;
+                auto const now = std::chrono::steady_clock::now();
+                {
+                    std::scoped_lock const lock(verifyMutex_);
+                    if (stepAcquireAt_.size() > 16)
+                    {
+                        for (auto it = stepAcquireAt_.begin(); it != stepAcquireAt_.end();)
+                        {
+                            if ((now - it->second) >= kPendingRetryInterval)
+                                it = stepAcquireAt_.erase(it);
+                            else
+                                ++it;
+                        }
+                    }
+                    auto const it = stepAcquireAt_.find(stepSeq);
+                    if (it == stepAcquireAt_.end() || (now - it->second) >= kPendingRetryInterval)
+                    {
+                        stepAcquireAt_[stepSeq] = now;
+                        shouldAcquireStep = true;
+                    }
+                }
+
+                if (shouldAcquireStep)
+                {
+                    JLOG(journal_.info())
+                        << "Batched verification catch-up: requesting intermediate ledger "
+                        << stepSeq << " (" << *stepHash << ") between verified tip " << verifiedTip
+                        << " and candidate " << seq;
+                    requestOrScheduleVerify(*stepHash, stepSeq);
+                }
+            }
+            return false;
+        }
+
+        // Multi-hop ancestor walk: park child until its parent is acquired and
+        // verified. Recheck parent verified/invalid status under verifyMutex_
+        // to close any race with concurrent markLedgerVerified() /
+        // markLedgerInvalid().
+        auto const now = std::chrono::steady_clock::now();
+        bool needAcquireParent = false;
+        bool parentBecameInvalid = false;
+        bool parentBecameVerified = false;
+        bool queueFull = false;
+        {
+            std::scoped_lock const lock(verifyMutex_);
+            pruneExpiredPendingLocked(now);
+            if (invalidLedgers_.contains(parentHash))
+            {
+                parentBecameInvalid = true;
+            }
+            else if (verifiedLedgers_.contains(parentHash))
+            {
+                parentBecameVerified = true;
+            }
+            else
+            {
+                auto it = pendingByParent_.find(parentHash);
+                bool alreadyQueued = false;
+                if (it != pendingByParent_.end())
+                {
+                    alreadyQueued =
+                        std::ranges::any_of(it->second.children, [&](PendingVerifyEntry const& e) {
+                            return e.ledger->header().hash == hash;
+                        });
+                }
+
+                if (!alreadyQueued)
+                {
+                    if (pendingVerifyCount_ < kMaxPendingVerify)
+                    {
+                        if (it == pendingByParent_.end())
+                        {
+                            auto [inserted, _] = pendingByParent_.emplace(
+                                parentHash, PendingParentBucket{{}, seq > 0 ? seq - 1 : 0, {}});
+                            it = inserted;
+                        }
+                        if (it->second.parentSeq == 0 && seq > 0)
+                            it->second.parentSeq = seq - 1;
+                        it->second.children.push_back(PendingVerifyEntry{ledger, now});
+                        ++pendingVerifyCount_;
+                    }
+                    else
+                    {
+                        queueFull = true;
+                    }
+                }
+
+                if (it != pendingByParent_.end() && !it->second.children.empty())
+                {
+                    if (it->second.lastAcquireAt == std::chrono::steady_clock::time_point{} ||
+                        (now - it->second.lastAcquireAt) >= kPendingRetryInterval)
+                    {
+                        it->second.lastAcquireAt = now;
+                        needAcquireParent = true;
+                    }
+                }
+                else if (queueFull)
+                {
+                    needAcquireParent = true;
+                }
+            }
+        }
+
+        if (queueFull)
+        {
+            JLOG(journal_.warn()) << "LedgerMaster: pending verification queue full ("
+                                  << kMaxPendingVerify << "); continuing ancestor walk for ledger "
+                                  << seq << " (" << hash << ")";
+        }
+
+        if (parentBecameInvalid)
+        {
+            markLedgerInvalid(hash, "parent ledger " + to_string(parentHash) + " became invalid");
+            return false;
+        }
+
+        if (parentBecameVerified)
+        {
+            if (auto const readyParent = ledgerHistory_.getLedgerByHash(parentHash))
+                return verifyAgainstParent(readyParent);
+            if (auto const existing = app_.getInboundLedgers().find(parentHash);
+                existing && existing->isComplete())
+            {
+                if (auto const existingParent = existing->getLedger())
+                    return verifyAgainstParent(existingParent);
+            }
+            if (seq > 1)
+            {
+                {
+                    std::scoped_lock const lock(verifyMutex_);
+                    if (pendingVerifyCount_ < kMaxPendingVerify)
+                    {
+                        auto& bucket = pendingByParent_[parentHash];
+                        bucket.parentSeq = seq - 1;
+                        bool const dup =
+                            std::ranges::any_of(bucket.children, [&](PendingVerifyEntry const& e) {
+                                return e.ledger->header().hash == hash;
+                            });
+                        if (!dup)
+                        {
+                            bucket.children.push_back(PendingVerifyEntry{ledger, now});
+                            ++pendingVerifyCount_;
+                        }
+                        bucket.lastAcquireAt = now;
+                    }
+                }
+                app_.getJobQueue().addJob(
+                    JtAdvance, "AcqVerifyParent", [this, parentHash, parentSeq = seq - 1] {
+                        app_.getInboundLedgers().acquireAsync(
+                            parentHash, parentSeq, InboundLedger::Reason::GENERIC);
+                    });
+            }
+            return false;
+        }
+
+        if (parent)
+        {
+            scheduleVerifyIfUnverified(parent);
+        }
+        else if (needAcquireParent && seq > 1)
+        {
+            requestOrScheduleVerify(parentHash, seq - 1);
+        }
+
+        return false;
+    }
+    catch (std::exception const& ex)
+    {
+        JLOG(journal_.warn()) << "Exception while verifying inbound ledger " << seq << " (" << hash
+                              << "): " << ex.what();
+        return false;
+    }
 }
 
 /**
@@ -927,6 +1592,9 @@ LedgerMaster::failedSave(std::uint32_t seq, UInt256 const& hash)
 void
 LedgerMaster::checkAccept(UInt256 const& hash, std::uint32_t seq)
 {
+    if (!standalone_ && isLedgerInvalid(hash))
+        return;
+
     std::size_t valCount = 0;
 
     if (seq != 0)
@@ -991,12 +1659,44 @@ LedgerMaster::checkAccept(std::shared_ptr<Ledger const> const& ledger)
     if (!canBeCurrent(ledger))
         return;
 
+    if (!standalone_)
+    {
+        auto const h = ledger->header().hash;
+        if (isLedgerInvalid(h))
+        {
+            JLOG(journal_.error())
+                << "Refusing to accept invalid ledger " << ledger->header().seq << " (" << h << ")";
+            return;
+        }
+        if (validLedgerSeq_.load() != 0 && !isLedgerVerified(h))
+        {
+            scheduleVerifyIfUnverified(ledger);
+            return;
+        }
+    }
+
     // Can we advance the last fully-validated ledger? If so, can we
     // publish?
-    std::scoped_lock const ml(mutex_);
+    std::unique_lock ml(mutex_);
 
     if (ledger->header().seq <= validLedgerSeq_)
         return;
+
+    // Re-check verification under mutex_ to close the cold-start TOCTOU race
+    // where a concurrent checkAccept() anchors validLedgerSeq_ between our
+    // pre-lock check and acquiring mutex_.
+    if (!standalone_)
+    {
+        auto const h = ledger->header().hash;
+        if (isLedgerInvalid(h))
+            return;
+        if (validLedgerSeq_.load() != 0 && !isLedgerVerified(h))
+        {
+            ml.unlock();
+            scheduleVerifyIfUnverified(ledger);
+            return;
+        }
+    }
 
     auto const minVal = getNeededValidations();
     auto const validations = app_.getValidators().negativeUNLFilter(
@@ -1439,6 +2139,8 @@ LedgerMaster::tryAdvance()
 
             advanceThread_ = false;
             JLOG(journal_.trace()) << "advanceThread>";
+            sl.unlock();
+            sweepPendingVerify();
         });
     }
 }
@@ -1836,6 +2538,7 @@ LedgerMaster::sweep()
 {
     ledgerHistory_.sweep();
     fetchPacks_.sweep();
+    sweepPendingVerify();
 }
 
 float

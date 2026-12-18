@@ -968,6 +968,8 @@ AMMWithdraw::equalWithdrawTokens(
     // LCOV_EXCL_START
     catch (std::exception const& e)
     {
+        if (isTransientVerifyException(std::current_exception()))
+            throw;
         JLOG(journal.error()) << "AMMWithdraw::equalWithdrawTokens exception " << e.what();
     }
     return {tecINTERNAL, STAmount{}, STAmount{}, STAmount{}};

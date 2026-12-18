@@ -487,6 +487,12 @@ public:
     std::optional<NetClock::TimePoint>
     firstUnsupportedExpected() const override;
 
+    std::chrono::seconds
+    getMajorityTime() const override
+    {
+        return majorityTime_;
+    }
+
     json::Value
     getJson(bool isAdmin) const override;
     json::Value

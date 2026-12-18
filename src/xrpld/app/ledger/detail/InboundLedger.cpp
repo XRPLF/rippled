@@ -139,11 +139,22 @@ InboundLedger::init(ScopedLockType& collectionLock)
     if (reason_ == Reason::HISTORY)
         return;
 
-    app_.getLedgerMaster().storeLedger(ledger_);
+    if (app_.config().standalone())
+    {
+        app_.getLedgerMaster().verifyAndStoreInboundLedger(ledger_);
+        if (reason_ == Reason::CONSENSUS)
+            app_.getLedgerMaster().checkAccept(ledger_);
+        return;
+    }
 
-    // Check if this could be a newer fully-validated ledger
-    if (reason_ == Reason::CONSENSUS)
-        app_.getLedgerMaster().checkAccept(ledger_);
+    app_.getJobQueue().addJob(JtLedgerData, "AcqLocalVerify", [self = shared_from_this()] {
+        if (self->app_.getLedgerMaster().verifyAndStoreInboundLedger(self->getLedger()))
+        {
+            if (self->reason_ == Reason::CONSENSUS)
+                self->app_.getLedgerMaster().checkAccept(self->getLedger());
+            self->app_.getLedgerMaster().tryAdvance();
+        }
+    });
 }
 
 std::size_t
@@ -513,10 +524,6 @@ InboundLedger::done()
             {
                 app_.getInboundLedgers().onLedgerFetched();
             }
-            else
-            {
-                app_.getLedgerMaster().storeLedger(ledger_);
-            }
         }
     }
 
@@ -532,11 +539,24 @@ InboundLedger::done()
     app_.getJobQueue().addJob(JtLedgerData, "AcqDone", [self = shared_from_this()] {
         if (self->complete_ && !self->failed_)
         {
-            self->app_.getLedgerMaster().checkAccept(self->getLedger());
-            self->app_.getLedgerMaster().tryAdvance();
+            if (self->reason_ == Reason::HISTORY)
+            {
+                self->app_.getLedgerMaster().checkAccept(self->getLedger());
+                self->app_.getLedgerMaster().tryAdvance();
+            }
+            else if (self->app_.getLedgerMaster().verifyAndStoreInboundLedger(self->getLedger()))
+            {
+                self->app_.getLedgerMaster().checkAccept(self->getLedger());
+                self->app_.getLedgerMaster().tryAdvance();
+            }
+            else if (self->app_.getLedgerMaster().isLedgerInvalid(self->hash_))
+            {
+                self->app_.getInboundLedgers().logFailure(self->hash_, self->seq_);
+            }
         }
         else
         {
+            self->app_.getLedgerMaster().onInboundLedgerFailed(self->hash_);
             self->app_.getInboundLedgers().logFailure(self->hash_, self->seq_);
         }
     });

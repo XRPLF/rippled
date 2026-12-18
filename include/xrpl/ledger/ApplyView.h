@@ -18,6 +18,7 @@
 #include <xrpl/protocol/TxMeta.h>
 
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <optional>
 #include <type_traits>
@@ -53,6 +54,12 @@ enum ApplyFlags : std::uint32_t {
     // are skipped at proposal-creation time (On-Chain Cosigner spec
     // §5.3.1.2).
     TapProposal = 0x2000,
+
+    // Speculative deterministic replay verification of an inbound peer ledger.
+    // Enforces full consensus validation (including signature checks) without
+    // mutating global server state (OrderBookDB, AmendmentTable, or
+    // amendment-blocked status).
+    TapVerify = 0x4000,
 };
 
 /**
@@ -73,6 +80,13 @@ operator|(ApplyFlags const& lhs, ApplyFlags const& rhs)
 
 static_assert((TapFailHard | TapRetry) == safeCast<ApplyFlags>(0x30u), "ApplyFlags operator |");
 static_assert((TapRetry | TapFailHard) == safeCast<ApplyFlags>(0x30u), "ApplyFlags operator |");
+
+/** Returns true if @p ex is a transient local storage or resource error
+    (such as SHAMapMissingNode or std::bad_alloc) that must propagate during
+    TapVerify replay rather than being converted into a transaction failure.
+*/
+bool
+isTransientVerifyException(std::exception_ptr ex) noexcept;
 
 constexpr ApplyFlags
 operator&(ApplyFlags const& lhs, ApplyFlags const& rhs)

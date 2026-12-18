@@ -196,6 +196,8 @@ AMMLiquidity<TIn, TOut>::getOffer(ReadView const& view, std::optional<Quality> c
         }
         catch (std::exception const& e)
         {
+            if (isTransientVerifyException(std::current_exception()))
+                throw;
             JLOG(j_.error()) << "AMMLiquidity::getOffer exception " << e.what();
         }
         return std::nullopt;
