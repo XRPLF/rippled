@@ -43,14 +43,8 @@ bool
 isGlobalFrozen(ReadView const& view, MPTIssue const& mptIssue)
 {
     if (MPTokenIssuanceEntryR const sle(mptIssue.getMptID(), view); sle)
-        return isGlobalFrozen(sle);
+        return sle.isGlobalFrozen();
     return false;
-}
-
-bool
-isGlobalFrozen(MPTokenIssuanceEntryR const& issuanceSle)
-{
-    return isGlobalFrozen(*issuanceSle);
 }
 
 bool
@@ -103,7 +97,7 @@ isFrozen(ReadView const& view, AccountID const& account, SLE const& sle, std::ui
         MPTID const mptID = sle[sfMPTokenIssuanceID];
         MPTokenIssuanceEntryR const issuanceSle(mptID, view);
 
-        if ((issuanceSle && isGlobalFrozen(issuanceSle)) || isIndividualFrozen(sle))
+        if ((issuanceSle && issuanceSle.isGlobalFrozen()) || isIndividualFrozen(sle))
             return true;
 
         if (issuanceSle)
@@ -125,7 +119,7 @@ isAnyFrozen(
     std::uint8_t depth)
 {
     MPTokenIssuanceEntryR const issuanceSle(mptIssue.getMptID(), view);
-    if (issuanceSle && isGlobalFrozen(issuanceSle))
+    if (issuanceSle && issuanceSle.isGlobalFrozen())
         return true;
 
     for (auto const& account : accounts)

@@ -48,6 +48,18 @@ public:
         : Base(keylet::mptokenIssuance(issuanceKey), view, j)
     {
     }
+
+    /**
+     * Returns true if the issuance is locked (lsfMPTLocked).
+     *
+     * @return true if lsfMPTLocked is set, false otherwise.
+     * @throws std::logic_error if the entry does not exist.
+     */
+    [[nodiscard]] bool
+    isGlobalFrozen() const
+    {
+        return this->sleRef().isFlag(lsfMPTLocked);
+    }
 };
 
 using MPTokenIssuanceEntryR = MPTokenIssuanceEntry<ReadView>;

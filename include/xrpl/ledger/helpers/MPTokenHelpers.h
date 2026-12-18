@@ -27,23 +27,22 @@ namespace xrpl {
 //
 //------------------------------------------------------------------------------
 
+/**
+ * Returns true if the issuer locked the whole MPT issuance (lsfMPTLocked).
+ *
+ * @param view The ledger to read.
+ * @param mptIssue The MPT whose issuance is checked.
+ * @return `true` if the issuance exists and is locked, `false` if it is not
+ *         locked or does not exist.
+ */
 [[nodiscard]] bool
 isGlobalFrozen(ReadView const& view, MPTIssue const& mptIssue);
 
 /**
  * Returns true if the issuer locked the whole MPT issuance (lsfMPTLocked).
  *
- * @param issuanceSle The MPTokenIssuance entry.
+ * @param issuanceSle The MPTokenIssuance SLE.
  * @return `true` if the issuance is locked.
- *
- * @pre @p issuanceSle exists. Unlike the MPTIssue overload, this overload
- *      throws for an absent issuance instead of returning `false`.
- */
-[[nodiscard]] bool
-isGlobalFrozen(MPTokenIssuanceEntryR const& issuanceSle);
-
-/**
- * @copydoc isGlobalFrozen(MPTokenIssuanceEntryR const&)
  *
  * @pre @p issuanceSle is an ltMPTOKEN_ISSUANCE SLE.
  */
