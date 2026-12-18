@@ -154,7 +154,8 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 > job, see [above](#what-a-finding-does). The job uploads the test logs as the
 > `tsan-logs-<config>` artifact, which has the complete reports.
 >
-> The other TSan configs run in the Weekly workflow and on a manual run of the Trigger workflow.
+> The other TSan configs run in the Weekly workflow and on a manual run of the
+> Trigger workflow.
 
 > [!IMPORTANT]
 > Check lock order on Linux, where TSan reports

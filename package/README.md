@@ -44,8 +44,8 @@ names a flavour of the package (see
 [Package variants](#package-variants)), and CI passes it as `--variant`. A
 config with a sanitizer has no `variant`: the generator names it after the
 compiler, the build type and the sanitizer of the build. The generator fails
-when two configs build the same package name in one format, since the jobs
-that install and publish the packages download them all into one directory.
+when two configs build the same package name in one format, since the `docker`
+job downloads all the packages into one directory.
 
 | Package type | Image (`image.package` in `linux.json`)          | Tools required                                                 |
 | ------------ | ------------------------------------------------ | -------------------------------------------------------------- |
@@ -101,16 +101,16 @@ which both publish it, and on a manual run of that workflow, which does not.
 A sanitizer variant names the compiler, the build type and the sanitizer of its
 build, because a different compiler or build type reports different findings.
 There is no call for variants on RHEL-based distributions, and `build_pkg.py`
-refuses a sanitizer variant as an RPM, because `xrpld.spec` does not require
-the two packages described below.
+refuses a sanitizer variant as an RPM, because `xrpld.spec` strips the binary
+and does not require a symbolizer.
 
 A sanitizer binary has the runtime options and the suppressions that CI runs
 its tests with compiled in (see `cmake/shared/Sanitizers.cmake`), so an installed
 package needs no extra files or environment. Its install test fails on any
 sanitizer report from `xrpld --version`, and then runs
 [`test_sanitizer_install.sh`](test_sanitizer_install.sh), which starts the
-server. Each sanitizer build stops at a finding, so a finding of the server or
-of the client fails that test.
+server and runs the self-test `xrpld --sanitizer`. Each sanitizer build stops
+at a finding, so a finding of the server or of the client fails that test.
 
 A sanitizer package keeps the debug symbols in its binaries
 (`DEB_BUILD_OPTIONS=nostrip`), so it has no `-dbgsym` package, and it depends
@@ -332,8 +332,9 @@ Nexus owns the repository metadata; nothing here indexes anything. Worth knowing
 - Each job uploads only what it built, and uploads are not transactional, so a
   failure can leave one format published alone. Re-running is safe: both the apt
   POST and the yum PUT replace an existing asset.
-- The `develop` repositories gain a package per push, so they need a cleanup
-  policy to stay bounded; tagged channels publish each version once.
+- The `develop` repositories gain packages per push and per nightly run, so
+  they need a cleanup policy to stay bounded; tagged channels publish each
+  version once.
 
 ### Publishing from other repositories
 
@@ -346,8 +347,8 @@ build their packages elsewhere.
 The `docker` job installs the tested `xrpld` DEB on `ubuntu:26.04` using
 [`images/xrpld/Dockerfile`](images/xrpld/Dockerfile), once per target, and
 checks that the server starts in each image. A tag's images are tagged with the
-tag name, a develop image as `develop`. With `publish: true` on a push, since
-the nightly run publishes no image:
+tag name, a develop image as `develop`. With `publish: true` on a push or a
+tag, since the nightly run publishes no image:
 
 - `xrpld` is pushed to `xrplf/xrpld` on Docker Hub using the `DOCKERHUB_TOKEN`
   secret, an organization access token for `xrplf`. Builds of a non-public
@@ -424,7 +425,8 @@ adds the `Conflicts`/`Provides` pair. Debian control files have no conditionals,
 `debian/control.in` and `debian/lintian-overrides.in` instead, substituting
 `@PKG@` with the package name, `@VARIANT_FIELDS@` with the
 `Conflicts`/`Replaces`/`Provides` block, empty for the plain package, and
-`@SANITIZER_DEPENDS@` with the dependencies that only a sanitizer variant has;
+`@SANITIZER_DEPENDS@` and `@SANITIZER_LINTIAN_OVERRIDES@` with the dependencies
+and the lintian override that only a sanitizer variant has;
 a token with no value fails the build rather than reaching dpkg. The files debhelper
 keys by package name (`docs`, `links`, and the units) are staged under that same
 name. The paths inside the package are unchanged either way, so `debian/rules`
@@ -506,7 +508,8 @@ rpm -qlp rpmbuild/RPMS/x86_64/*.rpm
 ```
 
 `lintian` still reports `embedded-library zlib`, `no-manual-page` and
-`initial-upload-closes-no-bugs`; only the `/usr/local` tags are overridden.
+`initial-upload-closes-no-bugs`; only the `/usr/local` tags are overridden,
+and `unstripped-binary-or-object` for a sanitizer variant.
 
 ## Reproducibility
 

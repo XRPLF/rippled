@@ -34,6 +34,19 @@ function(xrpl_verify_headers target headers_dir)
         return()
     endif()
 
+    # .ipp files are fragments of their owning header, verified through it.
+    file(
+        GLOB_RECURSE headers
+        CONFIGURE_DEPENDS
+        "${headers_dir}/*.h"
+        "${headers_dir}/*.hpp"
+    )
+    # A directory without headers has nothing to verify,
+    # and an object library without sources is an error.
+    if(NOT headers)
+        return()
+    endif()
+
     set(verify ${target}.verify)
     if(NOT TARGET ${verify})
         add_library(${verify} OBJECT EXCLUDE_FROM_ALL)
@@ -58,16 +71,6 @@ function(xrpl_verify_headers target headers_dir)
         add_dependencies(verify-headers ${verify})
     endif()
 
-    # .ipp files are fragments of their owning header, verified through it.
-    file(
-        GLOB_RECURSE headers
-        CONFIGURE_DEPENDS
-        "${headers_dir}/*.h"
-        "${headers_dir}/*.hpp"
-    )
-    if(NOT headers)
-        return()
-    endif()
     # LANGUAGE CXX compiles a header as a translation unit instead of precompiling it.
     # On its own, a header legitimately has `#pragma once` in the main file
     # and entities nothing in the translation unit uses.

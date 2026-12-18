@@ -20,7 +20,7 @@ on:
         type: string
 
       event:
-        description: "The matrix event to build, in place of the GitHub event of the run."
+        description: "The event to generate the matrix for, in place of the GitHub event of the run."
         required: false
         type: string
 

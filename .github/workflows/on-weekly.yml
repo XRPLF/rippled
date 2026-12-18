@@ -17,7 +17,9 @@ jobs:
   build-test:
     uses: ./.github/workflows/reusable-build-test.yml
     with:
-      ccache_enabled: ${{ github.repository_owner == 'XRPLF' }}
+      # A manual run on a release branch does not use ccache, as in the Trigger
+      # workflow.
+      ccache_enabled: ${{ github.repository_owner == 'XRPLF' && !startsWith(github.ref, 'refs/heads/release/') }}
       os: linux
       event: weekly
     secrets:

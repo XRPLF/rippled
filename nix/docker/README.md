@@ -55,12 +55,11 @@ work without `ca-certificates` being installed in the base image.
      [`test_files/rust/sources/`](./test_files/rust/sources) with `rustc`, and
      builds the [`test_files/rust/proc_macro/`](./test_files/rust/proc_macro)
      workspace with `cargo` to exercise proc-macro dylib loading.
-3. **`tester`** — Start again from a clean `BASE_IMAGE` (no Nix toolchain),
-   install only the sanitizer runtime libraries
-   ([`bin/install/sanitizer-libs.sh`](../../bin/install/sanitizer-libs.sh)),
-   and run the binaries compiled in `final`. This proves the binaries built with
-   the Nix toolchain actually run on a vanilla base image. On `nixos/nix` this
-   step is skipped (the binaries are patched for a conventional FHS loader).
+3. **`tester`** — Start again from a clean `BASE_IMAGE` (no Nix toolchain)
+   and run the binaries compiled in `final`, which link the sanitizer runtimes
+   statically. This proves the binaries built with the Nix toolchain actually
+   run on a vanilla base image. On `nixos/nix` this step is skipped (the
+   binaries are patched for a conventional FHS loader).
 4. **Output** — The final image is gated on the tester succeeding: it copies a
    sentinel file out of `tester`, so a failed test run fails the whole build.
 
@@ -117,4 +116,3 @@ library directory, so a build needs no flag or variable for it. The
 | [`./test_files/rust/`](./test_files/rust)                                 | Rust smoke test: rustc sources + a cargo proc-macro workspace + compile/run scripts. |
 | [`/bin/check-tools.sh`](../../bin/check-tools.sh)                         | Verify every expected tools are present and runnable.                                |
 | [`/bin/nix/default-loader-path.sh`](../../bin/nix/default-loader-path.sh) | Print the dynamic-linker (`PT_INTERP`) path for the current architecture.            |
-| [`/bin/install/sanitizer-libs.sh`](../../bin/install/sanitizer-libs.sh)   | Install `libasan`/`libtsan`/`libubsan` runtimes on the supported base images.        |
