@@ -25,6 +25,8 @@
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <format>
+#include <limits>
 #include <optional>
 #include <string>
 #include <variant>
@@ -285,10 +287,17 @@ Oracle::set(UpdateArg const& arg)
         json::Value price;
         price[jss::BaseAsset] = assetToStr(std::get<0>(data));
         price[jss::QuoteAsset] = assetToStr(std::get<1>(data));
-        if (std::get<2>(data))
+        if (auto const assetPrice = std::get<2>(data))
         {
-            price[jss::AssetPrice] =
-                *std::get<2>(data);  // NOLINT(bugprone-unchecked-optional-access)
+            // JSON has no 64-bit integer, so a larger price is given as hex.
+            if (*assetPrice <= std::numeric_limits<std::uint32_t>::max())
+            {
+                price[jss::AssetPrice] = static_cast<std::uint32_t>(*assetPrice);
+            }
+            else
+            {
+                price[jss::AssetPrice] = std::format("{:x}", *assetPrice);
+            }
         }
         if (std::get<3>(data))
             price[jss::Scale] = *std::get<3>(data);  // NOLINT(bugprone-unchecked-optional-access)

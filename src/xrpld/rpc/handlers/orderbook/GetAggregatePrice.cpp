@@ -39,6 +39,7 @@
 #include <expected>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -232,10 +233,24 @@ GetAggregatePriceHandler::process(Input const& input) const
                     });
                 iter != series.end())
             {
-                auto const price = iter->getFieldU64(sfAssetPrice);
-                auto const scale = iter->isFieldPresent(sfScale)
+                auto price = iter->getFieldU64(sfAssetPrice);
+                auto scale = iter->isFieldPresent(sfScale)
                     ? -static_cast<int>(iter->getFieldU8(sfScale))
                     : 0;
+                // STAmount reads the mantissa as an int64, so a larger price
+                // would come out negative. Drop its last digit, which is
+                // beyond the 16 digits STAmount keeps.
+                if (price > std::numeric_limits<std::int64_t>::max())
+                {
+                    bool const inexact = (price % 10) != 0;
+                    price /= 10;
+                    ++scale;
+                    // STAmount rounds the rest to 16 digits. Without the
+                    // dropped digit, ...5001 becomes ...500, an exact tie,
+                    // and rounds down, not up. Add 1 to keep it above the tie.
+                    if (inexact && (price % 5) == 0)
+                        ++price;
+                }
                 prices.insert(
                     Prices::value_type(
                         node.getFieldU32(sfLastUpdateTime), STAmount{noIssue(), price, scale}));
