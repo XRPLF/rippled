@@ -69,7 +69,7 @@ public:
     makeSink(std::string const& partition, beast::Severity) override
     {
         auto const threshold =
-            partition == "NetworkOPs" ? beast::Severity::Info : beast::Severity::Disabled;
+            partition == "NetworkOPs" ? beast::Severity::All : beast::Severity::Disabled;
         return std::make_unique<Sink>(threshold, *this);
     }
 
@@ -120,10 +120,9 @@ public:
         auto const afterNoOp = capturedLogs->messages();
 
         auto const countTransitions =
-            [](auto const& messages, beast::Severity severity, std::string_view reason) {
+            [](auto const& messages, beast::Severity severity, std::string_view expected) {
                 return std::count_if(messages.begin(), messages.end(), [&](auto const& message) {
-                    return message.first == severity && message.second.contains("STATE->") &&
-                        message.second.contains(reason);
+                    return message.first == severity && message.second == expected;
                 });
             };
         auto const countTransitionMessages = [](auto const& messages) {
@@ -132,9 +131,13 @@ public:
             });
         };
 
-        BEAST_EXPECT(countTransitions(beforeNoOp, beast::Severity::Info, "upgrade reason") == 1);
         BEAST_EXPECT(
-            countTransitions(beforeNoOp, beast::Severity::Warning, "downgrade reason") == 1);
+            countTransitions(
+                beforeNoOp, beast::Severity::Info, "STATE->full - upgrade reason") == 1);
+        BEAST_EXPECT(
+            countTransitions(
+                beforeNoOp, beast::Severity::Warning, "STATE->disconnected - downgrade reason") ==
+            1);
         BEAST_EXPECT(countTransitionMessages(afterNoOp) == countTransitionMessages(beforeNoOp));
     }
 
