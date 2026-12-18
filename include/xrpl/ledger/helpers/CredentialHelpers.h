@@ -1,11 +1,11 @@
 #pragma once
 
 #include <xrpl/basics/Slice.h>
-#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/PermissionedDomainEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STArray.h>
@@ -52,11 +52,23 @@ checkFields(STTx const& tx, Rules const& rules, beast::Journal j);
 TER
 valid(STTx const& tx, ReadView const& view, AccountID const& src, beast::Journal j);
 
-// Check if subject has any credential matching the given domain. If you call it
-// in preclaim and it returns tecEXPIRED, you should call verifyValidDomain in
-// doApply. This will ensure that expired credentials are deleted.
+/**
+ * @brief Check whether subject has an accepted credential matching the domain.
+ *
+ * If you call it in preclaim and it returns tecEXPIRED, you should call
+ * verifyValidDomain in doApply. This ensures that expired credentials are
+ * deleted.
+ *
+ * @param domain Permissioned domain entry, read from the same view as the
+ *        credentials.
+ * @param subject Account whose credentials are checked.
+ * @return tesSUCCESS if subject has an accepted, unexpired credential that the
+ *         domain lists; tecOBJECT_NOT_FOUND if the domain entry does not
+ *         exist; tecEXPIRED if no such credential is valid and at least one
+ *         matching credential is expired; tecNO_AUTH otherwise.
+ */
 TER
-validDomain(ReadView const& view, UInt256 domainID, AccountID const& subject);
+validDomain(PermissionedDomainEntryR const& domain, AccountID const& subject);
 
 // This function is only called when we are about to return tecNO_PERMISSION
 // because all the checks for the DepositPreauth authorization failed.
@@ -74,10 +86,26 @@ checkArray(STArray const& credentials, unsigned maxSize, beast::Journal j);
 
 }  // namespace credentials
 
-// Check expired credentials and for credentials matching DomainID of the ledger
-// object
+/**
+ * @brief Check whether account has an accepted credential matching the domain,
+ *        and delete its expired credentials.
+ *
+ * @param view Ledger view to modify.
+ * @param account Account whose credentials are checked.
+ * @param domain Permissioned domain entry listing the accepted credentials.
+ * @param j Journal for logging.
+ * @return tesSUCCESS if account has an accepted, unexpired credential that the
+ *         domain lists; tecOBJECT_NOT_FOUND if the domain entry does not
+ *         exist; tecEXPIRED if no such credential is valid and an expired
+ *         credential was found; tecNO_PERMISSION if no matching credential
+ *         exists; otherwise the error from credentials::removeExpired.
+ */
 TER
-verifyValidDomain(ApplyView& view, AccountID const& account, UInt256 domainID, beast::Journal j);
+verifyValidDomain(
+    ApplyView& view,
+    AccountID const& account,
+    PermissionedDomainEntryR const& domain,
+    beast::Journal j);
 
 /**
  * @brief Check whether src is authorized to deposit to dst.
