@@ -425,15 +425,37 @@ private:
             vec_.resize(ContType::suggested_upper_bucket_count(0));
         }
 
+        // No copy, because no container would refer to its buckets.
+        // No assignment, because only a function that takes the container can replace the buckets.
+        Buckets(Buckets const&) = delete;
+        Buckets&
+        operator=(Buckets const&) = delete;
+        Buckets(Buckets&&) = default;
+        Buckets&
+        operator=(Buckets&&) = delete;
+
         operator BucketTraits()
         {
             return BucketTraits(&vec_[0], vec_.size());
         }
 
+        /**
+         * Replace the buckets of an empty container with new ones.
+         *
+         * @tparam Container The type of the container.
+         * @param alloc The allocator of the new buckets.
+         * @param c The container, which refers to the new buckets on return.
+         */
+        template <class Container>
         void
-        clear()
+        reset(Allocator const& alloc, Container& c)
         {
-            vec_.clear();
+            Buckets fresh(alloc);
+            c.rehash(fresh);
+            // A move construction keeps the address of the buckets and cannot throw.
+            std::destroy_at(&vec_);
+            std::construct_at(&vec_, std::move(fresh.vec_));
+            maxLoadFactor_ = fresh.maxLoadFactor_;
         }
 
         [[nodiscard]] SizeType
@@ -464,12 +486,12 @@ private:
                 return;
             if (count > vec_.capacity())
             {
-                // Need two vectors otherwise we
-                // will destroy non-empty buckets.
+                // The container keeps its buckets if the allocation throws.
                 VecType vec(vec_.get_allocator());
+                vec.resize(count);
+                c.rehash(BucketTraits(&vec[0], vec.size()));
+                // A swap keeps the address of the buckets.
                 std::swap(vec_, vec);
-                vec_.resize(count);
-                c.rehash(BucketTraits(&vec_[0], vec_.size()));
                 return;
             }
             // Rehash in place.
@@ -812,9 +834,21 @@ public:
 
     ~AgedUnorderedContainer();
 
+    /**
+     * Replace the elements with copies of the elements of another container.
+     *
+     * @param other The container to copy from.
+     * @return This container.
+     */
     AgedUnorderedContainer&
     operator=(AgedUnorderedContainer const& other);
 
+    /**
+     * Replace the elements with the elements of another container, which becomes empty.
+     *
+     * @param other The container to move from.
+     * @return This container.
+     */
     AgedUnorderedContainer&
     operator=(AgedUnorderedContainer&& other);
 
@@ -955,6 +989,9 @@ public:
     //
     //--------------------------------------------------------------------------
 
+    /**
+     * Remove every element. The buckets stay.
+     */
     void
     clear();
 
@@ -2018,7 +2055,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         SizeType const n(other.size());
         clear();
         config_ = other.config_;
-        buck_ = Buckets(config_.alloc());
+        buck_.reset(config_.alloc(), cont_);
         maybeRehash(n);
         insertUnchecked(other.begin(), other.end());
     }
@@ -2041,7 +2078,7 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
     SizeType const n(other.size());
     clear();
     config_ = std::move(other.config_);
-    buck_ = Buckets(config_.alloc());
+    buck_.reset(config_.alloc(), cont_);
     maybeRehash(n);
     insertUnchecked(other.begin(), other.end());
     other.clear();
@@ -2191,7 +2228,6 @@ AgedUnorderedContainer<IsMulti, IsMap, Key, T, Clock, Hash, KeyEqual, Allocator>
         unlinkAndDeleteElement(&*iter++);
     chronological.list_.clear();
     cont_.clear();
-    buck_.clear();
 }
 
 // map, set

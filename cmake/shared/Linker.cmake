@@ -8,11 +8,12 @@ include(CheckLinkerFlag)
 
 # On Linux, the first available of mold and lld (Clang only),
 # unless disabled or overridden with CMAKE_LINKER_TYPE.
-# GCC sanitizer builds exceed their size limits, so they keep the default.
+# Not ld.bfd for GCC sanitizer builds: its TLS relaxation rewrites an add into a lea,
+# which sets no flags, but GCC uses the flags of that add for UBSan's null checks.
 option(use_mold "Use the mold linker if available (Linux only)" ON)
 option(use_lld "Use the lld linker if available (Linux with Clang only)" ON)
 
-if(is_linux AND NOT DEFINED CMAKE_LINKER_TYPE AND NOT (is_gcc AND SANITIZERS))
+if(is_linux AND NOT DEFINED CMAKE_LINKER_TYPE)
     set(candidates)
     if(use_mold)
         list(APPEND candidates mold)
