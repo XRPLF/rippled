@@ -194,13 +194,13 @@ def test_report_skips_a_missing_log() -> None:
 
 def test_report_keeps_the_detail_of_an_undefined_behavior_report() -> None:
     # The text " on address" is also in a report of AddressSanitizer, which
-    # loses the text that follows it.
+    # loses the text that follows it. A type name with a namespace has colons.
     details = [
         f"member {access} address {{}} which does not point to an object of type '{name}'"
         for access, name in (
-            ("call on", "Foo"),
-            ("access within", "Bar"),
-            ("call on", "Baz"),
+            ("call on", "xrpl::Foo"),
+            ("access within", "xrpl::Bar"),
+            ("call on", "xrpl::Baz"),
         )
     ]
     lines = [
