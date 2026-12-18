@@ -27,10 +27,13 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/invariants/InvariantCheckPrivilege.h>
 
+#include <boost/multiprecision/cpp_int.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -66,6 +69,18 @@ std::int64_t
 subtractMPTAmountDelta(std::int64_t delta, std::uint64_t amount)
 {
     return delta - toSignedMPTAmount(amount);
+}
+
+// The value a std::int64_t holds after accumulating the same terms with
+// wrapping arithmetic, i.e. `sum` modulo 2^64 as a signed number.
+std::int64_t
+wrapToInt64(boost::multiprecision::int128_t const& sum)
+{
+    static boost::multiprecision::int128_t const kLow64{std::numeric_limits<std::uint64_t>::max()};
+    bool const negative = sum < 0;
+    boost::multiprecision::int128_t const magnitude = negative ? -sum : sum;
+    auto const low = static_cast<std::uint64_t>(magnitude & kLow64);
+    return static_cast<std::int64_t>(negative ? (0 - low) : low);
 }
 
 }  // namespace
@@ -700,17 +715,34 @@ ValidMPTBalanceChanges::finalize(
             return invariantPasses;
         }
 
+        // Without fixLendingProtocolV1_2 the holders' net change is taken
+        // modulo 2^64, as it was when it was accumulated in a std::int64_t.
+        auto const exactSum = view.rules().enabled(fixLendingProtocolV1_2);
         auto const signedMax = static_cast<std::int64_t>(kMaxMpTokenAmount);
         for (auto const& [id, data] : data_)
         {
             (void)id;
             static constexpr auto kIBefore = static_cast<std::size_t>(Order::Before);
             static constexpr auto kIAfter = static_cast<std::size_t>(Order::After);
-            bool const addOverflows =
-                (data.mptAmount > 0 && data.outstanding[kIBefore] > (signedMax - data.mptAmount)) ||
-                (data.mptAmount < 0 && data.outstanding[kIBefore] < (-signedMax - data.mptAmount));
-            if (addOverflows ||
-                data.outstanding[kIAfter] != (data.outstanding[kIBefore] + data.mptAmount))
+            bool outstandingMismatch = false;
+            bool holdersChanged = false;
+            if (exactSum)
+            {
+                outstandingMismatch =
+                    data.outstanding[kIAfter] != (data.outstanding[kIBefore] + data.mptAmount);
+                holdersChanged = data.mptAmount != 0;
+            }
+            else
+            {
+                auto const wrappedSum = wrapToInt64(data.mptAmount);
+                bool const addOverflows =
+                    (wrappedSum > 0 && data.outstanding[kIBefore] > (signedMax - wrappedSum)) ||
+                    (wrappedSum < 0 && data.outstanding[kIBefore] < (-signedMax - wrappedSum));
+                outstandingMismatch = addOverflows ||
+                    data.outstanding[kIAfter] != (data.outstanding[kIBefore] + wrappedSum);
+                holdersChanged = wrappedSum != 0;
+            }
+            if (outstandingMismatch)
             {
                 JLOG(j.fatal()) << "Invariant failed: invalid OutstandingAmount balance "
                                 << data.outstanding[kIBefore] << " " << data.outstanding[kIAfter]
@@ -723,7 +755,7 @@ ValidMPTBalanceChanges::finalize(
             // code is exempt: on any tec the transactor discards the view and
             // re-applies only offer, trust line, NFT offer and credential
             // deletions (Transactor::typesForResult), none of which touch MPTs.
-            if (!isTesSuccess(result) && data.mptAmount != 0)
+            if (!isTesSuccess(result) && holdersChanged)
             {
                 JLOG(j.fatal()) << "Invariant failed: OutstandingAmount balance changed on failure "
                                 << tx.getTxnType() << " " << result;

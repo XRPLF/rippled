@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <ranges>
 #include <source_location>
@@ -2137,6 +2138,80 @@ class InvariantsMPT_test : public InvariantsBase
         }
     }
 
+    void
+    testBalanceSumWrap()
+    {
+        using namespace test::jtx;
+        testcase << "MPT holder balance changes adding up to 2^64";
+
+        // Three holders that start with 100 each. A gain of a third of 2^64 - 1, plus 1 for
+        // one of them, keeps every balance within the MPT range.
+        constexpr std::uint64_t third = 6'148'914'691'236'517'205ULL;
+        constexpr std::uint64_t startBalance = 100;
+        static_assert((3 * third) == std::numeric_limits<std::uint64_t>::max());
+        static_assert((startBalance + third + 1) <= kMaxMpTokenAmount);
+
+        Account const a3{"A3"};
+        MPTID mptID;
+
+        Preclose const setup = [&](Account const& a1, Account const& a2, Env& env) {
+            Account const issuer{"issuer"};
+            env.fund(XRP(1'000), issuer, a3);
+            MPT const usd = MPTTester(
+                {.env = env, .issuer = issuer, .holders = {a1, a2, a3}, .pay = startBalance});
+            mptID = usd.issuanceID;
+            return true;
+        };
+
+        // Raises the three balances by 2^64 - 1 + extra in total and leaves OutstandingAmount
+        // at 300.
+        auto const gain = [&](std::uint64_t extra) -> Precheck {
+            return [&, extra](Account const& a1, Account const& a2, ApplyContext& ac) {
+                for (AccountID const& holder : {a1.id(), a2.id(), a3.id()})
+                {
+                    auto const token = ac.view().peek(keylet::mptoken(mptID, holder));
+                    if (!token)
+                        return false;
+                    std::uint64_t const amount = holder == a1.id() ? (third + extra) : third;
+                    token->setFieldU64(sfMPTAmount, startBalance + amount);
+                    ac.view().update(token);
+                }
+                return true;
+            };
+        };
+
+        STTx const payment{ttPAYMENT, [](STObject&) {}};
+        std::vector<std::string> const mismatch{{"invalid OutstandingAmount balance"}};
+        std::initializer_list<TER> const fails{tecINVARIANT_FAILED, tefINVARIANT_FAILED};
+
+        for (bool const withFix : {false, true})
+        {
+            auto const features = withFix ? all_ : all_ - fixLendingProtocolV1_2;
+
+            // A total gain of 2^64 - 1 is caught with and without the amendment.
+            doInvariantCheck(
+                makeEnv(features), mismatch, gain(0), XRPAmount{}, payment, fails, setup);
+
+            // A total gain of 2^64 is 0 modulo 2^64, so it is caught only with the amendment.
+            if (withFix)
+            {
+                doInvariantCheck(
+                    makeEnv(features), mismatch, gain(1), XRPAmount{}, payment, fails, setup);
+            }
+            else
+            {
+                doInvariantCheck(
+                    makeEnv(features),
+                    {},
+                    gain(1),
+                    XRPAmount{},
+                    payment,
+                    {tesSUCCESS, tesSUCCESS},
+                    setup);
+            }
+        }
+    }
+
 public:
     void
     run() override
@@ -2145,6 +2220,7 @@ public:
         testMPT();
         testDeleteWithBalanceTwoHolders();
         testReferenceCount();
+        testBalanceSumWrap();
     }
 };
 
