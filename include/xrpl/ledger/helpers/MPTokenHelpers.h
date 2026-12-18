@@ -362,16 +362,6 @@ maxMPTAmount(ReadView const& view, MPTID const& mptID);
  * OutstandingAmount may overflow, so the result might be negative. It is
  * always <= |MaximumAmount - OutstandingAmount|.
  *
- * @param sleIssuance The MPTokenIssuance entry.
- * @return The amount still available to issue.
- * @throws std::logic_error if @p sleIssuance does not exist.
- */
-std::int64_t
-availableMPTAmount(MPTokenIssuanceEntryR const& sleIssuance);
-
-/**
- * Same as the entry overload, for a caller that holds only the issuance ID.
- *
  * @param view The ledger to read.
  * @param mptID The MPTokenIssuanceID.
  * @return The amount still available to issue.
