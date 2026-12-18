@@ -5742,6 +5742,136 @@ struct PayChanToken_test : public beast::unit_test::Suite
     }
 
     void
+    testFundAfterRateRaise(FeatureBitset features)
+    {
+        testcase("Fund After Issuer Rate Raise");
+        using namespace test::jtx;
+        using namespace std::literals;
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const gw = Account{"gateway"};
+        auto const usd = gw["USD"];
+
+        // The channel keeps the rate stored at create: value added after the
+        // issuer raises its TransferRate pays out at that rate.
+        {
+            Env env{*this, features};
+            env.fund(XRP(10'000), alice, bob, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(100'000), alice, bob);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env(pay(gw, bob, usd(10'000)));
+            env.close();
+
+            auto const pk = alice.pk();
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, usd(1'000), 100s, pk));
+            env.close();
+
+            env(rate(gw, 2.0));
+            env.close();
+
+            env(paychan::fund(alice, chan, usd(1'000)));
+            env.close();
+            STAmount const chanAmount = paychan::channelAmount(*env.current(), chan);
+            BEAST_EXPECT(chanAmount == usd(2'000));
+
+            // The value locked at parity pays out in full, the funded value
+            // included.
+            STAmount const preBob = env.balance(bob, usd).value();
+            auto const sig = paychan::signClaimAuth(pk, alice.sk(), chan, chanAmount);
+            env(paychan::claim(bob, chan, chanAmount, chanAmount, Slice(sig), pk));
+            env.close();
+            BEAST_EXPECT(env.balance(bob, usd).value() - preBob == usd(2'000));
+        }
+
+        // A rate lowered since the channel was created does not block funding.
+        {
+            Env env{*this, features};
+            env.fund(XRP(10'000), alice, bob, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env(rate(gw, 1.5));
+            env.close();
+            env.trust(usd(100'000), alice, bob);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, usd(1'000), 100s, alice.pk()));
+            env.close();
+
+            env(rate(gw, 1.2));
+            env.close();
+
+            env(paychan::fund(alice, chan, usd(1'000)));
+            env.close();
+            BEAST_EXPECT(paychan::channelAmount(*env.current(), chan) == usd(2'000));
+        }
+
+        // A channel to the issuer pays no fee, so a raised rate does not block
+        // funding it.
+        {
+            Env env{*this, features};
+            env.fund(XRP(10'000), alice, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(100'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, gw, env.seq(alice));
+            env(paychan::create(alice, gw, usd(1'000), 100s, alice.pk()));
+            env.close();
+
+            env(rate(gw, 2.0));
+            env.close();
+
+            env(paychan::fund(alice, chan, usd(1'000)));
+            env.close();
+            BEAST_EXPECT(paychan::channelAmount(*env.current(), chan) == usd(2'000));
+        }
+
+        // The same for an MPT whose TransferFee was raised.
+        {
+            Env env{*this, features};
+            env.fund(XRP(10'000), alice, bob, gw);
+            env.close();
+            MPTTester mptGw({
+                .env = env,
+                .issuer = gw,
+                .holders = {alice, bob},
+                .flags = tfMPTCanEscrow | tfMPTCanTransfer,
+            });
+            auto const mpt = mptGw["MPT"];
+            env(pay(gw, alice, mpt(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, mpt(1'000), 100s, alice.pk()));
+            env.close();
+
+            mptGw.set({.account = gw, .transferFee = 10'000});
+            env.close();
+
+            env(paychan::fund(alice, chan, mpt(1'000)));
+            env.close();
+            STAmount const chanAmount = paychan::channelAmount(*env.current(), chan);
+            BEAST_EXPECT(chanAmount == mpt(2'000));
+
+            STAmount const preBob = env.balance(bob, mpt).value();
+            auto const sig = paychan::signClaimAuth(alice.pk(), alice.sk(), chan, chanAmount);
+            env(paychan::claim(bob, chan, chanAmount, chanAmount, Slice(sig), alice.pk()));
+            env.close();
+            BEAST_EXPECT(env.balance(bob, mpt).value() - preBob == mpt(2'000));
+        }
+    }
+
+    void
     testMPTClaimSplitDeliversSame(FeatureBitset features)
     {
         testcase("MPT Claim Split Delivers Same");
@@ -6056,6 +6186,7 @@ public:
         testClaimAuthorizationSerialization();
         testTokenFixesRequired(testableAmendments());
         testAccountChannelsAmounts(testableAmendments());
+        testFundAfterRateRaise(testableAmendments());
         testMPTClaimSplitDeliversSame(testableAmendments());
 
         FeatureBitset const all{testableAmendments()};
