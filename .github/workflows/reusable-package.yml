@@ -12,7 +12,7 @@
 #     publishes the package
 #   - 'docker' builds an Ubuntu image from the tested DEB, and one with the
 #     voidstar binary for Antithesis, pushing them to Docker Hub and to the
-#     Antithesis registry only on a push with 'publish: true'
+#     Antithesis registry only on a push or a tag with 'publish: true'
 #
 # Only linux/amd64 is supported; the runner is hardcoded in the jobs below.
 name: Package
@@ -269,7 +269,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [xrpld, voidstar]
-    name: "docker ${{ matrix.target }}${{ !inputs.publish && ' (dry run)' || '' }}"
+    name: "docker ${{ matrix.target }}${{ !(inputs.publish && github.event_name == 'push') && ' (dry run)' || '' }}"
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -289,7 +289,8 @@ jobs:
       # Docker Hub is public, so it only gets builds whose packages are public:
       # those of a public codebase, and stable releases.
       # The Antithesis registry is private, so it gets every build.
-      # The nightly run builds a commit whose image a push already published.
+      # The nightly run has 'publish: true' for the TSan package only, so it
+      # pushes no image.
       - name: Decide whether to push
         env:
           PUSH: ${{ inputs.publish && github.event_name == 'push' && (matrix.target == 'voidstar' || github.event.repository.visibility == 'public' || steps.release_info.outputs.channel == 'stable') }}
