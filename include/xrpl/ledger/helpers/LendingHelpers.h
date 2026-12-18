@@ -425,10 +425,6 @@ loanOriginationExceedsVaultMaximum(
     Number const& vaultTotal,
     Number const& interestDue);
 
-// LoanManage impair/unimpair/default: the vault's exposure to this loan
-Number
-loanVaultExposure(LoanEntryR const& loanSle);
-
 // LoanPay: what's added to Vault.AssetsTotal and subtracted from LoanBroker.DebtTotal for a payment
 AccountingDeltas
 loanPaymentDeltas(LoanPaymentParts const& parts);
@@ -441,9 +437,6 @@ namespace cash_basis {
 
 AccountingDeltas
 loanOriginationDeltas(Number const& principalRequested);
-
-Number
-loanVaultExposure(LoanEntryR const& loanSle);
 
 AccountingDeltas
 loanPaymentDeltas(LoanPaymentParts const& parts);
@@ -466,6 +459,14 @@ loanOriginationExceedsVaultMaximum(
     Number const& vaultTotal,
     Number const& interestDue);
 
+/**
+ * @brief The Vault's exposure to a Loan, for LoanManage impair, unimpair, and default.
+ *
+ * @param vaultSle The Loan's Vault. Its LEVersion selects the recognition model.
+ * @param loanSle The Loan.
+ * @return LoanEntry::vaultExposureCashBasis() if the Vault is CashBasis or later, otherwise
+ * LoanEntry::vaultExposureInstantRecognition().
+ */
 Number
 loanVaultExposure(SLE::ConstRef vaultSle, LoanEntryR const& loanSle);
 

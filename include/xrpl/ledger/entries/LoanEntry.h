@@ -1,5 +1,6 @@
 #pragma once
 
+#include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
@@ -7,6 +8,7 @@
 #include <xrpl/ledger/entries/SLEBase.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SeqProxy.h>
 
 namespace xrpl {
@@ -64,6 +66,36 @@ public:
      */
     [[nodiscard]] bool
     isPaymentLate() const;
+
+    /**
+     * @brief The Vault's exposure to this loan under instant interest recognition
+     * (pre-LendingProtocolV1_1). LoanManage uses it to impair, unimpair, and default the loan.
+     *
+     * XLS-66 section 3.2.3.2 defines the default amount as
+     * DefaultAmount = Loan.PrincipalOutstanding + Loan.InterestOutstanding. This equals
+     * Loan.TotalValueOutstanding - Loan.ManagementFeeOutstanding.
+     *
+     * @return The Vault's exposure to this loan.
+     */
+    [[nodiscard]] Number
+    vaultExposureInstantRecognition() const
+    {
+        return this->sleRef().at(sfTotalValueOutstanding) -
+            this->sleRef().at(sfManagementFeeOutstanding);
+    }
+
+    /**
+     * @brief The Vault's exposure to this loan under the cash-basis recognition model
+     * (LendingProtocolV1_1). The exposure is the principal only:
+     * DefaultAmount = Loan.PrincipalOutstanding.
+     *
+     * @return The Vault's exposure to this loan.
+     */
+    [[nodiscard]] Number
+    vaultExposureCashBasis() const
+    {
+        return this->sleRef().at(sfPrincipalOutstanding);
+    }
 };
 
 using LoanEntryR = LoanEntry<ReadView>;
