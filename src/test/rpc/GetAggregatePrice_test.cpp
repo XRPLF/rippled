@@ -8,6 +8,7 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/random.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
@@ -629,7 +630,10 @@ public:
         using namespace jtx;
 
         Env env(*this);
-        auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+        auto const drops = env.current()->fees().base.drops();
+        if (!BEAST_EXPECT(std::in_range<int>(drops)))
+            return;
+        auto const baseFee = unsafeCast<int>(drops);
         std::uint32_t documentID = 0;
         auto const create = [&](std::uint64_t price, std::uint8_t scale) {
             Account const owner{std::to_string(++documentID)};
@@ -687,13 +691,13 @@ public:
             {.price = 0xffff'ffff'ffff'ffff, .scale = 0, .expected = "1844674407370955e4"},
             {.price = 0xffff'ffff'ffff'ffff, .scale = 10, .expected = "1844674407.370955"},
         };
-        for (auto const& c : cases)
+        for (auto const& priceCase : cases)
         {
-            auto const [owner, id] = create(c.price, c.scale);
+            auto const [owner, id] = create(priceCase.price, priceCase.scale);
             auto const ret = Oracle::aggregatePrice(env, "XRP", "USD", {{{owner, id}}});
-            auto const what = std::format("{} scale {}", c.price, c.scale);
-            BEAST_EXPECTS(ret[jss::entire_set][jss::mean] == c.expected, what);
-            BEAST_EXPECTS(ret[jss::median] == c.expected, what);
+            auto const what = std::format("{} scale {}", priceCase.price, priceCase.scale);
+            BEAST_EXPECTS(ret[jss::entire_set][jss::mean] == priceCase.expected, what);
+            BEAST_EXPECTS(ret[jss::median] == priceCase.expected, what);
             BEAST_EXPECTS(ret[jss::entire_set][jss::standard_deviation] == "0", what);
         }
 

@@ -7,6 +7,7 @@
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
@@ -292,7 +293,7 @@ Oracle::set(UpdateArg const& arg)
             // JSON has no 64-bit integer, so a larger price is given as hex.
             if (*assetPrice <= std::numeric_limits<std::uint32_t>::max())
             {
-                price[jss::AssetPrice] = static_cast<std::uint32_t>(*assetPrice);
+                price[jss::AssetPrice] = unsafeCast<std::uint32_t>(*assetPrice);
             }
             else
             {
