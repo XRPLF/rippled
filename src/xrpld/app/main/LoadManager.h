@@ -42,22 +42,17 @@ class Application;
  *
  * The stall checks read time from the clock passed to makeLoadManager(). The
  * thread itself sleeps on the real steady clock, one tick interval at a time.
- * A test can pass a TestStopwatch and a short tick interval, so a stall shows
- * up without waiting for it in real time.
- * A test can also stop the thread and call tick(), so that it decides when a
- * tick occurs.
+ * A test can pass a TestStopwatch and call tick() in place of the thread, so
+ * a stall shows up without waiting for it in real time.
  */
 class LoadManager
 {
-    LoadManager(
-        Application& app,
-        beast::Journal journal,
-        Stopwatch const& clock,
-        std::chrono::milliseconds tickInterval);
+    LoadManager(Application& app, beast::Journal journal, Stopwatch const& clock);
 
 public:
     /**
-     * How long the thread sleeps between ticks in production.
+     * How long the thread sleeps between ticks. Stall reports need a tick in
+     * every second, or one can be skipped.
      */
     static constexpr std::chrono::milliseconds kTickInterval{std::chrono::seconds{1}};
 
@@ -135,7 +130,6 @@ private:
     Application& app_;
     beast::Journal const journal_;
     Stopwatch const& clock_;
-    std::chrono::milliseconds const tickInterval_;
 
     std::thread thread_;
     std::mutex mutex_;  // Guards lastHeartbeat_, armed_, cv_
@@ -147,11 +141,7 @@ private:
     bool armed_;
 
     friend std::unique_ptr<LoadManager>
-    makeLoadManager(
-        Application& app,
-        beast::Journal journal,
-        Stopwatch const& clock,
-        std::chrono::milliseconds tickInterval);
+    makeLoadManager(Application& app, beast::Journal journal, Stopwatch const& clock);
 };
 
 /**
@@ -160,16 +150,9 @@ private:
  * @param app The application whose services the thread calls.
  * @param journal Where stall reports and fee changes are logged.
  * @param clock The time source for heartbeats and stall checks.
- * @param tickInterval How long the thread sleeps between ticks. More than
- *        zero and at most a second: stall reports need a tick in every
- *        second, or one can be skipped.
  * @return The new LoadManager.
  */
 std::unique_ptr<LoadManager>
-makeLoadManager(
-    Application& app,
-    beast::Journal journal,
-    Stopwatch const& clock,
-    std::chrono::milliseconds tickInterval);
+makeLoadManager(Application& app, beast::Journal journal, Stopwatch const& clock);
 
 }  // namespace xrpl

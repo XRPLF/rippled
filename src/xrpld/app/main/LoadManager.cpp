@@ -23,16 +23,9 @@
 
 namespace xrpl {
 
-LoadManager::LoadManager(
-    Application& app,
-    beast::Journal journal,
-    Stopwatch const& clock,
-    std::chrono::milliseconds tickInterval)
-    : app_(app), journal_(journal), clock_(clock), tickInterval_(tickInterval), armed_(false)
+LoadManager::LoadManager(Application& app, beast::Journal journal, Stopwatch const& clock)
+    : app_(app), journal_(journal), clock_(clock), armed_(false)
 {
-    XRPL_ASSERT(
-        tickInterval_ > std::chrono::milliseconds::zero() && tickInterval_ <= kTickInterval,
-        "xrpl::LoadManager::LoadManager : valid tick interval");
 }
 
 LoadManager::~LoadManager()
@@ -110,9 +103,9 @@ LoadManager::run()
         // After a late wakeup, wait a full interval from now rather than
         // replaying every missed tick back-to-back, which would raise the
         // fee several times at once.
-        nextTick += tickInterval_;
+        nextTick += kTickInterval;
         if (auto const now = ClockType::now(); nextTick < now)
-            nextTick = now + tickInterval_;
+            nextTick = now + kTickInterval;
 
         {
             std::unique_lock sl(mutex_);
@@ -205,13 +198,9 @@ LoadManager::tick()
 //------------------------------------------------------------------------------
 
 std::unique_ptr<LoadManager>
-makeLoadManager(
-    Application& app,
-    beast::Journal journal,
-    Stopwatch const& clock,
-    std::chrono::milliseconds tickInterval)
+makeLoadManager(Application& app, beast::Journal journal, Stopwatch const& clock)
 {
-    return std::unique_ptr<LoadManager>{new LoadManager{app, journal, clock, tickInterval}};
+    return std::unique_ptr<LoadManager>{new LoadManager{app, journal, clock}};
 }
 
 }  // namespace xrpl

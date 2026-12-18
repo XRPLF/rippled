@@ -1,16 +1,21 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/envconfig.h>
+#include <test/unit_test/SuiteJournal.h>
 
 #include <xrpld/app/main/LoadManager.h>
 #include <xrpld/core/Config.h>
 
+#include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/Job.h>
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/server/LoadFeeTrack.h>
 
 #include <chrono>
 #include <memory>
+#include <string>
+#include <string_view>
 
 namespace xrpl::test {
 
@@ -121,6 +126,69 @@ class LoadManager_test : public beast::unit_test::Suite
         BEAST_EXPECT(feeTrack.getLocalFee() == raisedFee);
     }
 
+    void
+    testStallReports()
+    {
+        testcase("Stall reports");
+
+        using namespace jtx;
+        using namespace std::chrono_literals;
+        Env env{*this};
+        StreamSink sink{beast::Severity::Warning};
+        TestStopwatch clock;
+        auto const manager = makeLoadManager(env.app(), beast::Journal{sink}, clock);
+
+        auto const reportCount = [&] {
+            static constexpr std::string_view kReport = "Server stalled for ";
+            auto const messages = sink.messages().str();
+            auto count = 0uz;
+            for (auto pos = messages.find(kReport); pos != std::string::npos;
+                 pos = messages.find(kReport, pos + kReport.size()))
+                ++count;
+            return count;
+        };
+        auto const hasReport = [&](std::string const& text) {
+            return sink.messages().str().contains(text);
+        };
+
+        // The detector does not report a stall before it is armed.
+        clock.advance(LoadManager::kStallReportInterval);
+        manager->tick();
+        BEAST_EXPECT(reportCount() == 0);
+
+        // The first report comes when the stall reaches the report interval.
+        manager->activateStallDetector();
+        clock.advance(LoadManager::kStallReportInterval - 1s);
+        manager->tick();
+        BEAST_EXPECT(reportCount() == 0);
+        clock.advance(1s);
+        manager->tick();
+        BEAST_EXPECT(reportCount() == 1);
+        BEAST_EXPECT(hasReport("Server stalled for 10 seconds."));
+
+        // The next report comes at the next multiple of the report interval.
+        clock.advance(1s);
+        manager->tick();
+        BEAST_EXPECT(reportCount() == 1);
+        clock.advance(LoadManager::kStallReportInterval - 1s);
+        manager->tick();
+        BEAST_EXPECT(reportCount() == 2);
+        BEAST_EXPECT(hasReport("Server stalled for 20 seconds."));
+
+        // A heartbeat ends the stall.
+        manager->heartbeat();
+        clock.advance(LoadManager::kStallReportInterval - 1s);
+        manager->tick();
+        BEAST_EXPECT(reportCount() == 2);
+
+        // A long stall also reports the state of the job queue.
+        clock.advance(81s);
+        manager->tick();
+        BEAST_EXPECT(reportCount() == 3);
+        BEAST_EXPECT(hasReport("Server stalled for 90 seconds."));
+        BEAST_EXPECT(hasReport("JobQueue: "));
+    }
+
 public:
     void
     run() override
@@ -128,6 +196,7 @@ public:
         testFeeUpdatesEnabled();
         testFeeUpdatesEnabledNoOverload();
         testFeeUpdatesDisabled();
+        testStallReports();
     }
 };
 
