@@ -7,6 +7,7 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/invariants/AMMInvariant.h>
 #include <xrpl/tx/invariants/CosignerInvariant.h>
@@ -311,6 +312,54 @@ public:
 };
 
 /**
+ * @brief Invariant: a payment channel's asset never changes, and a token
+ * payment channel must stay structurally consistent.
+ *
+ * Once `featureTokenPaychan` is enabled, a modified `PayChannel`, XRP channels
+ * included, must keep the `sfAmount` asset it had before the transaction, and
+ * only a `PaymentChannelClawback` may lower its `sfAmount`, leaving `sfBalance`
+ * unchanged.
+ *
+ * For any non-XRP `PayChannel` (only reachable once `featureTokenPaychan` is
+ * enabled): the paid-out `sfBalance` must never exceed the locked `sfAmount`,
+ * `sfBalance` and `sfAmount` must name the same asset, `sfAmount - sfBalance`
+ * must be exact, `sfBalance` must never decrease, and neither may go negative.
+ * This guards every operation that mutates a channel (create, fund, claim,
+ * clawback) against corrupting the amount/balance relationship.
+ *
+ * For MPT channels: for each issuance, the change in the sum of
+ * `sfAmount - sfBalance` over its changed channels must equal the change in the
+ * issuance's `sfLockedAmount`, and the same holds for each source against its
+ * `MPToken`. A created channel counts with a before term of 0 and a deleted
+ * channel with an after term of 0. IOU channels are left out: their locked
+ * tokens sit with the issuer and no field holds them.
+ */
+class ValidPaymentChannel
+{
+    bool bad_ = false;
+    bool assetChanged_ = false;
+    bool amountDecreased_ = false;
+    bool balanceChanged_ = false;
+
+    // Change in the MPT channel remainder and in sfLockedAmount, by issuance
+    // and by (issuance, source).
+    std::map<MPTID, std::int64_t> issuanceRemainder_;
+    std::map<MPTID, std::int64_t> issuanceLocked_;
+    std::map<std::pair<MPTID, AccountID>, std::int64_t> sourceRemainder_;
+    std::map<std::pair<MPTID, AccountID>, std::int64_t> sourceLocked_;
+
+    void
+    recordMPT(SLE const& sle, std::int64_t sign);
+
+public:
+    void
+    visitEntry(bool, SLE::ConstRef, SLE::ConstRef);
+
+    [[nodiscard]] bool
+    finalize(STTx const&, TER const, XRPAmount const, ReadView const&, beast::Journal const&) const;
+};
+
+/**
  * @brief Invariant: a new account root must be the consequence of a payment,
  *                   must have the right starting sequence, and the payment
  *                   may not create more than one new account root.
@@ -465,6 +514,7 @@ using InvariantChecks = std::tuple<
     TransfersNotFrozen,
     NoBadOffers,
     NoZeroEscrow,
+    ValidPaymentChannel,
     ValidNewAccountRoot,
     ValidNFTokenPage,
     NFTokenCountTracking,
