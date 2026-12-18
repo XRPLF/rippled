@@ -153,16 +153,17 @@ LoanSet::preflight(PreflightContext const& ctx)
         return temINVALID;
     }
 
-    // Copied from preflight2
+    if (auto const brokerID = ctx.tx[~sfLoanBrokerID]; brokerID && *brokerID == beast::kZero)
+        return temINVALID;
+
+    // Copied from preflight2. This must stay the last check: for a simulated transaction the
+    // helper returns tesSUCCESS, which ends preflight here.
     if (counterPartySig)
     {
         if (auto const ret =
                 xrpl::detail::preflightCheckSimulateKeys(ctx.flags, *counterPartySig, ctx.j))
             return *ret;
     }
-
-    if (auto const brokerID = ctx.tx[~sfLoanBrokerID]; brokerID && *brokerID == beast::kZero)
-        return temINVALID;
 
     return tesSUCCESS;
 }
@@ -185,7 +186,14 @@ LoanSet::checkSign(PreclaimContext const& ctx)
         return std::nullopt;
     }();
     if (!counterSigner)
+    {
+        // No Counterparty and no LoanBroker to take the owner from, so there is no account to
+        // check the CounterpartySignature against. That depends on the ledger and is not a
+        // malformed transaction: preclaim reports the missing LoanBroker.
+        if (ctx.view.rules().enabled(fixLendingProtocolV1_2))
+            return tesSUCCESS;
         return temBAD_SIGNER;
+    }
 
     // Counterparty signature is optional. Presence is checked in preflight.
     if (!ctx.tx.isFieldPresent(sfCounterpartySignature))
@@ -237,15 +245,15 @@ LoanSet::getValueFields()
     return kValueFields;
 }
 
-// Returns the StartDate of a loan created in the given view. preclaim and
-// doApply both call this, so preclaim checks the schedule that doApply stores.
-//
-// The open ledger still carries its parent's close time, while a ledger being
-// built adds one close time resolution to it. A schedule within one resolution
-// of a limit can therefore succeed in the open ledger and fail when it closes.
+// Returns the StartDate of a loan created in the given view, for preclaim and
+// doApply. With fixLendingProtocolV1_2 it is the parent ledger's close time,
+// the clock LoanPay and LoanManage use. Before the fix it is the header close
+// time, which differs between the open ledger and the ledger being built.
 static std::uint32_t
 getStartDate(ReadView const& view)
 {
+    if (view.rules().enabled(fixLendingProtocolV1_2))
+        return view.parentCloseTime().time_since_epoch().count();
     return view.header().closeTime.time_since_epoch().count();
 }
 
@@ -306,8 +314,8 @@ LoanSet::preclaim(PreclaimContext const& ctx)
     auto const brokerSle = ctx.view.read(keylet::loanBroker(brokerID));
     if (!brokerSle)
     {
-        // This can only be hit if there's a counterparty specified, otherwise
-        // it'll fail in the signature check
+        // Before fixLendingProtocolV1_2 this can only be hit if there's a counterparty
+        // specified, otherwise it fails in the signature check.
         JLOG(ctx.j.warn()) << "LoanBroker does not exist.";
         return tecNO_ENTRY;
     }
@@ -605,10 +613,12 @@ LoanSet::doApply()
     // fixLendingProtocolV1_2: LoanSet and LoanPay hold every payment to fitsAtLoanScale.
     if (view.rules().enabled(fixLendingProtocolV1_2))
     {
-        // A fixed fee must not push one payment past the size limit. Only fixed amounts are
-        // bounded here. Interest that depends on time, such as the accrued interest of a full
-        // payment or late interest, is not, and can push a payment slightly past the limit. That
-        // only costs rounding.
+        // A payment must not be pushed past the size limit by amounts that are fixed when the
+        // loan is created: the fees and the close interest. Interest that depends on time, such
+        // as the accrued interest of a full payment or late interest, is not bounded here. For an
+        // IOU it can push a payment slightly past the limit, which only costs rounding. For XRP
+        // and MPT a late payment that late interest pushes past the largest amount of the asset
+        // can not be made, and the loan can then only be defaulted.
         auto const serviceFee = tx[~sfLoanServiceFee].value_or(Number{});
         auto const lateFee = tx[~sfLatePaymentFee].value_or(Number{});
         auto const closeFee = tx[~sfClosePaymentFee].value_or(Number{});
@@ -630,18 +640,20 @@ LoanSet::doApply()
             return tecPRECISION_LOSS;
         }
 
-        // A full payment carries the principal, the close interest and the close fee. A loan with
-        // a single installment can not be paid in full, so its close fee is never charged.
-        if (closeFee != beast::kZero && paymentTotal > 1)
+        // A full payment carries the principal, the close interest and the close fee. The close
+        // interest counts with or without a close fee. A loan with a single installment can not
+        // be paid in full, so neither is ever charged.
+        TenthBips32 const closeInterestRate{tx[~sfCloseInterestRate].value_or(0)};
+        if (paymentTotal > 1 && (closeFee != beast::kZero || closeInterestRate != beast::kZero))
         {
-            TenthBips32 const closeInterestRate{tx[~sfCloseInterestRate].value_or(0)};
             if (!fitsAtLoanScale(
                     vaultAsset,
                     principalRequested + tenthBipsOfValue(principalRequested, closeInterestRate) +
                         closeFee,
                     properties.loanScale))
             {
-                JLOG(j_.warn()) << "ClosePaymentFee is too large for the loan.";
+                JLOG(j_.warn())
+                    << "ClosePaymentFee and the close interest are too large for the loan.";
                 return tecPRECISION_LOSS;
             }
         }

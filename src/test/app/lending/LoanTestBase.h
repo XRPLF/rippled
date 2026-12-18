@@ -1676,9 +1676,8 @@ protected:
         // Successfully create a Loan
         env(createJtx);
 
+        auto const startDate = getLoanStartDate(env).time_since_epoch().count();
         env.close();
-
-        auto const startDate = env.current()->header().parentCloseTime.time_since_epoch().count();
 
         if (auto const brokerSle = env.le(keylet::loanBroker(broker.brokerID));
             BEAST_EXPECT(brokerSle))
@@ -2182,7 +2181,7 @@ protected:
         env(set(lender, badKeylet.key, principalRequest),
             Sig(sfCounterpartySignature, evan),
             loanSetFee,
-            Ter(temBAD_SIGNER));
+            Ter(env.enabled(fixLendingProtocolV1_2) ? TER{tecNO_ENTRY} : TER{temBAD_SIGNER}));
         // not a LoanBroker object, counterparty is valid
         env(set(lender, badKeylet.key, principalRequest),
             kCounterparty(borrower),
@@ -2869,7 +2868,10 @@ protected:
 
                 env.close(state.startDate + 20s);
                 auto const loanAge = (env.now() - state.startDate).count();
-                BEAST_EXPECT(loanAge == 30);
+                // With fixLendingProtocolV1_2 the loan starts one ledger interval earlier. The
+                // close time asked for is then that of the ledger closed just above, so this
+                // ledger closes one second after it.
+                BEAST_EXPECT(loanAge == (env.enabled(fixLendingProtocolV1_2) ? 31 : 30));
 
                 // Periodic payment amount will consist of
                 // 1. principal outstanding (1000)

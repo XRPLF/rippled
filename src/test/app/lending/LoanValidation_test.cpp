@@ -176,6 +176,39 @@ private:
                 // test
                 testZeroBrokerID(to_string(UInt256{}), tfFullyCanonicalSig);
             }
+            // zero broker ID under simulate: same result as a submitted transaction, whether
+            // the unsigned CounterpartySignature is for a single signer or for multiple signers
+            {
+                auto const simulate = [&](json::Value const& counterpartySignature,
+                                          bool withCounterparty) {
+                    json::Value params;
+                    params[jss::tx_json] = set(borrower, beast::kZero, debtMaximumRequest);
+                    params[jss::tx_json][sfCounterpartySignature.jsonName] = counterpartySignature;
+                    if (withCounterparty)
+                        params[jss::tx_json][sfCounterparty.jsonName] = lender.human();
+                    auto const result = env.rpc("json", "simulate", to_string(params))[jss::result];
+                    BEAST_EXPECTS(
+                        result[jss::engine_result] == "temINVALID",
+                        result[jss::engine_result].asString());
+                };
+
+                json::Value const single{json::ValueType::Object};
+                json::Value multi{json::ValueType::Object};
+                {
+                    json::Value signer{json::ValueType::Object};
+                    signer[sfAccount.jsonName] = lender.human();
+                    signer[sfSigningPubKey.jsonName] = strHex(lender.pk().slice());
+                    signer[sfTxnSignature.jsonName] = "";
+                    json::Value wrapper{json::ValueType::Object};
+                    wrapper[sfSigner.jsonName] = signer;
+                    multi[sfSigners.jsonName].append(wrapper);
+                }
+                for (bool const withCounterparty : {false, true})
+                {
+                    simulate(single, withCounterparty);
+                    simulate(multi, withCounterparty);
+                }
+            }
 
             // preflightCheckSigningKey() failure:
             // can it happen? the signature is checked before transactor
@@ -696,6 +729,79 @@ private:
             after.principalOutstanding == before.principalOutstanding - before.periodicPayment);
     }
 
+    // A LoanSet without a Counterparty takes the counter-signer from the LoanBroker. When the
+    // LoanBroker does not exist, that is a ledger-state failure like any other missing object,
+    // not a malformed transaction.
+    void
+    testLoanSetMissingBroker(FeatureBitset features)
+    {
+        bool const fixEnabled = features[fixLendingProtocolV1_2];
+        testcase(
+            std::string("LoanSet for a missing LoanBroker, fixLendingProtocolV1_2 ") +
+            (fixEnabled ? "enabled" : "disabled"));
+
+        using namespace jtx;
+        using namespace loan;
+
+        Account const lender{"lender"};
+        Account const evan{"evan"};
+
+        Env env(*this, features);
+        env.fund(XRP(10'000), lender, evan);
+        env.close();
+
+        uint256 const missingBroker =
+            keylet::loanBroker(lender.id(), SeqProxy::rawSequence(12'345)).key;
+        auto const loanSetFee = Fee(env.current()->fees().base * 2);
+        auto const baseFee = env.current()->fees().base;
+
+        // A tec result uses a sequence number and pays the fee; the others do neither.
+        auto const submit = [&](TER expected, auto const&... args) {
+            auto const seqBefore = env.seq(lender);
+            auto const xrpBefore = env.balance(lender, XRP);
+            bool const claimed = isTecClaim(expected);
+            env(set(lender, missingBroker, Number{100}), args..., loanSetFee, Ter(expected));
+            env.close();
+            BEAST_EXPECT(env.seq(lender) == seqBefore + (claimed ? 1u : 0u));
+            BEAST_EXPECT(
+                env.balance(lender, XRP) == xrpBefore - (claimed ? drops(2 * baseFee) : drops(0)));
+        };
+
+        TER const noCounterparty = fixEnabled ? TER{tecNO_ENTRY} : TER{temBAD_SIGNER};
+        // No Counterparty. Nobody can be the right counter-signer, so who signed does not
+        // matter.
+        submit(noCounterparty, Sig(sfCounterpartySignature, evan));
+        submit(noCounterparty, Sig(sfCounterpartySignature, lender));
+        // Repeated. Before the fix the malformed result used no sequence number, so this is the
+        // first transaction again, and it is refused as one already known to be bad.
+        submit(
+            fixEnabled ? TER{tecNO_ENTRY} : TER{temBAD_SIGNATURE},
+            Sig(sfCounterpartySignature, evan));
+        // With a Counterparty the signature is checked against it, under both sets of rules.
+        submit(tecNO_ENTRY, kCounterparty(evan), Sig(sfCounterpartySignature, evan));
+        submit(tefBAD_AUTH, kCounterparty(evan), Sig(sfCounterpartySignature, lender));
+
+        // The same signed transaction submitted twice over RPC. A malformed result marks the
+        // transaction as bad, so the second submission is refused for a different reason.
+        {
+            auto const jtx = env.jt(
+                set(lender, missingBroker, Number{100}),
+                Sig(sfCounterpartySignature, evan),
+                loanSetFee);
+            Serializer s;
+            jtx.stx->add(s);
+            auto const first = env.rpc("submit", strHex(s.slice()))[jss::result];
+            auto const second = env.rpc("submit", strHex(s.slice()))[jss::result];
+            BEAST_EXPECTS(
+                first[jss::engine_result] == transToken(noCounterparty),
+                first[jss::engine_result].asString());
+            BEAST_EXPECTS(
+                second[jss::engine_result] == (fixEnabled ? "tefPAST_SEQ" : "temBAD_SIGNATURE"),
+                second[jss::engine_result].asString());
+            env.close();
+        }
+    }
+
     void
     runAmendmentIndependent()
     {
@@ -727,6 +833,8 @@ public:
             runAmendmentSensitive(features);
         for (auto const& features : {all_, all_ - fixCleanup3_5_0})
             testOverpaymentChargesConsumeOverpayment(features);
+        for (auto const& features : {all_, all_ - fixLendingProtocolV1_2})
+            testLoanSetMissingBroker(features);
     }
 };
 

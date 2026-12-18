@@ -214,9 +214,8 @@ private:
         createJson = env.json(createJson, Sig(sfCounterpartySignature, lender));
         env(createJson);
 
+        auto const startDate = getLoanStartDate(env);
         env.close();
-
-        auto const startDate = env.current()->header().parentCloseTime;
 
         // Loan is successfully created
         {

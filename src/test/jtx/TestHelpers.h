@@ -386,6 +386,22 @@ ownerCount(test::jtx::Env const& env, test::jtx::Account const& account);
 [[nodiscard]] NetClock::time_point
 getClosingLedgerTime(Env& env);
 
+/**
+ * Returns the StartDate of a loan created by a LoanSet submitted now and applied when the next
+ * ledger is built.
+ *
+ * With fixLendingProtocolV1_2 that is the close time of the last closed ledger, the clock
+ * LoanPay and LoanManage use. Before the fix it is the time of the ledger being built, as
+ * getClosingLedgerTime returns it.
+ *
+ * @param env The test environment.
+ * @return The StartDate the loan gets.
+ * @throws std::runtime_error if fixLendingProtocolV1_2 is disabled and the closed ledger has no
+ *         close time. Only the getClosingLedgerTime path throws.
+ */
+[[nodiscard]] NetClock::time_point
+getLoanStartDate(Env& env);
+
 /* Token (IOU/MPT) Locking */
 /******************************************************************************/
 uint64_t

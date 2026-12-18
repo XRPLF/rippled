@@ -692,6 +692,13 @@ private:
 
             return kMaxTime - startDate;
         };
+        // With fixLendingProtocolV1_2 a loan starts at the parent ledger's close time, in the
+        // open ledger and when the ledger closes. Before the fix the closed ledger uses its own
+        // close time, which is later, so a loan can fit in the open ledger and not at close.
+        bool const fixEnabled = features[fixLendingProtocolV1_2];
+        auto const closeStartDate = [&] {
+            return getLoanStartDate(env).time_since_epoch().count();
+        };
 
         {
             // straight-up overflow: interval
@@ -761,7 +768,7 @@ private:
             env.close();
         }
         {
-            // Start date when the ledger is closed will be larger
+            // Before the fix the start date when the ledger is closed will be larger
             auto const keylet = nextLoanKeylet(env, broker);
 
             auto const grace = 100;
@@ -773,25 +780,28 @@ private:
             env(createJson, Sig(sfCounterpartySignature, lender), Ter(tesSUCCESS));
             env.close();
 
-            // The transaction is killed in the closed ledger
+            // Before the fix the transaction is killed in the closed ledger. With it the
+            // closed ledger agrees with the open ledger.
             auto const meta = env.meta();
             if (BEAST_EXPECT(meta))
             {
-                BEAST_EXPECT(meta->at(sfTransactionResult) == tecKILLED);
+                BEAST_EXPECT(
+                    TER::fromInt(meta->at(sfTransactionResult)) ==
+                    (fixEnabled ? TER{tesSUCCESS} : TER{tecKILLED}));
             }
 
-            // If the transaction had succeeded, the loan would exist
+            // The loan exists only if the transaction succeeded
             auto const loanSle = env.le(keylet);
-            // but it doesn't
-            BEAST_EXPECT(!loanSle);
+            BEAST_EXPECT(static_cast<bool>(loanSle) == fixEnabled);
+            if (fixEnabled && loanSle)
+                BEAST_EXPECT(loanSle->at(sfNextPaymentDueDate) == kMaxTime - grace);
         }
         {
             // Start date when the ledger is closed will be larger
             auto const keylet = nextLoanKeylet(env, broker);
 
-            auto const closeStartDate = ((parentCloseTime() / 10) + 1) * 10;
             auto const grace = 5'000;
-            auto const interval = kMaxTime - closeStartDate - grace;
+            auto const interval = kMaxTime - closeStartDate() - grace;
             auto const total = 1;
             auto const createJson = env.json(
                 baseJson, kPaymentInterval(interval), kPaymentTotal(total), kGracePeriod(grace));
@@ -818,9 +828,9 @@ private:
             env(pay(issuer, borrower, iouAsset(Number{1'055'524'81, -2})));
 
             // Start date when the ledger is closed will be larger
-            auto const closeStartDate = ((parentCloseTime() / 10) + 1) * 10;
+            auto const startDate = closeStartDate();
             auto const grace = 5'000;
-            auto const maxLoanTime = kMaxTime - closeStartDate - grace;
+            auto const maxLoanTime = kMaxTime - startDate - grace;
             auto const total = [&] {
                 if (maxLoanTime % 5 == 0)
                     return 5;
@@ -849,7 +859,7 @@ private:
 
             // This loan exists
             auto const beforeState = getCurrentState(env, broker, keylet);
-            BEAST_EXPECT(beforeState.nextPaymentDate == closeStartDate + interval);
+            BEAST_EXPECT(beforeState.nextPaymentDate == startDate + interval);
             BEAST_EXPECT(beforeState.previousPaymentDate == 0);
             BEAST_EXPECT(beforeState.paymentRemaining == total);
             BEAST_EXPECT(beforeState.periodicPayment > 0);
@@ -2565,6 +2575,8 @@ public:
         for (auto const& features : jtx::amendmentCombinations(
                  {fixCleanup3_1_3, fixCleanup3_2_0, featureMPTokensV2}, all_))
             runAmendmentSensitive(features);
+        // The start date of a loan before fixLendingProtocolV1_2.
+        testLoanNextPaymentDueDateOverflow(all_ - fixLendingProtocolV1_2);
     }
 };
 

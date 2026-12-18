@@ -1006,8 +1006,7 @@ private:
                     .redemptionOffset = kInvestmentPeriod + gap,
                 });
             auto const finalDueDate = *broker.redemptionDate - gap;
-            // LoanSet takes StartDate from the clock of the closing ledger.
-            auto const startDate = getClosingLedgerTime(env).time_since_epoch().count();
+            auto const startDate = getLoanStartDate(env).time_since_epoch().count();
             auto const interval = (finalDueDate - startDate) / kPayments;
             auto loanSet = set(lender, broker.brokerID, broker.asset(100).value());
             if (grace)
@@ -1085,10 +1084,9 @@ private:
                     .redemptionOffset = kMinInvestmentPeriod,
                     .skipPhaseAdvance = true,
                 });
-            // LoanSet takes StartDate from the clock of the closing ledger.
             NetClock::time_point const latestStart{
                 NetClock::duration{*broker.subscriptionDate + kLatestStartOffset}};
-            while (getClosingLedgerTime(env) < latestStart)
+            while (getLoanStartDate(env) < latestStart)
                 env.close();
 
             env(set(lender, broker.brokerID, broker.asset(100).value()),

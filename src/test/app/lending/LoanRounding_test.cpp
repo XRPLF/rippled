@@ -3565,14 +3565,24 @@ private:
     // rate is zero, so the charge is the interest. A full payment one unit short of the
     // principal, the close payment fee and interest returns tecINSUFFICIENT_PAYMENT; the exact
     // amount pays the loan off and charges interest.
+    //
+    // A loan created with fixLendingProtocolV1_2 starts one ledger interval earlier, so the same
+    // payment comes twenty seconds after creation. For that age the principal 1000000002482955
+    // gives P x (1% + 12% x 20 / 365 days) = 10000076128330.49999658, again half a unit from
+    // either neighbour.
     void
-    expectFullPaymentInterest(FeatureBitset features, bool enableFix, Number const& interest)
+    expectFullPaymentInterest(
+        FeatureBitset features,
+        bool enableFix,
+        Number const& principal,
+        std::uint32_t age,
+        Number const& interest)
     {
         using namespace jtx;
 
         LoanRow const row{
             .name = "full payment interest",
-            .principal = Number{1'000'000'000'249'111LL, 0},
+            .principal = principal,
             .interestRate = TenthBips32{12'000},
             .paymentTotal = 12,
             .vaultScale = 0,
@@ -3585,7 +3595,7 @@ private:
             BEAST_EXPECT(
                 env.current()->parentCloseTime().time_since_epoch().count() -
                     loan->at(sfStartDate) ==
-                10);
+                age);
 
             Number const due =
                 loan->at(sfPrincipalOutstanding) + loan->at(sfClosePaymentFee) + interest;
@@ -3608,15 +3618,22 @@ private:
     void
     testFullPaymentInterest()
     {
+        // Without the fix the loan is ten seconds old at the payment and the interest is
+        // rounded down.
+        Number const principal{1'000'000'000'249'111LL, 0};
         Number const roundedDown{10'000'038'054'241LL, 0};
-        Number const roundedUp = roundedDown + 1;
+        // With the fix, which withLoan enables before the loan is created, the loan is twenty
+        // seconds old and the interest is rounded up.
+        Number const principalAtTwenty{1'000'000'002'482'955LL, 0};
+        Number const roundedUpAtTwenty{10'000'076'128'331LL, 0};
         for (auto const& version : versionCases())
         {
             testcase << "Full payment interest rounding: " << version.name;
-            expectFullPaymentInterest(version.features, true, roundedUp);
+            expectFullPaymentInterest(
+                version.features, true, principalAtTwenty, 20, roundedUpAtTwenty);
             if (version.features[fixLendingProtocolV1_2])
                 continue;
-            expectFullPaymentInterest(version.features, false, roundedDown);
+            expectFullPaymentInterest(version.features, false, principal, 10, roundedDown);
         }
     }
 

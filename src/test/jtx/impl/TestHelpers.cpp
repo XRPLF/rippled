@@ -30,6 +30,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/Book.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
@@ -108,6 +109,14 @@ getClosingLedgerTime(Env& env)
     auto const resolution = getNextLedgerTimeResolution(
         header.closeTimeResolution, getCloseAgree(header), header.seq + 1);
     return header.closeTime + resolution;
+}
+
+NetClock::time_point
+getLoanStartDate(Env& env)
+{
+    if (env.enabled(fixLendingProtocolV1_2))
+        return env.closed()->header().closeTime;
+    return getClosingLedgerTime(env);
 }
 
 /* Token (IOU/MPT) Locking */
