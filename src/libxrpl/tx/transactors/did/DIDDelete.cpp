@@ -51,7 +51,7 @@ DIDDelete::deleteSLE(ApplyView& view, SLE::Pointer sle, AccountID const owner, b
     if (!sleOwner)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
-    decreaseOwnerCountForObject(view, sleOwner, sle, 1, j);
+    decreaseOwnerCountForObject(sleOwner, sle, 1);
 
     view.erase(sle);
     return tesSUCCESS;

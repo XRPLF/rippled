@@ -648,7 +648,7 @@ LoanSet::doApply()
         }
     }
 
-    increaseOwnerCount(view, borrowerSle, nullptr, 1, j_);
+    borrowerSle.increaseOwnerCount(1);
 
     {
         auto const balance =

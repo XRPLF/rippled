@@ -182,7 +182,7 @@ LoanBrokerDelete::doApply()
     {
         // Decreases the owner count by two: one for the LoanBroker object, and one
         // for the pseudo-account.
-        decreaseOwnerCountForObject(view(), owner, broker, 2, j_);
+        decreaseOwnerCountForObject(owner, broker, 2);
     }
 
     {
@@ -233,7 +233,7 @@ LoanBrokerDelete::doApply()
     brokerPseudoSLE.eraseFromView();
 
     if (!fix350Enabled)
-        decreaseOwnerCountForObject(view(), owner, broker, 2, j_);
+        decreaseOwnerCountForObject(owner, broker, 2);
 
     view().erase(broker);
 

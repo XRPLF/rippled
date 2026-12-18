@@ -6,7 +6,6 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/entries/PayChannelEntry.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/PaymentChannelHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
@@ -89,7 +88,7 @@ PaymentChannelFund::doApply()
         // Check reserve and funds availability
         STAmount const balance = (*sle)[sfBalance];
         // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
-        if (auto const ret = checkReserve(ctx_.getApplyViewContext(), sle, balance.xrp(), {}, j_);
+        if (auto const ret = sle.checkReserve(ctx_.getApplyViewContext(), balance.xrp(), {});
             !isTesSuccess(ret))
             return ret;
 
