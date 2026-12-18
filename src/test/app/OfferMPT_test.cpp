@@ -7055,7 +7055,7 @@ public:
         // auto-creates a new ledger object (MPToken or IOU trustline) for the
         // offer owner to hold the incoming asset.  This happens inside
         // BookStep::forEachOffer (MPT: checkCreateMPT) and BookStep::consumeOffer
-        // (IOU: directSendNoFeeIOU -> trustCreate) without a reserve sufficiency
+        // (IOU: directSendNoFeeIOU -> RippleStateEntry::create) without a reserve sufficiency
         // check.  The offer owner can therefore end up with more objects than
         // their XRP balance can reserve for, consistent with IOU behavior.
 

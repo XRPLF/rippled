@@ -5637,7 +5637,7 @@ public:
     {
         // TrustSet's modify path applies the tx-level reserve sponsor to whichever
         // side has its reserve gate trip on this update, regardless of whether that
-        // side belongs to the tx submitter. trustCreate only sets the submitter's
+        // side belongs to the tx submitter. RippleStateEntry::create only sets the submitter's
         // reserve flag and snapshots the counterparty's asfDefaultRipple state into
         // the line's NoRipple bit; if the counterparty later toggles asfDefaultRipple
         // (the canonical issuer flow), the line and account flags disagree and on
