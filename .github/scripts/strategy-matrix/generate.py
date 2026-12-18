@@ -228,7 +228,9 @@ class LinuxConfig:
 
 @dataclasses.dataclass
 class LinuxImages:
-    """The 'image' map of linux.json, with '{distro}' standing for the distro."""
+    """The 'image' map of linux.json. In the build image and the package image,
+    '{distro}' stands for the distro.
+    """
 
     build: str  # The nix image that the configs build in.
     package: str  # The image that packages them.
@@ -496,28 +498,22 @@ def install_matrix(
     @return One map per install test, with the format, the package (its name,
             its sanitizer and its build artifact) and the image.
     """
-    packages = sorted(
-        {
-            (e.package_type, e.package_name, e.sanitizer, e.xrpld_artifact_name)
-            for e in entries
-        }
-    )
-    for package_type, *_ in packages:
+    for e in entries:
         assert linux.image.install.get(
-            package_type
-        ), f"no image installs a {package_type}."
+            e.package_type
+        ), f"'image.install' lists no image for the {e.package_type} format."
     return [
         {
-            "package_type": package_type,
+            "package_type": e.package_type,
             "package": {
-                "package_name": name,
-                "sanitizer": sanitizer,
-                "xrpld_artifact_name": artifact,
+                "package_name": e.package_name,
+                "sanitizer": e.sanitizer,
+                "xrpld_artifact_name": e.xrpld_artifact_name,
             },
             "image": image,
         }
-        for package_type, name, sanitizer, artifact in packages
-        for image in linux.image.install[package_type]
+        for e in sorted(entries, key=lambda e: (e.package_type, e.package_name))
+        for image in linux.image.install[e.package_type]
     ]
 
 

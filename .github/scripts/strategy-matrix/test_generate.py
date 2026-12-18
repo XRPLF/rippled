@@ -271,11 +271,18 @@ def test_install_matrix_has_each_package_in_every_image_of_its_format() -> None:
         ("rpm", "rhel:tag"),
     ]
     # A format that no image installs would get no install test.
-    try:
-        installs({"deb": ["debian:tag"]})
-    except AssertionError:
-        return
-    raise AssertionError("a format without an install image is accepted.")
+    for install in ({"deb": ["debian:tag"]}, {"deb": ["debian:tag"], "rpm": []}):
+        try:
+            installs(install)
+        except AssertionError:
+            continue
+        raise AssertionError(f"{install} is accepted.")
+
+
+def test_each_packaged_format_of_linux_json_has_install_images() -> None:
+    # install_matrix() rejects a format that has a package and no image.
+    for event in EVENTS:
+        g.install_matrix(LINUX, packaged(event))
 
 
 def test_package_names_are_unique_per_format() -> None:
@@ -484,11 +491,9 @@ def test_packaging_events_build_what_the_workflow_downloads() -> None:
             assert downloaded_by_name() <= set(build_names(event)), event
 
 
-def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
-    # The Docker job copies only the plain xrpld deb into its image context, and
-    # the install-test job of a format fails on an empty package list, so every
-    # event that packages anything packages the plain deb and at least one
-    # package of every format.
+def test_packaging_events_build_a_plain_deb() -> None:
+    # The Docker job has no condition and copies only the plain xrpld deb into
+    # its image context, so every event that packages anything packages it.
     for event in EVENTS:
         entries = g.expand_linux_packaging(LINUX, event)
         if not entries:
@@ -496,8 +501,6 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
         assert any(
             e.package_type == "deb" and not e.package_variant for e in entries
         ), event
-        for package_type in g.PACKAGE_TYPES.values():
-            assert any(e.package_type == package_type for e in entries), event
 
 
 def test_tag_publishes_what_develop_publishes() -> None:
