@@ -668,6 +668,9 @@ OfferCreate::flowCross(
     }
     catch (std::exception const& e)
     {
+        if ((ctx_.flags() & TapVerify) != TapNone &&
+            isTransientVerifyException(std::current_exception()))
+            throw;
         JLOG(j_.error()) << "Exception during offer crossing: " << e.what();
     }
     return {tecINTERNAL, takerAmount};

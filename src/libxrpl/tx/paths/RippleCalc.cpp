@@ -93,6 +93,8 @@ RippleCalc::rippleCalculate(
         }
         catch (std::exception& e)
         {
+            if (isTransientVerifyException(std::current_exception()))
+                throw;
             JLOG(j.error()) << "Exception from flow: " << e.what();
 
             // return a tec so the tx is stored

@@ -82,6 +82,9 @@ checkInvariantsHelper(
     }
     catch (std::exception const& ex)
     {
+        if ((ctx.flags() & TapVerify) != TapNone &&
+            isTransientVerifyException(std::current_exception()))
+            throw;
         JLOG(ctx.journal.fatal()) << "Transaction caused an exception during invariant checks"
                                   << ", ex: " << ex.what() << ", tx: "
                                   << to_string(ctx.tx.getJson(JsonOptions::Values::None));

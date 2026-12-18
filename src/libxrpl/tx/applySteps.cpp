@@ -247,6 +247,8 @@ invokeCalculateBaseFee(ReadView const& view, STTx const& tx)
     }
     catch (std::exception const& e)
     {
+        if (isTransientVerifyException(std::current_exception()))
+            throw;
         JLOG(debugLog().error()) << "calculateBaseFee: " << tx.getTransactionID()
                                  << " threw an exception: " << e.what();
         return std::unexpected(tefEXCEPTION);
@@ -355,6 +357,9 @@ preflight(
     }
     catch (std::exception const& e)
     {
+        if ((pfCtx.flags & TapVerify) != TapNone &&
+            isTransientVerifyException(std::current_exception()))
+            throw;
         JLOG(j.fatal()) << "apply (preflight): " << e.what();
         return {pfCtx, {tefEXCEPTION, TxConsequences{tx}}};
     }
@@ -386,6 +391,9 @@ preflight(
     }
     catch (std::exception const& e)
     {
+        if ((pfCtx.flags & TapVerify) != TapNone &&
+            isTransientVerifyException(std::current_exception()))
+            throw;
         JLOG(j.fatal()) << "apply (preflight): " << e.what();
         return {pfCtx, {tefEXCEPTION, TxConsequences{tx}}};
     }
@@ -467,6 +475,9 @@ preclaim(PreflightResult const& preflightResult, ServiceRegistry& registry, Open
     }
     catch (std::exception const& e)
     {
+        if ((ctx->flags & TapVerify) != TapNone &&
+            isTransientVerifyException(std::current_exception()))
+            throw;
         JLOG(ctx->j.fatal()) << "apply (preclaim): " << e.what();
         return {*ctx, tefEXCEPTION};
     }
@@ -523,6 +534,9 @@ doApply(PreclaimResult const& preclaimResult, ServiceRegistry& registry, OpenVie
     }
     catch (std::exception const& e)
     {
+        if ((preclaimResult.flags & TapVerify) != TapNone &&
+            isTransientVerifyException(std::current_exception()))
+            throw;
         JLOG(preclaimResult.j.fatal()) << "apply: " << e.what();
         return {tefEXCEPTION, false};
     }

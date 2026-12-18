@@ -353,6 +353,53 @@ struct LedgerReplay_test : public beast::unit_test::Suite
             BEAST_EXPECT(resMissingNode.status == LedgerVerifyStatus::Unavailable);
             BEAST_EXPECT(!ledgerMaster.isLedgerInvalid(missingChild->header().hash));
         }
+        {
+            // Interior SHAMapMissingNode during applyTransaction() replay:
+            // Load validParent's root state node ONLY into a separate Env's
+            // empty NodeStore so the root hash matches header.accountHash,
+            // while child account leaves are absent. applyTransaction() under
+            // TapVerify must propagate SHAMapMissingNode so verifyLedgerTransition()
+            // returns Unavailable (never Invalid).
+            auto cfgMissing = envconfig();
+            cfgMissing->section("node_db").set("path", "isolated_missing_node_test");
+            Env envMissing(*this, std::move(cfgMissing));
+            auto const rootObj = env.app().getNodeStore().fetchNodeObject(
+                validParent->header().accountHash, validParent->header().seq);
+            BEAST_EXPECT(rootObj != nullptr);
+            if (rootObj)
+            {
+                auto dataCopy = rootObj->getData();
+                envMissing.app().getNodeStore().store(
+                    rootObj->getType(),
+                    std::move(dataCopy),
+                    rootObj->getHash(),
+                    validParent->header().seq);
+                bool loaded = false;
+                auto const partialParent = std::make_shared<Ledger const>(
+                    validParent->header(),
+                    loaded,
+                    /*acquire=*/false,
+                    validParent->rules(),
+                    validParent->fees(),
+                    envMissing.app().getNodeFamily(),
+                    envMissing.journal);
+                // setup() sets loaded=false because interior Fee/Amendment leaves
+                // are absent, while stateMap root IS fetched and immutable.
+                BEAST_EXPECT(!loaded);
+                BEAST_EXPECT(partialParent->isImmutable());
+                BEAST_EXPECT(partialParent->stateMap().isValid());
+                BEAST_EXPECT(
+                    partialParent->stateMap().getHash().asUInt256() ==
+                    validParent->header().accountHash);
+                auto const resInterior = verifyLedgerTransition(
+                    partialParent, validClosed, envMissing.app(), envMissing.journal);
+                BEAST_EXPECT(resInterior.status == LedgerVerifyStatus::Unavailable);
+                BEAST_EXPECT(
+                    resInterior.reason.find("missing SHAMap node during replay") !=
+                    std::string::npos);
+                BEAST_EXPECT(!ledgerMaster.isLedgerInvalid(validClosed->header().hash));
+            }
+        }
 
         // 9. Header linkage mismatch (skipping parent) is rejected as Invalid.
         BEAST_EXPECT(

@@ -312,6 +312,8 @@ applyTransaction(
     }
     catch (std::exception const& ex)
     {
+        if ((flags & TapVerify) != TapNone && isTransientVerifyException(std::current_exception()))
+            throw;
         JLOG(j.warn()) << "Throws: " << ex.what();
         return ApplyTransactionResult::Fail;
     }
