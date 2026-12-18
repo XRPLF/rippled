@@ -1,3 +1,8 @@
+#include <tests/libxrpl/helpers/TestNodeFamily.h>
+#include <tests/libxrpl/helpers/TestSink.h>
+#include <tests/libxrpl/shamap/DeepChain.h>
+#include <tests/libxrpl/shamap/InnerNode.h>
+
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/SHAMapHash.h>
 #include <xrpl/basics/Slice.h>
@@ -25,18 +30,18 @@
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
 #include <gtest/gtest.h>
-#include <helpers/TestSink.h>
-#include <shamap/DeepChain.h>
-#include <shamap/InnerNode.h>
-#include <shamap/common.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <list>
 #include <map>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_set>
 #include <utility>
@@ -86,6 +91,66 @@ tallyIs(SHAMapAddNode const& san, int good, int bad, int duplicate)
     return ::testing::AssertionFailure() << "tally is " << san.get() << ", expected good:" << good
                                          << " bad:" << bad << " dupe:" << duplicate;
 }
+
+/**
+ * @brief Check that two nodes of a getNodeFat() reply are the same.
+ *
+ * @param actual The node that the reply holds.
+ * @param expected The node that the reply must hold at that position.
+ */
+void
+expectSameNode(SHAMapNodeData const& actual, SHAMapNodeData const& expected)
+{
+    EXPECT_EQ(actual.nodeID, expected.nodeID);
+    EXPECT_EQ(actual.isLeaf, expected.isLeaf);
+    EXPECT_EQ(actual.data, expected.data);
+}
+
+// The cap of the getNodeFat() cases, and how many nodes a partly filled reply holds at the call.
+constexpr auto kFatCap = 5uz;
+constexpr auto kFatHeld = 2uz;
+
+/**
+ * @brief How full a reply is when getNodeFat() is called, and how full it is after.
+ */
+struct FatCapCase
+{
+    std::string_view name;
+    // How many nodes the reply holds at the call.
+    std::size_t heldNodes;
+    std::size_t maxNodes;
+    // How many nodes the reply holds after the call.
+    std::size_t expectedNodes;
+};
+
+constexpr auto kFatCapCases = std::to_array<FatCapCase>({
+    {
+        .name = "empty_reply",
+        .heldNodes = 0,
+        .maxNodes = kFatCap,
+        .expectedNodes = kFatCap,
+    },
+    // The held nodes count toward the cap, so the call appends only the difference.
+    {
+        .name = "partly_filled_reply",
+        .heldNodes = kFatHeld,
+        .maxNodes = kFatCap,
+        .expectedNodes = kFatCap,
+    },
+    // A reply with no room is left as it is, and the call still reports that the node exists.
+    {
+        .name = "full_reply",
+        .heldNodes = kFatCap,
+        .maxNodes = kFatCap,
+        .expectedNodes = kFatCap,
+    },
+    {
+        .name = "zero_cap",
+        .heldNodes = 0,
+        .maxNodes = 0,
+        .expectedNodes = 0,
+    },
+});
 
 }  // namespace
 
@@ -1130,7 +1195,8 @@ TEST_F(SHAMapSyncTest, sync)
     {
         std::vector<SHAMapNodeData> a;
 
-        ASSERT_TRUE(source.getNodeFat(SHAMapNodeID(), a, randBool(eng), randInt(eng, 2)));
+        ASSERT_TRUE(source.getNodeFat(
+            SHAMapNodeID(), a, randBool(eng), randInt(eng, 2), kMaxNodesPerRequest));
 
         ASSERT_FALSE(a.empty()) << "NodeSize";
 
@@ -1158,7 +1224,8 @@ TEST_F(SHAMapSyncTest, sync)
             // Keep failures fatal here because this loop is data-dependent.
             // non-deterministic number of times and the number of tests run
             // should be deterministic
-            if (!source.getNodeFat(it.first, b, randBool(eng), randInt(eng, 2)))
+            if (!source.getNodeFat(
+                    it.first, b, randBool(eng), randInt(eng, 2), kMaxNodesPerRequest))
                 FAIL() << "Unable to fetch node";
         }
 
@@ -1189,6 +1256,64 @@ TEST_F(SHAMapSyncTest, sync)
 
     destination.invariants();
 }
+
+/**
+ * @brief A fixture for the cap of getNodeFat(), with one case of the table as its parameter.
+ */
+struct GetNodeFatCapTest : SHAMapSyncTest, ::testing::WithParamInterface<FatCapCase>
+{
+};
+
+// A reply holds at most maxNodes nodes however the tree below the node asked for fans out, and the
+// nodes that it holds at the call count toward that. The cut keeps the order of the uncapped reply,
+// so the requester receives a prefix of what it would otherwise have been sent and asks for the
+// rest on a later round trip.
+TEST_P(GetNodeFatCapTest, the_reply_does_not_grow_past_max_nodes)
+{
+    static constexpr auto kItemCount = 300uz;
+    static constexpr auto kDepth = 2u;
+
+    auto const& testCase = GetParam();
+
+    TestNodeFamily family{j};
+    SHAMap source{SHAMapType::FREE, family};
+    for (auto i = 0uz; i < kItemCount; ++i)
+        ASSERT_TRUE(source.addItem(SHAMapNodeType::TnAccountState, makeRandomAS()));
+    ASSERT_TRUE(source.setImmutable());
+
+    // Control: with room to spare the same request returns more than the cap.
+    std::vector<SHAMapNodeData> whole;
+    ASSERT_TRUE(source.getNodeFat(SHAMapNodeID(), whole, true, kDepth, kMaxNodesPerRequest));
+    ASSERT_GT(whole.size(), testCase.maxNodes);
+
+    // Each held node has its own content, which no node of the map has. The content is one byte,
+    // so the count of held nodes must fit in it.
+    ASSERT_LE(testCase.heldNodes, std::numeric_limits<std::uint8_t>::max());
+    std::vector<SHAMapNodeData> held;
+    held.reserve(testCase.heldNodes);
+    for (auto i = 0uz; i < testCase.heldNodes; ++i)
+    {
+        held.push_back(
+            {.nodeID = SHAMapNodeID{}, .isLeaf = true, .data = Blob{unsafeCast<std::uint8_t>(i)}});
+    }
+
+    auto reply = held;
+    ASSERT_TRUE(source.getNodeFat(SHAMapNodeID(), reply, true, kDepth, testCase.maxNodes));
+    ASSERT_EQ(reply.size(), testCase.expectedNodes);
+    ASSERT_GE(reply.size(), held.size());
+
+    for (auto i = 0uz; i < held.size(); ++i)
+        expectSameNode(reply[i], held[i]);
+
+    for (auto i = held.size(); i < reply.size(); ++i)
+        expectSameNode(reply[i], whole[i - held.size()]);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    GetNodeFatCap,
+    GetNodeFatCapTest,
+    ::testing::ValuesIn(kFatCapCases),
+    [](::testing::TestParamInfo<FatCapCase> const& info) { return std::string{info.param.name}; });
 
 // The duplicate verdict also answers for a node that did not need to be added, which is the half
 // of incDuplicate()'s contract that "already held" does not cover. addKnownNode() reaches it when

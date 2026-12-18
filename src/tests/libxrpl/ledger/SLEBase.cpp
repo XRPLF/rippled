@@ -1,5 +1,8 @@
 #include <xrpl/ledger/entries/SLEBase.h>
 
+#include <tests/libxrpl/helpers/Account.h>
+#include <tests/libxrpl/helpers/TxTest.h>
+
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ApplyViewImpl.h>
@@ -44,8 +47,6 @@
 #include <xrpl/protocol_autogen/transactions/AccountSet.h>
 
 #include <gtest/gtest.h>
-#include <helpers/Account.h>
-#include <helpers/TxTest.h>
 
 #include <stdexcept>
 #include <tuple>
@@ -210,7 +211,7 @@ TEST_F(SLEBaseTests, adopt_sle)
 
     // Adopting a null SLE is allowed: the assert only fires on a
     // type mismatch, and a null pointer has no type to mismatch.
-    AccountRootEntryR const empty(SLE::const_pointer{}, env.getClosedLedger());
+    AccountRootEntryR const empty(SLE::ConstPointer{}, env.getClosedLedger());
     EXPECT_FALSE(empty.exists());
     EXPECT_EQ(empty.type(), ltACCOUNT_ROOT);
 
@@ -222,7 +223,7 @@ TEST_F(SLEBaseTests, adopt_sle)
 
     // There is deliberately no writable equivalent.
     static_assert(
-        !std::is_constructible_v<AccountRootEntryW, SLE::pointer, ApplyView&>,
+        !std::is_constructible_v<AccountRootEntryW, SLE::Pointer, ApplyView&>,
         "writable entries must not be constructible from a bare SLE");
 }
 

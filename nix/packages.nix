@@ -1,4 +1,4 @@
-# cspell:words boostorg clangbuildanalyzer gnumake nettools truststore
+# cspell:words clangbuildanalyzer gnumake nettools truststore
 {
   pkgs,
   # With the custom glibc, the clang tools (clang-tidy, ...) parse code with the
@@ -15,26 +15,7 @@ let
   llvmVersion = 23;
 
   gccPackage = pkgs."gcc${toString gccVersion}";
-  llvmPackages =
-    let
-      stock = pkgs."llvmPackages_${toString llvmVersion}";
-      # libc++ 22 (macOS 27 SDK) breaks Boost.ICL < 1.92 (boostorg/icl#51); keep the 26 SDK's.
-      # TODO: drop once Boost >= 1.92.0.
-      libcxx = pkgs.darwin.libcxx.overrideAttrs {
-        version = "21.1.6+apple-sdk-${pkgs.apple-sdk_26.version}";
-        inherit (pkgs.apple-sdk_26) src;
-      };
-      clang = stock.clang.override { inherit libcxx; };
-    in
-    if pkgs.stdenv.hostPlatform.isDarwin then
-      stock
-      // {
-        inherit clang;
-        stdenv = pkgs.overrideCC stock.stdenv clang;
-        clang-tools = stock.clang-tools.override { inherit clang; };
-      }
-    else
-      stock;
+  llvmPackages = pkgs."llvmPackages_${toString llvmVersion}";
 
   # Bound explicitly so it tracks llvmPackages above, not the `with pkgs` default.
   # isLinux first: darwin must not evaluate the custom glibc.
@@ -109,6 +90,15 @@ let
       }
     ];
 
+  # Analyses jemalloc heap profiles. Only the script is surfaced: the package
+  # also holds the library and headers, which the build must take from Conan.
+  jeprof = pkgs.linkFarm "jeprof" [
+    {
+      name = "bin/jeprof";
+      path = "${pkgs.jemalloc}/bin/jeprof";
+    }
+  ];
+
   clangToolLinks = mkVersionedToolLinks {
     name = "clang-tools";
     package = clangTools;
@@ -151,6 +141,7 @@ in
       gnumake
       gnupg # needed for signing commits & codecov/codecov-action
       graphviz
+      jeprof
       jq
       less # needed for git diff
       mold

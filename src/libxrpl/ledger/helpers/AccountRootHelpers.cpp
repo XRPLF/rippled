@@ -9,6 +9,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OwnerCounts.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
@@ -181,15 +182,20 @@ adjustOwnerCountSigned(
                 view.adjustOwnerCountHook(sponsorID, sponsorCurrent, sponsorAdjustment);
             }
 
-            auto const sponsorshipSle = view.peek(keylet::sponsorship(sponsorID, accountID));
-            if (sponsorshipSle && adjustment > 0)
+            SponsorshipEntryW sponsorship(sponsorID, accountID, view, j);
+            if (sponsorship && adjustment > 0)
             {
                 // Only decrease the pre-funded ReserveCount on Sponsorship if we assign new
                 // objects. Removing/reassigning ownership of the object doesn't increase
                 // RemainingOwnerCount back. Don't call hook because this counter is not something
                 // that requires reserve (like other sf...OwnerCounts do).
                 adjustOwnerCountImpl(
-                    view, sponsorshipSle, sfRemainingOwnerCount, sponsorID, -adjustment, j);
+                    view,
+                    sponsorship.mutableRawSle(),
+                    sfRemainingOwnerCount,
+                    sponsorID,
+                    -adjustment,
+                    j);
             }
         }
 
@@ -336,7 +342,7 @@ increaseOwnerCount(ApplyViewContext ctx, SLE::Ref accountSle, std::uint32_t coun
     XRPL_ASSERT(
         sponsorExp.has_value(), "xrpl::increaseOwnerCount : sponsor validated before mutation");
 
-    increaseOwnerCount(ctx.view, accountSle, sponsorExp ? *sponsorExp : SLE::pointer(), count, j);
+    increaseOwnerCount(ctx.view, accountSle, sponsorExp ? *sponsorExp : SLE::Pointer(), count, j);
 }
 
 void
@@ -436,9 +442,8 @@ checkReserve(
             if (sponsorSle->getType() != ltACCOUNT_ROOT)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
-            auto const sle = ctx.view.read(
-                keylet::sponsorship(
-                    sponsorSle->getAccountID(sfAccount), accSle->getAccountID(sfAccount)));
+            SponsorshipEntryR const sle(
+                sponsorSle->getAccountID(sfAccount), accSle->getAccountID(sfAccount), ctx.view, j);
 
             // A reserve-sponsored tx must carry a sponsor signature
             // (cosigning path) and/or have a pre-existing sponsorship SLE
@@ -507,7 +512,7 @@ pseudoAccountAddress(ReadView const& view, UInt256 const& pseudoOwnerKey)
         RipeshaHasher rsh;
         auto const hash = sha512Half(i, view.header().parentHash, pseudoOwnerKey);
         rsh(hash.data(), hash.size());
-        AccountID const ret = AccountID::fromRaw(static_cast<RipeshaHasher::result_type>(rsh));
+        AccountID const ret = AccountID::fromRaw(static_cast<RipeshaHasher::ResultType>(rsh));
         if (!view.read(keylet::account(ret)))
             return ret;
     }
@@ -547,7 +552,7 @@ getPseudoAccountFields()
 }
 
 [[nodiscard]] bool
-isPseudoAccount(SLE::const_pointer sleAcct)
+isPseudoAccount(SLE::ConstPointer sleAcct)
 {
     // Intentionally use defensive coding here because it's cheap and makes the
     // semantics of true return value clean.
@@ -557,7 +562,7 @@ isPseudoAccount(SLE::const_pointer sleAcct)
            });
 }
 
-std::expected<SLE::pointer, TER>
+std::expected<SLE::Pointer, TER>
 createPseudoAccount(ApplyView& view, UInt256 const& pseudoOwnerKey, SField const& ownerField)
 {
     [[maybe_unused]]

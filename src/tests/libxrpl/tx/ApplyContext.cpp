@@ -1,5 +1,8 @@
 #include <xrpl/tx/ApplyContext.h>
 
+#include <tests/libxrpl/helpers/Account.h>
+#include <tests/libxrpl/helpers/TxTest.h>
+
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/Ledger.h>
 #include <xrpl/ledger/OpenView.h>
@@ -15,8 +18,6 @@
 #include <xrpl/protocol_autogen/transactions/AccountSet.h>
 
 #include <gtest/gtest.h>
-#include <helpers/Account.h>
-#include <helpers/TxTest.h>
 
 #include <cstdint>
 #include <memory>
@@ -50,7 +51,7 @@ public:
      * @param seq The raw ticket sequence.
      * @return The new entry.
      */
-    SLE::pointer
+    SLE::Pointer
     makeTicket(std::uint32_t seq) const
     {
         auto sle = std::make_shared<SLE>(keylet::ticket(alice.id(), SeqProxy::rawTicket(seq)));
@@ -104,6 +105,7 @@ TEST_F(ApplyContextTests, discard_drops_pending_state_and_keeps_the_context_usab
     ctx.destroyXRP(keptBurn);
     auto const outcome = ctx.apply(tesSUCCESS);
     ASSERT_TRUE(outcome.metadata.has_value());
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access) checked by ASSERT_TRUE above
     EXPECT_FALSE(outcome.metadata->getDeliveredAmount().has_value());
     EXPECT_FALSE(open.exists(keylet::unchecked(stale->key())));
     EXPECT_TRUE(open.exists(keylet::unchecked(fresh->key())));
