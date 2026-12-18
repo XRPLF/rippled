@@ -71,3 +71,8 @@ function(xrpl_add_crate name)
 endfunction()
 
 xrpl_add_crate(rs_hello_world CRATE rs_hello_world FILES lib.rs)
+
+# rs_digest has no cxxbridge target, so it takes the option itself.
+if(have_no_warn_duplicate_libraries)
+    target_link_options(rs_digest INTERFACE -Wl,-no_warn_duplicate_libraries)
+endif()
