@@ -42,12 +42,6 @@ set_source_files_properties(
     protocol/BuildInfo.cpp
     PROPERTIES COMPILE_DEFINITIONS XRPLD_VERSION="${XRPLD_VERSION}"
 )
-# Keep digest.cpp out of the unity sources. Another file in the same unity
-# source could include OpenSSL before its OPENSSL_SUPPRESS_DEPRECATED define.
-set_source_files_properties(
-    protocol/digest.cpp
-    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
-)
 
 # Level 05
 xrpl_add_module(xrpl protocol_autogen)
@@ -178,9 +172,3 @@ foreach(module IN LISTS module_dirs)
     endif()
     target_link_libraries(xrpl.libxrpl PUBLIC xrpl.libxrpl.${module})
 endforeach()
-
-# With the Rust crates, SHA-256 and SHA-512 use the RustCrypto sha2 kernels.
-if(rust)
-    target_compile_definitions(xrpl.libxrpl.protocol PRIVATE XRPL_DIGEST_RUST)
-    target_link_libraries(xrpl.libxrpl PUBLIC rs_digest)
-endif()

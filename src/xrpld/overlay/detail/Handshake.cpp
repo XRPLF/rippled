@@ -142,8 +142,6 @@ hashLastMessage(SSL const* ssl, size_t (*get)(const SSL*, void*, size_t))
     if (len < kSslMinimumFinishedLength)
         return std::nullopt;
 
-    Sha512Hasher const h;
-
     BaseUInt<512> cookie;
     SHA512(buf, len, cookie.data());
     return cookie;

@@ -15,6 +15,8 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 using namespace xrpl;
@@ -311,25 +313,63 @@ TYPED_TEST(DigestTest, random_pieces)
     }
 }
 
-TYPED_TEST(DigestTest, copy_continues_the_message)
+TYPED_TEST(DigestTest, move_continues_the_message)
 {
+    static_assert(std::is_nothrow_move_constructible_v<TypeParam>);
+    static_assert(std::is_nothrow_move_assignable_v<TypeParam>);
     // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
     std::mt19937_64 rng(3);
     for (auto i = 0uz; i < 500; ++i)
     {
         auto const m = randomBytes(rng, (rng() % 1000) + 1);
         auto const cut = static_cast<std::size_t>(rng() % m.size());
+        auto const expected = referenceDigest(HasherInfo<TypeParam>::kName, m);
+
         TypeParam original;
         original(m.data(), cut);
-        TypeParam copy = original;
+        TypeParam constructed = std::move(original);
+        constructed(m.data() + cut, m.size() - cut);
+        ASSERT_EQ(
+            boost::algorithm::to_lower_copy(
+                strHex(static_cast<TypeParam::ResultType>(constructed))),
+            expected);
+
+        // The target of the assignment has its own message, which the assignment replaces.
+        TypeParam source;
+        source(m.data(), cut);
+        TypeParam assigned;
+        assigned(m.data(), m.size());
+        assigned = std::move(source);
+        assigned(m.data() + cut, m.size() - cut);
+        ASSERT_EQ(
+            boost::algorithm::to_lower_copy(strHex(static_cast<TypeParam::ResultType>(assigned))),
+            expected);
+    }
+}
+
+// The SHA-256 and SHA-512 hashers own an OpenSSL context, so they have no copy operations.
+static_assert(!std::is_copy_constructible_v<Sha256Hasher>);
+static_assert(!std::is_copy_assignable_v<Sha256Hasher>);
+static_assert(!std::is_copy_constructible_v<Sha512Hasher>);
+static_assert(!std::is_copy_assignable_v<Sha512Hasher>);
+
+TEST(DigestCopyTest, ripemd160_copy_continues_the_message)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
+    std::mt19937_64 rng(6);
+    for (auto i = 0uz; i < 500; ++i)
+    {
+        auto const m = randomBytes(rng, (rng() % 1000) + 1);
+        auto const cut = static_cast<std::size_t>(rng() % m.size());
+        Ripemd160Hasher original;
+        original(m.data(), cut);
+        Ripemd160Hasher copy = original;
         original(m.data() + cut, m.size() - cut);
         copy(m.data() + cut, m.size() - cut);
-        auto const a = static_cast<TypeParam::ResultType>(original);
-        auto const b = static_cast<TypeParam::ResultType>(copy);
+        auto const a = static_cast<Ripemd160Hasher::ResultType>(original);
+        auto const b = static_cast<Ripemd160Hasher::ResultType>(copy);
         ASSERT_EQ(a, b);
-        ASSERT_EQ(
-            boost::algorithm::to_lower_copy(strHex(a)),
-            referenceDigest(HasherInfo<TypeParam>::kName, m));
+        ASSERT_EQ(boost::algorithm::to_lower_copy(strHex(a)), referenceDigest("RIPEMD160", m));
     }
 }
 
@@ -359,4 +399,19 @@ TEST(DigestComposedTest, sha512_half_is_the_first_half_of_sha512)
     auto const half = static_cast<Sha512HalfHasher::ResultType>(h);
     auto const full = referenceDigest("SHA512", m);
     EXPECT_EQ(boost::algorithm::to_lower_copy(strHex(half)), full.substr(0, 64));
+}
+
+TEST(DigestComposedTest, secure_sha512_half_matches_sha512_half)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
+    std::mt19937_64 rng(7);
+    auto const m = randomBytes(rng, 16);
+    Sha512HalfHasher h;
+    h(m.data(), m.size());
+    Sha512HalfHasherS secure;
+    secure(m.data(), m.size());
+    EXPECT_EQ(
+        static_cast<Sha512HalfHasherS::ResultType>(secure),
+        static_cast<Sha512HalfHasher::ResultType>(h));
+    EXPECT_EQ(sha512HalfS(m), sha512Half(m));
 }

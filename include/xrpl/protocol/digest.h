@@ -5,12 +5,34 @@
 
 #include <boost/endian/conversion.hpp>
 
+#include <openssl/types.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <type_traits>
+#include <memory>
 
 namespace xrpl {
+
+namespace detail {
+
+/**
+ * @brief Frees an OpenSSL digest context.
+ */
+struct EvpMdCtxDeleter
+{
+    /**
+     * @brief Free a context. OpenSSL clears the hash state before it releases the memory.
+     *
+     * @param ctx The context. May be null.
+     */
+    void
+    operator()(EVP_MD_CTX* ctx) const noexcept;
+};
+
+using EvpMdCtxPtr = std::unique_ptr<EVP_MD_CTX, EvpMdCtxDeleter>;
+
+}  // namespace detail
 
 /**
  * Message digest functions used in the codebase
@@ -67,13 +89,17 @@ public:
 /**
  * @brief SHA-512 digest.
  *
- * The state is a fixed-size buffer inside the object, so the hasher needs no heap and a copy
- * continues the same message.
+ * The hasher owns an OpenSSL digest context on the heap, which holds the state. The hasher can be
+ * moved but not copied. A moved-from hasher can only be destroyed or assigned to. OpenSSL clears
+ * the state when the hasher is destroyed.
+ *
+ * @note If OpenSSL fails (for example, no memory for the context), the hasher stops the process
+ *       with logicError. It never returns a wrong digest.
  */
 struct Sha512Hasher
 {
 private:
-    alignas(std::uint64_t) unsigned char ctx_[216]{};
+    detail::EvpMdCtxPtr ctx_;
 
 public:
     static constexpr auto kEndian = boost::endian::order::native;
@@ -107,13 +133,17 @@ public:
 /**
  * @brief SHA-256 digest.
  *
- * The state is a fixed-size buffer inside the object, so the hasher needs no heap and a copy
- * continues the same message.
+ * The hasher owns an OpenSSL digest context on the heap, which holds the state. The hasher can be
+ * moved but not copied. A moved-from hasher can only be destroyed or assigned to. OpenSSL clears
+ * the state when the hasher is destroyed.
+ *
+ * @note If OpenSSL fails (for example, no memory for the context), the hasher stops the process
+ *       with logicError. It never returns a wrong digest.
  */
 struct Sha256Hasher
 {
 private:
-    alignas(std::uint64_t) unsigned char ctx_[112]{};
+    detail::EvpMdCtxPtr ctx_;
 
 public:
     static constexpr auto kEndian = boost::endian::order::native;
@@ -209,7 +239,9 @@ namespace detail {
  * The SHA512-Half is the first 256 bits of the
  * SHA-512 digest of the message.
  *
- * @tparam Secure If true, the destructor clears the hasher state with secureErase.
+ * The SHA-512 hasher clears its state when it is destroyed, for both values of Secure.
+ *
+ * @tparam Secure If true, the hasher also clears its temporary copy of the full SHA-512 digest.
  */
 template <bool Secure>
 struct BasicSha512HalfHasher
@@ -221,11 +253,6 @@ public:
     static constexpr auto kEndian = boost::endian::order::big;
 
     using ResultType = UInt256;
-
-    ~BasicSha512HalfHasher()
-    {
-        erase(std::integral_constant<bool, Secure>{});
-    }
 
     /**
      * @brief Append bytes to the message.
@@ -247,26 +274,11 @@ public:
     explicit
     operator ResultType() noexcept
     {
-        auto const digest = Sha512Hasher::ResultType(h_);
-        return ResultType::fromVoid(digest.data());
-    }
-
-private:
-    /**
-     * @brief Keep the hasher state, for the non-secure hasher.
-     */
-    void
-    erase(std::false_type)
-    {
-    }
-
-    /**
-     * @brief Clear the hasher state, for the secure hasher.
-     */
-    void
-    erase(std::true_type)
-    {
-        secureErase(&h_, sizeof(h_));
+        auto digest = Sha512Hasher::ResultType(h_);
+        auto const half = ResultType::fromVoid(digest.data());
+        if constexpr (Secure)
+            secureErase(digest.data(), digest.size());
+        return half;
     }
 };
 

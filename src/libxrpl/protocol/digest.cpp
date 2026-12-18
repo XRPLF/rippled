@@ -21,15 +21,13 @@
 
 #include <xrpl/protocol/digest.h>
 
+#include <xrpl/basics/contract.h>
+#include <xrpl/beast/utility/instrumentation.h>
+
 #include <boost/endian/conversion.hpp>
 
-#ifndef XRPL_DIGEST_RUST
-// Without the Rust kernels, SHA-256 and SHA-512 use the low-level OpenSSL functions. These are
-// deprecated, but the EVP replacements are slower for the small inputs hashed here. This define
-// must come before the first OpenSSL header.
-#define OPENSSL_SUPPRESS_DEPRECATED
-#include <openssl/sha.h>
-#endif
+#include <openssl/core_names.h>
+#include <openssl/evp.h>
 
 #include <array>
 #include <bit>
@@ -37,41 +35,8 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <string>
 #include <type_traits>
-
-#ifdef XRPL_DIGEST_RUST
-// The names are the C symbols of the crates/digest Rust library.
-// NOLINTBEGIN(readability-identifier-naming)
-extern "C" {
-
-/**
- * @brief Process complete 64-byte blocks with the SHA-256 compression function.
- *
- * Implemented in the crates/digest Rust library with the RustCrypto sha2 kernels, which select
- * the hardware code for the CPU at run time.
- *
- * @param state The 8 state words, updated in place.
- * @param blocks The blocks. May be null if count is zero.
- * @param count The number of blocks.
- */
-void
-xrpl_sha256_compress(std::uint32_t* state, unsigned char const* blocks, std::size_t count);
-
-/**
- * @brief Process complete 128-byte blocks with the SHA-512 compression function.
- *
- * Implemented in the crates/digest Rust library with the RustCrypto sha2 kernels, which select
- * the hardware code for the CPU at run time.
- *
- * @param state The 8 state words, updated in place.
- * @param blocks The blocks. May be null if count is zero.
- * @param count The number of blocks.
- */
-void
-xrpl_sha512_compress(std::uint64_t* state, unsigned char const* blocks, std::size_t count);
-}
-// NOLINTEND(readability-identifier-naming)
-#endif
 
 namespace xrpl {
 
@@ -486,197 +451,83 @@ ripemd160Transform(std::uint32_t* s, unsigned char const* block) noexcept
     s[4] = t + b1 + c2;
 }
 
-/**
- * @brief The constants of RIPEMD-160 for the message framing.
- */
-struct Ripemd160Algorithm
-{
-    using Word = std::uint32_t;
-    static constexpr std::size_t kBlockSize = 64;
-    static constexpr std::size_t kLengthSize = 8;
-    static constexpr std::size_t kDigestWords = 5;
-    static constexpr auto kOrder = boost::endian::order::little;
-    static constexpr auto kInit = std::to_array<Word>({
-        0x67452301,
-        0xEFCDAB89,
-        0x98BADCFE,
-        0x10325476,
-        0xC3D2E1F0,
-    });
-
-    /**
-     * @brief Process complete blocks.
-     *
-     * @param state The state words, updated in place.
-     * @param blocks The blocks.
-     * @param count The number of blocks.
-     */
-    static void
-    compress(Word* state, unsigned char const* blocks, std::size_t count) noexcept
-    {
-        for (auto i = 0uz; i < count; ++i)
-            ripemd160Transform(state, blocks + (i * kBlockSize));
-    }
-};
-
-#ifdef XRPL_DIGEST_RUST
-
-// SHA-256 and SHA-512 from FIPS 180-4, "Secure Hash Standard (SHS)".
+constexpr std::size_t kRipemd160BlockSize = 64;
+constexpr std::size_t kRipemd160LengthSize = 8;
 
 /**
- * @brief The constants of SHA-256 for the message framing.
+ * @brief The state of a RIPEMD-160 message that is being hashed.
  */
-struct Sha256Algorithm
+struct Ripemd160State
 {
-    using Word = std::uint32_t;
-    static constexpr std::size_t kBlockSize = 64;
-    static constexpr std::size_t kLengthSize = 8;
-    static constexpr std::size_t kDigestWords = 8;
-    static constexpr auto kOrder = boost::endian::order::big;
-    static constexpr auto kInit = std::to_array<Word>({
-        0x6a09e667,
-        0xbb67ae85,
-        0x3c6ef372,
-        0xa54ff53a,
-        0x510e527f,
-        0x9b05688c,
-        0x1f83d9ab,
-        0x5be0cd19,
-    });
-
-    /**
-     * @brief Process complete blocks.
-     *
-     * @param state The state words, updated in place.
-     * @param blocks The blocks.
-     * @param count The number of blocks.
-     */
-    static void
-    compress(Word* state, unsigned char const* blocks, std::size_t count) noexcept
-    {
-        xrpl_sha256_compress(state, blocks, count);
-    }
-};
-
-/**
- * @brief The constants of SHA-512 for the message framing.
- */
-struct Sha512Algorithm
-{
-    using Word = std::uint64_t;
-    static constexpr std::size_t kBlockSize = 128;
-    static constexpr std::size_t kLengthSize = 16;
-    static constexpr std::size_t kDigestWords = 8;
-    static constexpr auto kOrder = boost::endian::order::big;
-    static constexpr auto kInit = std::to_array<Word>({
-        0x6a09e667f3bcc908,
-        0xbb67ae8584caa73b,
-        0x3c6ef372fe94f82b,
-        0xa54ff53a5f1d36f1,
-        0x510e527fade682d1,
-        0x9b05688c2b3e6c1f,
-        0x1f83d9abfb41bd6b,
-        0x5be0cd19137e2179,
-    });
-
-    /**
-     * @brief Process complete blocks.
-     *
-     * @param state The state words, updated in place.
-     * @param blocks The blocks.
-     * @param count The number of blocks.
-     */
-    static void
-    compress(Word* state, unsigned char const* blocks, std::size_t count) noexcept
-    {
-        xrpl_sha512_compress(state, blocks, count);
-    }
-};
-
-#endif
-
-/**
- * @brief The state of a message that is being hashed.
- *
- * @tparam Algorithm The constants and the compression function of the hash.
- */
-template <class Algorithm>
-struct HashState
-{
-    std::array<typename Algorithm::Word, Algorithm::kInit.size()> words;
-    std::array<unsigned char, Algorithm::kBlockSize> buffer;
-    std::uint64_t length;  // The number of bytes appended so far. Messages stay below 2^64 bytes.
+    std::array<std::uint32_t, 5> words;
+    std::array<unsigned char, kRipemd160BlockSize> buffer;
+    std::uint64_t length;  // The number of bytes appended so far. Messages stay below 2^61 bytes.
 };
 
 /**
  * @brief Start a new message in the storage of a hasher.
  *
- * @tparam Algorithm The constants and the compression function of the hash.
  * @tparam Size The size of the storage.
  * @param ctx The storage of the hasher.
  */
-template <class Algorithm, std::size_t Size>
+template <std::size_t Size>
 void
 startMessage(unsigned char (&ctx)[Size]) noexcept
 {
-    using State = HashState<Algorithm>;
-    static_assert(sizeof(State) <= Size);
-    static_assert(alignof(State) <= alignof(std::uint64_t));
-    static_assert(std::is_trivially_copyable_v<State>);
-    ::new (static_cast<void*>(ctx)) State{Algorithm::kInit, {}, 0};
+    static_assert(sizeof(Ripemd160State) <= Size);
+    static_assert(alignof(Ripemd160State) <= alignof(std::uint64_t));
+    static_assert(std::is_trivially_copyable_v<Ripemd160State>);
+    ::new (static_cast<void*>(ctx)) Ripemd160State{
+        .words = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0},
+        .buffer = {},
+        .length = 0,
+    };
 }
 
 /**
  * @brief Return the state in the storage of a hasher.
  *
- * @tparam Algorithm The constants and the compression function of the hash.
  * @tparam Size The size of the storage.
  * @param ctx The storage of the hasher, after startMessage.
  * @return The state.
  */
-template <class Algorithm, std::size_t Size>
-HashState<Algorithm>&
+template <std::size_t Size>
+Ripemd160State&
 stateOf(unsigned char (&ctx)[Size]) noexcept
 {
-    return *std::launder(reinterpret_cast<HashState<Algorithm>*>(ctx));
+    return *std::launder(reinterpret_cast<Ripemd160State*>(ctx));
 }
 
 /**
  * @brief Append bytes to a message.
  *
- * @tparam Algorithm The constants and the compression function of the hash.
  * @param state The state of the message.
  * @param data The bytes to append. May be null if size is zero.
  * @param size The number of bytes to append.
  */
-template <class Algorithm>
 void
-appendBytes(HashState<Algorithm>& state, void const* data, std::size_t size) noexcept
+appendBytes(Ripemd160State& state, void const* data, std::size_t size) noexcept
 {
     if (size == 0)
         return;
     auto const* p = static_cast<unsigned char const*>(data);
-    auto const used = static_cast<std::size_t>(state.length % Algorithm::kBlockSize);
+    auto const used = static_cast<std::size_t>(state.length % kRipemd160BlockSize);
     state.length += size;
     if (used != 0)
     {
-        auto const free = Algorithm::kBlockSize - used;
+        auto const free = kRipemd160BlockSize - used;
         if (size < free)
         {
             std::memcpy(state.buffer.data() + used, p, size);
             return;
         }
         std::memcpy(state.buffer.data() + used, p, free);
-        Algorithm::compress(state.words.data(), state.buffer.data(), 1);
+        ripemd160Transform(state.words.data(), state.buffer.data());
         p += free;
         size -= free;
     }
-    if (auto const blocks = size / Algorithm::kBlockSize; blocks != 0)
-    {
-        Algorithm::compress(state.words.data(), p, blocks);
-        p += blocks * Algorithm::kBlockSize;
-        size -= blocks * Algorithm::kBlockSize;
-    }
+    for (; size >= kRipemd160BlockSize; p += kRipemd160BlockSize, size -= kRipemd160BlockSize)
+        ripemd160Transform(state.words.data(), p);
     if (size != 0)
         std::memcpy(state.buffer.data(), p, size);
 }
@@ -684,48 +535,37 @@ appendBytes(HashState<Algorithm>& state, void const* data, std::size_t size) noe
 /**
  * @brief Pad a message, process the last blocks, and return the digest.
  *
- * The padding is the same for the three algorithms: one 0x80 byte, zero bytes, and the message
- * length in bits at the end of the last block. FIPS 180-4, "Padding the Message", describes it
- * for SHA-256 and SHA-512 (big-endian length). RIPEMD-160 stores the length little-endian.
+ * The padding is one 0x80 byte, zero bytes, and the message length in bits (little-endian) in the
+ * last 8 bytes of the last block.
  *
- * @tparam Algorithm The constants and the compression function of the hash.
  * @param state The state of the message. It is finished afterwards.
  * @return The digest.
  */
-template <class Algorithm>
-std::array<std::uint8_t, Algorithm::kDigestWords * sizeof(typename Algorithm::Word)>
-finishMessage(HashState<Algorithm>& state) noexcept
+Ripemd160Hasher::ResultType
+finishMessage(Ripemd160State& state) noexcept
 {
-    using boost::endian::conditional_reverse;
-    using boost::endian::order;
-    constexpr auto kBlock = Algorithm::kBlockSize;
+    constexpr auto kBlock = kRipemd160BlockSize;
 
     auto pos = static_cast<std::size_t>(state.length % kBlock);
     state.buffer[pos++] = 0x80;
-    if (pos > kBlock - Algorithm::kLengthSize)
+    if (pos > kBlock - kRipemd160LengthSize)
     {
         std::memset(state.buffer.data() + pos, 0, kBlock - pos);
-        Algorithm::compress(state.words.data(), state.buffer.data(), 1);
+        ripemd160Transform(state.words.data(), state.buffer.data());
         pos = 0;
     }
     std::memset(state.buffer.data() + pos, 0, kBlock - pos);
-    // The length in bits is the byte count times 8. Its low 64 bits are in the last 8 bytes of the
-    // block. The SHA-512 length field is 16 bytes wide, and its first 8 bytes get the high bits.
-    std::uint64_t const bits =
-        conditional_reverse<order::native, Algorithm::kOrder>(state.length << 3);
-    std::memcpy(state.buffer.data() + kBlock - sizeof(bits), &bits, sizeof(bits));
-    if constexpr (Algorithm::kLengthSize > sizeof(bits))
-    {
-        std::uint64_t const high =
-            conditional_reverse<order::native, Algorithm::kOrder>(state.length >> 61);
-        std::memcpy(state.buffer.data() + kBlock - Algorithm::kLengthSize, &high, sizeof(high));
-    }
-    Algorithm::compress(state.words.data(), state.buffer.data(), 1);
+    // The length in bits is the byte count times 8.
+    std::uint64_t const bits = boost::endian::native_to_little(state.length << 3);
+    static_assert(sizeof(bits) == kRipemd160LengthSize);
+    std::memcpy(state.buffer.data() + kBlock - kRipemd160LengthSize, &bits, sizeof(bits));
+    ripemd160Transform(state.words.data(), state.buffer.data());
 
-    std::array<std::uint8_t, Algorithm::kDigestWords * sizeof(typename Algorithm::Word)> digest{};
-    for (auto i = 0uz; i < Algorithm::kDigestWords; ++i)
+    Ripemd160Hasher::ResultType digest{};
+    static_assert(sizeof(state.words) == sizeof(digest));
+    for (auto i = 0uz; i < state.words.size(); ++i)
     {
-        auto const word = conditional_reverse<order::native, Algorithm::kOrder>(state.words[i]);
+        auto const word = boost::endian::native_to_little(state.words[i]);
         std::memcpy(digest.data() + (i * sizeof(word)), &word, sizeof(word));
     }
     return digest;
@@ -737,103 +577,151 @@ finishMessage(HashState<Algorithm>& state) noexcept
 
 Ripemd160Hasher::Ripemd160Hasher()
 {
-    startMessage<Ripemd160Algorithm>(ctx_);
+    startMessage(ctx_);
 }
 
 void
 Ripemd160Hasher::operator()(void const* data, std::size_t size) noexcept
 {
-    appendBytes(stateOf<Ripemd160Algorithm>(ctx_), data, size);
+    appendBytes(stateOf(ctx_), data, size);
 }
 
 Ripemd160Hasher::
 operator ResultType() noexcept
 {
-    return finishMessage(stateOf<Ripemd160Algorithm>(ctx_));
+    return finishMessage(stateOf(ctx_));
 }
 
 //------------------------------------------------------------------------------
 
-#ifdef XRPL_DIGEST_RUST
+namespace {
 
-Sha512Hasher::Sha512Hasher()
+/**
+ * @brief Fetch a digest algorithm from OpenSSL.
+ *
+ * @param name The OpenSSL name of the digest.
+ * @return The algorithm. It is never freed, so that a hasher can also run during static
+ *         destruction.
+ */
+EVP_MD const*
+fetchDigest(char const* name) noexcept
 {
-    startMessage<Sha512Algorithm>(ctx_);
+    EVP_MD const* const md = EVP_MD_fetch(nullptr, name, nullptr);
+    if (md == nullptr)
+        logicError(std::string("EVP_MD_fetch failed for ") + name);  // LCOV_EXCL_LINE
+    return md;
+}
+
+/**
+ * @brief Return the SHA-256 algorithm, fetched once.
+ *
+ * @return The algorithm.
+ */
+EVP_MD const*
+sha256Algorithm() noexcept
+{
+    static EVP_MD const* const kAlgorithm = fetchDigest(OSSL_DIGEST_NAME_SHA2_256);
+    return kAlgorithm;
+}
+
+/**
+ * @brief Return the SHA-512 algorithm, fetched once.
+ *
+ * @return The algorithm.
+ */
+EVP_MD const*
+sha512Algorithm() noexcept
+{
+    static EVP_MD const* const kAlgorithm = fetchDigest(OSSL_DIGEST_NAME_SHA2_512);
+    return kAlgorithm;
+}
+
+/**
+ * @brief Make a digest context and start a new message.
+ *
+ * @param algorithm The digest algorithm.
+ * @return The context.
+ */
+detail::EvpMdCtxPtr
+startDigest(EVP_MD const* algorithm) noexcept
+{
+    detail::EvpMdCtxPtr ctx(EVP_MD_CTX_new());
+    if (ctx == nullptr || EVP_DigestInit_ex2(ctx.get(), algorithm, nullptr) != 1)
+        logicError("EVP_DigestInit_ex2 failed");  // LCOV_EXCL_LINE
+    return ctx;
+}
+
+/**
+ * @brief Append bytes to the message of a digest context.
+ *
+ * @param ctx The context of a hasher that is not finished and not moved from.
+ * @param data The bytes to append. May be null if size is zero.
+ * @param size The number of bytes to append.
+ */
+void
+appendToDigest(detail::EvpMdCtxPtr const& ctx, void const* data, std::size_t size) noexcept
+{
+    XRPL_ASSERT(ctx != nullptr, "xrpl::appendToDigest : hasher has a context");
+    if (EVP_DigestUpdate(ctx.get(), data, size) != 1)
+        logicError("EVP_DigestUpdate failed");  // LCOV_EXCL_LINE
+}
+
+/**
+ * @brief Finish the message of a digest context and return its digest.
+ *
+ * @tparam Digest The array type for the digest of the algorithm that the context was started with.
+ * @param ctx The context of a hasher that is not finished and not moved from.
+ * @return The digest.
+ */
+template <class Digest>
+Digest
+finishDigest(detail::EvpMdCtxPtr const& ctx) noexcept
+{
+    XRPL_ASSERT(ctx != nullptr, "xrpl::finishDigest : hasher has a context");
+    Digest digest{};
+    if (EVP_DigestFinal_ex(ctx.get(), digest.data(), nullptr) != 1)
+        logicError("EVP_DigestFinal_ex failed");  // LCOV_EXCL_LINE
+    return digest;
+}
+
+}  // namespace
+
+void
+detail::EvpMdCtxDeleter::operator()(EVP_MD_CTX* ctx) const noexcept
+{
+    EVP_MD_CTX_free(ctx);
+}
+
+Sha512Hasher::Sha512Hasher() : ctx_(startDigest(sha512Algorithm()))
+{
 }
 
 void
 Sha512Hasher::operator()(void const* data, std::size_t size) noexcept
 {
-    appendBytes(stateOf<Sha512Algorithm>(ctx_), data, size);
+    appendToDigest(ctx_, data, size);
 }
 
 Sha512Hasher::
 operator ResultType() noexcept
 {
-    return finishMessage(stateOf<Sha512Algorithm>(ctx_));
+    return finishDigest<ResultType>(ctx_);
 }
 
-Sha256Hasher::Sha256Hasher()
+Sha256Hasher::Sha256Hasher() : ctx_(startDigest(sha256Algorithm()))
 {
-    startMessage<Sha256Algorithm>(ctx_);
 }
 
 void
 Sha256Hasher::operator()(void const* data, std::size_t size) noexcept
 {
-    appendBytes(stateOf<Sha256Algorithm>(ctx_), data, size);
+    appendToDigest(ctx_, data, size);
 }
 
 Sha256Hasher::
 operator ResultType() noexcept
 {
-    return finishMessage(stateOf<Sha256Algorithm>(ctx_));
+    return finishDigest<ResultType>(ctx_);
 }
-
-#else
-
-Sha512Hasher::Sha512Hasher()
-{
-    static_assert(sizeof(SHA512_CTX) <= sizeof(ctx_));
-    static_assert(alignof(SHA512_CTX) <= alignof(std::uint64_t));
-    SHA512_Init(reinterpret_cast<SHA512_CTX*>(ctx_));
-}
-
-void
-Sha512Hasher::operator()(void const* data, std::size_t size) noexcept
-{
-    SHA512_Update(reinterpret_cast<SHA512_CTX*>(ctx_), data, size);
-}
-
-Sha512Hasher::
-operator ResultType() noexcept
-{
-    ResultType digest{};
-    SHA512_Final(digest.data(), reinterpret_cast<SHA512_CTX*>(ctx_));
-    return digest;
-}
-
-Sha256Hasher::Sha256Hasher()
-{
-    static_assert(sizeof(SHA256_CTX) <= sizeof(ctx_));
-    static_assert(alignof(SHA256_CTX) <= alignof(std::uint64_t));
-    SHA256_Init(reinterpret_cast<SHA256_CTX*>(ctx_));
-}
-
-void
-Sha256Hasher::operator()(void const* data, std::size_t size) noexcept
-{
-    SHA256_Update(reinterpret_cast<SHA256_CTX*>(ctx_), data, size);
-}
-
-Sha256Hasher::
-operator ResultType() noexcept
-{
-    ResultType digest{};
-    SHA256_Final(digest.data(), reinterpret_cast<SHA256_CTX*>(ctx_));
-    return digest;
-}
-
-#endif
 
 }  // namespace xrpl
