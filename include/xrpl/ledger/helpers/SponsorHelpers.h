@@ -53,7 +53,7 @@ std::optional<AccountID>
 getTxReserveSponsorID(STTx const& tx);
 
 /**
- * Return a mutable SLE for the transaction's reserve sponsor account.
+ * Return the writable entry of the transaction's reserve sponsor account.
  *
  * @param ctx The apply-view context (view + tx)
  * @param j The journal that the returned entry logs to
@@ -65,7 +65,7 @@ std::expected<std::optional<AccountRootEntryW>, TER>
 getTxReserveSponsor(ApplyViewContext ctx, beast::Journal j);
 
 /**
- * Return a read-only SLE for the transaction's reserve sponsor account.
+ * Return the read-only entry of the transaction's reserve sponsor account.
  *
  * @param view The ledger read view
  * @param tx   The transaction to inspect
@@ -103,7 +103,7 @@ std::optional<AccountID>
 getLedgerEntryReserveSponsorID(SLE::ConstRef sle, SF_ACCOUNT const& field = sfSponsor);
 
 /**
- * Return a mutable SLE for the reserve sponsor recorded on a ledger entry.
+ * Return the writable entry of the reserve sponsor recorded on a ledger entry.
  *
  * Reads the sponsor AccountID from @p field on @p sle and peeks the
  * corresponding account root in @p view.
@@ -112,7 +112,8 @@ getLedgerEntryReserveSponsorID(SLE::ConstRef sle, SF_ACCOUNT const& field = sfSp
  * @param sle   The ledger entry whose sponsor field is inspected
  * @param j     The journal that the returned entry logs to
  * @param field The field that holds the sponsor AccountID (defaults to sfSponsor)
- * @return The sponsor account entry, or nullopt if the entry is unsponsored.
+ * @return The sponsor account entry, or nullopt if the entry is unsponsored or the sponsor account
+ *         does not exist.
  */
 std::optional<AccountRootEntryW>
 getLedgerEntryReserveSponsor(
