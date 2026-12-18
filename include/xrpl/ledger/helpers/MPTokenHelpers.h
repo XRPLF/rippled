@@ -135,6 +135,15 @@ transferRate(ReadView const& view, MPTID const& issuanceID);
 //
 //------------------------------------------------------------------------------
 
+/**
+ * Checks whether a holding of an MPT may be added.
+ *
+ * @param view The ledger to read.
+ * @param mptIssue The MPT to hold.
+ * @return tesSUCCESS if a holding may be added, tecOBJECT_NOT_FOUND if the
+ *         issuance does not exist, or tecNO_AUTH if lsfMPTCanTransfer is not
+ *         set on the issuance.
+ */
 [[nodiscard]] TER
 canAddHolding(ReadView const& view, MPTIssue const& mptIssue);
 
