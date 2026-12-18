@@ -457,15 +457,25 @@ public:
      * through the entry after eraseFromView() would land in transaction
      * metadata with no diagnostic at all.
      *
+     * @param eraseMode EraseMode::Persistent records the key as a persistent
+     *        erase; EraseMode::Normal erases without recording it.
+     *
      * @throws std::logic_error if exists() is false.
      */
     void
-    eraseFromView()
+    eraseFromView(EraseMode eraseMode = EraseMode::Normal)
         requires kIsWritable
     {
         if (!exists())
             Throw<std::logic_error>("xrpl::SLEBase::eraseFromView : entry does not exist");
-        view_->erase(sle_);
+        if (eraseMode == EraseMode::Persistent)
+        {
+            view_->erasePersistent(sle_);
+        }
+        else
+        {
+            view_->erase(sle_);
+        }
         sle_ = nullptr;
     }
 

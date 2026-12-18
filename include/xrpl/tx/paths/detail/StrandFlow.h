@@ -9,8 +9,8 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/PaymentSandbox.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/OfferEntry.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
-#include <xrpl/ledger/helpers/OfferHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Concepts.h>
 #include <xrpl/protocol/Feature.h>
@@ -910,13 +910,11 @@ flow(
                 // entries again after a tec reset, so only a removal that does
                 // not depend on this transaction is persistent.
                 bool const persistent = !fix360Enabled || (keepOnFail && !selfCrossed.contains(o));
-                if (auto const ok = sb.peek(keylet::offer(o)))
+                if (OfferEntryW ok(o, sb, j); ok)
                 {
-                    offerDelete(
-                        sb,
-                        ok,
-                        j,
-                        {.eraseMode = persistent ? EraseMode::Persistent : EraseMode::Normal});
+                    // TODO: Handle the result of removeFromLedger (XRPLF/xrpld#8979).
+                    std::ignore =
+                        ok.removeFromLedger(persistent ? EraseMode::Persistent : EraseMode::Normal);
                 }
                 else if (persistent)
                 {

@@ -22,7 +22,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/Sandbox.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
-#include <xrpl/ledger/helpers/OfferHelpers.h>
+#include <xrpl/ledger/entries/OfferEntry.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
@@ -634,7 +634,7 @@ public:
         // A normal erase records nothing.
         {
             Sandbox sb(&av);
-            BEAST_EXPECT(isTesSuccess(offerDelete(sb, sb.peek(k), j)));
+            BEAST_EXPECT(isTesSuccess(OfferEntryW(k.key, sb, j).removeFromLedger()));
             BEAST_EXPECT(sb.persistentKeys().empty());
         }
 
@@ -642,7 +642,7 @@ public:
         {
             Sandbox sb(&av);
             BEAST_EXPECT(
-                isTesSuccess(offerDelete(sb, sb.peek(k), j, {.eraseMode = EraseMode::Persistent})));
+                isTesSuccess(OfferEntryW(k.key, sb, j).removeFromLedger(EraseMode::Persistent)));
             BEAST_EXPECT(sb.persistentKeys().contains(k.key));
         }
         BEAST_EXPECT(av.persistentKeys().empty());
@@ -655,7 +655,7 @@ public:
             {
                 PaymentSandbox inner(&outer);
                 BEAST_EXPECT(isTesSuccess(
-                    offerDelete(inner, inner.peek(k), j, {.eraseMode = EraseMode::Persistent})));
+                    OfferEntryW(k.key, inner, j).removeFromLedger(EraseMode::Persistent)));
                 inner.apply(outer);
             }
             BEAST_EXPECT(outer.persistentKeys().contains(k.key));
@@ -670,7 +670,7 @@ public:
             {
                 Sandbox sb(&av2);
                 BEAST_EXPECT(isTesSuccess(
-                    offerDelete(sb, sb.peek(k), j, {.eraseMode = EraseMode::Persistent})));
+                    OfferEntryW(k.key, sb, j).removeFromLedger(EraseMode::Persistent)));
                 sb.apply(av2);
             }
             BEAST_EXPECT(av2.persistentKeys().contains(k.key));

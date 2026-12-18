@@ -3,7 +3,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
-#include <xrpl/ledger/helpers/OfferHelpers.h>
+#include <xrpl/ledger/entries/OfferEntry.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
@@ -60,10 +60,11 @@ OfferCancel::doApply()
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
     auto const seqProxy = SeqProxy::rawSequence(offerSequence);
-    if (auto const sleOffer = view().peek(keylet::offer(accountID_, seqProxy)))
+    if (auto sleOffer =
+            OfferEntryW(accountID_, seqProxy, view(), ctx_.registry.get().getJournal("View")))
     {
         JLOG(j_.debug()) << "Trying to cancel offer #" << offerSequence;
-        return offerDelete(view(), sleOffer, ctx_.registry.get().getJournal("View"));
+        return sleOffer.removeFromLedger();
     }
 
     JLOG(j_.debug()) << "Offer #" << offerSequence << " can't be found.";

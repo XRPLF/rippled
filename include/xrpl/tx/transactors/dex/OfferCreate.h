@@ -5,6 +5,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/OfferEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Keylet.h>
@@ -105,10 +106,26 @@ private:
     static std::string
     formatAmount(STAmount const& amount);
 
+    /**
+     * Make a domain offer hybrid. Set its hybrid flag, add it to the open
+     * book directory, and record that directory in its AdditionalBooks.
+     *
+     * @param sb The sandbox that holds the open book directory.
+     * @param sleOffer The new offer. It must have a DomainID.
+     * @param offerIndex The key of the offer.
+     * @param saTakerPays The TakerPays amount of the offer.
+     * @param saTakerGets The TakerGets amount of the offer.
+     * @param openRate The rate that sets the quality of the open book
+     *        directory.
+     * @param setDir A function that sets the fields of a new book directory.
+     *
+     * @return tesSUCCESS on success. tecDIR_FULL if the open book directory
+     *         is full. tecINTERNAL if the offer has no DomainID.
+     */
     TER
     applyHybrid(
         Sandbox& sb,
-        STLedgerEntry::Pointer sleOffer,
+        OfferEntryW& sleOffer,
         Keylet const& offerIndex,
         STAmount const& saTakerPays,
         STAmount const& saTakerGets,

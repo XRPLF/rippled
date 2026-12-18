@@ -9,6 +9,7 @@
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SeqProxy.h>
+#include <xrpl/protocol/TER.h>
 
 namespace xrpl {
 
@@ -38,6 +39,27 @@ public:
         : Base(keylet::offer(offerID), view, j)
     {
     }
+
+    /**
+     * Delete this offer from the ledger. Remove it from the owner directory,
+     * the book directory, and any additional book directories. Decrease the
+     * owner's owner count. Then erase the entry. Afterwards this entry is
+     * empty.
+     *
+     * Requirements:
+     *     The caller must have already checked permissions.
+     *
+     * @param eraseMode EraseMode::Persistent records the erase so that it
+     *        survives a tec reset of the transaction. EraseMode::Normal does
+     *        not.
+     *
+     * @return tesSUCCESS if the offer is deleted. tefBAD_LEDGER if a
+     *         directory does not contain the offer. tecINTERNAL if this entry
+     *         is empty.
+     */
+    [[nodiscard]] TER
+    removeFromLedger(EraseMode eraseMode = EraseMode::Normal)
+        requires Base::kIsWritable;
 };
 
 using OfferEntryR = OfferEntry<ReadView>;
