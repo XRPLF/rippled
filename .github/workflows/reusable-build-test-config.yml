@@ -95,6 +95,16 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     container: ${{ inputs.image != '' && inputs.image || null }}
     timeout-minutes: ${{ inputs.sanitizers != '' && 360 || 180 }}
+    # Within one PR stack, one build per configuration runs at a time, so that a
+    # build can reuse the ccache objects of the builds before it. Other runs get
+    # a unique group, so this does not hold them back.
+    concurrency:
+      group: >-
+        ${{ github.workflow }}-${{ inputs.config_name }}-${{
+          github.event.pull_request.stack
+          && format('stack-{0}', github.event.pull_request.stack.number)
+          || github.run_id }}
+      queue: max
     env:
       # Use a namespace to keep the objects separate for each configuration.
       CCACHE_NAMESPACE: ${{ inputs.config_name }}
