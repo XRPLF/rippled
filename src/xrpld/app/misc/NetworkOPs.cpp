@@ -552,7 +552,7 @@ public:
     isFull() override;
 
     void
-    setMode(OperatingMode om, std::string_view reason) override;
+    setMode(OperatingMode om, std::string_view context) override;
 
     bool
     isBlocked() override;
@@ -2927,16 +2927,19 @@ NetworkOPsImp::pubPeerStatus(std::function<json::Value()> const& func)
 }
 
 void
-NetworkOPsImp::setMode(OperatingMode om, std::string_view reason)
+NetworkOPsImp::setMode(OperatingMode om, std::string_view context)
 {
     using namespace std::chrono_literals;
-    std::string internalReason;
+
+    enum class ModeOverride { ConnectedToSyncing, SyncingToConnected };
+    std::optional<std::pair<ModeOverride, std::chrono::seconds>> modeOverride;
+
     if (om == OperatingMode::CONNECTED)
     {
         if (auto const age = registry_.get().getLedgerMaster().getValidatedLedgerAge(); age < 1min)
         {
             om = OperatingMode::SYNCING;
-            internalReason = std::format(", validated ledger age {} < 1min", age);
+            modeOverride = {ModeOverride::ConnectedToSyncing, age};
         }
     }
     else if (om == OperatingMode::SYNCING)
@@ -2944,25 +2947,46 @@ NetworkOPsImp::setMode(OperatingMode om, std::string_view reason)
         if (auto const age = registry_.get().getLedgerMaster().getValidatedLedgerAge(); age >= 1min)
         {
             om = OperatingMode::CONNECTED;
-            internalReason = std::format(", validated ledger age {} >= 1min", age);
+            modeOverride = {ModeOverride::SyncingToConnected, age};
         }
     }
 
+    bool blocked = false;
     if ((om > OperatingMode::CONNECTED) && isBlocked())
     {
         om = OperatingMode::CONNECTED;
-        internalReason += ", blocked by UNL or amendment";
+        blocked = true;
     }
 
     OperatingMode const prevMode = mode_.exchange(om, std::memory_order_relaxed);
     if (prevMode == om)
         return;
 
+    // If the mode changed, and this function overrode the requested mode, then log the reason for
+    // the change.
+    std::string const internalReason = std::invoke([&] -> std::string {
+        if (blocked)
+        {
+            return ", blocked by UNL or amendment";
+        }
+        if (modeOverride)
+        {
+            switch (modeOverride->first)
+            {
+                case ModeOverride::ConnectedToSyncing:
+                    return std::format(", validated ledger age {} < 1min", modeOverride->second);
+                case ModeOverride::SyncingToConnected:
+                    return std::format(", validated ledger age {} >= 1min", modeOverride->second);
+            }
+        }
+        return "";
+    });
+
     auto const sink = om < prevMode ? journal_.warn() : journal_.info();
 
     accounting_.mode(om);
 
-    JLOG(sink) << "STATE->" << strOperatingMode(om, false) << " - " << reason << internalReason;
+    JLOG(sink) << "STATE->" << strOperatingMode(om, false) << " - " << context << internalReason;
     pubServer();
 }
 

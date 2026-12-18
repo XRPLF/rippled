@@ -197,7 +197,7 @@ public:
     virtual bool
     isFull() = 0;
     virtual void
-    setMode(OperatingMode om, std::string_view reason) = 0;
+    setMode(OperatingMode om, std::string_view context) = 0;
     virtual bool
     isBlocked() = 0;
     virtual bool
