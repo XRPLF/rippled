@@ -27,7 +27,6 @@
 #include <xrpl/tx/Transactor.h>
 
 #include <cstdint>
-#include <optional>
 #include <unordered_set>
 
 namespace {
@@ -321,7 +320,7 @@ TrustSet::doApply()
     auto& sponsorSle = *sponsorExp;
 
     auto const getSponsor = [&sponsorSle, this](AccountID const& account) -> AccountRootEntryW* {
-        return (sponsorSle && account == accountID_) ? &*sponsorSle : nullptr;
+        return account == accountID_ ? sponsorPtr(sponsorSle) : nullptr;
     };
 
     // The "free-tier" shortcut (ownerCount < 2) only applies when there is no sponsor.

@@ -120,19 +120,9 @@ std::expected<std::optional<AccountRootEntryW>, TER>
 getEffectiveTxReserveSponsor(ApplyViewContext ctx, AccountRootEntryR const& accountSle)
 {
     // A reserve sponsor only covers tx.Account's own objects.
-    if (ctx.view.rules().enabled(fixCleanup3_2_0))
-    {
-        XRPL_ASSERT(
-            accountSle && accountSle->getType() == ltACCOUNT_ROOT,
-            "xrpl::getEffectiveTxReserveSponsor : accountSle exists and is account type");
-    }
-    else
-    {
-        XRPL_ASSERT(
-            accountSle &&
-                ((accountSle->getType() == ltACCOUNT_ROOT) || (accountSle->getType() == ltESCROW)),
-            "xrpl::getEffectiveTxReserveSponsor : accountSle exists and is account or escrow type");
-    }
+    XRPL_ASSERT(
+        accountSle && accountSle->getType() == ltACCOUNT_ROOT,
+        "xrpl::getEffectiveTxReserveSponsor : accountSle exists and is account type");
 
     if (accountSle.isPseudoAccount() || accountSle->getAccountID(sfAccount) != ctx.tx[sfAccount])
         return std::nullopt;

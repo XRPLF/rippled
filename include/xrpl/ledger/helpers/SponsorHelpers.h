@@ -83,8 +83,7 @@ getTxReserveSponsor(ReadView const& view, STTx const& tx, beast::Journal j);
  * A reserve sponsor only covers the transaction submitter's own objects, so
  * this returns the tx reserve sponsor entry only when accountSle is the tx's
  * own (non-pseudo) account; otherwise it returns nullopt. This is
- * the single source of truth for the "sponsor applies to tx.Account only" rule
- * that the sponsor-deriving helper overloads in AccountRootHelpers rely on.
+ * the single source of truth for the "sponsor applies to tx.Account only" rule.
  *
  * The returned sponsor entry logs to the journal of accountSle.
  *
@@ -132,18 +131,6 @@ getLedgerEntryReserveSponsor(
 sponsorPtr(std::optional<AccountRootEntryW>& sponsor)
 {
     return sponsor ? &*sponsor : nullptr;
-}
-
-/**
- * Return the sponsor's mutable SLE, or a null pointer if there is no sponsor.
- *
- * @param sponsorSle The optional sponsor entry
- * @return The SLE of the sponsor entry, or a null pointer if sponsorSle is empty
- */
-[[nodiscard]] inline SLE::Pointer
-rawSleOrNull(std::optional<AccountRootEntryW>& sponsorSle)
-{
-    return sponsorSle ? sponsorSle->mutableRawSle() : SLE::Pointer{};
 }
 
 /**
