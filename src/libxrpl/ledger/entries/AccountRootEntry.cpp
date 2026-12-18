@@ -380,9 +380,9 @@ AccountRootEntry<ViewT>::createPseudoAccount(
     account->setAccountID(sfAccount, accountId);
     account->setFieldAmount(sfBalance, STAmount{});
 
-    // Pseudo-accounts can't submit transactions, so set the sequence number
-    // to 0 to make them easier to spot and verify, and add an extra level
-    // of protection.
+    // Pseudo-accounts can't submit transactions. With featureSingleAssetVault or
+    // featureLendingProtocol, the sequence number is 0, which makes them easier to spot and
+    // verify and adds an extra level of protection. Without them, it is the ledger sequence.
     std::uint32_t const seqno =                           //
         view.rules().enabled(featureSingleAssetVault) ||  //
             view.rules().enabled(featureLendingProtocol)  //
