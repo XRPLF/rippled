@@ -205,6 +205,25 @@ public:
         SLE::Ref sponsorSle,
         beast::Journal j)
         requires Base::kIsWritable;
+
+    /**
+     * Removes this line if @p account holds no balance on it. Clears the
+     * reserve flag and sponsor of each side that has a reserve, decreases
+     * that side's owner count, and then calls removeFromLedger(). The
+     * balance check is skipped when @p account is @p issuer.
+     *
+     * @param account the account whose balance is checked.
+     * @param issuer the account on the other side of the line.
+     * @return tesSUCCESS if the line is removed. tecHAS_OBLIGATIONS if
+     * @p account holds a non-zero balance and is not @p issuer. tecINTERNAL
+     * if an account on the line does not exist. tefBAD_LEDGER if a
+     * directory removal fails.
+     *
+     * @throws std::logic_error if this entry does not exist.
+     */
+    [[nodiscard]] TER
+    removeIfEmpty(AccountID const& account, AccountID const& issuer)
+        requires Base::kIsWritable;
 };
 
 using RippleStateEntryR = RippleStateEntry<ReadView>;

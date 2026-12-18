@@ -215,6 +215,23 @@ addEmptyHolding(
     Issue const& issue,
     beast::Journal journal);
 
+/**
+ * Removes an empty holding of an XRP or IOU asset.
+ *
+ * For XRP, this only checks that the account balance is zero. For an IOU, this
+ * removes the trust line if @p accountID holds no balance on it; if @p accountID
+ * is the issuer, the line is removed whatever its balance.
+ *
+ * @param ctx The context of the applying transaction.
+ * @param accountID The account that holds the asset.
+ * @param issue The asset.
+ * @param journal The journal to log to.
+ * @return tesSUCCESS if the holding is removed, or for XRP with a zero
+ *         balance. tecHAS_OBLIGATIONS if the account holds a non-zero
+ *         balance. tecOBJECT_NOT_FOUND if @p accountID is not the issuer and
+ *         has no trust line. tecINTERNAL if the account does not exist. For
+ *         an IOU, any error of RippleStateEntry::removeIfEmpty().
+ */
 [[nodiscard]] TER
 removeEmptyHolding(
     ApplyViewContext ctx,
