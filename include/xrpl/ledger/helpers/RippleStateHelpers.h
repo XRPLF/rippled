@@ -212,7 +212,7 @@ issueIOU(
     AccountID const& account,
     STAmount const& amount,
     Issue const& issue,
-    SLE::Ref sponsorSle,
+    AccountRootEntryW* sponsor,
     beast::Journal j);
 
 [[nodiscard]] TER
