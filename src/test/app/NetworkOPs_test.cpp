@@ -150,6 +150,8 @@ public:
         using namespace jtx;
         Env env{*this, envconfig(), std::move(logs), beast::Severity::All};
 
+        BEAST_EXPECT(env.close());
+
         auto& netOPs = env.app().getOPs();
         netOPs.setMode(OperatingMode::SYNCING, "fresh ledger");
         BEAST_EXPECT(netOPs.getOperatingMode() == OperatingMode::SYNCING);
