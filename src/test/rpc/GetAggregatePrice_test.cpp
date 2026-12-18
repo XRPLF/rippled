@@ -8,6 +8,7 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/random.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
@@ -27,6 +28,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace xrpl::test::jtx::oracle {
@@ -622,10 +624,111 @@ public:
     }
 
     void
+    testLargePrice()
+    {
+        testcase("AssetPrice above the int64 range");
+        using namespace jtx;
+
+        Env env(*this);
+        auto const drops = env.current()->fees().base.drops();
+        if (!BEAST_EXPECT(std::in_range<int>(drops)))
+            return;
+        auto const baseFee = unsafeCast<int>(drops);
+        std::uint32_t documentID = 0;
+        auto const create = [&](std::uint64_t price, std::uint8_t scale) {
+            Account const owner{std::to_string(++documentID)};
+            env.fund(XRP(1'000), owner);
+            Oracle const oracle(
+                env,
+                {
+                    .owner = owner,
+                    .documentID = documentID,
+                    // a Scale of 0 is the default and may not be set
+                    .series =
+                        {{"XRP", "USD", price, scale == 0 ? std::nullopt : std::optional{scale}}},
+                    .fee = baseFee,
+                });
+            // the ledger has the price as it was set
+            if (auto const sle = env.le(keylet::oracle(owner, documentID)); BEAST_EXPECT(sle))
+            {
+                BEAST_EXPECT(
+                    sle->getFieldArray(sfPriceDataSeries)[0].getFieldU64(sfAssetPrice) == price);
+            }
+            return std::pair<Account, std::uint32_t>{owner, documentID};
+        };
+
+        // A price is reported with the 16 digits of an IOU amount, rounded
+        // to nearest, a tie to even.
+        struct Case
+        {
+            std::uint64_t price;
+            std::uint8_t scale;
+            std::string expected;
+        };
+        Case const cases[] = {
+            // int64 max and the values around 2^63
+            {.price = 0x7fff'ffff'ffff'ffff, .scale = 0, .expected = "9223372036854776e3"},
+            {.price = 0x8000'0000'0000'0000, .scale = 0, .expected = "9223372036854776e3"},
+            {.price = 0x8000'0000'0000'0000, .scale = 3, .expected = "9223372036854776"},
+            {.price = 9'223'372'036'854'775'810ULL, .scale = 0, .expected = "9223372036854776e3"},
+            // largest 19 digits and smallest 20 digits
+            {.price = 9'999'999'999'999'999'999ULL, .scale = 0, .expected = "1000000000000000e4"},
+            {.price = 10'000'000'000'000'000'000ULL, .scale = 0, .expected = "1000000000000000e4"},
+            // just under, at and just over a tie, with an even and an odd
+            // last digit kept
+            {.price = 10'000'000'000'000'004'999ULL, .scale = 0, .expected = "1000000000000000e4"},
+            {.price = 10'000'000'000'000'005'000ULL, .scale = 0, .expected = "1000000000000000e4"},
+            {.price = 10'000'000'000'000'005'001ULL, .scale = 0, .expected = "1000000000000001e4"},
+            {.price = 10'000'000'000'000'014'995ULL, .scale = 0, .expected = "1000000000000001e4"},
+            {.price = 10'000'000'000'000'015'000ULL, .scale = 0, .expected = "1000000000000002e4"},
+            {.price = 10'000'000'000'000'015'001ULL, .scale = 0, .expected = "1000000000000002e4"},
+            {.price = 9'300'000'000'000'000'149ULL, .scale = 0, .expected = "9300000000000000e3"},
+            {.price = 9'300'000'000'000'000'501ULL, .scale = 0, .expected = "9300000000000001e3"},
+            // the same ties below 2^63
+            {.price = 1'000'000'000'000'000'500ULL, .scale = 0, .expected = "1000000000000000e3"},
+            {.price = 1'000'000'000'000'001'500ULL, .scale = 0, .expected = "1000000000000002e3"},
+            // uint64 max
+            {.price = 0xffff'ffff'ffff'ffff, .scale = 0, .expected = "1844674407370955e4"},
+            {.price = 0xffff'ffff'ffff'ffff, .scale = 10, .expected = "1844674407.370955"},
+        };
+        for (auto const& priceCase : cases)
+        {
+            auto const [owner, id] = create(priceCase.price, priceCase.scale);
+            auto const ret = Oracle::aggregatePrice(env, "XRP", "USD", {{{owner, id}}});
+            auto const what = std::format("{} scale {}", priceCase.price, priceCase.scale);
+            BEAST_EXPECTS(ret[jss::entire_set][jss::mean] == priceCase.expected, what);
+            BEAST_EXPECTS(ret[jss::median] == priceCase.expected, what);
+            BEAST_EXPECTS(ret[jss::entire_set][jss::standard_deviation] == "0", what);
+        }
+
+        // A large price is the largest of the set, not the smallest.
+        OraclesData oracles;
+        for (std::uint64_t const price : {0xffff'ffff'ffff'ffffULL, 100ULL, 200ULL, 300ULL})
+        {
+            auto const [owner, id] = create(price, 0);
+            oracles.emplace_back(owner, id);
+        }
+        auto const ret = Oracle::aggregatePrice(env, "XRP", "USD", oracles, 25);
+        BEAST_EXPECT(ret[jss::entire_set][jss::size].asUInt() == 4);
+        BEAST_EXPECTS(
+            ret[jss::entire_set][jss::mean] == "4611686018427388e3",
+            ret[jss::entire_set][jss::mean].asString());
+        BEAST_EXPECTS(
+            ret[jss::entire_set][jss::standard_deviation] == "9223372036854774000",
+            ret[jss::entire_set][jss::standard_deviation].asString());
+        BEAST_EXPECTS(ret[jss::median] == "250", ret[jss::median].asString());
+        // 100 and the large price are trimmed
+        BEAST_EXPECT(ret[jss::trimmed_set][jss::size].asUInt() == 2);
+        BEAST_EXPECTS(
+            ret[jss::trimmed_set][jss::mean] == "250", ret[jss::trimmed_set][jss::mean].asString());
+    }
+
+    void
     run() override
     {
         testErrors();
         testRpc();
+        testLargePrice();
         testNullTxReadMeta();
         testDeferredErrors();
     }
