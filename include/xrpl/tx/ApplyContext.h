@@ -117,6 +117,16 @@ public:
     }
 
     /**
+     * Keys of hybrid offers recorded with markPersistentMove() that were not
+     * discarded.
+     */
+    [[nodiscard]] std::set<uint256> const&
+    persistentMoves() const
+    {
+        return viewRef_.get().persistentMoves();
+    }
+
+    /**
      * Apply the transaction result to the base.
      *
      * If the outcome says the metadata is too large to record, nothing was

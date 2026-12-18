@@ -131,10 +131,34 @@ public:
         return persistent_;
     }
 
+    /**
+     * Record that a hybrid offer was moved out of its domain book in a way
+     * that must survive a `tec` reset, like a persistent delete.
+     *
+     * The key is kept and dropped together with the persistent deletes. With
+     * fixCleanup3_6_0, the transactor moves the recorded offers again after a
+     * `tec` reset, within the same limit as the deletes.
+     *
+     * @param key The key of the offer.
+     */
+    void
+    markPersistentMove(uint256 const& key);
+
+    /**
+     * Keys recorded with markPersistentMove() in this view.
+     *
+     * @return The recorded keys, including keys merged from applied child views.
+     */
+    [[nodiscard]] std::set<uint256> const&
+    persistentMoves() const
+    {
+        return persistentMoves_;
+    }
+
 protected:
     /**
-     * Add the persistent delete keys of this view to `to`, if `to` is
-     * also an ApplyViewBase. Call this from apply().
+     * Add the persistent delete and move keys of this view to `to`, if `to`
+     * is also an ApplyViewBase. Call this from apply().
      *
      * @param to The parent view that this view is applied to.
      */
@@ -145,6 +169,7 @@ protected:
     ReadView const* base_;
     detail::ApplyStateTable items_;
     std::set<uint256> persistent_;
+    std::set<uint256> persistentMoves_;
 };
 
 }  // namespace xrpl::detail

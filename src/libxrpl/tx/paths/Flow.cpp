@@ -14,10 +14,23 @@
 #include <xrpl/tx/paths/detail/StrandFlow.h>
 #include <xrpl/tx/transactors/dex/AMMContext.h>
 
+#include <boost/container/flat_set.hpp>
+
 #include <optional>
 #include <variant>
+#include <vector>
 
 namespace xrpl {
+
+void
+addOffersToOpenBook(std::vector<Strand> const& strands, boost::container::flat_set<UInt256>& offers)
+{
+    for (auto const& strand : strands)
+    {
+        for (auto const& step : strand)
+            step->addOffersToOpenBook(offers);
+    }
+}
 
 template <class FlowResult>
 static auto
@@ -145,7 +158,10 @@ flow(
         dstAsset.getAmountType());
 
     if (!result.removableOffers.empty())
+    {
         addSelfCrossedOffers(strands, result.selfCrossedOffers);
+        addOffersToOpenBook(strands, result.offersToOpenBook);
+    }
     return result;
 }
 

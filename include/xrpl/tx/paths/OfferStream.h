@@ -97,6 +97,9 @@ protected:
     virtual void
     permRmOffer(UInt256 const& offerIndex) = 0;
 
+    virtual void
+    permMoveToOpenBook(UInt256 const& offerIndex) = 0;
+
     template <class TTakerPays, class TTakerGets>
         requires ValidTaker<TTakerPays, TTakerGets>
     [[nodiscard]] bool
@@ -187,6 +190,7 @@ class FlowOfferStream : public TOfferStreamBase<TIn, TOut>
 private:
     boost::container::flat_set<UInt256> permToRemove_;
     boost::container::flat_set<UInt256> selfCrossed_;
+    boost::container::flat_set<UInt256> toOpenBook_;
 
 public:
     using TOfferStreamBase<TIn, TOut>::TOfferStreamBase;
@@ -220,6 +224,25 @@ public:
     selfCrossed() const
     {
         return selfCrossed_;
+    }
+
+    /**
+     * Take a hybrid offer whose owner left the domain out of this domain
+     * book. The offer is also in permToRemove(), so the strands are ranked
+     * again as after a removal, but where a removal deletes the offer, this
+     * one is only removed from the domain book and stays in the open book.
+     */
+    void
+    permMoveToOpenBook(UInt256 const& offerIndex) override
+    {
+        permRmOffer(offerIndex);
+        toOpenBook_.insert(offerIndex);
+    }
+
+    [[nodiscard]] boost::container::flat_set<UInt256> const&
+    toOpenBook() const
+    {
+        return toOpenBook_;
     }
 };
 }  // namespace xrpl

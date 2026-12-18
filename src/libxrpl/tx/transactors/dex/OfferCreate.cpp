@@ -584,6 +584,17 @@ OfferCreate::flowCross(
         bool const fix360Enabled = psb.rules().enabled(fixCleanup3_6_0);
         for (auto const& toRemove : result.removableOffers)
         {
+            // A hybrid offer whose owner left the domain leaves the domain book
+            // whatever this transaction does, and stays in the open book.
+            if (result.offersToOpenBook.contains(toRemove))
+            {
+                if (isTesSuccess(offerMoveToOpenBook(psb, toRemove)))
+                    psb.markPersistentMove(toRemove);
+                if (isTesSuccess(offerMoveToOpenBook(psbCancel, toRemove)))
+                    psbCancel.markPersistentMove(toRemove);
+                continue;
+            }
+
             auto const eraseMode = fix360Enabled && result.selfCrossedOffers.contains(toRemove)
                 ? EraseMode::Normal
                 : EraseMode::Persistent;
