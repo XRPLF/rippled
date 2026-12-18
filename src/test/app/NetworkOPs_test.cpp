@@ -29,6 +29,7 @@ class NetworkOPsLogs : public Logs
     using Message = std::pair<beast::Severity, std::string>;
 
     mutable std::mutex mutex_;
+
     std::vector<Message> messages_;
 
     class Sink : public beast::Journal::Sink
@@ -132,8 +133,8 @@ public:
         };
 
         BEAST_EXPECT(
-            countTransitions(
-                beforeNoOp, beast::Severity::Info, "STATE->full - upgrade reason") == 1);
+            countTransitions(beforeNoOp, beast::Severity::Info, "STATE->full - upgrade reason") ==
+            1);
         BEAST_EXPECT(
             countTransitions(
                 beforeNoOp, beast::Severity::Warning, "STATE->disconnected - downgrade reason") ==
