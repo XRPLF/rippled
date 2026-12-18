@@ -725,6 +725,12 @@ getRate(STAmount const& offerOut, STAmount const& offerIn);
  * small to represent, and Quality treats 0 as the best quality. A caller that
  * must not rank an offer too bad to represent as the best one uses this
  * function instead.
+ *
+ * @param offerOut  What the offer gives. It comes first, as in getRate().
+ * @param offerIn  What the offer takes.
+ * @return The encoded rate `offerIn / offerOut`. An engaged 0 means that
+ *     `offerOut` is zero or the rate is too small to represent. nullopt means
+ *     the rate is too large to represent.
  */
 std::optional<std::uint64_t>
 tryGetRate(STAmount const& offerOut, STAmount const& offerIn);

@@ -371,7 +371,16 @@ Quality::ceilOutStrict(TAmounts<In, Out> const& amount, Out const& limit, bool r
 
 /**
  * The quality of the amounts, or nullopt when their rate is too large to
- * represent. The Quality constructor turns that case into the best quality.
+ * represent.
+ *
+ * The Quality constructor turns that case into the best quality, so a caller
+ * that compares qualities uses this function to tell it apart.
+ *
+ * @tparam In  The type of the input amount.
+ * @tparam Out  The type of the output amount.
+ * @param amount  The input and output amounts of an offer.
+ * @return The quality of `amount`, or nullopt when `amount.in` divided by
+ *     `amount.out` is too large to represent.
  */
 template <class In, class Out>
 std::optional<Quality>
