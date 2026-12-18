@@ -21,6 +21,7 @@
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
+#include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
@@ -49,6 +50,27 @@ isClosedEnded(std::optional<std::uint8_t> const& vaultKind)
     return vaultKind && *vaultKind == std::to_underlying(VaultKind::ClosedEnded);
 }
 
+// The paper loss a Loan holds in its vault's LossUnrealized. On a FixedPrecision vault, impairing
+// a Loan adds loanVaultExposure, its PrincipalOutstanding. Clearing the impairment, a default and a
+// payment take the PrincipalOutstanding the Loan had off again.
+[[nodiscard]] Number
+impairedPrincipal(SLE const& loan)
+{
+    XRPL_ASSERT(loan.getType() == ltLOAN, "xrpl::impairedPrincipal : Loan object");
+    return loan.isFlag(lsfLoanImpaired) ? Number(loan.at(sfPrincipalOutstanding)) : Number{};
+}
+
+// The interest a Loan holds in its vault's YieldUnrealized on a FixedPrecision vault: what is still
+// owed less the principal and the management fee. LoanSet, LoanPay and a default move
+// YieldUnrealized by the change in it, computed the same way.
+[[nodiscard]] Number
+scheduledInterest(SLE const& loan)
+{
+    XRPL_ASSERT(loan.getType() == ltLOAN, "xrpl::scheduledInterest : Loan object");
+    return loan.at(sfTotalValueOutstanding) - loan.at(sfPrincipalOutstanding) -
+        loan.at(sfManagementFeeOutstanding);
+}
+
 }  // namespace
 
 ValidVault::Vault
@@ -74,6 +96,14 @@ ValidVault::Vault::make(SLE const& from)
     self.subscriptionDate = from[~sfSubscriptionDate];
     self.redemptionDate = from[~sfRedemptionDate];
     return self;
+}
+
+bool
+ValidVault::Vault::sameAmounts(Vault const& other) const
+{
+    return assetsAvailable == other.assetsAvailable && assetsTotal == other.assetsTotal &&
+        assetsDeployed == other.assetsDeployed && lossUnrealized == other.lossUnrealized &&
+        yieldUnrealized == other.yieldUnrealized;
 }
 
 ValidVault::Shares
@@ -115,6 +145,11 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
         {
             case ltVAULT:
                 beforeVault_.push_back(Vault::make(*before));
+                break;
+            case ltLOAN:
+                loanPrincipalDelta_ -= before->at(sfPrincipalOutstanding);
+                loanImpairedPrincipalDelta_ -= impairedPrincipal(*before);
+                loanInterestDelta_ -= scheduledInterest(*before);
                 break;
             case ltMPTOKEN_ISSUANCE:
                 // At this moment we have no way of telling if this object holds
@@ -159,6 +194,14 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
             case ltVAULT:
                 afterVault_.push_back(Vault::make(*after));
                 break;
+            case ltLOAN:
+                loanPrincipalDelta_ += after->at(sfPrincipalOutstanding);
+                loanImpairedPrincipalDelta_ += impairedPrincipal(*after);
+                loanInterestDelta_ += scheduledInterest(*after);
+                break;
+            case ltLOAN_BROKER:
+                loanBrokerPseudoId_ = after->at(sfAccount);
+                break;
             case ltMPTOKEN_ISSUANCE:
                 // At this moment we have no way of telling if this object holds
                 // vault shares or something else. Save it for finalize.
@@ -170,6 +213,7 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
                 sign = 1;
                 break;
             case ltMPTOKEN:
+                holders_.push_back(after->at(sfAccount));
                 balanceDelta.delta -=
                     Number(static_cast<std::int64_t>(after->getFieldU64(sfMPTAmount)));
                 // MPTs are ints, so the scale is always 0.
@@ -177,6 +221,7 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
                 sign = -1;
                 break;
             case ltACCOUNT_ROOT:
+                holders_.push_back(after->at(sfAccount));
                 balanceDelta.delta -= Number(after->getFieldAmount(sfBalance));
                 // Account balance is XRP, which is an int, so the scale is
                 // always 0.
@@ -184,6 +229,8 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
                 sign = -1;
                 break;
             case ltRIPPLE_STATE: {
+                holders_.push_back(after->getFieldAmount(sfLowLimit).getIssuer());
+                holders_.push_back(after->getFieldAmount(sfHighLimit).getIssuer());
                 auto const amount = after->getFieldAmount(sfBalance);
                 balanceDelta.delta -= Number(amount);
                 // Trust Line balances are STAmounts, so we can use the exponent
@@ -214,7 +261,12 @@ ValidVault::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 std::optional<ValidVault::DeltaInfo>
 ValidVault::deltaAssets(AccountID const& id) const
 {
-    auto const& vaultAsset = afterVault_[0].asset;
+    return deltaAssets(id, afterVault_[0].asset);
+}
+
+std::optional<ValidVault::DeltaInfo>
+ValidVault::deltaAssets(AccountID const& id, Asset const& vaultAsset) const
+{
     auto const lookup = [&](UInt256 const& key) -> std::optional<DeltaInfo> {
         auto const it = deltas_.find(key);
         if (it == deltas_.end())
@@ -491,6 +543,169 @@ receiverGainIsPaidFor(
 
 }  // namespace
 
+bool
+ValidVault::finalizeLoanBalances(STTx const& tx, beast::Journal const& j) const
+{
+    XRPL_ASSERT(
+        !afterVault_.empty() && !beforeVault_.empty(),
+        "xrpl::ValidVault::finalizeLoanBalances : vault updated");
+    auto const& afterVault = afterVault_[0];
+    auto const& beforeVault = beforeVault_[0];
+    bool result = true;
+
+    // AssetsAvailable and the pseudo-account balance are the same 16-digit sum, so they move by
+    // exactly the same amount.
+    Number const availableDelta = afterVault.assetsAvailable - beforeVault.assetsAvailable;
+    DeltaInfo const noChange{.delta = kZero, .scale = std::nullopt};
+    DeltaInfo const vaultDelta = deltaAssets(afterVault.pseudoId).value_or(noChange);
+    if (vaultDelta.delta != availableDelta)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transaction must change vault balance and "
+                           "assets available by equal amount";
+        result = false;
+    }
+
+    if (auto const sharesDelta = deltaShares(afterVault.pseudoId);
+        sharesDelta && sharesDelta->delta != kZero)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transaction must not change vault shares";
+        result = false;
+    }
+
+    // LoanSet adds the new Loan's principal, LoanPay takes off the principal paid and a default
+    // the Loan's whole principal. None of them rounds AssetsDeployed.
+    if (afterVault.assetsDeployed - beforeVault.assetsDeployed != loanPrincipalDelta_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transaction must change AssetsDeployed by the "
+                           "change in its loans' PrincipalOutstanding";
+        result = false;
+    }
+
+    if (afterVault.lossUnrealized - beforeVault.lossUnrealized != loanImpairedPrincipalDelta_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transaction must change loss unrealized by "
+                           "the change in its impaired loans' PrincipalOutstanding";
+        result = false;
+    }
+
+    // LoanSet adds the new Loan's interest, LoanPay the change in the Loan's interest and a default
+    // takes the Loan's whole interest off. None of them rounds YieldUnrealized.
+    if (afterVault.yieldUnrealized - beforeVault.yieldUnrealized != loanInterestDelta_)
+    {
+        JLOG(j.fatal()) << "Invariant failed: loan transaction must change yield unrealized by "
+                           "the change in its loans' interest outstanding";
+        result = false;
+    }
+
+    switch (tx.getTxnType())
+    {
+        case ttLOAN_SET:
+            if (availableDelta != -Number(tx[sfPrincipalRequested]))
+            {
+                JLOG(j.fatal()) << "Invariant failed: loan origination must lower assets "
+                                   "available by the principal";
+                result = false;
+            }
+            break;
+        case ttLOAN_PAY:
+            if (availableDelta < kZero)
+            {
+                JLOG(j.fatal()) << "Invariant failed: loan payment must not lower assets "
+                                   "available";
+                result = false;
+            }
+            break;
+        case ttLOAN_MANAGE:
+            if (tx.isFlag(tfLoanDefault))
+            {
+                // The cover goes from the LoanBroker pseudo-account to the vault pseudo-account.
+                // receiverGainIsPaidFor accepts a vault that loses, so check that separately.
+                DeltaInfo const brokerDelta =
+                    (loanBrokerPseudoId_ ? deltaAssets(*loanBrokerPseudoId_) : std::nullopt)
+                        .value_or(noChange);
+                if (availableDelta < kZero ||
+                    !receiverGainIsPaidFor(vaultDelta, brokerDelta, afterVault.asset))
+                {
+                    JLOG(j.fatal()) << "Invariant failed: loan default must not lower assets "
+                                       "available or credit the vault more than the loan "
+                                       "broker pays";
+                    result = false;
+                }
+                if (afterVault.yieldUnrealized > beforeVault.yieldUnrealized)
+                {
+                    JLOG(j.fatal()) << "Invariant failed: loan default must not raise yield "
+                                       "unrealized";
+                    result = false;
+                }
+            }
+            else if (
+                availableDelta != kZero ||
+                afterVault.yieldUnrealized != beforeVault.yieldUnrealized)
+            {
+                JLOG(j.fatal()) << "Invariant failed: loan impairment must not change assets "
+                                   "available or yield unrealized";
+                result = false;
+            }
+            break;
+        default:
+            // LCOV_EXCL_START
+            UNREACHABLE("xrpl::ValidVault::finalizeLoanBalances : loan transaction");
+            return false;
+            // LCOV_EXCL_STOP
+    }
+
+    return result;
+}
+
+bool
+ValidVault::finalizeNonVault(ReadView const& view, beast::Journal const& j) const
+{
+    // The FixedPrecision vault whose pseudo-account is id, if any.
+    auto const vaultOf = [&](AccountID const& id) -> SLE::const_pointer {
+        auto const sleAccount = view.read(keylet::account(id));
+        if (!sleAccount || !sleAccount->isFieldPresent(sfVaultID))
+            return nullptr;
+        auto sleVault = view.read(keylet::vault(sleAccount->at(sfVaultID)));
+        if (!sleVault || getVaultVersion(sleVault) != VaultVersion::FixedPrecision)
+            return nullptr;
+        return sleVault;
+    };
+
+    bool result = true;
+    for (auto const& id : holders_)
+    {
+        auto const sleVault = vaultOf(id);
+        if (!sleVault)
+            continue;
+        if (auto const delta = deltaAssets(id, sleVault->at(sfAsset));
+            delta && delta->delta != kZero)
+        {
+            JLOG(j.fatal()) << "Invariant failed: non-vault transaction must not change a vault's "
+                               "balance";
+            result = false;
+        }
+    }
+
+    // A share transfer between holders leaves OutstandingAmount as it is.
+    for (auto const& after : afterMPTs_)
+    {
+        auto const sleVault = vaultOf(after.share.getIssuer());
+        if (!sleVault || sleVault->at(sfShareMPTID) != after.share.getMptID())
+            continue;
+        auto const before = std::ranges::find_if(
+            beforeMPTs_, [&](Shares const& shares) { return shares.share == after.share; });
+        std::uint64_t const sharesBefore = before != beforeMPTs_.end() ? before->sharesTotal : 0;
+        if (after.sharesTotal != sharesBefore)
+        {
+            JLOG(j.fatal()) << "Invariant failed: non-vault transaction must not change a vault's "
+                               "shares";
+            result = false;
+        }
+    }
+
+    return result;
+}
+
 std::int32_t
 ValidVault::computeVaultMinScale(DeltaInfo const& vaultDelta, Rules const& rules) const
 {
@@ -608,7 +823,9 @@ ValidVault::finalize(
             return !enforce;
         }
 
-        return true;  // Not a vault operation
+        // Pre-fixLendingProtocolV1_2: not a vault operation, not checked.
+        // Post-fixLendingProtocolV1_2: must not move a FixedPrecision vault's value.
+        return !fixLending12Enabled || finalizeNonVault(view, j);
     }
     if (!(hasPrivilege(tx, Privilege::MustModifyVault) ||
           hasPrivilege(tx, Privilege::MayModifyVault)))
@@ -1606,6 +1823,16 @@ ValidVault::finalize(
                         "Invariant failed: clawback must change vault balance";
                     return false;  // That's all we can do
                 }
+                else if (
+                    fixLending12Enabled && afterVault.version == VaultVersion::FixedPrecision &&
+                    isVaultEmpty(beforeVault) && !afterVault.sameAmounts(beforeVault))
+                {
+                    // The owner burns the shares of an empty vault. No assets move, so none of the
+                    // vault's amounts may change.
+                    JLOG(j.fatal()) << "Invariant failed: clawback from an empty vault must not "
+                                       "change vault amounts";
+                    result = false;
+                }
 
                 // We don't need to round shares, they are integral MPT
                 auto const maybeAccountDeltaShares = deltaShares(tx[sfHolder]);
@@ -1642,10 +1869,16 @@ ValidVault::finalize(
             }
 
             case ttLOAN_SET:
-                return finalizeLoanSet(view, j);
             case ttLOAN_MANAGE:
-            case ttLOAN_PAY:
-                return true;
+            case ttLOAN_PAY: {
+                bool result = txnType != ttLOAN_SET || finalizeLoanSet(view, j);
+                // Pre-fixLendingProtocolV1_2: not checked.
+                // Post-fixLendingProtocolV1_2: checked on FixedPrecision vaults.
+                if (fixLending12Enabled && afterVault.version == VaultVersion::FixedPrecision &&
+                    !finalizeLoanBalances(tx, j))
+                    result = false;
+                return result;
+            }
 
             default:
                 // LCOV_EXCL_START

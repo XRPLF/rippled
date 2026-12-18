@@ -59,6 +59,30 @@ namespace xrpl {
  *   Downward to the asset's precision
  * - FixedPrecision only: YieldUnrealized is non-negative; YieldUnrealized
  *   changes only for ttLOAN_SET, ttLOAN_PAY and ttLOAN_MANAGE
+ * - FixedPrecision, fixLendingProtocolV1_2, on a successful LoanSet, LoanPay
+ *   or LoanManage:
+ *   - the vault pseudo-account's balance changes exactly as much as
+ *     AssetsAvailable, and the vault's shares do not change
+ *   - AssetsDeployed changes exactly as much as the sum of PrincipalOutstanding
+ *     over the loans the transaction touched (a created loan counts 0 before)
+ *   - LossUnrealized changes exactly as much as the sum, over the same loans,
+ *     of the PrincipalOutstanding of each impaired loan
+ *   - YieldUnrealized changes exactly as much as the sum, over the same loans,
+ *     of TotalValueOutstanding - PrincipalOutstanding - ManagementFeeOutstanding
+ *   - LoanSet lowers AssetsAvailable by PrincipalRequested
+ *   - LoanPay does not lower AssetsAvailable
+ *   - a default does not lower AssetsAvailable or raise YieldUnrealized, and
+ *     the vault pseudo-account gains no more than the LoanBroker
+ *     pseudo-account gives up
+ *   - any other LoanManage changes neither AssetsAvailable nor
+ *     YieldUnrealized
+ * - FixedPrecision, fixLendingProtocolV1_2: a transaction that touches no Vault
+ *   changes neither a vault pseudo-account's holding of the vault asset nor
+ *   the OutstandingAmount of the vault's shares
+ * - FixedPrecision, fixLendingProtocolV1_2: a VaultClawback that does not
+ *   change the vault's balance from an empty vault (the owner burning shares)
+ *   changes none of AssetsAvailable, AssetsTotal, AssetsDeployed,
+ *   LossUnrealized and YieldUnrealized
  *
  * Immutability of VaultKind, SubscriptionDate and RedemptionDate is enforced
  * by NoModifiedUnmodifiableFields (see InvariantCheck.cpp). From
@@ -90,6 +114,11 @@ class ValidVault
         std::optional<std::uint32_t> redemptionDate;
 
         Vault static make(SLE const&);
+
+        // Whether AssetsAvailable, AssetsTotal, AssetsDeployed, LossUnrealized and
+        // YieldUnrealized are all the same in both snapshots.
+        [[nodiscard]] bool
+        sameAmounts(Vault const& other) const;
     };
 
     struct Shares final
@@ -118,6 +147,18 @@ private:
     std::vector<Vault> beforeVault_;
     std::vector<Shares> beforeMPTs_;
     std::unordered_map<UInt256, DeltaInfo> deltas_;
+    // The accounts whose XRP, trust line or MPToken balance the transaction touched.
+    std::vector<AccountID> holders_;
+    // Over the Loans the transaction touched, the sum of the change (after less before) in
+    // PrincipalOutstanding, and in the impaired principal: PrincipalOutstanding for an impaired
+    // Loan, else 0. A created Loan counts 0 before and a deleted one 0 after.
+    Number loanPrincipalDelta_ = 0;
+    Number loanImpairedPrincipalDelta_ = 0;
+    // Over the same Loans, the sum of the change in TotalValueOutstanding - PrincipalOutstanding -
+    // ManagementFeeOutstanding.
+    Number loanInterestDelta_ = 0;
+    // The pseudo-account of the LoanBroker the transaction touched.
+    std::optional<AccountID> loanBrokerPseudoId_;
 
     /**
      * @brief Compute the minimum STAmount scale for rounding invariant
@@ -146,6 +187,14 @@ private:
      */
     [[nodiscard]] std::optional<DeltaInfo>
     deltaAssets(AccountID const& id) const;
+
+    /**
+     * @brief Return the balance-change delta of @p asset held by @p id.
+     *
+     * As @c deltaAssets, for an asset other than the updated vault's.
+     */
+    [[nodiscard]] std::optional<DeltaInfo>
+    deltaAssets(AccountID const& id, Asset const& asset) const;
 
     /**
      * @brief Return the AccountRoot whose XRP balance actually absorbed a
@@ -245,6 +294,26 @@ private:
      */
     [[nodiscard]] bool
     finalizeLoanSet(ReadView const& view, beast::Journal const& j) const;
+
+    /**
+     * @brief Invariant check for the vault balances of @c ttLOAN_SET, @c ttLOAN_PAY and
+     *        @c ttLOAN_MANAGE.
+     *
+     * Applies to FixedPrecision vaults under fixLendingProtocolV1_2, where AssetsAvailable and
+     * AssetsDeployed are exact. See the class comment for the rules.
+     */
+    [[nodiscard]] bool
+    finalizeLoanBalances(STTx const& tx, beast::Journal const& j) const;
+
+    /**
+     * @brief Invariant check for a transaction that touches no Vault.
+     *
+     * Under fixLendingProtocolV1_2, on a FixedPrecision vault, such a transaction must change
+     * neither the vault pseudo-account's holding of the vault asset nor the vault's shares. Vault
+     * pseudo-accounts and share issuances are recognised through the pseudo-account's sfVaultID.
+     */
+    [[nodiscard]] bool
+    finalizeNonVault(ReadView const& view, beast::Journal const& j) const;
 
     /**
      * @brief Check that a vault's AssetsTotal and AssetsAvailable deltas add

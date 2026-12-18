@@ -463,6 +463,101 @@ class LoanPayFixedPrecision_test : public LoanPayFixedPrecisionBase
         checkVaultLoanSums(env, coarsened, "testCoarsenedVaultCreditFlooring");
     }
 
+    // An on-time instalment on a coarsened vault, paid with an Amount of exactly the instalment.
+    // The loan has no interest and five instalments of 8.0000000001, a digit below the coarsened
+    // vault's unit of 1e-9. The payment succeeds. The vault is credited the instalment rounded
+    // down to its unit, the borrower is debited that credit, and the fraction is the depositors'
+    // loss: AssetsDeployed drops by the whole principal paid, so AssetsAvailable + AssetsDeployed
+    // drops by exactly the fraction. The vault balance moves with AssetsAvailable, and AssetsTotal
+    // is AssetsAvailable + AssetsDeployed rounded down.
+    void
+    testCoarsenedInstalmentFractionIsExactLoss()
+    {
+        using namespace test::jtx;
+        using namespace loan;
+
+        testcase(
+            "Lending: on a coarsened vault an exact instalment succeeds and loses only its "
+            "fraction");
+
+        Env env(*this, features());
+        auto const accounts = setupCoarsenIou(env);
+        // A small balance, so the borrower's own trust line holds the 1e-10 digit exactly.
+        Account const borrower{"borrower"};
+        fundIouHolder(env, borrower, accounts, Number{1'000}, Number{100});
+
+        Number const principal{40'0000000005LL, -10};
+        auto const coarsened = coarsenVault(
+            env,
+            accounts.owner,
+            accounts.depositor,
+            accounts.asset,
+            {
+                .loanPrincipal = Number{300'000},
+                .extraLoans =
+                    {
+                        ExtraLoan{
+                            .principal = principal,
+                            // Not yet due when the vault coarsens, so the payment is a regular one.
+                            .paymentInterval = kLongPaymentInterval,
+                            .borrower = borrower,
+                        },
+                    },
+            });
+        auto const& vaultKeylet = coarsened.fixture.vaultKeylet;
+        auto const& loanKeylet = coarsened.loanKeylets[1];
+        expectFixedPrecisionVault(env, coarsened.fixture);
+        expectCoarsened(env, coarsened);
+
+        auto const loanBefore = env.le(loanKeylet);
+        if (!BEAST_EXPECT(loanBefore))
+            return;
+        Number const instalment = roundPeriodicPayment(
+            accounts.asset, loanBefore->at(sfPeriodicPayment), loanBefore->at(sfLoanScale));
+        BEAST_EXPECT(instalment == Number(8'0000000001LL, -10));
+        Number const principalBefore = loanBefore->at(sfPrincipalOutstanding);
+        auto const before = snapshotVault(env, vaultKeylet, accounts.asset);
+        Number const borrowerBefore = env.balance(borrower, accounts.asset).value();
+
+        env(pay(borrower, loanKeylet.key, accounts.asset(instalment).value()));
+        env.close();
+
+        auto const vaultSle = env.le(vaultKeylet);
+        auto const loanAfter = env.le(loanKeylet);
+        if (!BEAST_EXPECT(vaultSle && loanAfter))
+            return;
+        auto const after = snapshotVault(env, vaultKeylet, accounts.asset);
+        Number const principalPaid =
+            principalBefore - Number(loanAfter->at(sfPrincipalOutstanding));
+        Number const credit = after.available - before.available;
+        Number const liveUnit{1, getVaultScale(vaultSle)};
+
+        BEAST_EXPECT(loanAfter->at(sfPaymentRemaining) == 4);
+        BEAST_EXPECT(principalPaid == instalment);
+        // The borrower is debited what the vault is credited; nothing is lost in between.
+        BEAST_EXPECT(
+            borrowerBefore - Number(env.balance(borrower, accounts.asset).value()) == credit);
+        BEAST_EXPECT(credit == Number{8});
+        BEAST_EXPECT(principalPaid - credit < liveUnit);
+        BEAST_EXPECT(before.assetsDeployed - after.assetsDeployed == principalPaid);
+        BEAST_EXPECT(
+            (before.available + before.assetsDeployed) - (after.available + after.assetsDeployed) ==
+            principalPaid - credit);
+        BEAST_EXPECT(credit == after.vaultBalance - before.vaultBalance);
+        BEAST_EXPECT(after.available == after.vaultBalance);
+        // AssetsDeployed keeps the loan's 1e-10 digits, so AssetsAvailable + AssetsDeployed has
+        // more than 16 digits and the stored AssetsTotal is that sum rounded down.
+        Number const derived = getAssetsTotal(vaultSle);
+        Number const flooredTotal = [&] {
+            NumberRoundModeGuard const rg(Number::RoundingMode::Downward);
+            return Number(STAmount{accounts.asset.raw(), derived});
+        }();
+        BEAST_EXPECT(after.total == flooredTotal);
+        BEAST_EXPECT(derived - after.total < liveUnit);
+        BEAST_EXPECT(after.lossUnrealized == beast::kZero);
+        checkVaultLoanSums(env, coarsened, "testCoarsenedInstalmentFractionIsExactLoss");
+    }
+
     void
     testCoarseningPaymentCreditNeverExceedsPaid()
     {
@@ -5079,6 +5174,7 @@ public:
         testLendingAssetsDeployedIntegralAsset();
         testLateInterestCoarsensVault();
         testCoarsenedVaultCreditFlooring();
+        testCoarsenedInstalmentFractionIsExactLoss();
         testCoarseningPaymentCreditNeverExceedsPaid();
         testCoarsenedVaultSubUnitRemainderPayments();
         testCoarsenedVaultTerminalCloseWithFee();
