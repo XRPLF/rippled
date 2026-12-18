@@ -12,6 +12,7 @@
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/CredentialEntry.h>
 #include <xrpl/ledger/entries/DelegateEntry.h>
 #include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
@@ -1369,9 +1370,9 @@ removeExpiredCredentials(ApplyView& view, std::vector<UInt256> const& creds, bea
 {
     for (auto const& index : creds)
     {
-        if (auto const sle = view.peek(keylet::credential(index)))
+        if (CredentialEntryW sle(index, view, viewJ); sle)
         {
-            if (auto const ter = credentials::deleteSLE(view, sle, viewJ); !isTesSuccess(ter))
+            if (auto const ter = credentials::deleteSLE(sle, viewJ); !isTesSuccess(ter))
             {
                 JLOG(viewJ.error())
                     << "removeExpiredCredentials: failed to delete expired credential. Err: "
@@ -1619,14 +1620,16 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
             case ltNFTOKEN_OFFER:
                 nft::deleteTokenOffer(view(), sle);
                 break;
-            case ltCREDENTIAL:
-                if (auto const ter = credentials::deleteSLE(view(), sle, viewJ); !isTesSuccess(ter))
+            case ltCREDENTIAL: {
+                CredentialEntryW cred(sle->key(), view(), viewJ);
+                if (auto const ter = credentials::deleteSLE(cred, viewJ); !isTesSuccess(ter))
                 {
                     JLOG(viewJ.error()) << "replayPersistentDeletes: failed to delete "
                                            "expired credential. Err: "
                                         << transToken(ter);
                 }
                 break;
+            }
             case ltRIPPLE_STATE:
                 if (!isTesSuccess(deleteAMMTrustLine(view(), sle, std::nullopt, viewJ)))
                 {
