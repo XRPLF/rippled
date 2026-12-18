@@ -35,6 +35,20 @@ Comment rules: see [docs/cpp/guidelines.md](./docs/cpp/guidelines.md#comments); 
 
 The "Trivial" label means a PR needs one approval instead of two (see [CONTRIBUTING.md](./CONTRIBUTING.md#ready-to-merge)). Suggest it only when a wrong change would be obvious to a reviewer and cannot alter transaction, ledger, consensus, or peer-protocol behavior. Typical cases: CI, build, and tooling changes; docs and comments; typo fixes; clang-tidy and formatting changes; renames; removal of unused code or legacy tests; test-only changes; and version bumps. Do not suggest it for a change that alters runtime behavior in `src/xrpld/` or `src/libxrpl/`, even a small one: bug fixes, new validation or error paths, amendment registration, enabling, or retirement, and invariant changes. Dependabot PRs use the "Dependencies" label instead. PR size does not decide the label: large mechanical renames and dead-code removals qualify, and a 5-line fix to transaction logic does not. If you are unsure, do not suggest the label. A maintainer applies it.
 
+### Stacked PRs
+
+A stack is a list of PRs in which each PR is based on the PR before it: its base branch is the head branch of that PR. The first PR is based on the target branch, such as `develop`. GitHub numbers the PRs of a stack from 1, which is the first PR.
+
+In a stack, the CI builds each configuration for one PR at a time, in the order in which the builds arrive, so that a build can reuse the ccache objects of the builds before it. When a build or a check of a PR fails, the CI cancels the runs of all later PRs in the stack, because they must be rebased onto the fix commit, which starts new runs for them. A run only gets this behavior when its PR is already in a stack, and adding a PR to a stack does not start a new run. To make the first PR build first:
+
+1. Create each new PR as a draft, both when you create a stack and when you add a PR to an existing stack. The CI does not build a draft PR unless it has the "Draft CI", "Merge CI" or "Full CI" label. Any of these commands does this:
+   - `gh pr create --draft --base <branch-of-the-previous-PR>`. A PR made this way is not in a stack yet. Put it in one with `gh stack link <first-PR> <second-PR> ...` for a new stack, or with `gh stack link <stack-number> <PR>` to add it after the last PR of an existing stack.
+   - `gh stack submit --auto`, for a new stack. It pushes the branches, creates draft PRs and links them as a stack.
+   - `gh stack link <stack-number> <branch>`, to add a PR after the last PR of an existing stack. It pushes the branch, creates the PR as a draft and adds it to the stack.
+2. When a PR is in the stack, mark it ready for review with `gh pr ready`, or add the "Draft CI", "Merge CI" or "Full CI" label. When you do this on more than one PR of a stack, or add or remove any other label on more than one PR, do it for one PR at a time, from the first PR to the last. A label change starts a new build on a PR that is ready for review, and on a draft PR that has, or gets, the "Draft CI", "Merge CI" or "Full CI" label.
+3. When you push new commits to a stack, push one branch at a time with `git push`, from the first PR to the last. Do not use `gh stack push`, `gh stack submit` or `gh stack sync` for this, because they push all branches together.
+4. Wait at least 30 seconds after each push, each `gh pr ready` and each label change in steps 1 to 3, before you do the next one.
+
 ## Architecture
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the directory-by-directory map of the codebase.
