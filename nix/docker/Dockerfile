@@ -95,8 +95,8 @@ RUN /tmp/test_files/cpp/check-reports.sh /tmp/test_files/cpp/sources
 COPY nix/docker/test_files/rust/ /tmp/test_files/rust/
 RUN /tmp/test_files/rust/compile-sources.sh /tmp/test_files/rust/sources /tmp/rust-bins
 
-# Tester: start from a clean BASE_IMAGE, install sanitizer runtime libraries,
-# and run the compiled test binaries to verify they execute correctly.
+# Tester: start from a clean BASE_IMAGE and run the compiled test binaries to
+# verify they execute correctly. The sanitizer runtimes are linked statically.
 FROM ${BASE_IMAGE} AS tester
 
 ARG BASE_IMAGE
@@ -108,8 +108,7 @@ RUN if echo "${BASE_IMAGE}" | grep -qiE 'nixos'; then \
 
 SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
 
-# Sanity-check that the built binaries run correctly in the vanilla base image, with the necessary sanitizer runtime libraries installed.
-COPY bin/install/sanitizer-libs.sh /tmp/install-sanitizer-libs.sh
+# Sanity-check that the built binaries run correctly in the vanilla base image.
 COPY nix/docker/test_files/cpp/run-binaries.sh /tmp/test_files/cpp/run-binaries.sh
 COPY nix/docker/test_files/rust/run-binaries.sh /tmp/test_files/rust/run-binaries.sh
 COPY --from=final /tmp/cpp-bins /tmp/cpp-bins
@@ -125,7 +124,6 @@ RUN <<EOF
 if echo "${BASE_IMAGE}" | grep -qiE 'nixos'; then
     echo "Skipping running binaries on NixOS."
 else
-    /tmp/install-sanitizer-libs.sh
     /tmp/test_files/cpp/run-binaries.sh /tmp/cpp-bins
     /tmp/test_files/rust/run-binaries.sh /tmp/rust-bins
 fi

@@ -976,7 +976,7 @@ createMPToken(
     ApplyView& view,
     MPTID const& mptIssuanceID,
     AccountID const& account,
-    SLE::Ref sponsorSle,
+    AccountRootEntryW const* sponsor,
     std::uint32_t const flags)
 {
     auto const mptokenKey = keylet::mptoken(mptIssuanceID, account);
@@ -993,7 +993,7 @@ createMPToken(
     (*mptoken)[sfFlags] = flags;
     (*mptoken)[sfOwnerNode] = *ownerNode;
 
-    addSponsorToLedgerEntry(mptoken, sponsorSle);
+    addSponsorToLedgerEntry(mptoken, sponsor != nullptr ? sponsor->rawSle() : SLE::ConstPointer{});
 
     view.insert(mptoken);
 
@@ -1005,7 +1005,7 @@ checkCreateMPT(
     xrpl::ApplyView& view,
     xrpl::MPTIssue const& mptIssue,
     xrpl::AccountID const& holder,
-    SLE::Ref sponsorSle,
+    AccountRootEntryW* sponsor,
     std::uint32_t flags,
     beast::Journal j)
 {
@@ -1016,7 +1016,7 @@ checkCreateMPT(
     auto const mptokenID = keylet::mptoken(mptIssuanceID.key, holder);
     if (!view.exists(mptokenID))
     {
-        if (auto const err = createMPToken(view, mptIssue.getMptID(), holder, sponsorSle, flags);
+        if (auto const err = createMPToken(view, mptIssue.getMptID(), holder, sponsor, flags);
             !isTesSuccess(err))
         {
             return err;
@@ -1027,10 +1027,7 @@ checkCreateMPT(
             return tecINTERNAL;
         }
 
-        std::optional<AccountRootEntryW> sponsorAccSle;
-        if (sponsorSle)
-            sponsorAccSle.emplace(sponsorSle->getAccountID(sfAccount), view);
-        sleAcct.increaseOwnerCount(1, sponsorPtr(sponsorAccSle));
+        sleAcct.increaseOwnerCount(1, sponsor);
     }
     return tesSUCCESS;
 }
@@ -1042,7 +1039,7 @@ checkCreateMPT(
     xrpl::AccountID const& holder,
     beast::Journal j)
 {
-    return checkCreateMPT(view, mptIssue, holder, {}, 0, j);
+    return checkCreateMPT(view, mptIssue, holder, nullptr, 0, j);
 }
 
 std::int64_t
