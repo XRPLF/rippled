@@ -11,6 +11,7 @@
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/entries/DelegateEntry.h>
 #include <xrpl/ledger/entries/DepositPreauthEntry.h>
+#include <xrpl/ledger/entries/NFTokenOfferEntry.h>
 #include <xrpl/ledger/entries/OracleEntry.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
@@ -130,10 +131,11 @@ removeNFTokenOfferFromLedger(
     ApplyView& view,
     AccountID const& account,
     UInt256 const& delIndex,
-    SLE::Ref sleDel,
-    beast::Journal)
+    SLE::Ref,
+    beast::Journal j)
 {
-    if (!nft::deleteTokenOffer(view, sleDel))
+    NFTokenOfferEntryW offer(Keylet(ltNFTOKEN_OFFER, delIndex), view, j);
+    if (!nft::deleteTokenOffer(view, offer))
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
     return tesSUCCESS;

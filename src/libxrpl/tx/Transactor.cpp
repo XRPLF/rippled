@@ -13,6 +13,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/DelegateEntry.h>
+#include <xrpl/ledger/entries/NFTokenOfferEntry.h>
 #include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
@@ -1355,7 +1356,7 @@ removeExpiredNFTokenOffers(
 
     for (auto const& index : offers)
     {
-        if (auto const offer = view.peek(keylet::nftokenOffer(index)))
+        if (NFTokenOfferEntryW offer{index, view, viewJ})
         {
             nft::deleteTokenOffer(view, offer);
             if (++removed == kExpiredOfferRemoveLimit)
@@ -1616,9 +1617,11 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
             case ltOFFER:
                 offerDelete(view(), sle, viewJ);
                 break;
-            case ltNFTOKEN_OFFER:
-                nft::deleteTokenOffer(view(), sle);
+            case ltNFTOKEN_OFFER: {
+                NFTokenOfferEntryW offer(sle->key(), view(), viewJ);
+                nft::deleteTokenOffer(view(), offer);
                 break;
+            }
             case ltCREDENTIAL:
                 if (auto const ter = credentials::deleteSLE(view(), sle, viewJ); !isTesSuccess(ter))
                 {

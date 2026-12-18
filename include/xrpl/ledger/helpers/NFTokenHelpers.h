@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/NFTokenOfferEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
@@ -88,10 +89,15 @@ struct DeleteTokenOfferOptions
  *
  * The offer also consumes one incremental reserve.
  *
- * @param options Options for the delete.
+ * @param view The view to modify.
+ * @param offer The offer to delete. The entry stops existing on success.
+ * @param options Options for the delete, such as whether the erase survives a tec reset.
+ *
+ * @return true on success. false if the entry is not an NFTokenOffer or if unlinking it from the
+ *         owner directory or the token's buy/sell directory fails.
  */
 bool
-deleteTokenOffer(ApplyView& view, SLE::Ref offer, DeleteTokenOfferOptions options = {});
+deleteTokenOffer(ApplyView& view, NFTokenOfferEntryW& offer, DeleteTokenOfferOptions options = {});
 
 /**
  * Repairs the links in an NFTokenPage directory.
