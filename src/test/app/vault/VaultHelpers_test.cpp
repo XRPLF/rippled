@@ -2,13 +2,16 @@
 
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/beast/hash/uhash.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Asset.h>
+#include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STIssue.h>
@@ -23,17 +26,20 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <unordered_set>
 #include <utility>
 
 namespace xrpl {
 
-// True unit test of clampToAssetsTotalScale. The function under test reads
-// only fields from the vault SLE and never touches a ledger view or Rules, so
-// a bare in-memory ltVAULT SLE is enough; there is no jtx::Env and no
-// transaction submitted anywhere in this file.
+// True unit tests of the vault helpers. The functions under test read only
+// fields from the vault SLEs and, for the share conversions, a Rules object,
+// never a ledger view, so bare in-memory SLEs are enough; there is no
+// jtx::Env and no transaction submitted anywhere in this file.
 //
 // Number regime: this suite relies on the default thread_local Number
 // mantissa range, which src/libxrpl/basics/Number.cpp initializes to
@@ -42,8 +48,8 @@ namespace xrpl {
 //   thread_local std::reference_wrapper<MantissaRange const> Number::kRange =
 //       MantissaRange::Access::mantissaRange(MantissaRange::MantissaScale::Large330);
 //
-// Unlike transaction processing, this test never constructs a ledger Rules
-// object, so STAmount::operator=(Number const&) always takes its
+// Unlike transaction processing, this test never installs a Rules object
+// as the current rules, so STAmount::operator=(Number const&) always takes its
 // !getCurrentTransactionRules() branch and calls fromNumber, independent
 // of amendment state. testProbeLarge330Regime() below asserts directly on a
 // value that only round-trips exactly under Large330, pinning the regime
@@ -584,6 +590,409 @@ private:
         runCases(iou, cases, fixedScale, /* viaClampVaultOutflow */ true);
     }
 
+    // -------------------------------------------------------------------
+    // Share conversions with and without fixLendingProtocolV1_2.
+    // -------------------------------------------------------------------
+
+    // A vault under test: its asset, and its Scale when it is FixedPrecision.
+    struct VaultSetup
+    {
+        char const* label = nullptr;
+        Asset asset;
+        std::optional<std::uint8_t> fixedScale = std::nullopt;
+    };
+
+    enum class Conversion {
+        AssetsToSharesDeposit,
+        SharesToAssetsDeposit,
+        SharesToAssetsWithdraw,
+        AssetsToSharesWithdraw,
+    };
+
+    // One conversion of amount (assets for the assets-to-shares conversions,
+    // shares otherwise) on a vault holding assetsTotal, of which
+    // lossUnrealized is an unrealized loss, with sharesTotal shares
+    // outstanding.
+    struct ConversionCase
+    {
+        char const* name = nullptr;
+        Conversion conversion = Conversion::SharesToAssetsDeposit;
+        WaiveUnrealizedLoss waive = WaiveUnrealizedLoss::No;
+        Number assetsTotal;
+        std::uint64_t sharesTotal = 0;
+        Number lossUnrealized = Number{0};
+        Number amount;
+        Number withoutFix;
+        Number withFix;
+    };
+
+    static std::pair<std::shared_ptr<SLE>, std::shared_ptr<SLE>>
+    makeVaultAndIssuance(VaultSetup const& setup, MPTID const& shareMPT, ConversionCase const& row)
+    {
+        auto const vault = makeVault(setup.asset, row.assetsTotal, setup.fixedScale);
+        vault->at(sfShareMPTID) = shareMPT;
+        vault->at(sfLossUnrealized) = row.lossUnrealized;
+        if (setup.fixedScale)
+        {
+            // The loss sits in deployed assets.
+            vault->at(sfAssetsAvailable) = row.assetsTotal - row.lossUnrealized;
+            vault->at(sfAssetsDeployed) = row.lossUnrealized;
+        }
+        auto const issuance = std::make_shared<SLE>(keylet::mptokenIssuance(shareMPT));
+        issuance->at(sfOutstandingAmount) = row.sharesTotal;
+        return {vault, issuance};
+    }
+
+    // Runs each case on a vault set up as given, with and without
+    // fixLendingProtocolV1_2. A FixedPrecision vault can exist without the
+    // fix, under featureLendingProtocolV1_3.
+    void
+    checkConversions(
+        VaultSetup const& setup,
+        MPTID const& shareMPT,
+        std::span<ConversionCase const> cases)
+    {
+        // Rules keeps a reference to its presets.
+        std::unordered_set<UInt256, beast::Uhash<>> const noPresets;
+        std::unordered_set<UInt256, beast::Uhash<>> const fixPresets{fixLendingProtocolV1_2};
+        Rules const withoutFix{noPresets};
+        Rules const withFix{fixPresets};
+
+        for (auto const& row : cases)
+        {
+            auto const [vault, issuance] = makeVaultAndIssuance(setup, shareMPT, row);
+            bool const assetsIn = row.conversion == Conversion::AssetsToSharesDeposit ||
+                row.conversion == Conversion::AssetsToSharesWithdraw;
+            Asset const resultAsset = assetsIn ? Asset{MPTIssue{shareMPT}} : setup.asset;
+            STAmount const amount = assetsIn ? STAmount{setup.asset, row.amount}
+                                             : STAmount{MPTIssue{shareMPT}, row.amount};
+
+            auto const convert = [&](Rules const& rules) {
+                if (row.conversion == Conversion::AssetsToSharesDeposit)
+                    return assetsToSharesDeposit(vault, issuance, amount, rules);
+                if (row.conversion == Conversion::SharesToAssetsDeposit)
+                    return sharesToAssetsDeposit(vault, issuance, amount, rules);
+                if (row.conversion == Conversion::SharesToAssetsWithdraw)
+                    return sharesToAssetsWithdraw(vault, issuance, amount, rules, row.waive);
+                return assetsToSharesWithdraw(
+                    vault, issuance, amount, rules, TruncateShares::Yes, row.waive);
+            };
+            auto const check = [&](Rules const& rules, Number const& expected, char const* label) {
+                auto const result = convert(rules);
+                if (!BEAST_EXPECTS(
+                        result.has_value(), std::format("{}: no result {}", row.name, label)))
+                    return;
+                STAmount const want{resultAsset, expected};
+                BEAST_EXPECTS(
+                    *result == want,
+                    std::format(
+                        "{}: {} {}, expected {}",
+                        row.name,
+                        result->getText(),
+                        label,
+                        want.getText()));
+            };
+
+            check(withoutFix, row.withoutFix, "without the fix");
+            check(withFix, row.withFix, "with the fix");
+        }
+    }
+
+    // VaultDeposit mints assetsToSharesDeposit shares for a deposit and
+    // charges sharesToAssetsDeposit for them. Without the fix the charge is
+    // rounded to nearest, so at a non-unit exchange rate it can fall below
+    // the minted shares' fair value, diluting the other shareholders. With
+    // the fix it is the fair value rounded up, and the minted shares are the
+    // exact quotient rounded down.
+    void
+    testDepositRoundingFavorsVault(VaultSetup const& setup, MPTID const& shareMPT)
+    {
+        testcase(
+            std::format("Deposit: share-to-asset rounding favors the vault ({})", setup.label));
+
+        auto const cases = std::to_array<ConversionCase>({
+            {
+                // 100 / 3 = 33.33, and 33 * 3 = 99 < 100.
+                .name = "one share at 100/3 is charged in full",
+                .conversion = Conversion::SharesToAssetsDeposit,
+                .assetsTotal = Number{100},
+                .sharesTotal = 3,
+                .amount = Number{1},
+                .withoutFix = Number{33},
+                .withFix = Number{34},
+            },
+            {
+                // 66.67 already rounds up to nearest: the fix never lowers a
+                // charge.
+                .name = "two shares at 100/3 round up either way",
+                .conversion = Conversion::SharesToAssetsDeposit,
+                .assetsTotal = Number{100},
+                .sharesTotal = 3,
+                .amount = Number{2},
+                .withoutFix = Number{67},
+                .withFix = Number{67},
+            },
+            {
+                .name = "an exact rate is unchanged",
+                .conversion = Conversion::SharesToAssetsDeposit,
+                .assetsTotal = Number{100},
+                .sharesTotal = 4,
+                .amount = Number{2},
+                .withoutFix = Number{50},
+                .withFix = Number{50},
+            },
+            {
+                // 1'000'003 * 7 / 999'983 = 7.00014...
+                .name = "a large rate is charged its ceiling",
+                .conversion = Conversion::SharesToAssetsDeposit,
+                .assetsTotal = Number{1'000'003},
+                .sharesTotal = 999'983,
+                .amount = Number{7},
+                .withoutFix = Number{7},
+                .withFix = Number{8},
+            },
+            {
+                // 3 * 50 / 100 = 1.5 shares.
+                .name = "50 assets at 100/3 mint one share",
+                .conversion = Conversion::AssetsToSharesDeposit,
+                .assetsTotal = Number{100},
+                .sharesTotal = 3,
+                .amount = Number{50},
+                .withoutFix = Number{1},
+                .withFix = Number{1},
+            },
+        });
+        checkConversions(setup, shareMPT, cases);
+
+        // 5e18 * 123'456'789 / (5e18 + 1) = 123'456'788.99999999997..., which
+        // rounds to a whole share at Number's 19 digits. 5e18 drops is beyond
+        // XRP's supply.
+        if (setup.asset.native())
+            return;
+        auto const justShort = std::to_array<ConversionCase>({
+            {
+                .name = "a deposit just short of a share is not rounded up to it",
+                .conversion = Conversion::AssetsToSharesDeposit,
+                .assetsTotal = Number{5'000'000'000'000'000'001},
+                .sharesTotal = 5'000'000'000'000'000'000,
+                .amount = Number{123'456'789},
+                .withoutFix = Number{123'456'789},
+                .withFix = Number{123'456'788},
+            },
+        });
+        checkConversions(setup, shareMPT, justShort);
+    }
+
+    // The mirror case: VaultWithdraw pays sharesToAssetsWithdraw for the
+    // shares it burns. Without the fix the payout is rounded to nearest, so
+    // it can exceed the burned shares' fair value. With the fix it is the
+    // fair value rounded down.
+    void
+    testWithdrawRoundingFavorsVault(VaultSetup const& setup, MPTID const& shareMPT)
+    {
+        testcase(
+            std::format("Withdraw: share-to-asset rounding favors the vault ({})", setup.label));
+
+        auto const cases = std::to_array<ConversionCase>({
+            {
+                // 33.33 already rounds down to nearest.
+                .name = "one share at 100/3 rounds down either way",
+                .conversion = Conversion::SharesToAssetsWithdraw,
+                .assetsTotal = Number{100},
+                .sharesTotal = 3,
+                .amount = Number{1},
+                .withoutFix = Number{33},
+                .withFix = Number{33},
+            },
+            {
+                // 66.67, and 67 * 3 = 201 > 200.
+                .name = "two shares at 100/3 are not overpaid",
+                .conversion = Conversion::SharesToAssetsWithdraw,
+                .assetsTotal = Number{100},
+                .sharesTotal = 3,
+                .amount = Number{2},
+                .withoutFix = Number{67},
+                .withFix = Number{66},
+            },
+            {
+                .name = "an exact rate is unchanged",
+                .conversion = Conversion::SharesToAssetsWithdraw,
+                .assetsTotal = Number{100},
+                .sharesTotal = 4,
+                .amount = Number{2},
+                .withoutFix = Number{50},
+                .withFix = Number{50},
+            },
+            {
+                // 1'000'003 * 3 / 7 = 428'572.71...
+                .name = "a large rate is paid its floor",
+                .conversion = Conversion::SharesToAssetsWithdraw,
+                .assetsTotal = Number{1'000'003},
+                .sharesTotal = 7,
+                .amount = Number{3},
+                .withoutFix = Number{428'573},
+                .withFix = Number{428'572},
+            },
+            {
+                // 7 * 4 / 30 = 0.93 floors to zero, which VaultWithdraw
+                // refuses for a non-final withdrawal.
+                .name = "shares worth less than one unit pay nothing",
+                .conversion = Conversion::SharesToAssetsWithdraw,
+                .assetsTotal = Number{7},
+                .sharesTotal = 30,
+                .amount = Number{4},
+                .withoutFix = Number{1},
+                .withFix = Number{0},
+            },
+        });
+        checkConversions(setup, shareMPT, cases);
+    }
+
+    // An impaired loan leaves LossUnrealized on the vault. Unless it is
+    // waived, both withdraw conversions value the vault at AssetsTotal -
+    // LossUnrealized. These cases check each conversion picks the right
+    // total for each WaiveUnrealizedLoss value and still rounds in the
+    // vault's favor.
+    void
+    testWithdrawWithUnrealizedLoss(VaultSetup const& setup, MPTID const& shareMPT)
+    {
+        testcase(std::format("Withdraw with unrealized loss ({})", setup.label));
+
+        // AssetsTotal 100 with 9 unrealized: 91 if the loss counts, 100 if it
+        // is waived.
+        Number const total{100};
+        std::uint64_t const shares = 3;
+        Number const loss{9};
+        // 1'000'000'000'000'016 - 9 is the share count, so with the loss
+        // counted the price is exactly 1. Waived, 123'456'789 shares are worth
+        // 123'456'789.00000111, which still floors to 123'456'789.
+        Number const largeTotal{1'000'000'000'000'016};
+        std::uint64_t const largeShares = 1'000'000'000'000'007;
+        Number const offered{123'456'789};
+
+        auto const cases = std::to_array<ConversionCase>({
+            {
+                // 91 * 2 / 3 = 60.67.
+                .name = "two shares, loss counted",
+                .conversion = Conversion::SharesToAssetsWithdraw,
+                .waive = WaiveUnrealizedLoss::No,
+                .assetsTotal = total,
+                .sharesTotal = shares,
+                .lossUnrealized = loss,
+                .amount = Number{2},
+                .withoutFix = Number{61},
+                .withFix = Number{60},
+            },
+            {
+                // 100 * 2 / 3 = 66.67.
+                .name = "two shares, loss waived",
+                .conversion = Conversion::SharesToAssetsWithdraw,
+                .waive = WaiveUnrealizedLoss::Yes,
+                .assetsTotal = total,
+                .sharesTotal = shares,
+                .lossUnrealized = loss,
+                .amount = Number{2},
+                .withoutFix = Number{67},
+                .withFix = Number{66},
+            },
+            {
+                // 3 * 64 / 91 = 2.11 shares.
+                .name = "64 assets, loss counted",
+                .conversion = Conversion::AssetsToSharesWithdraw,
+                .waive = WaiveUnrealizedLoss::No,
+                .assetsTotal = total,
+                .sharesTotal = shares,
+                .lossUnrealized = loss,
+                .amount = Number{64},
+                .withoutFix = Number{2},
+                .withFix = Number{2},
+            },
+            {
+                // 3 * 64 / 100 = 1.92 shares.
+                .name = "64 assets, loss waived",
+                .conversion = Conversion::AssetsToSharesWithdraw,
+                .waive = WaiveUnrealizedLoss::Yes,
+                .assetsTotal = total,
+                .sharesTotal = shares,
+                .lossUnrealized = loss,
+                .amount = Number{64},
+                .withoutFix = Number{1},
+                .withFix = Number{1},
+            },
+            {
+                .name = "large totals, shares, loss counted",
+                .conversion = Conversion::SharesToAssetsWithdraw,
+                .waive = WaiveUnrealizedLoss::No,
+                .assetsTotal = largeTotal,
+                .sharesTotal = largeShares,
+                .lossUnrealized = loss,
+                .amount = offered,
+                .withoutFix = offered,
+                .withFix = offered,
+            },
+            {
+                .name = "large totals, shares, loss waived",
+                .conversion = Conversion::SharesToAssetsWithdraw,
+                .waive = WaiveUnrealizedLoss::Yes,
+                .assetsTotal = largeTotal,
+                .sharesTotal = largeShares,
+                .lossUnrealized = loss,
+                .amount = offered,
+                .withoutFix = offered,
+                .withFix = offered,
+            },
+            {
+                .name = "large totals, assets, loss counted",
+                .conversion = Conversion::AssetsToSharesWithdraw,
+                .waive = WaiveUnrealizedLoss::No,
+                .assetsTotal = largeTotal,
+                .sharesTotal = largeShares,
+                .lossUnrealized = loss,
+                .amount = offered,
+                .withoutFix = offered,
+                .withFix = offered,
+            },
+        });
+        checkConversions(setup, shareMPT, cases);
+    }
+
+    // A FixedPrecision vault rounds a share-to-asset conversion to its Scale,
+    // which only changes the result for an IOU. With AssetsTotal 100 and
+    // 3'000'000 shares outstanding, 1'000'000 shares are worth 33.333... and
+    // 2'000'000 are worth 66.666.... Without the fix both are rounded to
+    // nearest at 16 significant digits.
+    void
+    testFixedPrecisionConversionScale(Asset const& iou, MPTID const& shareMPT)
+    {
+        testcase("Share-to-asset conversions round to a FixedPrecision vault's Scale");
+
+        std::uint8_t const fixedScale = 6;
+        auto const cases = std::to_array<ConversionCase>({
+            {
+                .name = "deposit charge rounds up at Scale 6",
+                .conversion = Conversion::SharesToAssetsDeposit,
+                .assetsTotal = Number{100},
+                .sharesTotal = 3'000'000,
+                .amount = Number{1'000'000},
+                .withoutFix = Number{3'333'333'333'333'333, -14},
+                .withFix = Number{33'333'334, -6},
+            },
+            {
+                .name = "withdraw payout rounds down at Scale 6",
+                .conversion = Conversion::SharesToAssetsWithdraw,
+                .assetsTotal = Number{100},
+                .sharesTotal = 3'000'000,
+                .amount = Number{2'000'000},
+                .withoutFix = Number{6'666'666'666'666'667, -14},
+                .withFix = Number{66'666'666, -6},
+            },
+        });
+        checkConversions(
+            {.label = "IOU, FixedPrecision", .asset = iou, .fixedScale = fixedScale},
+            shareMPT,
+            cases);
+    }
+
 public:
     void
     run() override
@@ -600,6 +1009,20 @@ public:
         testIntegralAssets(mpt, xrp);
         testFixedPrecisionCredit(iou);
         testFixedPrecisionDebit(iou);
+
+        MPTID const shareMPT = makeMptID(2, issuer.id());
+        auto const setups = std::to_array<VaultSetup>({
+            {.label = "MPT, Legacy", .asset = mpt},
+            {.label = "XRP, Legacy", .asset = xrp},
+            {.label = "MPT, FixedPrecision", .asset = mpt, .fixedScale = std::uint8_t{0}},
+        });
+        for (auto const& setup : setups)
+        {
+            testDepositRoundingFavorsVault(setup, shareMPT);
+            testWithdrawRoundingFavorsVault(setup, shareMPT);
+            testWithdrawWithUnrealizedLoss(setup, shareMPT);
+        }
+        testFixedPrecisionConversionScale(iou, shareMPT);
     }
 };
 
