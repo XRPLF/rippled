@@ -6,6 +6,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
@@ -267,6 +268,12 @@ VaultDeposit::doApply()
         // LCOV_EXCL_STOP
     }
 
+    // A first deposit creates the depositor's share MPToken below, in enforceMPTokenAuthorization
+    // for a private Vault or in authorizeMPToken. For an XRP Vault the deposit must leave the
+    // reserve for that new object, which is checked after authorization.
+    bool const checkShareReserve = view().rules().enabled(fixLendingProtocolV1_2) &&
+        amount.native() && !view().exists(keylet::mptoken(mptIssuanceID, accountID_));
+
     auto const& vaultAccount = vault->at(sfAccount);
     // Note, vault owner is always authorized
     if (vault->isFlag(lsfVaultPrivate) && accountID_ != vault->at(sfOwner))
@@ -309,6 +316,22 @@ VaultDeposit::doApply()
                 !isTesSuccess(err))
                 return err;
         }
+    }
+
+    // The deposit must leave the reserve that counts the new share MPToken: authorizeMPToken
+    // checks it against the balance before the deposit, and preclaim's funds check does not count
+    // it. The check runs here, before any asset moves, because by now a Ticket used by the
+    // transaction and the depositor's expired domain credentials have been deleted, and the
+    // MPToken has been created, so the owner count is the final one. VaultDeposit cannot be
+    // reserve sponsored, so the depositor owes this reserve. Like preclaim's funds check, this
+    // ignores the fee.
+    if (checkShareReserve)
+    {
+        auto const sleAccount = view().read(keylet::account(accountID_));
+        if (!sleAccount)
+            return tefINTERNAL;  // LCOV_EXCL_LINE
+        if (preFeeBalance_ - amount.xrp() < accountReserve(view(), sleAccount, j_))
+            return tecINSUFFICIENT_RESERVE;
     }
 
     STAmount sharesCreated = {vault->at(sfShareMPTID)}, assetsDeposited;

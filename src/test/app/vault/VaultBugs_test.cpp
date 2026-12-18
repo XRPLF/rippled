@@ -3,6 +3,7 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/CaptureLogs.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/JTx.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/credentials.h>
@@ -14,6 +15,7 @@
 #include <test/jtx/sig.h>
 #include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
+#include <test/jtx/ticket.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/vault.h>
 
@@ -26,6 +28,7 @@
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/Fees.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/Keylet.h>
@@ -33,12 +36,15 @@
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STIssue.h>
 #include <xrpl/protocol/STNumber.h>  // IWYU pragma: keep
+#include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/Units.h>
+#include <xrpl/protocol/XRPAmount.h>
 
 #include <chrono>
 #include <cstdint>
@@ -3283,6 +3289,285 @@ private:
         runScenario(all_, tecPATH_DRY);
     }
 
+    // A VaultCreate whose Asset is an IOU with the currency code "XRP" (badCurrency()). The JSON
+    // parser refuses such an Issue, so the transaction is built with a valid IOU, then patched and
+    // re-signed in binary form, as a client submitting a tx_blob would. Before
+    // fixLendingProtocolV1_2 the Vault is created; after it VaultCreate fails with
+    // temBAD_CURRENCY, as TrustSet and EscrowCreate do.
+    void
+    testVaultCreateBadCurrency()
+    {
+        using namespace test::jtx;
+
+        auto const runScenario = [this](FeatureBitset const& features, TER expected) {
+            Env env{*this, features};
+            Account const owner{"owner"};
+            Account const issuer{"issuer"};
+            env.fund(XRP(1'000'000), owner, issuer);
+            env(fset(issuer, asfDefaultRipple));
+            env.close();
+
+            Issue const bad{badCurrency(), issuer.id()};
+            Vault const vault{env};
+            auto const [tx, keylet] =
+                vault.create({.owner = owner, .asset = issuer["USD"].asset()});
+
+            JTx jt = env.jt(tx, Ter(expected));
+            STTx patched = *jt.stx;
+            patched.setFieldIssue(sfAsset, STIssue{sfAsset, bad});
+            patched.sign(owner.pk(), owner.sk());
+            jt.stx = std::make_shared<STTx const>(std::move(patched));
+            env.submit(jt);
+            env.close();
+
+            auto const sleVault = env.le(keylet);
+            BEAST_EXPECT((sleVault != nullptr) == isTesSuccess(expected));
+            if (sleVault)
+                BEAST_EXPECT(sleVault->at(sfAsset) == Asset{bad});
+        };
+
+        testcase("VaultCreate with a badCurrency IOU asset (pre-fixLendingProtocolV1_2)");
+        runScenario(all_ - fixLendingProtocolV1_2, tesSUCCESS);
+        testcase("VaultCreate with a badCurrency IOU asset (post-fixLendingProtocolV1_2)");
+        runScenario(all_, temBAD_CURRENCY);
+    }
+
+    // How a first deposit in testXrpDepositShareReserve is set up.
+    enum class FirstDeposit {
+        // Nothing alice owns is deleted.
+        Plain,
+        // The deposit uses a Ticket, which is deleted before the MPToken is created.
+        Ticket,
+        // alice holds an expired and a valid credential of a private Vault's domain. Authorization
+        // deletes the expired one before it creates the MPToken.
+        ExpiredCredential,
+    };
+
+    // A first deposit into an XRP Vault creates the depositor's share MPToken, one more owned
+    // object. Before fixLendingProtocolV1_2 its reserve was not checked, so a deposit of everything
+    // above the current reserve and the fee succeeded and left the depositor one reserve increment
+    // below its new reserve. After it a deposit returns tecINSUFFICIENT_RESERVE unless it leaves
+    // the reserve that counts the MPToken; the fee is not counted. A private Vault creates the
+    // MPToken for a depositor in its domain, so it is checked too. A Ticket the deposit uses and
+    // the depositor's expired domain credentials are deleted before the MPToken is created, so
+    // the owner count can end where it started.
+    void
+    testXrpDepositShareReserve()
+    {
+        using namespace test::jtx;
+
+        auto const runScenario = [this](
+                                     VaultVersion version,
+                                     bool isPrivate,
+                                     FirstDeposit how,
+                                     bool fixEnabled) {
+            testcase(
+                "XRP VaultDeposit counts the reserve for the share MPToken [" +
+                versionName(version) + (isPrivate ? ", private" : "") +
+                (how == FirstDeposit::Ticket ? ", Ticket" : "") +
+                (how == FirstDeposit::ExpiredCredential ? ", expired credential" : "") + "]" +
+                (fixEnabled ? " (post-fixLendingProtocolV1_2)" : " (pre-fixLendingProtocolV1_2)"));
+
+            // A FixedPrecision Vault is created with the fix, or as in 3.5.0 without it. The other
+            // versions are created without the fix, which is then enabled if the leg needs it.
+            FeatureBitset const createFeatures = [&] {
+                switch (version)
+                {
+                    case VaultVersion::FixedPrecision:
+                        return fixEnabled ? all_ : fixedPrecisionAsIn350(all_);
+                    case VaultVersion::CashBasis:
+                        return withoutFixedPrecision(all_);
+                    case VaultVersion::Legacy:
+                        return withoutFixedPrecision(all_) - featureLendingProtocolV1_1;
+                }
+                return all_;
+            }();
+
+            Env env{*this, createFeatures};
+            Account const owner{"owner"};
+            Account const alice{"alice"};
+            Account const pdOwner{"pdOwner"};
+            Account const credIssuer{"credIssuer"};
+            env.fund(XRP(100'000), owner, alice, pdOwner, credIssuer);
+            env.close();
+
+            Vault const vault{env};
+            auto [tx, keylet] = vault.create({
+                .owner = owner,
+                .asset = xrpIssue(),
+                .flags = isPrivate ? std::optional<std::uint32_t>{tfVaultPrivate} : std::nullopt,
+            });
+            env(tx);
+            env.close();
+            if (auto const sle = env.le(keylet); BEAST_EXPECT(sle != nullptr))
+                BEAST_EXPECT(getVaultVersion(sle) == version);
+            if (fixEnabled && version != VaultVersion::FixedPrecision)
+                enableFixAfterCreate(env, createFeatures | fixLendingProtocolV1_2, keylet);
+
+            std::string const credType = "credential";
+            std::string const expiringType = "expiring";
+            if (isPrivate)
+            {
+                // alice is in the Vault's domain, so her first deposit creates her MPToken.
+                pdomain::Credentials domainCredentials{
+                    {.issuer = credIssuer, .credType = credType},
+                };
+                if (how == FirstDeposit::ExpiredCredential)
+                    domainCredentials.push_back({.issuer = credIssuer, .credType = expiringType});
+                env(pdomain::setTx(pdOwner, domainCredentials));
+                auto const domainId = pdomain::getNewDomain(env.meta());
+                auto domainTx = vault.set({.owner = owner, .id = keylet.key});
+                domainTx[sfDomainID] = to_string(domainId);
+                env(domainTx);
+                env(credentials::create(alice, credIssuer, credType));
+                env.close();
+                env(credentials::accept(alice, credIssuer, credType));
+                env.close();
+            }
+
+            auto const share = [&] {
+                auto const sle = env.le(keylet);
+                return MPTIssue(sle->at(sfShareMPTID));
+            }();
+            auto const mptoken = [&] {
+                return env.le(keylet::mptoken(share.getMptID(), alice.id()));
+            };
+            BEAST_EXPECT(!mptoken());
+
+            Fees const fees = env.current()->fees();
+            XRPAmount const fee = fees.base;
+            auto const xrpBalance = [&] { return env.balance(alice).value().xrp(); };
+            auto const reserveFor = [&](std::uint32_t owners) {
+                return fees.accountReserve(owners, 1);
+            };
+            auto const depositTx = [&](XRPAmount amount) {
+                return vault.deposit(
+                    {.depositor = alice, .id = keylet.key, .amount = STAmount{amount}});
+            };
+
+            // The deposit failed: it took only the fee and created no MPToken.
+            auto const expectNoDeposit = [&](XRPAmount balanceBefore, std::uint32_t owners) {
+                BEAST_EXPECT(ownerCount(env, alice) == owners);
+                BEAST_EXPECT(xrpBalance() == balanceBefore - fee);
+                BEAST_EXPECT(!mptoken());
+            };
+            // The deposit succeeded: it created the MPToken and left alice at balanceAfter.
+            auto const expectDeposit = [&](XRPAmount balanceAfter, std::uint32_t owners) {
+                BEAST_EXPECT(ownerCount(env, alice) == owners);
+                BEAST_EXPECT(xrpBalance() == balanceAfter);
+                auto const sleMPToken = mptoken();
+                BEAST_EXPECT(sleMPToken && sleMPToken->at(sfMPTAmount) > 0);
+            };
+
+            switch (how)
+            {
+                case FirstDeposit::Ticket: {
+                    // Each deposit uses one Ticket, which the MPToken replaces, so the limit is
+                    // everything above the reserve at the current owner count. The funds check
+                    // already stops a deposit there, so one drop more fails with
+                    // tecINSUFFICIENT_FUNDS, with or without the fix.
+                    std::uint32_t const ticketSeq = env.seq(alice) + 1;
+                    env(ticket::create(alice, 2));
+                    env.close();
+                    std::uint32_t const owners = ownerCount(env, alice);
+
+                    XRPAmount const balance = xrpBalance();
+                    env(depositTx(balance - reserveFor(owners) + XRPAmount{1}),
+                        ticket::Use(ticketSeq),
+                        Ter(tecINSUFFICIENT_FUNDS));
+                    env.close();
+                    // The failed deposit still uses its Ticket.
+                    expectNoDeposit(balance, owners - 1);
+
+                    // Exactly the limit succeeds: the reserve check must not count the MPToken
+                    // on top of the Ticket it replaces.
+                    env(depositTx(xrpBalance() - reserveFor(owners - 1)),
+                        ticket::Use(ticketSeq + 1));
+                    env.close();
+                    expectDeposit(reserveFor(owners - 1) - fee, owners - 1);
+                    return;
+                }
+                case FirstDeposit::ExpiredCredential: {
+                    // alice also accepts a credential of the domain that then expires.
+                    auto const expiration =
+                        env.current()->header().parentCloseTime + NetClock::duration{20};
+                    auto createTx = credentials::create(alice, credIssuer, expiringType);
+                    createTx[sfExpiration] = expiration.time_since_epoch().count();
+                    env(createTx);
+                    env(credentials::accept(alice, credIssuer, expiringType));
+                    env.close();
+                    while (env.current()->header().parentCloseTime <= expiration)
+                        env.close();
+                    auto const expired = credentials::keylet(alice, credIssuer, expiringType);
+                    BEAST_EXPECT(env.le(expired));
+
+                    // Authorization deletes the expired credential and the MPToken replaces it,
+                    // so the limit is everything above the reserve at the current owner count.
+                    // The funds check already stops a deposit there, so one drop more fails with
+                    // tecINSUFFICIENT_FUNDS, with or without the fix, and the expired credential
+                    // stays.
+                    std::uint32_t const owners = ownerCount(env, alice);
+                    XRPAmount const balance = xrpBalance();
+                    env(depositTx(balance - reserveFor(owners) + XRPAmount{1}),
+                        Ter(tecINSUFFICIENT_FUNDS));
+                    env.close();
+                    expectNoDeposit(balance, owners);
+                    BEAST_EXPECT(env.le(expired));
+
+                    // Exactly the limit succeeds: the reserve check must not count the MPToken
+                    // on top of the expired credential it replaces.
+                    env(depositTx(xrpBalance() - reserveFor(owners)));
+                    env.close();
+                    expectDeposit(reserveFor(owners) - fee, owners);
+                    BEAST_EXPECT(!env.le(expired));
+                    return;
+                }
+                case FirstDeposit::Plain:
+                    break;
+            }
+
+            std::uint32_t const ownersBefore = ownerCount(env, alice);
+            XRPAmount const reserveBefore = reserveFor(ownersBefore);
+            XRPAmount const reserveAfter = reserveFor(ownersBefore + 1);
+
+            // Everything above the current reserve and the fee.
+            XRPAmount balance = xrpBalance();
+            env(depositTx(balance - reserveBefore - fee),
+                Ter(fixEnabled ? TER{tecINSUFFICIENT_RESERVE} : TER{tesSUCCESS}));
+            env.close();
+            if (!fixEnabled)
+            {
+                // The deposit leaves alice one reserve increment below her reserve.
+                expectDeposit(reserveAfter - fees.increment, ownersBefore + 1);
+                return;
+            }
+            expectNoDeposit(balance, ownersBefore);
+
+            // One drop above the limit would leave alice one drop below the reserve that counts
+            // the MPToken.
+            balance = xrpBalance();
+            env(depositTx(balance - reserveAfter + XRPAmount{1}), Ter(tecINSUFFICIENT_RESERVE));
+            env.close();
+            expectNoDeposit(balance, ownersBefore);
+
+            // Exactly the limit leaves that reserve, less the fee.
+            env(depositTx(xrpBalance() - reserveAfter));
+            env.close();
+            expectDeposit(reserveAfter - fee, ownersBefore + 1);
+        };
+
+        for (bool const fixEnabled : {false, true})
+        {
+            for (auto const version :
+                 {VaultVersion::FixedPrecision, VaultVersion::CashBasis, VaultVersion::Legacy})
+                runScenario(version, false, FirstDeposit::Plain, fixEnabled);
+            runScenario(VaultVersion::FixedPrecision, true, FirstDeposit::Plain, fixEnabled);
+            runScenario(VaultVersion::FixedPrecision, false, FirstDeposit::Ticket, fixEnabled);
+            runScenario(
+                VaultVersion::FixedPrecision, true, FirstDeposit::ExpiredCredential, fixEnabled);
+        }
+    }
+
 public:
     void
     run() override
@@ -3315,6 +3600,8 @@ public:
         testZeroPayoutBelowOneUnitSharePrice();
         testBugDepositDustFromPowerOfTenBalance();
         testBugShareWithdrawAboveXrpRange();
+        testVaultCreateBadCurrency();
+        testXrpDepositShareReserve();
     }
 };
 

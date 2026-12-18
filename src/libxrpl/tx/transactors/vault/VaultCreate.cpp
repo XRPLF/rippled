@@ -26,6 +26,7 @@
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/transactors/token/MPTokenIssuanceCreate.h>
@@ -63,6 +64,19 @@ VaultCreate::getFlagsMask(PreflightContext const& ctx)
 NotTEC
 VaultCreate::preflight(PreflightContext const& ctx)
 {
+    // The JSON parser refuses an invalid asset, but a binary transaction can still carry one: an
+    // IOU with the currency code "XRP".
+    if (ctx.rules.enabled(fixLendingProtocolV1_2))
+    {
+        if (auto const asset = ctx.tx[sfAsset]; !validAsset(asset))
+        {
+            if (badCurrency() == asset)
+                return temBAD_CURRENCY;
+            // Deserializing an STIssue already rejects any other invalid asset.
+            return temMALFORMED;  // LCOV_EXCL_LINE
+        }
+    }
+
     if (!validDataLength(ctx.tx[~sfData], kMaxDataPayloadLength))
         return temMALFORMED;
 
