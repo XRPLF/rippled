@@ -11,6 +11,8 @@
 namespace xrpl {
 namespace {
 
+// Each benchmark runs with 1, 8 and 16 threads. The reported time is per iteration and per thread.
+
 // The size of a SHAMap inner node message: a 4-byte prefix and 16 child hashes of 32 bytes.
 constexpr std::size_t kPrefixSize = 4;
 constexpr std::size_t kChildren = 16;
@@ -75,12 +77,27 @@ hashInnerNode(benchmark::State& state)
     state.SetBytesProcessed(static_cast<std::int64_t>(state.iterations() * kInnerNodeSize));
 }
 
-BENCHMARK_TEMPLATE(hashOneUpdate, Sha512Hasher)->Arg(64)->Arg(kInnerNodeSize);
-BENCHMARK_TEMPLATE(hashOneUpdate, Sha256Hasher)->Arg(64)->Arg(kInnerNodeSize);
-BENCHMARK_TEMPLATE(hashOneUpdate, Ripemd160Hasher)->Arg(64)->Arg(kInnerNodeSize);
-BENCHMARK_TEMPLATE(hashInnerNode, Sha512Hasher);
-BENCHMARK_TEMPLATE(hashInnerNode, Sha256Hasher);
-BENCHMARK_TEMPLATE(hashInnerNode, Ripemd160Hasher);
+BENCHMARK_TEMPLATE(hashOneUpdate, Sha512Hasher)
+    ->Arg(64)
+    ->Arg(kInnerNodeSize)
+    ->Threads(1)
+    ->Threads(8)
+    ->Threads(16);
+BENCHMARK_TEMPLATE(hashOneUpdate, Sha256Hasher)
+    ->Arg(64)
+    ->Arg(kInnerNodeSize)
+    ->Threads(1)
+    ->Threads(8)
+    ->Threads(16);
+BENCHMARK_TEMPLATE(hashOneUpdate, Ripemd160Hasher)
+    ->Arg(64)
+    ->Arg(kInnerNodeSize)
+    ->Threads(1)
+    ->Threads(8)
+    ->Threads(16);
+BENCHMARK_TEMPLATE(hashInnerNode, Sha512Hasher)->Threads(1)->Threads(8)->Threads(16);
+BENCHMARK_TEMPLATE(hashInnerNode, Sha256Hasher)->Threads(1)->Threads(8)->Threads(16);
+BENCHMARK_TEMPLATE(hashInnerNode, Ripemd160Hasher)->Threads(1)->Threads(8)->Threads(16);
 
 }  // namespace
 }  // namespace xrpl
