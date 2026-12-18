@@ -1005,6 +1005,7 @@ void
 expectEraseMiddle(Cont& c, Source const& source)
 {
     ASSERT_GT(c.size(), 2u);
+    ASSERT_EQ(std::distance(source.begin(), source.end()), static_cast<std::ptrdiff_t>(c.size()));
     auto const ages = agesOf(c);
     auto const front = *source.begin();
     auto const second = std::next(source.begin());
@@ -1014,6 +1015,7 @@ expectEraseMiddle(Cont& c, Source const& source)
     auto const result = c.erase(second, back);
 
     ASSERT_EQ(c.size(), 2u);
+    ASSERT_EQ(std::distance(source.begin(), source.end()), 2);
     EXPECT_EQ(front, *source.begin());
     EXPECT_EQ(backValue, *std::next(source.begin()));
     EXPECT_TRUE(result == std::next(source.begin()));
@@ -1484,8 +1486,9 @@ TYPED_TEST(AgedUnorderedAssociativeContainer, swap_exchanges_the_elements_the_ag
     EXPECT_EQ(&c2.clock(), &otherClock);
 
     // A new element gets its time from the clock that the container has after the swaps.
-    auto const added = c2.insert(makeValue<TypeParam>(numberedKey(0), kExtraMapped));
-    EXPECT_EQ(positionOf(added).when(), otherClock.now());
+    auto const added = positionOf(c2.insert(makeValue<TypeParam>(numberedKey(0), kExtraMapped)));
+    ASSERT_TRUE(added != c2.end());
+    EXPECT_EQ(added.when(), otherClock.now());
 }
 
 TYPED_TEST(AgedAssociativeContainer, copy_gives_an_equal_container_with_new_times)
@@ -1888,6 +1891,8 @@ TYPED_TEST(AgedAssociativeContainer, when_gives_the_time_of_the_insert_by_the_cl
     expectTimes(c.chronological.rbegin(), c.chronological.rend());
     expectTimes(c.chronological.crbegin(), c.chronological.crend());
 
+    ASSERT_TRUE(c.chronological.begin() != c.chronological.end());
+    ASSERT_TRUE(c.chronological.rbegin() != c.chronological.rend());
     EXPECT_EQ(c.chronological.begin().when(), start + 1s);
     EXPECT_EQ(c.chronological.rbegin().when(), this->clock.now());
 }
@@ -2158,6 +2163,8 @@ TYPED_TEST(AgedUniqueMapContainer, mapped_value_can_change_through_an_iterator)
 
     // The oldest element has the last key.
     ASSERT_EQ(c.size(), v.size());
+    ASSERT_TRUE(c.chronological.begin() != c.chronological.end());
+    ASSERT_TRUE(c.chronological.rbegin() != c.chronological.rend());
     c.chronological.begin()->second = kExtraMapped + 1;
     EXPECT_EQ(c.at(v.back().first), kExtraMapped + 1);
     c.chronological.rbegin()->second = kExtraMapped + 2;
@@ -2186,6 +2193,7 @@ TYPED_TEST(AgedAssociativeContainer, clear_removes_each_element_and_keeps_the_co
     fillInReverseKeyOrder(c, this->clock, v);
     ASSERT_NO_FATAL_FAILURE(expectContents(c, v));
     ASSERT_NO_FATAL_FAILURE(expectAgeOrder(c, reversed(keysOf(v))));
+    ASSERT_TRUE(c.chronological.begin() != c.chronological.end());
     EXPECT_GT(c.chronological.begin().when(), start);
 }
 
@@ -2208,6 +2216,7 @@ TYPED_TEST(AgedAssociativeContainer, erase_of_one_element_returns_the_next_itera
     {
         TypeParam c(this->clock);
         fillInThePast(c, this->clock, this->values);
+        ASSERT_EQ(c.size(), this->values.size());
         ASSERT_NO_FATAL_FAILURE(
             expectEraseEach(c, std::next(c.begin()), lastBefore(c.begin(), c.end())));
         EXPECT_EQ(c.size(), 2u);
@@ -2216,6 +2225,9 @@ TYPED_TEST(AgedAssociativeContainer, erase_of_one_element_returns_the_next_itera
         TypeParam c(this->clock);
         fillInThePast(c, this->clock, this->values);
         auto& chronological = c.chronological;
+        ASSERT_EQ(
+            std::distance(chronological.begin(), chronological.end()),
+            static_cast<std::ptrdiff_t>(this->values.size()));
         ASSERT_NO_FATAL_FAILURE(expectEraseEach(
             c,
             std::next(chronological.begin()),
@@ -2422,12 +2434,13 @@ TYPED_TEST(AgedUnorderedAssociativeContainer, rehash_keeps_the_elements_and_thei
     using ValueType = TypeParam::ValueType;
 
     /**
-     * An iterator to an element and the address of the element, from before the rehash.
+     * An iterator to an element, the address of the element and its key, from before the rehash.
      */
     struct Held
     {
         Iterator position;
         ValueType const* address;
+        Key key;
     };
 
     auto const& v = this->values;
@@ -2435,7 +2448,7 @@ TYPED_TEST(AgedUnorderedAssociativeContainer, rehash_keeps_the_elements_and_thei
     fillInReverseKeyOrder(c, this->clock, v);
     std::vector<Held> held;
     for (auto iter = c.begin(); iter != c.end(); ++iter)
-        held.push_back({iter, &*iter});
+        held.push_back({iter, &*iter, keyOf(*iter)});
     auto const ages = agesOf(c);
     auto const buckets = (8 * c.bucketCount()) + 1;
 
@@ -2444,9 +2457,8 @@ TYPED_TEST(AgedUnorderedAssociativeContainer, rehash_keeps_the_elements_and_thei
     EXPECT_GE(c.bucketCount(), buckets);
     for (auto const& element : held)
     {
-        auto const key = keyOf(*element.address);
-        EXPECT_EQ(&*element.position, element.address) << key;
-        EXPECT_TRUE(c.find(key) == element.position) << key;
+        ASSERT_TRUE(c.find(element.key) == element.position) << element.key;
+        ASSERT_EQ(&*element.position, element.address) << element.key;
     }
     EXPECT_EQ(agesOf(c), ages);
     ASSERT_NO_FATAL_FAILURE(expectContents(c, v));
@@ -2473,8 +2485,8 @@ TYPED_TEST(AgedUnorderedAssociativeContainer, insert_adds_buckets_and_keeps_the_
     EXPECT_GE(c.maxBucketCount(), c.bucketCount());
     EXPECT_FLOAT_EQ(
         c.loadFactor(), static_cast<float>(c.size()) / static_cast<float>(c.bucketCount()));
+    ASSERT_TRUE(c.find(keyOf(first)) == held);
     EXPECT_EQ(&*held, address);
-    EXPECT_TRUE(c.find(keyOf(first)) == held);
     for (auto i = 0uz; i < kGrowthCount; ++i)
         ASSERT_EQ(c.count(numberedKey(i)), 1u) << i;
     ASSERT_NO_FATAL_FAILURE(expectBuckets(c));
@@ -2627,6 +2639,7 @@ TYPED_TEST(AgedAssociativeContainer, emplace_that_throws_changes_nothing)
         emplaceFragile(c, 3, false, false);
         ASSERT_EQ(c.size(), 3u);
         EXPECT_EQ(c.count(Fragile(3, false)), 1u);
+        ASSERT_TRUE(c.chronological.rbegin() != c.chronological.rend());
         EXPECT_EQ(keyOf(*c.chronological.rbegin()), Fragile(3, false));
 
         // A container with unique keys must free the element that it does not take.
