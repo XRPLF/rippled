@@ -1677,10 +1677,26 @@ LedgerMaster::checkAccept(std::shared_ptr<Ledger const> const& ledger)
 
     // Can we advance the last fully-validated ledger? If so, can we
     // publish?
-    std::scoped_lock const ml(mutex_);
+    std::unique_lock ml(mutex_);
 
     if (ledger->header().seq <= validLedgerSeq_)
         return;
+
+    // Re-check verification under mutex_ to close the cold-start TOCTOU race
+    // where a concurrent checkAccept() anchors validLedgerSeq_ between our
+    // pre-lock check and acquiring mutex_.
+    if (!standalone_)
+    {
+        auto const h = ledger->header().hash;
+        if (isLedgerInvalid(h))
+            return;
+        if (validLedgerSeq_.load() != 0 && !isLedgerVerified(h))
+        {
+            ml.unlock();
+            scheduleVerifyIfUnverified(ledger);
+            return;
+        }
+    }
 
     auto const minVal = getNeededValidations();
     auto const validations = app_.getValidators().negativeUNLFilter(
