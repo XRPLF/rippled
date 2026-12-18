@@ -14,6 +14,9 @@ endfunction()
 function(target_enable_coverage target scope)
 endfunction()
 
+function(xrpl_add_test_dir name)
+endfunction()
+
 function(add_coverage_report name)
     set(options)
     set(oneValueArgs FORMAT)
