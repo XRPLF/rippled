@@ -1,5 +1,9 @@
 #include <xrpl/rdb/SociDB.h>
 
+#include <tests/libxrpl/helpers/CaptureSink.h>
+#include <tests/libxrpl/helpers/PerfLogStub.h>
+#include <tests/libxrpl/helpers/TestServiceRegistry.h>
+
 #include <xrpl/basics/FileUtilities.h>
 #include <xrpl/beast/core/LexicalCast.h>
 #include <xrpl/beast/insight/NullCollector.h>
@@ -7,9 +11,6 @@
 #include <xrpl/core/JobQueue.h>
 
 #include <gtest/gtest.h>
-#include <helpers/CaptureSink.h>
-#include <helpers/PerfLogStub.h>
-#include <helpers/TestServiceRegistry.h>
 #include <soci/blob.h>
 #include <soci/into.h>
 #include <soci/session.h>
