@@ -69,17 +69,24 @@ public:
     ~LedgerReplayer();
 
     /**
-     * Replay a range of ledgers
+     * @brief Replay a range of ledgers.
+     *
      * @param r  reason for the replay request
      * @param finishLedgerHash  hash of the last ledger
      * @param totalNumLedgers  total number of ledgers in the range, inclusive
      * @note totalNumLedgers must > 0 && totalNumLedgers must <= 256
+     * @note If the first read of a new task or skip list throws, they are removed again and the
+     *       exception is passed on, so that a later call for the same range starts a new task.
      */
     void
     replay(InboundLedger::Reason r, UInt256 const& finishLedgerHash, std::uint32_t totalNumLedgers);
 
     /**
-     * Create LedgerDeltaAcquire subtasks for the LedgerReplayTask task
+     * @brief Create LedgerDeltaAcquire subtasks for the LedgerReplayTask task.
+     *
+     * @param task  the task that gets the subtasks
+     * @note If the first read of a new subtask throws, it is removed again and the exception is
+     *       passed on.
      */
     void
     createDeltas(std::shared_ptr<LedgerReplayTask> task);
