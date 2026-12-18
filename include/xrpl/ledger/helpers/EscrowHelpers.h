@@ -16,6 +16,7 @@
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstdint>
+#include <optional>
 
 namespace xrpl {
 
@@ -84,13 +85,27 @@ escrowLockApplyHelper<MPTIssue>(
     STAmount const& amount,
     beast::Journal journal);
 
+/**
+ * Check that an unlock may credit @p account with @p amount.
+ *
+ * @param view The ledger view to read.
+ * @param account The account the unlock credits.
+ * @param amount The amount unlocked.
+ * @param checkFreeze True to refuse an account the issuer has deep frozen.
+ * @param createsHolding True when the unlock creates the account's missing
+ *     holding; with featureTokenPaychan an IOU unlock then returns
+ *     tecNO_LINE when the issuer has lsfDisallowIncomingTrustline and the
+ *     account has no trust line.
+ * @return tesSUCCESS, or the reason the unlock is refused.
+ */
 template <ValidIssueType T>
 TER
 escrowUnlockPreclaimHelper(
     ReadView const& view,
     AccountID const& account,
     STAmount const& amount,
-    bool checkFreeze = true);
+    bool checkFreeze = true,
+    bool createsHolding = false);
 
 template <>
 TER
@@ -98,7 +113,8 @@ escrowUnlockPreclaimHelper<Issue>(
     ReadView const& view,
     AccountID const& account,
     STAmount const& amount,
-    bool checkFreeze);
+    bool checkFreeze,
+    bool createsHolding);
 
 template <>
 TER
@@ -106,10 +122,21 @@ escrowUnlockPreclaimHelper<MPTIssue>(
     ReadView const& view,
     AccountID const& account,
     STAmount const& amount,
-    bool checkFreeze);
+    bool checkFreeze,
+    bool createsHolding);
 
 //------------------------------------------------------------------------------
 
+// Releases locked tokens to the receiver, less any transfer fee. For a
+// payment channel claim, paidBefore is the channel's balance before the
+// claim: an MPT claim then delivers the amount the whole balance delivers
+// less the amount the old balance delivered, so the total delivered does not
+// depend on how the claims are split. IOU unlocks ignore it.
+//
+// For a refund (sender == receiver), lockSponsor is the reserve sponsor of the
+// escrow or channel being removed, or null. An IOU refund that re-creates the
+// owner's trust line gives the line that sponsor, so the reserve the sponsor
+// paid for the lock pays for the line, and the refund checks no reserve.
 template <ValidIssueType T>
 TER
 escrowUnlockApplyHelper(
@@ -122,7 +149,9 @@ escrowUnlockApplyHelper(
     AccountID const& sender,
     AccountID const& receiver,
     bool createAsset,
-    beast::Journal journal);
+    beast::Journal journal,
+    std::optional<STAmount> const& paidBefore = std::nullopt,
+    SLE::Ref lockSponsor = nullptr);
 
 template <>
 TER
@@ -136,7 +165,9 @@ escrowUnlockApplyHelper<Issue>(
     AccountID const& sender,
     AccountID const& receiver,
     bool createAsset,
-    beast::Journal journal);
+    beast::Journal journal,
+    std::optional<STAmount> const& paidBefore,
+    SLE::Ref lockSponsor);
 
 template <>
 TER
@@ -150,7 +181,9 @@ escrowUnlockApplyHelper<MPTIssue>(
     AccountID const& sender,
     AccountID const& receiver,
     bool createAsset,
-    beast::Journal journal);
+    beast::Journal journal,
+    std::optional<STAmount> const& paidBefore,
+    SLE::Ref lockSponsor);
 
 /**
  * Smart escrow kill switches, driven by the voted FeeSettings.

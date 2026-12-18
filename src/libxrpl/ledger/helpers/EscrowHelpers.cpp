@@ -27,6 +27,10 @@
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 
+#include <cstdint>
+#include <limits>
+#include <optional>
+
 namespace xrpl {
 
 template <>
@@ -223,7 +227,8 @@ escrowUnlockPreclaimHelper<Issue>(
     ReadView const& view,
     AccountID const& account,
     STAmount const& amount,
-    bool checkFreeze)
+    bool checkFreeze,
+    bool createsHolding)
 {
     AccountID const& issuer = amount.getIssuer();
     // If the issuer is the same as the account, return tesSUCCESS
@@ -233,6 +238,16 @@ escrowUnlockPreclaimHelper<Issue>(
     // If the issuer has requireAuth set, check if the destination is authorized
     if (auto const ter = requireAuth(view, amount.get<Issue>(), account); !isTesSuccess(ter))
         return ter;
+
+    // An unlock that creates the account's line honors an issuer that
+    // disallows incoming trust lines, as OfferCreate does.
+    if (createsHolding && view.rules().enabled(featureTokenPaychan) &&
+        !view.exists(keylet::trustLine(account, amount.get<Issue>())))
+    {
+        if (auto const sleIssuer = view.read(keylet::account(issuer));
+            sleIssuer && sleIssuer->isFlag(lsfDisallowIncomingTrustline))
+            return tecNO_LINE;
+    }
 
     // If the issuer has deep frozen the destination, return tecFROZEN
     if (checkFreeze &&
@@ -248,7 +263,8 @@ escrowUnlockPreclaimHelper<MPTIssue>(
     ReadView const& view,
     AccountID const& account,
     STAmount const& amount,
-    bool checkFreeze)
+    bool checkFreeze,
+    bool /*createsHolding*/)
 {
     AccountID const& issuer = amount.getIssuer();
     // If the issuer is the same as the account, return tesSUCCESS
@@ -287,7 +303,9 @@ escrowUnlockApplyHelper<Issue>(
     AccountID const& sender,
     AccountID const& receiver,
     bool createAsset,
-    beast::Journal journal)
+    beast::Journal journal,
+    std::optional<STAmount> const&,
+    SLE::Ref lockSponsor)
 {
     bool const senderIssuer = issuer == sender;
     bool const receiverIssuer = issuer == receiver;
@@ -302,26 +320,55 @@ escrowUnlockApplyHelper<Issue>(
     Keylet const trustLineKey = keylet::trustLine(receiver, issue);
     bool const recvLow = issuer > receiver;
 
+    // A refund returns value the owner locked, so it does not depend on the
+    // owner's reserve or on a new authorization.
+    bool const refund = sender == receiver && ctx.view.rules().enabled(featureTokenPaychan) &&
+        ctx.view.rules().enabled(fixCleanup3_2_0);
+
     if (!ctx.view.exists(trustLineKey) && createAsset)
     {
-        // Can the account cover the trust line's reserve?
         auto const sponsorSle = getEffectiveTxReserveSponsor(ctx, sleDest);
         if (!sponsorSle)
             return sponsorSle.error();  // LCOV_EXCL_LINE
 
-        if (auto const ret = checkReserve(
-                ctx,
-                sleDest,
-                xrpBalance,
-                *sponsorSle,
-                {.ownerCountDelta = 1},
-                journal,
-                tecNO_LINE_INSUF_RESERVE);
-            !isTesSuccess(ret))
+        // A refund of a sponsored lock gives the line the lock's sponsor, so
+        // the reserve that sponsor paid for the lock pays for the line.
+        bool const keepsLockSponsor = refund && lockSponsor;
+        SLE::pointer const lineSponsor = keepsLockSponsor ? lockSponsor : *sponsorSle;
+
+        // Can the account, or its reserve sponsor, cover the trust line's
+        // reserve? A refund the owner, or the lock's sponsor, already paid
+        // for needs no check.
+        if (!refund || (!keepsLockSponsor && *sponsorSle))
         {
-            JLOG(journal.trace()) << "Trust line does not exist. "
-                                     "Insufficient reserve to create line.";
-            return ret;
+            if (auto const ret = checkReserve(
+                    ctx,
+                    sleDest,
+                    xrpBalance,
+                    *sponsorSle,
+                    {.ownerCountDelta = 1},
+                    journal,
+                    tecNO_LINE_INSUF_RESERVE);
+                !isTesSuccess(ret))
+            {
+                JLOG(journal.trace()) << "Trust line does not exist. "
+                                         "Insufficient reserve to create line.";
+                return ret;
+            }
+        }
+
+        // The line takes the reserve the lock released, not a new one, so the
+        // prefunded count of the sponsor's Sponsorship must not change.
+        // Creating the line takes one count: add it first, so the count never
+        // goes below 0, and set the count back after.
+        SLE::pointer const sponsorship = keepsLockSponsor
+            ? ctx.view.peek(keylet::sponsorship(lockSponsor->getAccountID(sfAccount), receiver))
+            : SLE::pointer();
+        std::uint32_t const remaining = sponsorship ? sponsorship->at(sfRemainingOwnerCount) : 0;
+        if (sponsorship && remaining < std::numeric_limits<std::uint32_t>::max())
+        {
+            sponsorship->at(sfRemainingOwnerCount) = remaining + 1;
+            ctx.view.update(sponsorship);
         }
 
         Currency const currency = issue.currency;
@@ -343,11 +390,18 @@ escrowUnlockApplyHelper<Issue>(
                 Issue(currency, receiver),           // limit of zero
                 0,                                   // quality in
                 0,                                   // quality out
-                *sponsorSle,                         // sponsor
+                lineSponsor,                         // sponsor
                 journal);                            // journal
             !isTesSuccess(ter))
         {
             return ter;  // LCOV_EXCL_LINE
+        }
+
+        if (sponsorship)
+        {
+            // Assigned through at(), which removes the field at its default.
+            sponsorship->at(sfRemainingOwnerCount) = remaining;
+            ctx.view.update(sponsorship);
         }
 
         ctx.view.update(sleDest);
@@ -355,6 +409,21 @@ escrowUnlockApplyHelper<Issue>(
 
     if (!ctx.view.exists(trustLineKey) && !receiverIssuer)
         return tecNO_LINE;
+
+    // The issuer authorized the owner when it locked, and cannot require
+    // authorization later while the lock is in its owner directory, so a
+    // refunded line under lsfRequireAuth is authorized.
+    if (refund)
+    {
+        auto const sleIssuer = ctx.view.read(keylet::account(issuer));
+        auto const authFlag = receiver > issuer ? lsfLowAuth : lsfHighAuth;
+        if (auto const sleLine = ctx.view.peek(trustLineKey);
+            sleIssuer && sleLine && sleIssuer->isFlag(lsfRequireAuth) && !sleLine->isFlag(authFlag))
+        {
+            sleLine->setFlag(authFlag);
+            ctx.view.update(sleLine);
+        }
+    }
 
     auto const xferRate = transferRate(ctx.view, amount);
     // update if issuer rate is less than locked rate
@@ -373,11 +442,18 @@ escrowUnlockApplyHelper<Issue>(
     auto finalAmt = amount;
     if ((!senderIssuer && !receiverIssuer) && lockedRate != kParityRate)
     {
-        // compute transfer fee, if any
-        auto const xferFee =
-            amount.value() - divideRound(amount, lockedRate, amount.get<Issue>(), true);
-        // compute balance to transfer
-        finalAmt = amount.value() - xferFee;
+        if (ctx.view.rules().enabled(featureTokenPaychan))
+        {
+            finalAmt = subtractTransferFee(amount, lockedRate);
+        }
+        else
+        {
+            // compute transfer fee, if any
+            auto const xferFee =
+                amount.value() - divideRound(amount, lockedRate, amount.get<Issue>(), true);
+            // compute balance to transfer
+            finalAmt = amount.value() - xferFee;
+        }
     }
 
     // validate the line limit if the account submitting txn is not the receiver
@@ -417,6 +493,66 @@ escrowUnlockApplyHelper<Issue>(
     return tesSUCCESS;
 }
 
+namespace {
+
+// The MPT amount an unlock of amount delivers to its receiver after the
+// transfer fee. The fee rate is the lower of lockedRate and the issuer's
+// current rate, and applies only when neither the sender nor the receiver
+// is the issuer.
+STAmount
+escrowUnlockDeliveredMPT(
+    ReadView const& view,
+    STAmount const& amount,
+    Rate lockedRate,
+    bool senderIssuer,
+    bool receiverIssuer)
+{
+    auto const xferRate = transferRate(view, amount);
+    // update if issuer rate is less than locked rate
+    if (xferRate < lockedRate)
+        lockedRate = xferRate;
+
+    // Transfer Rate only applies when:
+    // 1. Issuer is not involved in the transfer (senderIssuer or
+    // receiverIssuer)
+    // 2. The locked rate is different from the parity rate
+
+    // NOTE: Transfer fee in escrow works a bit differently from a normal
+    // payment. In escrow, the fee is deducted from the locked/sending amount,
+    // whereas in a normal payment, the transfer fee is taken on top of the
+    // sending amount.
+    STAmount finalAmt = amount;
+    if ((!senderIssuer && !receiverIssuer) && lockedRate != kParityRate)
+    {
+        if (view.rules().enabled(featureTokenPaychan))
+        {
+            finalAmt = subtractTransferFee(amount, lockedRate);
+        }
+        else if (view.rules().enabled(fixCleanup3_4_0))
+        {
+            XRPL_ASSERT(
+                lockedRate >= kParityRate,
+                "xrpl::escrowUnlockDeliveredMPT : lockedRate is at least parity");
+            // MPTs are integral, so round the delivered amount down and
+            // charge any fractional transfer fee to the escrowed amount.
+            auto const delivered =
+                mulRatio(amount.mpt(), kParityRate.value, lockedRate.value, false);
+            finalAmt = STAmount(amount.asset(), delivered.value());
+        }
+        else
+        {
+            // compute transfer fee, if any
+            auto const xferFee =
+                amount.value() - divideRound(amount, lockedRate, amount.asset(), true);
+            // compute balance to transfer
+            finalAmt = amount.value() - xferFee;
+        }
+    }
+    return finalAmt;
+}
+
+}  // namespace
+
 template <>
 TER
 escrowUnlockApplyHelper<MPTIssue>(
@@ -429,7 +565,9 @@ escrowUnlockApplyHelper<MPTIssue>(
     AccountID const& sender,
     AccountID const& receiver,
     bool createAsset,
-    beast::Journal journal)
+    beast::Journal journal,
+    std::optional<STAmount> const& paidBefore,
+    SLE::Ref)
 {
     bool const senderIssuer = issuer == sender;
     bool const receiverIssuer = issuer == receiver;
@@ -461,43 +599,11 @@ escrowUnlockApplyHelper<MPTIssue>(
     if (!ctx.view.exists(mptKeylet) && !receiverIssuer)
         return tecNO_PERMISSION;
 
-    auto const xferRate = transferRate(ctx.view, amount);
-    // update if issuer rate is less than locked rate
-    if (xferRate < lockedRate)
-        lockedRate = xferRate;
-
-    // Transfer Rate only applies when:
-    // 1. Issuer is not involved in the transfer (senderIssuer or
-    // receiverIssuer)
-    // 2. The locked rate is different from the parity rate
-
-    // NOTE: Transfer fee in escrow works a bit differently from a normal
-    // payment. In escrow, the fee is deducted from the locked/sending amount,
-    // whereas in a normal payment, the transfer fee is taken on top of the
-    // sending amount.
-    auto finalAmt = amount;
-    if ((!senderIssuer && !receiverIssuer) && lockedRate != kParityRate)
-    {
-        if (ctx.view.rules().enabled(fixCleanup3_4_0))
-        {
-            XRPL_ASSERT(
-                lockedRate >= kParityRate,
-                "xrpl::escrowUnlockApplyHelper<MPTIssue> : lockedRate is at least parity");
-            // MPTs are integral, so round the delivered amount down and
-            // charge any fractional transfer fee to the escrowed amount.
-            auto const delivered =
-                mulRatio(amount.mpt(), kParityRate.value, lockedRate.value, false);
-            finalAmt = STAmount(amount.asset(), delivered.value());
-        }
-        else
-        {
-            // compute transfer fee, if any
-            auto const xferFee =
-                amount.value() - divideRound(amount, lockedRate, amount.asset(), true);
-            // compute balance to transfer
-            finalAmt = amount.value() - xferFee;
-        }
-    }
+    auto const delivered = [&](STAmount const& gross) {
+        return escrowUnlockDeliveredMPT(ctx.view, gross, lockedRate, senderIssuer, receiverIssuer);
+    };
+    STAmount const finalAmt =
+        paidBefore ? delivered(*paidBefore + amount) - delivered(*paidBefore) : delivered(amount);
     return unlockEscrowMPT(
         ctx.view,
         sender,

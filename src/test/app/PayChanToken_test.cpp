@@ -1,14 +1,18 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
+#include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/delegate.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
 #include <test/jtx/mpt.h>
+#include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/paychan.h>
 #include <test/jtx/rate.h>
+#include <test/jtx/sig.h>
+#include <test/jtx/sponsor.h>
 #include <test/jtx/ter.h>
 #include <test/jtx/trust.h>
 #include <test/jtx/txflags.h>
@@ -24,6 +28,7 @@
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
+#include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/HashPrefix.h>
 #include <xrpl/protocol/Indexes.h>
@@ -49,6 +54,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace xrpl::test {
 struct PayChanToken_test : public beast::unit_test::Suite
@@ -1464,14 +1470,401 @@ struct PayChanToken_test : public beast::unit_test::Suite
     }
 
     void
+    testIOUCloseRefundSponsoredLock(FeatureBitset features)
+    {
+        testcase("IOU Close Refund Sponsored Lock");
+        using namespace test::jtx;
+        using namespace std::literals;
+
+        if (!features[featureSponsor])
+            return;
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const sponsor = Account("sponsor");
+        auto const gw = Account{"gateway"};
+        auto const usd = gw["USD"];
+
+        // tesSUCCESS: the source of a sponsored channel deletes its line and
+        // falls below its reserve; the destination's close re-creates the line
+        // under the channel's sponsor, so no reserve is checked and the counts
+        // of the source and the sponsor do not change.
+        for (bool const prefunded : {false, true})
+        {
+            Env env{*this, features};
+            auto const baseFee = env.current()->fees().base;
+            env.fund(XRP(5'000), alice, bob, sponsor, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(10'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            if (prefunded)
+            {
+                // The channel uses the only count the Sponsorship holds.
+                env(sponsor::set(sponsor, 0, 1), sponsor::SponseeAcc(alice));
+                env.close();
+                env(paychan::create(alice, bob, usd(1), 100s, alice.pk()),
+                    sponsor::As(sponsor, spfSponsorReserve));
+            }
+            else
+            {
+                env(paychan::create(alice, bob, usd(1), 100s, alice.pk()),
+                    sponsor::As(sponsor, spfSponsorReserve),
+                    Sig(sfSponsorSignature, sponsor));
+            }
+            env.close();
+            BEAST_EXPECT(paychan::channelExists(*env.current(), chan));
+
+            auto const remaining = [&]() -> std::optional<std::uint32_t> {
+                auto const sle = env.le(keylet::sponsorship(sponsor, alice));
+                if (!sle)
+                    return std::nullopt;
+                return sle->getFieldU32(sfRemainingOwnerCount);
+            };
+            if (prefunded)
+                BEAST_EXPECT(remaining() == 0u);
+
+            env(pay(alice, gw, usd(9'999)));
+            env(trust(alice, usd(0)));
+            env.close();
+            auto const trustLineKey = keylet::trustLine(alice.id(), gw.id(), usd.currency);
+            BEAST_EXPECT(!env.current()->exists(trustLineKey));
+
+            // Leave alice below the reserve of the objects she counts.
+            auto const target = env.current()->fees().accountReserve(ownerCount(env, alice), 1);
+            env(pay(alice, gw, env.balance(alice) - baseFee - target));
+            env(noop(alice));
+            env.close();
+            BEAST_EXPECT(env.balance(alice) < target);
+
+            auto const aliceOwners = ownerCount(env, alice);
+            auto const aliceSponsored = sponsoredOwnerCount(env, alice);
+            auto const sponsorSponsoring = sponsoringOwnerCount(env, sponsor);
+            auto const remainingBefore = remaining();
+
+            env(paychan::claim(bob, chan), Txflags(tfClose), Ter(tesSUCCESS));
+            env.close();
+
+            BEAST_EXPECT(!paychan::channelExists(*env.current(), chan));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(1));
+            auto const line = env.le(trustLineKey);
+            BEAST_EXPECT(line);
+            if (line)
+            {
+                auto const& field = alice.id() < gw.id() ? sfLowSponsor : sfHighSponsor;
+                BEAST_EXPECT(
+                    line->isFieldPresent(field) && line->getAccountID(field) == sponsor.id());
+            }
+            BEAST_EXPECT(ownerCount(env, alice) == aliceOwners);
+            BEAST_EXPECT(sponsoredOwnerCount(env, alice) == aliceSponsored);
+            BEAST_EXPECT(sponsoringOwnerCount(env, sponsor) == sponsorSponsoring);
+            BEAST_EXPECT(remaining() == remainingBefore);
+        }
+    }
+
+    void
+    testIOUClaimDisallowIncomingTrustline(FeatureBitset features)
+    {
+        testcase("IOU Claim Disallow Incoming Trustline");
+        using namespace test::jtx;
+        using namespace std::literals;
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const gw = Account{"gateway"};
+        auto const usd = gw["USD"];
+        auto const trustLineKey = keylet::trustLine(bob.id(), gw.id(), usd.currency);
+
+        // Sets up alice's channel to bob for 100 USD; bob trusts gw only when
+        // bobLine is true, and gw disallows incoming lines when disallow is.
+        auto const setup = [&](Env& env, bool bobLine, bool disallow) {
+            env.fund(XRP(5'000), alice, bob, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(10'000), alice);
+            if (bobLine)
+                env.trust(usd(10'000), bob);
+            env.close();
+            env(pay(gw, alice, usd(1'000)));
+            env.close();
+            if (disallow)
+                env(fset(gw, asfDisallowIncomingTrustline));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, usd(100), 100s, alice.pk()));
+            env.close();
+            return chan;
+        };
+
+        auto const claim = [&](Env& env, uint256 const& chan, TER expected) {
+            auto const sig = paychan::signClaimAuth(alice.pk(), alice.sk(), chan, usd(10));
+            env(paychan::claim(bob, chan, usd(10), usd(10), Slice(sig), alice.pk()), Ter(expected));
+            env.close();
+        };
+
+        // tecNO_LINE: bob claims, has no line, and gw disallows incoming lines
+        {
+            Env env{*this, features};
+            auto const chan = setup(env, false, true);
+            claim(env, chan, tecNO_LINE);
+            BEAST_EXPECT(!env.current()->exists(trustLineKey));
+            BEAST_EXPECT(paychan::channelBalance(*env.current(), chan) == usd(0));
+        }
+
+        // tesSUCCESS: bob already has a line, so the flag does not apply
+        {
+            Env env{*this, features};
+            auto const chan = setup(env, true, true);
+            claim(env, chan, tesSUCCESS);
+            BEAST_EXPECT(env.balance(bob, usd) == usd(10));
+        }
+
+        // tesSUCCESS: without the flag, bob's claim creates his line
+        {
+            Env env{*this, features};
+            auto const chan = setup(env, false, false);
+            claim(env, chan, tesSUCCESS);
+            BEAST_EXPECT(env.current()->exists(trustLineKey));
+            BEAST_EXPECT(env.balance(bob, usd) == usd(10));
+        }
+    }
+
+    void
+    testIOUCloseRefundAnySubmitter(FeatureBitset features)
+    {
+        testcase("IOU Close Refund Any Submitter");
+        using namespace test::jtx;
+        using namespace std::literals;
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const carol = Account("carol");
+        auto const gw = Account{"gateway"};
+        auto const usd = gw["USD"];
+
+        // tesSUCCESS: a third party closes an expired channel whose source
+        // deleted its line, and the refund re-creates the line
+        {
+            Env env{*this, features};
+            env.fund(XRP(5'000), alice, bob, carol, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(10'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            auto const cancelAfter = env.now() + 100s;
+            env(paychan::create(alice, bob, usd(1), 100s, alice.pk(), cancelAfter));
+            env.close();
+
+            env(pay(alice, gw, usd(9'999)));
+            env(trust(alice, usd(0)));
+            env.close();
+            auto const trustLineKey = keylet::trustLine(alice.id(), gw.id(), usd.currency);
+            BEAST_EXPECT(!env.current()->exists(trustLineKey));
+
+            env.close(cancelAfter + 1s);
+            env(paychan::claim(carol, chan), Ter(tesSUCCESS));
+            env.close();
+
+            BEAST_EXPECT(!paychan::channelExists(*env.current(), chan));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(1));
+        }
+
+        // tesSUCCESS: a third party closes an expired channel whose source
+        // lowered its limit below the refund
+        {
+            Env env{*this, features};
+            env.fund(XRP(5'000), alice, bob, carol, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(10'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(1'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            auto const cancelAfter = env.now() + 100s;
+            env(paychan::create(alice, bob, usd(100), 100s, alice.pk(), cancelAfter));
+            env.close();
+
+            env.trust(usd(900), alice);
+            env.close();
+
+            env.close(cancelAfter + 1s);
+            env(paychan::claim(carol, chan), Ter(tesSUCCESS));
+            env.close();
+
+            BEAST_EXPECT(!paychan::channelExists(*env.current(), chan));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(1'000));
+        }
+
+        // tesSUCCESS: once the destination can close the channel, nothing the
+        // source does to its line blocks the destination's AccountDelete
+        {
+            Env env{*this, features};
+            env.fund(XRP(5'000), alice, bob, carol, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(10'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, usd(1), 100s, alice.pk()));
+            env.close();
+
+            env(pay(alice, gw, usd(9'999)));
+            env(trust(alice, usd(0)));
+            env.close();
+
+            env(paychan::claim(bob, chan), Txflags(tfClose), Ter(tesSUCCESS));
+            env.close();
+            BEAST_EXPECT(!paychan::channelExists(*env.current(), chan));
+
+            incLgrSeqForAccDel(env, bob);
+            env(acctdelete(bob, carol), Fee(env.current()->fees().increment), Ter(tesSUCCESS));
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::account(bob.id())));
+        }
+
+        // tesSUCCESS: the source's XRP is below the reserve the re-created
+        // line needs; a refund does not check the reserve, so the
+        // destination's close succeeds and the destination can delete its
+        // account
+        {
+            Env env{*this, features};
+            auto const baseFee = env.current()->fees().base;
+            env.fund(XRP(5'000), alice, bob, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(10'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, usd(1), 100s, alice.pk()));
+            env.close();
+
+            env(pay(alice, gw, usd(9'999)));
+            env(trust(alice, usd(0)));
+            env.close();
+            BEAST_EXPECT(ownerCount(env, alice) == 1);
+
+            // A payment leaves alice exactly the reserve for the channel; the
+            // fee of a noop then takes her below it
+            auto const target = env.current()->fees().accountReserve(1, 1);
+            env(pay(alice, gw, env.balance(alice) - baseFee - target));
+            env(noop(alice));
+            env.close();
+            BEAST_EXPECT(env.balance(alice) == target - baseFee);
+
+            env(paychan::claim(bob, chan), Txflags(tfClose));
+            env.close();
+            BEAST_EXPECT(!paychan::channelExists(*env.current(), chan));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(1));
+            BEAST_EXPECT(ownerCount(env, alice) == 1);
+
+            incLgrSeqForAccDel(env, bob);
+            env(acctdelete(bob, gw), Fee(env.current()->fees().increment));
+            env.close();
+            BEAST_EXPECT(!env.le(keylet::account(bob.id())));
+        }
+
+        // tesSUCCESS: a third party closes a channel the source marked to
+        // expire with tfClose, after the source lowered its limit
+        {
+            Env env{*this, features};
+            env.fund(XRP(5'000), alice, bob, carol, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(10'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(1'000)));
+            env.close();
+
+            auto const settleDelay = 100s;
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, usd(100), settleDelay, alice.pk()));
+            env.close();
+
+            env(paychan::claim(alice, chan), Txflags(tfClose));
+            env.close();
+            BEAST_EXPECT(paychan::channelExists(*env.current(), chan));
+            auto const slep = env.current()->read({ltPAYCHAN, chan});
+            if (!BEAST_EXPECT(slep && slep->isFieldPresent(sfExpiration)))
+                return;
+            auto const expiration = slep->getFieldU32(sfExpiration);
+
+            env.trust(usd(900), alice);
+            env.close();
+
+            env.close(NetClock::time_point{NetClock::duration{expiration}} + 1s);
+            env(paychan::claim(carol, chan), Ter(tesSUCCESS));
+            env.close();
+
+            BEAST_EXPECT(!paychan::channelExists(*env.current(), chan));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(1'000));
+        }
+
+        // tesSUCCESS: under lsfRequireAuth, a source the issuer authorized
+        // with a zero limit can delete its line; the refund re-creates it
+        // authorized, so the destination's close succeeds
+        {
+            Env env{*this, features};
+            auto const aliceUSD = alice["USD"];
+            auto const bobUSD = bob["USD"];
+            env.fund(XRP(5'000), alice, bob, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env(fset(gw, asfRequireAuth));
+            env.close();
+            env.trust(usd(10'000), alice, bob);
+            env.close();
+            env(trust(gw, aliceUSD(0)), Txflags(tfSetfAuth));
+            env(trust(gw, bobUSD(0)), Txflags(tfSetfAuth));
+            env.close();
+            env(pay(gw, alice, usd(1)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, usd(1), 100s, alice.pk()));
+            env.close();
+
+            env(trust(alice, usd(0)));
+            env.close();
+            auto const trustLineKey = keylet::trustLine(alice.id(), gw.id(), usd.currency);
+            BEAST_EXPECT(!env.current()->exists(trustLineKey));
+
+            env(paychan::claim(bob, chan), Txflags(tfClose));
+            env.close();
+            BEAST_EXPECT(!paychan::channelExists(*env.current(), chan));
+            auto const line = env.le(trustLineKey);
+            if (!BEAST_EXPECT(line))
+                return;
+            BEAST_EXPECT(line->isFlag(alice.id() > gw.id() ? lsfLowAuth : lsfHighAuth));
+            BEAST_EXPECT(isTesSuccess(requireAuth(*env.current(), usd.issue(), alice.id())));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(1));
+        }
+    }
+
+    void
     testIOUClaimClosePreclaim(FeatureBitset features)
     {
         testcase("IOU Claim Close Preclaim");
         using namespace test::jtx;
         using namespace std::literals;
 
-        // tecNO_AUTH: requireAuth set: source not authorized for the close
-        // refund
+        // tesSUCCESS: requireAuth set: the source re-created its line
+        // unauthorized; the close refund authorizes it
         {
             Env env{*this, features};
             auto const alice = Account("alice");
@@ -1504,18 +1897,22 @@ struct PayChanToken_test : public beast::unit_test::Suite
             env.trust(usd(10'000), alice);
             env.close();
 
-            // bob cannot close; refunding alice requires authorization
-            env(paychan::claim(bob, chan), Txflags(tfClose), Ter(tecNO_AUTH));
+            auto const trustLineKey = keylet::trustLine(alice.id(), gw.id(), usd.currency);
+            auto const authFlag = alice.id() > gw.id() ? lsfLowAuth : lsfHighAuth;
+            BEAST_EXPECT(!env.le(trustLineKey)->isFlag(authFlag));
+
+            env(paychan::claim(bob, chan), Txflags(tfClose));
             env.close();
 
-            // The channel survives and no refund landed on alice's
-            // unauthorized line
-            BEAST_EXPECT(paychan::channelExists(*env.current(), chan));
-            BEAST_EXPECT(paychan::channelAmount(*env.current(), chan) == usd(1));
-            BEAST_EXPECT(env.balance(alice, usd) == usd(0));
+            // The refund landed on alice's line, which is now authorized
+            BEAST_EXPECT(!paychan::channelExists(*env.current(), chan));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(1));
+            BEAST_EXPECT(env.le(trustLineKey)->isFlag(authFlag));
+            BEAST_EXPECT(isTesSuccess(requireAuth(*env.current(), usd.issue(), alice.id())));
         }
 
-        // tecNO_LINE: source trust line is gone at the close refund
+        // tesSUCCESS: the destination's close re-creates the source's deleted
+        // line for the refund, as the source's own close does
         {
             Env env{*this, features};
             auto const alice = Account("alice");
@@ -1541,18 +1938,16 @@ struct PayChanToken_test : public beast::unit_test::Suite
             auto const trustLineKey = keylet::trustLine(alice.id(), gw.id(), usd.currency);
             BEAST_EXPECT(!env.current()->exists(trustLineKey));
 
-            // bob cannot close; alice no longer has a line for the refund
-            env(paychan::claim(bob, chan), Txflags(tfClose), Ter(tecNO_LINE));
+            env(paychan::claim(bob, chan), Txflags(tfClose), Ter(tesSUCCESS));
             env.close();
 
-            // The channel survives and the line was not recreated
-            BEAST_EXPECT(paychan::channelExists(*env.current(), chan));
-            BEAST_EXPECT(paychan::channelAmount(*env.current(), chan) == usd(1));
-            BEAST_EXPECT(!env.current()->exists(trustLineKey));
+            BEAST_EXPECT(!paychan::channelExists(*env.current(), chan));
+            BEAST_EXPECT(env.current()->exists(trustLineKey));
+            BEAST_EXPECT(env.balance(alice, usd) == usd(1));
         }
 
-        // tecLIMIT_EXCEEDED: the close refund would take the source past its
-        // limit, which only the source's own close may do
+        // tesSUCCESS: the destination's close refunds the source past the
+        // limit the source lowered, as the source's own close does
         {
             Env env{*this, features};
             auto const alice = Account("alice");
@@ -1582,17 +1977,7 @@ struct PayChanToken_test : public beast::unit_test::Suite
             env.trust(usd(950), alice);
             env.close();
 
-            env(paychan::claim(bob, chan), Txflags(tfClose), Ter(tecLIMIT_EXCEEDED));
-            env.close();
-
-            BEAST_EXPECT(paychan::channelExists(*env.current(), chan));
-            BEAST_EXPECT(paychan::channelAmount(*env.current(), chan) == usd(100));
-            BEAST_EXPECT(paychan::channelBalance(*env.current(), chan) == usd(40));
-            BEAST_EXPECT(env.balance(alice, usd) == usd(900));
-
-            env.close(cancelAfter + 1s);
-
-            env(paychan::claim(alice, chan), Ter(tesSUCCESS));
+            env(paychan::claim(bob, chan), Txflags(tfClose), Ter(tesSUCCESS));
             env.close();
 
             BEAST_EXPECT(!paychan::channelExists(*env.current(), chan));
@@ -6067,6 +6452,233 @@ struct PayChanToken_test : public beast::unit_test::Suite
     }
 
     void
+    testFundAfterRateRaise(FeatureBitset features)
+    {
+        testcase("Fund After Issuer Rate Raise");
+        using namespace test::jtx;
+        using namespace std::literals;
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const gw = Account{"gateway"};
+        auto const usd = gw["USD"];
+
+        // The channel keeps the rate stored at create: value added after the
+        // issuer raises its TransferRate pays out at that rate.
+        {
+            Env env{*this, features};
+            env.fund(XRP(10'000), alice, bob, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(100'000), alice, bob);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env(pay(gw, bob, usd(10'000)));
+            env.close();
+
+            auto const pk = alice.pk();
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, usd(1'000), 100s, pk));
+            env.close();
+
+            env(rate(gw, 2.0));
+            env.close();
+
+            env(paychan::fund(alice, chan, usd(1'000)));
+            env.close();
+            STAmount const chanAmount = paychan::channelAmount(*env.current(), chan);
+            BEAST_EXPECT(chanAmount == usd(2'000));
+
+            // The value locked at parity pays out in full, the funded value
+            // included.
+            STAmount const preBob = env.balance(bob, usd).value();
+            auto const sig = paychan::signClaimAuth(pk, alice.sk(), chan, chanAmount);
+            env(paychan::claim(bob, chan, chanAmount, chanAmount, Slice(sig), pk));
+            env.close();
+            BEAST_EXPECT(env.balance(bob, usd).value() - preBob == usd(2'000));
+        }
+
+        // A rate lowered since the channel was created does not block funding.
+        {
+            Env env{*this, features};
+            env.fund(XRP(10'000), alice, bob, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env(rate(gw, 1.5));
+            env.close();
+            env.trust(usd(100'000), alice, bob);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, usd(1'000), 100s, alice.pk()));
+            env.close();
+
+            env(rate(gw, 1.2));
+            env.close();
+
+            env(paychan::fund(alice, chan, usd(1'000)));
+            env.close();
+            BEAST_EXPECT(paychan::channelAmount(*env.current(), chan) == usd(2'000));
+        }
+
+        // A channel to the issuer pays no fee, so a raised rate does not block
+        // funding it.
+        {
+            Env env{*this, features};
+            env.fund(XRP(10'000), alice, gw);
+            env(fset(gw, asfAllowTrustLineLocking));
+            env.close();
+            env.trust(usd(100'000), alice);
+            env.close();
+            env(pay(gw, alice, usd(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, gw, env.seq(alice));
+            env(paychan::create(alice, gw, usd(1'000), 100s, alice.pk()));
+            env.close();
+
+            env(rate(gw, 2.0));
+            env.close();
+
+            env(paychan::fund(alice, chan, usd(1'000)));
+            env.close();
+            BEAST_EXPECT(paychan::channelAmount(*env.current(), chan) == usd(2'000));
+        }
+
+        // The same for an MPT whose TransferFee was raised.
+        {
+            Env env{*this, features};
+            env.fund(XRP(10'000), alice, bob, gw);
+            env.close();
+            MPTTester mptGw({
+                .env = env,
+                .issuer = gw,
+                .holders = {alice, bob},
+                .flags = tfMPTCanEscrow | tfMPTCanTransfer,
+            });
+            auto const mpt = mptGw["MPT"];
+            env(pay(gw, alice, mpt(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, mpt(1'000), 100s, alice.pk()));
+            env.close();
+
+            mptGw.set({.account = gw, .transferFee = 10'000});
+            env.close();
+
+            env(paychan::fund(alice, chan, mpt(1'000)));
+            env.close();
+            STAmount const chanAmount = paychan::channelAmount(*env.current(), chan);
+            BEAST_EXPECT(chanAmount == mpt(2'000));
+
+            STAmount const preBob = env.balance(bob, mpt).value();
+            auto const sig = paychan::signClaimAuth(alice.pk(), alice.sk(), chan, chanAmount);
+            env(paychan::claim(bob, chan, chanAmount, chanAmount, Slice(sig), alice.pk()));
+            env.close();
+            BEAST_EXPECT(env.balance(bob, mpt).value() - preBob == mpt(2'000));
+        }
+    }
+
+    void
+    testMPTClaimSplitDeliversSame(FeatureBitset features)
+    {
+        testcase("MPT Claim Split Delivers Same");
+        using namespace test::jtx;
+        using namespace std::literals;
+
+        auto const alice = Account("alice");
+        auto const bob = Account("bob");
+        auto const gw = Account{"gateway"};
+
+        // Creates alice's channel to bob for 10 MPT with the given transfer
+        // fee, then has alice make each claim in steps. Each step is the
+        // claim size and the amount bob must receive for it. At the end the
+        // channel balance is 10, the issuance's locked amount fell by 10 and
+        // its outstanding amount fell by the fee.
+        struct Step
+        {
+            std::int64_t claim;
+            std::int64_t bobReceives;
+            std::optional<std::uint16_t> newTransferFee = std::nullopt;
+        };
+        auto const run = [&](FeatureBitset feats,
+                             std::uint16_t transferFee,
+                             std::vector<Step> const& steps) {
+            Env env{*this, feats};
+            MPTTester mptGw(env, gw, {.holders = {alice, bob}});
+            mptGw.create({
+                .transferFee = transferFee,
+                .ownerCount = 1,
+                .holderCount = 0,
+                .flags = tfMPTCanEscrow | tfMPTCanTransfer,
+            });
+            mptGw.authorize({.account = alice});
+            mptGw.authorize({.account = bob});
+            auto const mpt = mptGw["MPT"];
+            env(pay(gw, alice, mpt(10'000)));
+            env.close();
+
+            auto const chan = paychan::channel(alice, bob, env.seq(alice));
+            env(paychan::create(alice, bob, mpt(10), 100s, alice.pk()));
+            env.close();
+
+            auto const issuance = keylet::mptokenIssuance(mpt.mpt());
+            auto const preOutstanding = env.le(issuance)->at(sfOutstandingAmount);
+            auto const preLocked = env.le(issuance)->at(~sfLockedAmount).value_or(0);
+            auto const preBob = env.balance(bob, mpt);
+
+            std::int64_t claimed = 0;
+            std::int64_t delivered = 0;
+            for (auto const& step : steps)
+            {
+                if (step.newTransferFee)
+                {
+                    mptGw.set({.account = gw, .transferFee = *step.newTransferFee});
+                    env.close();
+                }
+                claimed += step.claim;
+                delivered += step.bobReceives;
+                auto const before = env.balance(bob, mpt);
+                env(paychan::claim(alice, chan, mpt(claimed), mpt(claimed)));
+                env.close();
+                BEAST_EXPECTS(
+                    env.balance(bob, mpt) - before == mpt(step.bobReceives),
+                    to_string((env.balance(bob, mpt) - before).getJson()));
+            }
+
+            BEAST_EXPECT(env.balance(bob, mpt) - preBob == mpt(delivered));
+            BEAST_EXPECT(paychan::channelBalance(*env.current(), chan) == mpt(claimed));
+            auto const lockedFall = static_cast<std::int64_t>(
+                preLocked - env.le(issuance)->at(~sfLockedAmount).value_or(0));
+            BEAST_EXPECTS(lockedFall == claimed, std::to_string(lockedFall));
+            auto const outstandingFall = static_cast<std::int64_t>(
+                preOutstanding - env.le(issuance)->at(sfOutstandingAmount));
+            BEAST_EXPECTS(outstandingFall == claimed - delivered, std::to_string(outstandingFall));
+        };
+
+        // With a 25% fee, 10 MPT delivers 8 however alice splits the claims.
+        // Without a fee each claim delivers its full amount.
+        auto const runSplits = [&](FeatureBitset feats) {
+            run(feats, 25'000, {{10, 8}});
+            run(feats, 25'000, {{2, 1}, {2, 2}, {2, 1}, {2, 2}, {2, 2}});
+            run(feats,
+                25'000,
+                {{1, 0}, {1, 1}, {1, 1}, {1, 1}, {1, 1}, {1, 0}, {1, 1}, {1, 1}, {1, 1}, {1, 1}});
+            run(feats, 0, {{1, 1}, {9, 9}});
+        };
+        runSplits(features);
+        runSplits(features - fixCleanup3_4_0);
+
+        // The issuer lowers the fee from 25% to 10% after a claim of 3. The
+        // first claim delivers floor(3 / 1.25) = 2. The second delivers
+        // floor(10 / 1.1) - floor(3 / 1.1) = 9 - 2 = 7. The total, 9, is
+        // within 1 unit of the exact 3 / 1.25 + 7 / 1.1 = 8.76.
+        run(features, 25'000, {{3, 2}, {7, 7, 10'000}});
+    }
+
+    void
     testClaimAuthorizationSerialization()
     {
         testcase("Claim Authorization Serialization");
@@ -6131,6 +6743,9 @@ struct PayChanToken_test : public beast::unit_test::Suite
         testIOUClaimPreclaim(features);
         testIOUClaimDoApply(features);
         testIOUClaimClosePreclaim(features);
+        testIOUCloseRefundAnySubmitter(features);
+        testIOUCloseRefundSponsoredLock(features);
+        testIOUClaimDisallowIncomingTrustline(features);
         testIOUBalances(features);
         testIOUMetaAndOwnership(features);
         testIOURippleState(features);
@@ -6301,6 +6916,8 @@ public:
         testClaimAuthorizationSerialization();
         testTokenFixesRequired(testableAmendments());
         testAccountChannelsAmounts(testableAmendments());
+        testFundAfterRateRaise(testableAmendments());
+        testMPTClaimSplitDeliversSame(testableAmendments());
 
         FeatureBitset const all{testableAmendments()};
         for (FeatureBitset const& feats :

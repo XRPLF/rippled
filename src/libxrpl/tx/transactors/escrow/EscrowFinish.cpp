@@ -13,6 +13,7 @@
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/EscrowHelpers.h>
+#include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Concepts.h>
 #include <xrpl/protocol/Feature.h>
@@ -242,7 +243,10 @@ EscrowFinish::preclaim(PreclaimContext const& ctx)
             if (!isXRP(amount))
             {
                 if (auto const ret = amount.asset().visit([&]<typename T>(T const&) {
-                        return escrowUnlockPreclaimHelper<T>(ctx.view, dest, amount);
+                        // A finish the destination submits creates its trust line, so
+                        // it honors an issuer that disallows incoming trust lines.
+                        return escrowUnlockPreclaimHelper<T>(
+                            ctx.view, dest, amount, true, ctx.tx[sfAccount] == dest);
                     });
                     !isTesSuccess(ret))
                     return ret;
@@ -439,7 +443,9 @@ EscrowFinish::doApply()
                     account,
                     destID,
                     createAsset,
-                    j_);
+                    j_,
+                    std::nullopt,
+                    getLedgerEntryReserveSponsor(ctx_.view(), escrow.mutableRawSle()));
             });
             !isTesSuccess(ret))
             return ret;

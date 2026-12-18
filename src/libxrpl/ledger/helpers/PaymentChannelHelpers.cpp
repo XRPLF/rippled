@@ -10,6 +10,7 @@
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/EscrowHelpers.h>
+#include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Concepts.h>
@@ -153,25 +154,35 @@ closeChannel(
         }
         else
         {
-            if (auto const ret = reqDelta.asset().visit([&]<typename T>(T const&) {
-                    return escrowUnlockPreclaimHelper<T>(view, src, reqDelta, false);
-                });
-                !isTesSuccess(ret))
-                return ret;
+            // An IOU refund needs no authorization check.
+            if (reqDelta.holds<MPTIssue>())
+            {
+                if (auto const ret =
+                        escrowUnlockPreclaimHelper<MPTIssue>(view, src, reqDelta, false);
+                    !isTesSuccess(ret))
+                    return ret;
+            }
 
-            bool const createAsset = src == txAccount;
+            // The refund returns value the source locked, so whoever closes
+            // the channel, it re-creates the source's line and ignores the
+            // source's limit, as the source's own close does. A refund
+            // checks no reserve unless a reserve sponsor pays for the line.
+            XRPAmount const srcBalance =
+                src == txAccount ? submitterPreFeeBalance : sle->getFieldAmount(sfBalance).xrp();
             if (auto const ret = reqDelta.asset().visit([&]<typename T>(T const&) {
                     return escrowUnlockApplyHelper<T>(
                         ctx,
                         kParityRate,
                         sle,
-                        submitterPreFeeBalance,
+                        srcBalance,
                         reqDelta,
                         issuer,
                         src,
                         src,
-                        createAsset,
-                        j);
+                        /*createAsset=*/true,
+                        j,
+                        std::nullopt,
+                        getLedgerEntryReserveSponsor(view, slep));
                 });
                 !isTesSuccess(ret))
                 return ret;

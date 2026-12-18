@@ -74,6 +74,11 @@ payChanLockPrecisionHelper(
 /**
  * Close a payment channel and return its remaining funds to the channel owner.
  *
+ * A token refund re-creates the owner's missing trust line and ignores the
+ * owner's trust line limit, whoever submits the close. An IOU refund checks
+ * no authorization, and no reserve unless a reserve sponsor pays for the
+ * line, so the owner cannot keep the channel open against its destination.
+ *
  * @param slep The SLE for the PayChannel object to close.
  * @param ctx The apply view context (view and transaction) in which ledger
  *     state modifications are made.
@@ -81,11 +86,11 @@ payChanLockPrecisionHelper(
  * @param txAccount The account submitting the transaction that closes the
  *     channel.
  * @param submitterPreFeeBalance The submitter's XRP balance before the
- *     transaction fee; the source's balance when the source closes its own
- *     channel and its trust line must be re-created for the refund.
+ *     transaction fee.
  * @param j Journal used for fatal-level diagnostic messages.
  * @return tesSUCCESS on success; tefBAD_LEDGER if a directory removal
- *     fails; tefINTERNAL if the source account SLE cannot be found.
+ *     fails; tefINTERNAL if the source account SLE cannot be found; for an
+ *     MPT refund, tecNO_AUTH when the issuer has unauthorized the source.
  */
 TER
 closeChannel(
