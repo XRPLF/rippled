@@ -172,6 +172,9 @@ mulRatio(MPTAmount const& amt, std::uint32_t num, std::uint32_t den, bool roundU
     }
     if (r > std::numeric_limits<MPTAmount::ValueType>::max())
         Throw<std::overflow_error>("MPT mulRatio overflow");
+    // An underflow throws overflow_error too, because that is what tryMulRatio catches.
+    if (r < std::numeric_limits<MPTAmount::ValueType>::min())
+        Throw<std::overflow_error>("MPT mulRatio underflow");
     return MPTAmount(r.convert_to<MPTAmount::ValueType>());
 }
 
