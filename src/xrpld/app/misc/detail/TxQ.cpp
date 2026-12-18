@@ -1593,7 +1593,7 @@ TxQApplyImpl::applyImplPrelock()
     //  o The transaction will be queued.
 
     // If the account is not currently in the ledger, don't queue its tx.
-    accSle_ = AccountRootEntryR(accKey_, view_).rawSle();
+    accSle_ = view_.read(accKey_);
     if (!accSle_)
         return ApplyResult{terNO_ACCOUNT, false};
     accSeq_ = SeqProxy::rawSequence(accSle_->at(sfSequence));

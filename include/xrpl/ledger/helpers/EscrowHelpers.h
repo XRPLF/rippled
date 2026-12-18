@@ -392,6 +392,9 @@ escrowUnlockApplyHelper<Issue>(
         if (sleDest->getType() != ltACCOUNT_ROOT)
             return detail::escrowDestNotAccountResult(ctx, sleDest);
         AccountRootEntryW destSle(receiver, ctx.view, journal);
+        XRPL_ASSERT(
+            destSle.rawSle() == sleDest,
+            "xrpl::escrowUnlockApplyHelper<Issue> : sleDest is the account root of the receiver");
         auto sponsorSle = getEffectiveTxReserveSponsor(ctx, destSle);
         if (!sponsorSle)
             return sponsorSle.error();  // LCOV_EXCL_LINE
@@ -530,7 +533,11 @@ escrowUnlockApplyHelper<MPTIssue>(
     {
         if (sleDest->getType() != ltACCOUNT_ROOT)
             return detail::escrowDestNotAccountResult(ctx, sleDest);
-        auto const destSle = AccountRootEntryR(sleDest, ctx.view);
+        AccountRootEntryW destSle(receiver, ctx.view, journal);
+        XRPL_ASSERT(
+            destSle.rawSle() == sleDest,
+            "xrpl::escrowUnlockApplyHelper<MPTIssue> : sleDest is the account root of the "
+            "receiver");
         auto sponsorSle = getEffectiveTxReserveSponsor(ctx, destSle);
         if (!sponsorSle)
             return sponsorSle.error();  // LCOV_EXCL_LINE
@@ -542,15 +549,14 @@ escrowUnlockApplyHelper<MPTIssue>(
             !isTesSuccess(ret))
             return ret;
 
-        if (auto const ter = createMPToken(ctx.view, mptID, receiver, rawSleOrNull(sponsor), 0);
+        if (auto const ter = createMPToken(ctx.view, mptID, receiver, sponsorPtr(sponsor), 0);
             !isTesSuccess(ter))
         {
             return ter;  // LCOV_EXCL_LINE
         }
 
         // Update the owner count of the receiver.
-        AccountRootEntryW receiverSle(receiver, ctx.view);
-        increaseOwnerCount(ctx.view, receiverSle, sponsorPtr(sponsor), 1, journal);
+        increaseOwnerCount(ctx.view, destSle, sponsorPtr(sponsor), 1, journal);
     }
 
     if (!ctx.view.exists(mptKeylet) && !receiverIssuer)
