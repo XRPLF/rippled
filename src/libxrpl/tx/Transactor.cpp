@@ -12,9 +12,10 @@
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/DelegateEntry.h>
+#include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
-#include <xrpl/ledger/helpers/DelegateHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
 #include <xrpl/ledger/helpers/OfferHelpers.h>
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
@@ -250,14 +251,11 @@ preflight1Sponsor(PreflightContext const& ctx)
 
         // Reserve sponsorship is only permitted for an explicit allow-list of
         // transaction types, for v1. All other tx types reject spfSponsorReserve here.
-        if (isReserveSponsored(ctx.tx))
+        if (isReserveSponsored(ctx.tx) && !isReserveSponsorAllowed(ctx.tx.getTxnType()))
         {
-            if (!isReserveSponsorAllowed(ctx.tx.getTxnType()))
-            {
-                JLOG(ctx.j.debug())
-                    << "preflight1: spfSponsorReserve not allowed for this transaction type";
-                return temINVALID_FLAG;
-            }
+            JLOG(ctx.j.debug())
+                << "preflight1: spfSponsorReserve not allowed for this transaction type";
+            return temINVALID_FLAG;
         }
     }
 
@@ -449,17 +447,17 @@ Transactor::checkPermission(
     if (!delegate)
         return tesSUCCESS;
 
-    auto const sle = view.read(keylet::delegate(tx[sfAccount], *delegate));
-    if (!sle)
+    DelegateEntryR const delegateEntry(tx[sfAccount], *delegate, view);
+    if (!delegateEntry)
         return terNO_DELEGATE_PERMISSION;
 
-    if (isTesSuccess(checkTxPermission(sle, tx)))
+    if (isTesSuccess(delegateEntry.checkTxPermission(tx)))
         return tesSUCCESS;
 
     if (!Permission::getInstance().hasGranularPermissions(tx.getTxnType()))
         return terNO_DELEGATE_PERMISSION;
 
-    heldGranularPermissions = getGranularPermission(sle, tx.getTxnType());
+    heldGranularPermissions = delegateEntry.getGranularPermission(tx.getTxnType());
     if (heldGranularPermissions.empty())
         return terNO_DELEGATE_PERMISSION;
 
@@ -491,8 +489,7 @@ Transactor::checkSponsor(ReadView const& view, STTx const& tx)
 
     // If the transaction contains sfDelegate, the Sponsorship object should be
     // between the sponsor and the delegate.
-    auto const sponsorshipSle =
-        view.read(keylet::sponsorship(tx.getAccountID(sfSponsor), tx.getInitiator()));
+    SponsorshipEntryR const sponsorshipSle(tx.getAccountID(sfSponsor), tx.getInitiator(), view);
 
     // sponsorship object missing for pre-funded (no co-signing) tx
     if (!sponsorshipSle)
@@ -860,7 +857,7 @@ Transactor::checkPriorTxAndLastLedger(PreclaimContext const& ctx)
 }
 
 TER
-Transactor::consumeSeqProxy(SLE::pointer const& sleAccount)
+Transactor::consumeSeqProxy(SLE::Pointer const& sleAccount)
 {
     XRPL_ASSERT(sleAccount, "xrpl::Transactor::consumeSeqProxy : non-null account");
     SeqProxy const seqProxy = ctx_.tx.getSeqProxy();
@@ -886,7 +883,7 @@ Transactor::ticketDelete(
 {
     // Delete the Ticket, adjust the account root ticket count, and
     // reduce the owner count.
-    SLE::pointer const sleTicket = view.peek(keylet::ticket(ticketIndex));
+    SLE::Pointer const sleTicket = view.peek(keylet::ticket(ticketIndex));
     if (!sleTicket)
     {
         // LCOV_EXCL_START
@@ -1121,7 +1118,7 @@ Transactor::checkSingleSign(
     ReadView const& view,
     AccountID const& idSigner,
     AccountID const& idAccount,
-    SLE::const_pointer sleAccount,
+    SLE::ConstPointer sleAccount,
     beast::Journal const j)
 {
     bool const isMasterDisabled = sleAccount->isFlag(lsfDisableMaster);
@@ -1157,7 +1154,7 @@ Transactor::checkMultiSign(
     beast::Journal const j)
 {
     // Get id's SignerList and Quorum.
-    STLedgerEntry::const_pointer const sleAccountSigners = view.read(keylet::signerList(id));
+    STLedgerEntry::ConstPointer const sleAccountSigners = view.read(keylet::signerList(id));
     // If the signer list doesn't exist the account is not multi-signing.
     if (!sleAccountSigners)
     {
@@ -1309,6 +1306,27 @@ Transactor::checkMultiSign(
 }
 
 //------------------------------------------------------------------------------
+
+// The entry types whose deletions a `tec` result keeps.
+static std::unordered_set<LedgerEntryType>
+typesForResult(TER const ter)
+{
+    std::unordered_set<LedgerEntryType> types;
+    if ((ter == tecOVERSIZE) || (ter == tecKILLED))
+    {
+        types.insert(ltOFFER);
+    }
+    else if (ter == tecINCOMPLETE)
+    {
+        types.insert(ltRIPPLE_STATE);
+    }
+    else if (ter == tecEXPIRED)
+    {
+        types.insert(ltNFTOKEN_OFFER);
+        types.insert(ltCREDENTIAL);
+    }
+    return types;
+}
 
 static void
 removeUnfundedOffers(ApplyView& view, std::vector<UInt256> const& offers, beast::Journal viewJ)
@@ -1479,6 +1497,13 @@ Transactor::reset(XRPAmount fee)
 }
 
 std::pair<TER, XRPAmount>
+Transactor::resetKeepResult(TER result, XRPAmount fee)
+{
+    auto const [resetTer, resetFee] = reset(fee);
+    return {isTesSuccess(resetTer) ? result : resetTer, resetFee};
+}
+
+std::pair<TER, XRPAmount>
 Transactor::resetToFeeClaim(TER result, XRPAmount fee)
 {
     auto const [resetResult, resetFee] = reset(fee);
@@ -1520,7 +1545,7 @@ Transactor::getFeePayer(ReadView const& view, STTx const& tx)
         // Checked in Transactor::checkSponsor
         XRPL_ASSERT(
             tx.isFieldPresent(sfSponsorSignature),
-            "xrpl::getFeePayer has sponsor signature without a sponsorship object");
+            "xrpl::Transactor::getFeePayer : sponsor signature without a sponsorship object");
 
         // co-signed
         return FeePayer{
@@ -1553,32 +1578,87 @@ Transactor::trapTransaction(UInt256 txHash) const
 }
 
 std::tuple<TER, XRPAmount, bool>
+Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
+{
+    JLOG(j_.trace()) << "reapplying persistent deletes because of " << transToken(result);
+
+    // Copy the keys, because reset() replaces the view that holds them.
+    auto const keys = ctx_.persistentKeys();
+
+    std::tie(result, fee) = resetKeepResult(result, fee);
+    // A failed reset replaces the result with a non-tec error.
+    if (!isTecClaim(result))
+        return {result, fee, false};
+
+    std::size_t erased = 0;
+    auto const viewJ = ctx_.registry.get().getJournal("View");
+    for (auto const& key : keys)
+    {
+        // One limit covers all entry types.
+        if (erased == kMaxPersistentDeletes)
+            break;
+
+        // A recorded entry can be missing from the reset view: the
+        // transaction can create and then erase it.
+        auto const sle = view().peek(keylet::unchecked(key));
+        if (!sle)
+            continue;
+
+        // AMMWithdraw and AMMClawback also delete AMM trust lines, but only
+        // AMMDelete returns a tec result (tecINCOMPLETE) after it deletes
+        // them. Other tec results can follow a balance change.
+        if (sle->getType() == ltRIPPLE_STATE && result != tecINCOMPLETE)
+            continue;
+        ++erased;
+
+        switch (sle->getType())
+        {
+            case ltOFFER:
+                offerDelete(view(), sle, viewJ);
+                break;
+            case ltNFTOKEN_OFFER:
+                nft::deleteTokenOffer(view(), sle);
+                break;
+            case ltCREDENTIAL:
+                if (auto const ter = credentials::deleteSLE(view(), sle, viewJ); !isTesSuccess(ter))
+                {
+                    JLOG(viewJ.error()) << "replayPersistentDeletes: failed to delete "
+                                           "expired credential. Err: "
+                                        << transToken(ter);
+                }
+                break;
+            case ltRIPPLE_STATE:
+                if (!isTesSuccess(deleteAMMTrustLine(view(), sle, std::nullopt, viewJ)))
+                {
+                    JLOG(viewJ.error())
+                        << "replayPersistentDeletes: failed to delete AMM trustline";
+                }
+                break;
+            // LCOV_EXCL_START
+            default:
+                UNREACHABLE(
+                    "xrpl::Transactor::replayPersistentDeletes : unexpected "
+                    "type");
+                return {tefINTERNAL, fee, false};
+                // LCOV_EXCL_STOP
+        }
+    }
+
+    return {result, fee, true};
+}
+
+std::tuple<TER, XRPAmount, bool>
 Transactor::processPersistentChanges(TER result, XRPAmount fee)
 {
+    if (view().rules().enabled(fixCleanup3_6_0))
+        return replayPersistentDeletes(result, fee);
+
     JLOG(j_.trace()) << "reapplying because of " << transToken(result);
 
     // FIXME: This mechanism for doing work while returning a `tec` is
     //        awkward and very limiting. A more general purpose approach
     //        should be used, making it possible to do more useful work
     //        when transactions fail with a `tec` code.
-
-    auto const typesForResult = [](TER const ter) {
-        std::unordered_set<LedgerEntryType> types;
-        if ((ter == tecOVERSIZE) || (ter == tecKILLED))
-        {
-            types.insert(ltOFFER);
-        }
-        else if (ter == tecINCOMPLETE)
-        {
-            types.insert(ltRIPPLE_STATE);
-        }
-        else if (ter == tecEXPIRED)
-        {
-            types.insert(ltNFTOKEN_OFFER);
-            types.insert(ltCREDENTIAL);
-        }
-        return types;
-    };
 
     // Build a list of ledger entry types to collect, based on the
     // result code. Only deleted objects of these types will be
@@ -1617,13 +1697,7 @@ Transactor::processPersistentChanges(TER result, XRPAmount fee)
     }
 
     // Reset the context, potentially adjusting the fee.
-    {
-        auto const resetResult = reset(fee);
-        if (!isTesSuccess(resetResult.first))
-            result = resetResult.first;
-
-        fee = resetResult.second;
-    }
+    std::tie(result, fee) = resetKeepResult(result, fee);
 
     // Re-apply the collected deletions, but only if the reset succeeded
     // and the post-reset result still allows the same deletion type.

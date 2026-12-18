@@ -10,7 +10,9 @@ RUN mkdir -p ~/.config/nix && \
 # Copy our source and setup our working dir.
 COPY nix/ci-env.nix /tmp/build/nix/ci-env.nix
 COPY nix/linux.nix /tmp/build/nix/linux.nix
+COPY nix/msan-libcxx.nix /tmp/build/nix/msan-libcxx.nix
 COPY nix/packages.nix /tmp/build/nix/packages.nix
+COPY nix/patches/ /tmp/build/nix/patches/
 COPY nix/rust-nightly.sh /tmp/build/nix/rust-nightly.sh
 COPY nix/rust.nix /tmp/build/nix/rust.nix
 COPY nix/utils.nix /tmp/build/nix/utils.nix
@@ -85,13 +87,16 @@ RUN /tmp/check-tools.sh
 COPY nix/docker/test_files/cpp/ /tmp/test_files/cpp/
 RUN /tmp/test_files/cpp/compile-sources.sh /tmp/test_files/cpp/sources /tmp/cpp-bins
 
+# Sanity-check that a sanitizer report names its function and source line.
+RUN /tmp/test_files/cpp/check-reports.sh /tmp/test_files/cpp/sources
+
 # Sanity-check that rustc is able to build binaries, including ones that rely on
 # the runtime overflow check.
 COPY nix/docker/test_files/rust/ /tmp/test_files/rust/
 RUN /tmp/test_files/rust/compile-sources.sh /tmp/test_files/rust/sources /tmp/rust-bins
 
-# Tester: start from a clean BASE_IMAGE, install sanitizer runtime libraries,
-# and run the compiled test binaries to verify they execute correctly.
+# Tester: start from a clean BASE_IMAGE and run the compiled test binaries to
+# verify they execute correctly. The sanitizer runtimes are linked statically.
 FROM ${BASE_IMAGE} AS tester
 
 ARG BASE_IMAGE
@@ -103,8 +108,7 @@ RUN if echo "${BASE_IMAGE}" | grep -qiE 'nixos'; then \
 
 SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
 
-# Sanity-check that the built binaries run correctly in the vanilla base image, with the necessary sanitizer runtime libraries installed.
-COPY bin/install/sanitizer-libs.sh /tmp/install-sanitizer-libs.sh
+# Sanity-check that the built binaries run correctly in the vanilla base image.
 COPY nix/docker/test_files/cpp/run-binaries.sh /tmp/test_files/cpp/run-binaries.sh
 COPY nix/docker/test_files/rust/run-binaries.sh /tmp/test_files/rust/run-binaries.sh
 COPY --from=final /tmp/cpp-bins /tmp/cpp-bins
@@ -120,7 +124,6 @@ RUN <<EOF
 if echo "${BASE_IMAGE}" | grep -qiE 'nixos'; then
     echo "Skipping running binaries on NixOS."
 else
-    /tmp/install-sanitizer-libs.sh
     /tmp/test_files/cpp/run-binaries.sh /tmp/cpp-bins
     /tmp/test_files/rust/run-binaries.sh /tmp/rust-bins
 fi

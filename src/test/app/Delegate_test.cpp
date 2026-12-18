@@ -38,7 +38,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
-#include <xrpl/ledger/helpers/DelegateHelpers.h>
+#include <xrpl/ledger/entries/DelegateEntry.h>
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -46,6 +46,7 @@
 #include <xrpl/protocol/KeyType.h>
 #include <xrpl/protocol/Permissions.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/SecretKey.h>
@@ -643,7 +644,7 @@ class Delegate_test : public beast::unit_test::Suite
             auto const delegateKey = keylet::delegate(alice.id(), bob.id());
             BEAST_EXPECT(env.closed()->exists(delegateKey));
 
-            auto const hasKey = [](std::vector<SLE::const_pointer> const& dir, UInt256 const& key) {
+            auto const hasKey = [](std::vector<SLE::ConstPointer> const& dir, UInt256 const& key) {
                 return std::any_of(  // NOLINT(modernize-use-ranges)
                     dir.begin(), dir.end(), [&](auto const& sle) { return sle->key() == key; });
             };
@@ -661,7 +662,7 @@ class Delegate_test : public beast::unit_test::Suite
             // alice deletes account, this will remove the Delegate object from
             // both alice's and bob's owner directories
             auto const deleteFee = drops(env.current()->fees().increment);
-            env(acctdelete(alice, carol), Fee(deleteFee));
+            env(acctdelete(alice, carol));
             env.close();
 
             BEAST_EXPECT(!env.closed()->exists(keylet::account(alice.id())));
@@ -689,7 +690,7 @@ class Delegate_test : public beast::unit_test::Suite
             auto const delegateKey = keylet::delegate(alice.id(), bob.id());
             BEAST_EXPECT(env.closed()->exists(delegateKey));
 
-            auto const hasKey = [](std::vector<SLE::const_pointer> const& dir, UInt256 const& key) {
+            auto const hasKey = [](std::vector<SLE::ConstPointer> const& dir, UInt256 const& key) {
                 return std::any_of(  // NOLINT(modernize-use-ranges)
                     dir.begin(), dir.end(), [&](auto const& sle) { return sle->key() == key; });
             };
@@ -713,7 +714,7 @@ class Delegate_test : public beast::unit_test::Suite
             // bob's owner directories so alice's delegation does not survive
             // a potential account resurrection.
             auto const deleteFee = drops(env.current()->fees().increment);
-            env(acctdelete(bob, carol), Fee(deleteFee));
+            env(acctdelete(bob, carol));
             env.close();
 
             BEAST_EXPECT(!env.closed()->exists(keylet::account(bob.id())));
@@ -728,8 +729,7 @@ class Delegate_test : public beast::unit_test::Suite
             BEAST_EXPECT(sleAlice2);
             BEAST_EXPECT(sleAlice2->getFieldU32(sfOwnerCount) == 0);
 
-            auto const aliceDeleteFee = drops(env.current()->fees().increment);
-            env(acctdelete(alice, carol), Fee(aliceDeleteFee));
+            env(acctdelete(alice, carol));
             env.close();
 
             BEAST_EXPECT(!env.closed()->exists(keylet::account(alice.id())));
@@ -755,7 +755,7 @@ class Delegate_test : public beast::unit_test::Suite
             auto const aliceBobKey = keylet::delegate(alice.id(), bob.id());
             auto const carolBobKey = keylet::delegate(carol.id(), bob.id());
 
-            auto const hasKey = [](std::vector<SLE::const_pointer> const& dir, UInt256 const& key) {
+            auto const hasKey = [](std::vector<SLE::ConstPointer> const& dir, UInt256 const& key) {
                 return std::any_of(  // NOLINT(modernize-use-ranges)
                     dir.begin(), dir.end(), [&](auto const& sle) { return sle->key() == key; });
             };
@@ -773,7 +773,7 @@ class Delegate_test : public beast::unit_test::Suite
             auto const daveBalance = env.balance(dave);
 
             auto const deleteFee = drops(env.current()->fees().increment);
-            env(acctdelete(bob, dave), Fee(deleteFee));
+            env(acctdelete(bob, dave));
             env.close();
 
             // bob's account and directory are gone
@@ -3095,12 +3095,16 @@ class Delegate_test : public beast::unit_test::Suite
     {
         testcase("DelegateUtils nullptr check");
 
+        using namespace jtx;
+        Env const env(*this);
+        DelegateEntryR const delegate(SLE::ConstPointer(), *env.current());
+
         // checkTxPermission nullptr check
         STTx const tx{ttPAYMENT, [](STObject&) {}};
-        BEAST_EXPECT(checkTxPermission(nullptr, tx) == terNO_DELEGATE_PERMISSION);
+        BEAST_EXPECT(delegate.checkTxPermission(tx) == terNO_DELEGATE_PERMISSION);
 
         // getGranularPermission nullptr check
-        auto const granularPermissions = getGranularPermission(nullptr, ttPAYMENT);
+        auto const granularPermissions = delegate.getGranularPermission(ttPAYMENT);
         BEAST_EXPECT(granularPermissions.empty());
     }
 

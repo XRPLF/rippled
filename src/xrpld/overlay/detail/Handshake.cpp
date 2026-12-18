@@ -129,7 +129,7 @@ makeFeaturesResponseHeader(
  * @note This construct is non-standard. There are potential "standard"
  *       alternatives that should be considered. For a discussion, on
  *       this topic, see https://github.com/openssl/openssl/issues/5509 and
- *       https://github.com/XRPLF/rippled/issues/2413.
+ *       https://github.com/XRPLF/xrpld/issues/2413.
  */
 static std::optional<BaseUInt<512>>
 hashLastMessage(SSL const* ssl, size_t (*get)(const SSL*, void*, size_t))
@@ -344,16 +344,14 @@ verifyHandshake(
         if (ec)
             throw std::runtime_error("Invalid Remote-IP");
 
-        if (beast::ip::isPublic(remote) && !beast::ip::isUnspecified(publicIp))
+        // We know our public IP and peer reports our connection came
+        // from some other IP.
+        if (beast::ip::isPublic(remote) && !beast::ip::isUnspecified(publicIp) &&
+            remoteIp != publicIp)
         {
-            // We know our public IP and peer reports our connection came
-            // from some other IP.
-            if (remoteIp != publicIp)
-            {
-                throw std::runtime_error(
-                    "Incorrect Remote-IP: " + publicIp.to_string() + " instead of " +
-                    remoteIp.to_string());
-            }
+            throw std::runtime_error(
+                "Incorrect Remote-IP: " + publicIp.to_string() + " instead of " +
+                remoteIp.to_string());
         }
     }
 
