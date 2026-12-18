@@ -3,6 +3,7 @@
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/ReadView.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Issue.h>
 #include <xrpl/protocol/LedgerFormats.h>
@@ -10,10 +11,12 @@
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/STArray.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/TxFormats.h>
 #include <xrpl/protocol/jss.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -22,6 +25,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace json {
 class Value;
@@ -29,7 +33,6 @@ class Value;
 
 namespace xrpl {
 
-class ReadView;
 class Transaction;
 class TxMeta;
 class STTx;
@@ -82,7 +85,16 @@ computeBookChanges(std::shared_ptr<L const> const& lpAccepted)
             });
     };
 
-    for (auto& tx : lpAccepted->txs)
+    // lpAccepted->txs iterates in transaction-id order, but open and close are
+    // the first and last trade in apply order. Sort by TransactionIndex, the
+    // apply order AcceptedLedger also uses. Trades within one transaction keep
+    // their AffectedNodes order.
+    std::vector<ReadView::TxType> ordered(lpAccepted->txs.begin(), lpAccepted->txs.end());
+    std::ranges::stable_sort(ordered, {}, [](ReadView::TxType const& tx) {
+        return tx.second ? (*tx.second)[~sfTransactionIndex].value_or(0u) : 0u;
+    });
+
+    for (auto const& tx : ordered)
     {
         if (!tx.first || !tx.second || !tx.first->isFieldPresent(sfTransactionType))
             continue;

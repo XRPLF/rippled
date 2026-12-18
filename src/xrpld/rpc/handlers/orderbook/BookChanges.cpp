@@ -5,7 +5,6 @@
 #include <xrpld/rpc/detail/RPCLedgerHelpers.h>
 
 #include <xrpl/json/json_value.h>
-#include <xrpl/protocol/STArray.h>  // IWYU pragma: keep
 
 #include <rpcspec/Errors.hpp>
 
