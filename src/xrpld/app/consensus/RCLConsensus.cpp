@@ -1097,12 +1097,14 @@ RCLConsensus::Adaptor::validator() const
     return validatorKeys_.keys.has_value();
 }
 
+// LCOV_EXCL_START
 void
 RCLConsensus::Adaptor::updateOperatingMode(std::size_t const positions) const
 {
     if ((positions == 0u) && app_.getOPs().isFull())
-        app_.getOPs().setMode(OperatingMode::CONNECTED);
+        app_.getOPs().setMode(OperatingMode::CONNECTED, "updateOperatingMode: no positions");
 }
+// LCOV_EXCL_STOP
 
 void
 RCLConsensus::startRound(

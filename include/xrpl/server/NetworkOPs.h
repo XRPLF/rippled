@@ -19,6 +19,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 namespace xrpl {
 
@@ -196,7 +197,7 @@ public:
     virtual bool
     isFull() = 0;
     virtual void
-    setMode(OperatingMode om) = 0;
+    setMode(OperatingMode om, std::string_view context) = 0;
     virtual bool
     isBlocked() = 0;
     virtual bool
