@@ -117,11 +117,13 @@ A ThreadSanitizer process that continues exits with status 66 at its end.
 After a first AddressSanitizer finding, memory can be damaged, so a later report or failure of the
 same process can be a consequence of the first one.
 
-CI continues. The test steps of `reusable-build-test-config.yml` set `halt_on_error=0` in the
-three variables, so that one run shows every finding. `TSAN_OPTIONS` also has `exitcode=0`, so
-that the later test steps run after a report, and `abort_on_error=1`, so that a crash still fails
-its test step. After the tests, `.github/scripts/report-sanitizer-findings.sh` counts the reports
-in the test logs by kind, and fails the job if there is one.
+CI continues. The test steps of `reusable-build-test-config.yml` set
+`halt_on_error=0:exitcode=0:abort_on_error=1` in the three variables. A test program then continues
+after a finding and exits with status 0, so that the later test steps run and one run shows the
+findings of all of them. A crash still fails its test step. A test step stops before report 101, so
+that a finding in common code does not give a very long run. After the tests,
+`.github/scripts/report-sanitizer-findings.sh` counts the reports in the test logs by kind, and
+fails the job if there is one.
 
 ### AddressSanitizer (ASAN)
 

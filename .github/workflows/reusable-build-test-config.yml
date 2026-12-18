@@ -128,13 +128,12 @@ jobs:
       XRPL_TESTS_LOG: xrpl-tests.log
       XRPLD_TESTS_LOG: xrpld-tests.log
       EMBEDDED_TESTS_LOG: embedded-tests.log
-      # The binaries stop at a sanitizer finding. With this option the test steps
-      # continue, and the report step fails the job after them.
-      SANITIZER_CONTINUE: halt_on_error=0
-      # A ThreadSanitizer process that continues exits with status 66 after a
-      # report, and exitcode=0 lets the later test steps run. It exits with the
-      # same status after a crash, so abort_on_error=1 keeps that a failure.
-      TSAN_CONTINUE: halt_on_error=0:exitcode=0:abort_on_error=1
+      # The binaries stop at a sanitizer finding. With these options the test steps
+      # continue and pass, and the report step fails the job after them. A crash
+      # still fails its test step, because abort_on_error=1 keeps its status.
+      SANITIZER_CONTINUE: halt_on_error=0:exitcode=0:abort_on_error=1
+      # A test step stops before the report that exceeds this number.
+      SANITIZER_REPORT_LIMIT: 100
       # The binaries reusable-package.yml consumes. A private repository skips
       # them except on a tag push, which is what produces its release packages.
       PACKAGING_ARTIFACTS_ENABLED: ${{ github.event.repository.visibility == 'public' || startsWith(github.ref, 'refs/tags/') }}
@@ -290,11 +289,11 @@ jobs:
         working-directory: ${{ env.BUILD_DIR }}
         env:
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
-          TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
+          TSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
           set -o pipefail
-          ./validator-keys --unittest 2>&1 | tee "${GITHUB_WORKSPACE}/${VALIDATOR_KEYS_TESTS_LOG}"
+          ./validator-keys --unittest 2>&1 | "${GITHUB_WORKSPACE}/.github/scripts/limit-sanitizer-reports.sh" "${GITHUB_WORKSPACE}/${VALIDATOR_KEYS_TESTS_LOG}" "${SANITIZER_REPORT_LIMIT}"
 
       - name: Upload the validator-keys binary
         if: ${{ env.PACKAGING_ARTIFACTS_ENABLED == 'true' && env.VALIDATOR_KEYS_ENABLED == 'true' }}
@@ -356,22 +355,22 @@ jobs:
         working-directory: ${{ runner.os == 'Windows' && format('{0}/{1}', env.BUILD_DIR, inputs.build_type) || env.BUILD_DIR }}
         env:
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
-          TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
+          TSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
           set -o pipefail
-          ./xrpl_tests 2>&1 | tee "${GITHUB_WORKSPACE}/${XRPL_TESTS_LOG}"
+          ./xrpl_tests 2>&1 | "${GITHUB_WORKSPACE}/.github/scripts/limit-sanitizer-reports.sh" "${GITHUB_WORKSPACE}/${XRPL_TESTS_LOG}" "${SANITIZER_REPORT_LIMIT}"
 
       - name: Run the separate tests (xrpld)
         if: ${{ !inputs.build_only }}
         working-directory: ${{ runner.os == 'Windows' && format('{0}/{1}', env.BUILD_DIR, inputs.build_type) || env.BUILD_DIR }}
         env:
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
-          TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
+          TSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
           set -o pipefail
-          ./xrpld_tests 2>&1 | tee "${GITHUB_WORKSPACE}/${XRPLD_TESTS_LOG}"
+          ./xrpld_tests 2>&1 | "${GITHUB_WORKSPACE}/.github/scripts/limit-sanitizer-reports.sh" "${GITHUB_WORKSPACE}/${XRPLD_TESTS_LOG}" "${SANITIZER_REPORT_LIMIT}"
 
       - name: Run the embedded tests
         if: ${{ !inputs.build_only }}
@@ -379,7 +378,7 @@ jobs:
         env:
           BUILD_NPROC: ${{ steps.nproc.outputs.nproc }}
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
-          TSAN_OPTIONS: ${{ env.TSAN_CONTINUE }}
+          TSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
           set -o pipefail
@@ -407,7 +406,7 @@ jobs:
               PRELOAD=""
           fi
 
-          LD_PRELOAD="$PRELOAD" ./xrpld --unittest --unittest-jobs "${BUILD_NPROC}" 2>&1 | tee "${GITHUB_WORKSPACE}/${EMBEDDED_TESTS_LOG}"
+          LD_PRELOAD="$PRELOAD" ./xrpld --unittest --unittest-jobs "${BUILD_NPROC}" 2>&1 | "${GITHUB_WORKSPACE}/.github/scripts/limit-sanitizer-reports.sh" "${GITHUB_WORKSPACE}/${EMBEDDED_TESTS_LOG}" "${SANITIZER_REPORT_LIMIT}"
 
       # A test process that continues after a finding can exit with status 0, so
       # the reports in the logs decide. A report fails the job.

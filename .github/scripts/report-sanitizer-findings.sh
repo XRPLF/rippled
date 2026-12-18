@@ -6,17 +6,8 @@ set -euo pipefail
 # A log that does not exist is skipped, because its test step did not run.
 # A report gives an error and status 1.
 
-# The first line of a report is one of:
-#   ==1==ERROR: AddressSanitizer: <kind> on address 0x1 ...
-#   ==1==ERROR: LeakSanitizer: detected memory leaks
-#   ==1==WARNING: MemorySanitizer: <kind>
-#   WARNING: ThreadSanitizer: <kind> (pid=1)
-#   <file>:<line>:<column>: runtime error: <kind>: <detail> (UBSan)
-# A crash is "==1==ERROR: <name>Sanitizer: SEGV on unknown address 0x1 ...".
-pattern='(ERROR|WARNING): [A-Za-z]+Sanitizer: |:[0-9]+:[0-9]+: runtime error: '
-# ThreadSanitizer prints this line when it starts the process again with a
-# fixed address space layout. It is not a finding.
-not_a_report='ThreadSanitizer: memory layout is incompatible'
+# shellcheck source=.github/scripts/sanitizer-report-pattern.sh
+source "$(dirname "${BASH_SOURCE[0]}")/sanitizer-report-pattern.sh"
 
 reports="$(cat "$@" 2>/dev/null | grep -E "${pattern}" | grep -v "${not_a_report}" || true)"
 if [[ -z "${reports}" ]]; then
