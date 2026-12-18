@@ -160,7 +160,6 @@ AccountNFTsHandler::writeResult(json::Value& value, Output const& output) const
     {
         value[jss::limit] = output.limit;
         value[jss::marker] = to_string(*output.marker);
-        return;
     }
 
     value[jss::account] = toBase58(output.account);
