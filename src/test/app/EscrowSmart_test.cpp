@@ -418,7 +418,8 @@ struct EscrowSmart_test : public beast::unit_test::Suite
                 escrow::Bytecode(bytecode),
                 escrow::kCancelTime(env.now() + 100s),
                 Fee(createFeeFor(env, bytecode)),
-                Ter(tecINSUFFICIENT_RESERVE));
+                Ter(features[fixOwnedEntryLifecycle] ? TER(tecUNFUNDED)
+                                                     : TER(tecINSUFFICIENT_RESERVE)));
             env.close();
             BEAST_EXPECT(env.ownerCount(alice) == 0);
 

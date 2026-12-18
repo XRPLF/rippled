@@ -423,10 +423,13 @@ struct Escrow_test : public beast::unit_test::Suite
                 escrow::kFinishTime(env.now() + 1s),
                 Ter(tecUNFUNDED));
 
+            // Both the reserve and the funds are short. With
+            // fixOwnedEntryLifecycle the funds check comes first.
             env.fund(accountReserve, "frank");
             env(escrow::create("frank", "bob", XRP(1)),
                 escrow::kFinishTime(env.now() + 1s),
-                Ter(tecINSUFFICIENT_RESERVE));
+                Ter(features[fixOwnedEntryLifecycle] ? TER(tecUNFUNDED)
+                                                     : TER(tecINSUFFICIENT_RESERVE)));
         }
 
         {  // Specify incorrect sequence number
