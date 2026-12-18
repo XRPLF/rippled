@@ -130,7 +130,7 @@ LoanDelete::doApply()
         }
     }
     // Decrement the borrower's owner count
-    decreaseOwnerCountForObject(view, borrowerSle, loanSle, 1, j_);
+    decreaseOwnerCountForObject(borrowerSle, loanSle, 1);
 
     associateAsset(*vaultSle, vaultAsset);
 

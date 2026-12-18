@@ -135,11 +135,9 @@ deleteProposal(ApplyView& view, SLE::Pointer const& sleProposal, beast::Journal 
     // Release the reserve against the Owner or, if the entry carries a
     // reserve sponsor, against that sponsor.
     decreaseOwnerCountForObject(
-        view,
         sleOwner,
         sleProposal,
-        proposalOwnerCount(sleProposal->getFieldObject(sfProposedTransaction)),
-        j);
+        proposalOwnerCount(sleProposal->getFieldObject(sfProposedTransaction)));
 
     view.erase(sleProposal);
     return tesSUCCESS;

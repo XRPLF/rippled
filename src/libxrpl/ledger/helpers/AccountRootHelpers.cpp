@@ -7,25 +7,18 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
-#include <xrpl/ledger/OwnerCounts.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
-#include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
-#include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/Rate.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
-#include <xrpl/protocol/TER.h>
-#include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/protocol/digest.h>
 
 #include <algorithm>
 #include <cstdint>
-#include <expected>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -37,11 +30,7 @@ namespace xrpl {
 bool
 isGlobalFrozen(ReadView const& view, AccountID const& issuer)
 {
-    if (isXRP(issuer))
-        return false;
-    if (auto const sle = AccountRootEntryR(issuer, view))
-        return sle->isFlag(lsfGlobalFreeze);
-    return false;
+    return !isXRP(issuer) && AccountRootEntryR(issuer, view).isGlobalFrozen();
 }
 
 namespace detail {
@@ -113,10 +102,6 @@ accountCountImpl(AccountRootEntryR const& sle, std::int32_t accountCountAdj, bea
     return totalAccountCount;
 }
 
-}  // namespace detail
-
-namespace {
-
 std::uint32_t
 adjustOwnerCountImpl(
     ApplyView& view,
@@ -134,205 +119,16 @@ adjustOwnerCountImpl(
     return totalOwnerCount;
 }
 
-void
-adjustOwnerCountSigned(
-    ApplyView& view,
-    AccountRootEntryW& accountSle,
-    AccountRootEntryW* sponsorSle,
-    std::int32_t adjustment,
-    beast::Journal j)
-{
-    if (view.rules().enabled(featureSponsor))
-    {
-        XRPL_ASSERT(accountSle.exists(), "xrpl::adjustOwnerCountSigned : valid account sle");
-        if (!accountSle.exists())
-            return;  // LCOV_EXCL_LINE
-
-        auto const accountID = accountSle->getAccountID(sfAccount);
-        bool const validType = accountSle->getType() == ltACCOUNT_ROOT;
-        XRPL_ASSERT(validType, "xrpl::adjustOwnerCountSigned : valid account sle type");
-        if (!validType)
-            return;  // LCOV_EXCL_LINE
-
-        XRPL_ASSERT(adjustment, "xrpl::adjustOwnerCountSigned : nonzero adjustment input");
-
-        OwnerCounts const currentOwnerCount(accountSle.rawSle());
-        OwnerCounts totalOwnerCount(currentOwnerCount);
-
-        if (sponsorSle != nullptr)
-        {
-            AccountRootEntryW& sponsor = *sponsorSle;
-            auto const sponsorID = sponsor->getAccountID(sfAccount);
-
-            totalOwnerCount.sponsored = adjustOwnerCountImpl(
-                view, accountSle.mutableRawSle(), sfSponsoredOwnerCount, accountID, adjustment, j);
-
-            {
-                OwnerCounts const sponsorCurrent(sponsor.rawSle());
-                OwnerCounts sponsorAdjustment(sponsorCurrent);
-                sponsorAdjustment.sponsoring = adjustOwnerCountImpl(
-                    view,
-                    sponsor.mutableRawSle(),
-                    sfSponsoringOwnerCount,
-                    sponsorID,
-                    adjustment,
-                    j);
-                view.adjustOwnerCountHook(sponsorID, sponsorCurrent, sponsorAdjustment);
-            }
-
-            SponsorshipEntryW sponsorship(sponsorID, accountID, view, j);
-            if (sponsorship && adjustment > 0)
-            {
-                // Only decrease the pre-funded ReserveCount on Sponsorship if we assign new
-                // objects. Removing/reassigning ownership of the object doesn't increase
-                // RemainingOwnerCount back. Don't call hook because this counter is not something
-                // that requires reserve (like other sf...OwnerCounts do).
-                adjustOwnerCountImpl(
-                    view,
-                    sponsorship.mutableRawSle(),
-                    sfRemainingOwnerCount,
-                    sponsorID,
-                    -adjustment,
-                    j);
-            }
-        }
-
-        totalOwnerCount.owner = adjustOwnerCountImpl(
-            view, accountSle.mutableRawSle(), sfOwnerCount, accountID, adjustment, j);
-        view.adjustOwnerCountHook(accountID, currentOwnerCount, totalOwnerCount);
-    }
-    else
-    {
-        XRPL_ASSERT(
-            accountSle.exists(),
-            "xrpl::adjustOwnerCountSigned : valid account sle without Sponsor");
-        if (!accountSle.exists())
-            return;
-        // the remaining are only asserts to preserve existing behavior
-        XRPL_ASSERT(sponsorSle == nullptr, "xrpl::adjustOwnerCountSigned : sponsor not enabled");
-        XRPL_ASSERT(
-            accountSle->getType() == ltACCOUNT_ROOT,
-            "xrpl::adjustOwnerCountSigned : valid account sle type without Sponsor");
-        XRPL_ASSERT(
-            adjustment, "xrpl::adjustOwnerCountSigned : nonzero adjustment input without Sponsor");
-        std::uint32_t const current{accountSle->getFieldU32(sfOwnerCount)};
-        AccountID const id = (*accountSle)[sfAccount];
-        std::uint32_t const adjusted = detail::confineOwnerCount(current, adjustment, id, j);
-
-        OwnerCounts const currentOwnerCount(accountSle.rawSle());
-        OwnerCounts finalOwnerCount(currentOwnerCount);
-        finalOwnerCount.owner = adjusted;
-
-        view.adjustOwnerCountHook(id, currentOwnerCount, finalOwnerCount);
-        accountSle->at(sfOwnerCount) = adjusted;
-        accountSle.updateInView();
-    }
-}
-
-}  // namespace
-
-XRPAmount
-xrpLiquid(ReadView const& view, AccountID const& id, std::int32_t ownerCountAdj, beast::Journal j)
-{
-    auto const sle = AccountRootEntryR(id, view);
-    if (!sle.exists())
-        return beast::kZero;
-
-    // Return balance minus reserve
-    std::uint32_t const currentOwnerCount = detail::confineOwnerCount(
-        view.ownerCountHook(id, OwnerCounts(sle.rawSle())).count(), ownerCountAdj);
-    std::uint32_t const currentAccountCount = detail::accountCountImpl(sle, 0, j);
-
-    // Pseudo-accounts have no reserve requirement
-    auto const reserve = isPseudoAccount(sle)
-        ? XRPAmount{0}
-        : view.fees().accountReserve(currentOwnerCount, currentAccountCount);
-
-    auto const fullBalance = sle->getFieldAmount(sfBalance);
-
-    auto const balance = view.balanceHookIOU(id, xrpAccount(), fullBalance);
-
-    STAmount const amount = (balance < reserve) ? STAmount{0} : balance - reserve;
-
-    JLOG(j.trace()) << "accountHolds:" << " account=" << to_string(id)
-                    << " amount=" << amount.getFullText()
-                    << " fullBalance=" << fullBalance.getFullText()
-                    << " balance=" << balance.getFullText() << " reserve=" << reserve
-                    << " ownerCount=" << currentOwnerCount << " ownerCountAdj=" << ownerCountAdj;
-
-    return amount.xrp();
-}
+}  // namespace detail
 
 Rate
 transferRate(ReadView const& view, AccountID const& issuer)
 {
-    auto const sle = AccountRootEntryR(issuer, view);
-
-    if (sle && sle->isFieldPresent(sfTransferRate))
-        return Rate{sle->getFieldU32(sfTransferRate)};
-
-    return kParityRate;
+    return AccountRootEntryR(issuer, view).transferRate();
 }
 
 void
-increaseOwnerCount(
-    ApplyView& view,
-    AccountRootEntryW& accountSle,
-    AccountRootEntryW* sponsorSle,
-    std::uint32_t count,
-    beast::Journal j)
-{
-    XRPL_ASSERT(
-        count != 0 && count <= std::numeric_limits<std::int32_t>::max(),
-        "xrpl::increaseOwnerCount : count in signed delta range");
-    if (count == 0 || count > std::numeric_limits<std::int32_t>::max())
-        return;  // LCOV_EXCL_LINE
-
-    adjustOwnerCountSigned(view, accountSle, sponsorSle, static_cast<std::int32_t>(count), j);
-}
-
-void
-increaseOwnerCount(
-    ApplyViewContext ctx,
-    AccountRootEntryW& accountSle,
-    std::uint32_t count,
-    beast::Journal j)
-{
-    auto sponsorExp = getEffectiveTxReserveSponsor(ctx, accountSle);
-
-    // The sponsor's existence is validated by checkReserve/checkSponsor before
-    // any owner-count mutation, so loading it here cannot fail.
-    XRPL_ASSERT(
-        sponsorExp.has_value(), "xrpl::increaseOwnerCount : sponsor validated before mutation");
-
-    AccountRootEntryW* const sponsorSle = sponsorExp && *sponsorExp ? &**sponsorExp : nullptr;
-    increaseOwnerCount(ctx.view, accountSle, sponsorSle, count, j);
-}
-
-void
-decreaseOwnerCount(
-    ApplyView& view,
-    AccountRootEntryW& accountSle,
-    AccountRootEntryW* sponsorSle,
-    std::uint32_t count,
-    beast::Journal j)
-{
-    XRPL_ASSERT(
-        count != 0 && count <= std::numeric_limits<std::int32_t>::max(),
-        "xrpl::decreaseOwnerCount : count in signed delta range");
-    if (count == 0 || count > std::numeric_limits<std::int32_t>::max())
-        return;  // LCOV_EXCL_LINE
-
-    adjustOwnerCountSigned(view, accountSle, sponsorSle, -static_cast<std::int32_t>(count), j);
-}
-
-void
-decreaseOwnerCountForObject(
-    ApplyView& view,
-    AccountRootEntryW& accountSle,
-    SLE::Ref objectSle,
-    std::uint32_t count,
-    beast::Journal j)
+decreaseOwnerCountForObject(AccountRootEntryW& accountSle, SLE::Ref objectSle, std::uint32_t count)
 {
     XRPL_ASSERT(objectSle, "xrpl::decreaseOwnerCountForObject : valid object sle");
     if (!objectSle)
@@ -343,8 +139,9 @@ decreaseOwnerCountForObject(
     if (!validObjectType)
         return;  // LCOV_EXCL_LINE
 
-    auto sponsorSle = getLedgerEntryReserveSponsor(view, objectSle, j);
-    decreaseOwnerCount(view, accountSle, sponsorPtr(sponsorSle), count, j);
+    auto sponsorSle =
+        getLedgerEntryReserveSponsor(accountSle.applyView(), objectSle, accountSle.journal());
+    accountSle.decreaseOwnerCount(count, sponsorPtr(sponsorSle));
 }
 
 void
@@ -364,7 +161,7 @@ adjustLoanBrokerOwnerCount(
     if (delta == 0)
         return;  // LCOV_EXCL_LINE
 
-    adjustOwnerCountImpl(
+    detail::adjustOwnerCountImpl(
         view, brokerSle, sfOwnerCount, brokerSle->getAccountID(sfAccount), delta, j);
 }
 
@@ -428,68 +225,6 @@ isPseudoAccountSle(SLE::ConstRef sleAcct)
         std::ranges::any_of(getPseudoAccountFields(), [&sleAcct](SField const* sf) {
                return sleAcct->isFieldPresent(*sf);
            });
-}
-
-bool
-isPseudoAccount(AccountRootEntryR const& sleAcct)
-{
-    return sleAcct && isPseudoAccountSle(sleAcct.rawSle());
-}
-
-std::expected<SLE::Pointer, TER>
-createPseudoAccount(ApplyView& view, UInt256 const& pseudoOwnerKey, SField const& ownerField)
-{
-    [[maybe_unused]]
-    auto const& fields = getPseudoAccountFields();
-    XRPL_ASSERT(
-        std::count_if(
-            fields.begin(),
-            fields.end(),
-            [&ownerField](SField const* sf) -> bool { return *sf == ownerField; }) == 1,
-        "xrpl::createPseudoAccount : valid owner field");
-
-    auto const accountId = pseudoAccountAddress(view, pseudoOwnerKey);
-    if (accountId == beast::kZero)
-        return std::unexpected(tecDUPLICATE);
-
-    // Create pseudo-account.
-    auto account = std::make_shared<SLE>(keylet::account(accountId));
-    account->setAccountID(sfAccount, accountId);
-    account->setFieldAmount(sfBalance, STAmount{});
-
-    // Pseudo-accounts can't submit transactions, so set the sequence number
-    // to 0 to make them easier to spot and verify, and add an extra level
-    // of protection.
-    std::uint32_t const seqno =                           //
-        view.rules().enabled(featureSingleAssetVault) ||  //
-            view.rules().enabled(featureLendingProtocol)  //
-        ? 0                                               //
-        : view.seq();
-    account->setFieldU32(sfSequence, seqno);
-    // Ignore reserves requirement, disable the master key, allow default
-    // rippling, and enable deposit authorization to prevent payments into
-    // pseudo-account.
-    account->setFieldU32(sfFlags, lsfDisableMaster | lsfDefaultRipple | lsfDepositAuth);
-    // Link the pseudo-account with its owner object.
-    account->setFieldH256(ownerField, pseudoOwnerKey);
-
-    view.insert(account);
-
-    return account;
-}
-
-[[nodiscard]] TER
-checkDestinationAndTag(AccountRootEntryR const& toSle, bool hasDestinationTag)
-{
-    if (!toSle.exists())
-        return tecNO_DST;
-
-    // The tag is basically account-specific information we don't
-    // understand, but we can require someone to fill it in.
-    if (toSle->isFlag(lsfRequireDestTag) && !hasDestinationTag)
-        return tecDST_TAG_NEEDED;  // Cannot send without a tag
-
-    return tesSUCCESS;
 }
 
 }  // namespace xrpl

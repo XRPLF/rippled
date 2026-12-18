@@ -118,8 +118,7 @@ EscrowCancel::doApply()
     bool const recycleReserve = ctx_.view().rules().enabled(fixCleanup3_4_0);
     if (recycleReserve)
     {
-        decreaseOwnerCountForObject(
-            ctx_.view(), sle, escrow.mutableRawSle(), reserveToSubtract, ctx_.journal);
+        decreaseOwnerCountForObject(sle, escrow.mutableRawSle(), reserveToSubtract);
     }
 
     // Transfer amount back to the owner
@@ -168,8 +167,7 @@ EscrowCancel::doApply()
 
     if (!recycleReserve)
     {
-        decreaseOwnerCountForObject(
-            ctx_.view(), sle, escrow.mutableRawSle(), reserveToSubtract, ctx_.journal);
+        decreaseOwnerCountForObject(sle, escrow.mutableRawSle(), reserveToSubtract);
     }
 
     // Remove escrow from ledger

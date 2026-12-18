@@ -783,7 +783,7 @@ directSendNoFeeIOU(
             AccountRootEntryW senderSle(uSenderID, view, j);
             auto currentSponsor = getLedgerEntryReserveSponsor(
                 view, sleRippleState, j, !bSenderHigh ? sfLowSponsor : sfHighSponsor);
-            decreaseOwnerCount(view, senderSle, sponsorPtr(currentSponsor), 1, j);
+            senderSle.decreaseOwnerCount(1, sponsorPtr(currentSponsor));
 
             removeSponsorFromLedgerEntry(
                 sleRippleState, !bSenderHigh ? sfLowSponsor : sfHighSponsor);
