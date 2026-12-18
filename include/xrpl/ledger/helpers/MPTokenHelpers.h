@@ -239,7 +239,11 @@ assetOfHolding(SLE const& sleShareIssuance, SLE const& sleHolding);
  *                  Lending Protocol positions after an issuer revokes
  *                  transferability).
  * @param depth     Recursion depth; bounded at kMaxAssetCheckDepth.
- * @return tesSUCCESS if the transfer is allowed, tecNO_AUTH otherwise.
+ * @return tesSUCCESS if the transfer is allowed, tecOBJECT_NOT_FOUND if the
+ *         issuance does not exist, tecNO_AUTH if lsfMPTCanTransfer is not set
+ *         (or the underlying asset of a vault share cannot be transferred),
+ *         tefINTERNAL if sfReferenceHolding points to a missing entry, or
+ *         tecINTERNAL if @p depth reaches kMaxAssetCheckDepth.
  */
 [[nodiscard]] TER
 canTransfer(
