@@ -7,6 +7,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/VaultEntry.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
@@ -466,23 +467,63 @@ loanPaymentDeltas(LoanPaymentParts const& parts);
 // (VaultHelpers::getVaultVersion) is CashBasis or later (CashBasis or
 // FixedPrecision), else instant_recognition::. These are the only entry
 // points transactors call.
+
+/**
+ * Computes the deltas that LoanSet origination applies to Vault.AssetsTotal and
+ * LoanBroker.DebtTotal.
+ *
+ * @param vaultSle The Vault. Its LEVersion selects the recognition model.
+ * @param principalRequested The principal of the new Loan.
+ * @param interestDue The total interest due over the life of the new Loan. Ignored on cash-basis
+ * Vaults, which recognize interest only as it is paid.
+ *
+ * @return The deltas to add to AssetsTotal and DebtTotal.
+ */
 AccountingDeltas
 loanOriginationDeltas(
-    SLE::ConstRef vaultSle,
+    VaultEntryR const& vaultSle,
     Number const& principalRequested,
     Number const& interestDue);
 
+/**
+ * Checks whether recognizing a new Loan's interest would push Vault.AssetsTotal past
+ * Vault.AssetsMaximum.
+ *
+ * @param vaultSle The Vault. Its LEVersion selects the recognition model.
+ * @param vaultTotal The Vault's AssetsTotal.
+ * @param interestDue The total interest due over the life of the new Loan.
+ *
+ * @return True if the maximum would be exceeded. Always false on cash-basis Vaults, because
+ * origination does not recognize interest there.
+ */
 bool
 loanOriginationExceedsVaultMaximum(
-    SLE::ConstRef vaultSle,
+    VaultEntryR const& vaultSle,
     Number const& vaultTotal,
     Number const& interestDue);
 
+/**
+ * Computes the Vault's exposure to a Loan, for LoanManage impair, unimpair and default.
+ *
+ * @param vaultSle The Vault. Its LEVersion selects the recognition model.
+ * @param loanSle The Loan.
+ *
+ * @return The amount the Vault stands to lose if the Loan defaults.
+ */
 Number
-loanVaultExposure(SLE::ConstRef vaultSle, SLE::ConstRef loanSle);
+loanVaultExposure(VaultEntryR const& vaultSle, SLE::ConstRef loanSle);
 
+/**
+ * Computes the deltas that a LoanPay payment applies to Vault.AssetsTotal and
+ * LoanBroker.DebtTotal.
+ *
+ * @param vaultSle The Vault. Its LEVersion selects the recognition model.
+ * @param parts The parts of the payment.
+ *
+ * @return The deltas to add to AssetsTotal and subtract from DebtTotal.
+ */
 AccountingDeltas
-loanPaymentDeltas(SLE::ConstRef vaultSle, LoanPaymentParts const& parts);
+loanPaymentDeltas(VaultEntryR const& vaultSle, LoanPaymentParts const& parts);
 
 namespace detail {
 // These classes and functions should only be accessed by LendingHelper

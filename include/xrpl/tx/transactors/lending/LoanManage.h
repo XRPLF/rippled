@@ -4,6 +4,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/VaultEntry.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STTx.h>
@@ -38,14 +39,25 @@ public:
     preclaim(PreclaimContext const& ctx);
 
     /**
-     * Helper function that might be needed by other transactors
+     * Defaults a Loan: writes off its outstanding value against the First-Loss Capital cover and
+     * the Vault, and zeroes the Loan's balances. Other transactors can call it.
+     *
+     * @param view The view to apply the changes to.
+     * @param loanSle The Loan to default.
+     * @param brokerSle The Loan's LoanBroker.
+     * @param vaultSle The LoanBroker's Vault. Updated in the view.
+     * @param j The journal.
+     *
+     * @return tesSUCCESS on success; tefBAD_LEDGER or tecINTERNAL if the Vault or LoanBroker state
+     * is inconsistent; otherwise the error from the Vault balance update or from sending the cover
+     * to the Vault.
      */
     static TER
     defaultLoan(
         ApplyView& view,
         SLE::Ref loanSle,
         SLE::Ref brokerSle,
-        SLE::Ref vaultSle,
+        VaultEntryW& vaultSle,
         beast::Journal j);
 
     /**
@@ -70,24 +82,43 @@ public:
     calculateDefaultCover(SLE::Ref loanSle, SLE::Ref brokerSle, SLE::Ref vaultSle);
 
     /**
-     * Helper function that might be needed by other transactors
+     * Impairs a Loan: records the Vault's unrealized loss on it. Other transactors can call it.
+     *
+     * @param view The view to apply the changes to.
+     * @param loanSle The Loan to impair.
+     * @param vaultSle The LoanBroker's Vault. Updated in the view.
+     * @param vaultAsset The Vault's Asset.
+     * @param j The journal.
+     *
+     * @return tesSUCCESS on success; tecTOO_SOON if fixCleanup3_4_0 is enabled and the Loan is not
+     * late; tecLIMIT_EXCEEDED if the unrealized loss would exceed the Vault's deployed assets;
+     * otherwise the error from the Vault balance update.
      */
     static TER
     impairLoan(
         ApplyView& view,
         SLE::Ref loanSle,
-        SLE::Ref vaultSle,
+        VaultEntryW& vaultSle,
         Asset const& vaultAsset,
         beast::Journal j);
 
     /**
-     * Helper function that might be needed by other transactors
+     * Reverses the impairment of a Loan: clears the Vault's unrealized loss on it. Other
+     * transactors can call it.
+     *
+     * @param view The view to apply the changes to.
+     * @param loanSle The Loan to unimpair.
+     * @param vaultSle The LoanBroker's Vault. Updated in the view.
+     * @param vaultAsset The Vault's Asset.
+     * @param j The journal.
+     *
+     * @return tesSUCCESS on success; otherwise the error from the Vault balance update.
      */
     [[nodiscard]] static TER
     unimpairLoan(
         ApplyView& view,
         SLE::Ref loanSle,
-        SLE::Ref vaultSle,
+        VaultEntryW& vaultSle,
         Asset const& vaultAsset,
         beast::Journal j);
 

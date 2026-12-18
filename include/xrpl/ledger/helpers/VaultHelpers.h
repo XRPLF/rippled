@@ -3,6 +3,7 @@
 #include <xrpl/basics/Number.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/VaultEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Protocol.h>
@@ -252,28 +253,28 @@ vaultOpenZoneCapacity(SLE::ConstRef vault, Number const& roundedAmount);
  * depositor when they offer a fixed amount of assets. Note, since shares are
  * MPT, this number is integral and always truncated in this calculation.
  *
- * @param vault The vault SLE.
+ * @param vault The vault entry.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param assets The amount of assets to convert.
  *
  * @return The number of shares, or nullopt on error.
  */
 [[nodiscard]] std::optional<STAmount>
-assetsToSharesDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount const& assets);
+assetsToSharesDeposit(VaultEntryR const& vault, SLE::ConstRef issuance, STAmount const& assets);
 
 /**
  * From the perspective of a vault, return the number of assets to take from
  * depositor when they receive a fixed amount of shares. Note, since shares are
  * MPT, they are always an integral number.
  *
- * @param vault The vault SLE.
+ * @param vault The vault entry.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param shares The amount of shares to convert.
  *
  * @return The number of assets, or nullopt on error.
  */
 [[nodiscard]] std::optional<STAmount>
-sharesToAssetsDeposit(SLE::ConstRef vault, SLE::ConstRef issuance, STAmount const& shares);
+sharesToAssetsDeposit(VaultEntryR const& vault, SLE::ConstRef issuance, STAmount const& shares);
 
 /**
  * Adjusts a requested asset change (delta) to match the decimal scale of the
@@ -387,7 +388,7 @@ enum class WaiveUnrealizedLoss : bool { No = false, Yes = true };
  * @param waive Whether to skip subtracting the unrealized loss.
  */
 [[nodiscard]] Number
-assetsTotalForWithdrawal(SLE::ConstRef vault, WaiveUnrealizedLoss waive);
+assetsTotalForWithdrawal(VaultEntryR const& vault, WaiveUnrealizedLoss waive);
 
 /**
  * Reject a cash outflow that is dust (see debitIsNonZeroDust) or whose check
@@ -415,7 +416,7 @@ checkDebitNotDust(
  * shares are MPT this number is integral, and it will be rounded to nearest
  * unless explicitly requested to be truncated instead.
  *
- * @param vault The vault SLE.
+ * @param vault The vault entry.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param assets The amount of assets to convert.
  * @param truncate Whether to truncate instead of rounding.
@@ -426,7 +427,7 @@ checkDebitNotDust(
  */
 [[nodiscard]] std::optional<STAmount>
 assetsToSharesWithdraw(
-    SLE::ConstRef vault,
+    VaultEntryR const& vault,
     SLE::ConstRef issuance,
     STAmount const& assets,
     TruncateShares truncate = TruncateShares::No,
@@ -437,7 +438,7 @@ assetsToSharesWithdraw(
  * depositor when they redeem a fixed amount of shares. Note, since shares are
  * MPT, they are always an integral number.
  *
- * @param vault The vault SLE.
+ * @param vault The vault entry.
  * @param issuance The MPTokenIssuance SLE for the vault's shares.
  * @param shares The amount of shares to convert.
  * @param waive Whether to waive (i.e. not subtract) the vault's unrealized
@@ -447,7 +448,7 @@ assetsToSharesWithdraw(
  */
 [[nodiscard]] std::optional<STAmount>
 sharesToAssetsWithdraw(
-    SLE::ConstRef vault,
+    VaultEntryR const& vault,
     SLE::ConstRef issuance,
     STAmount const& shares,
     WaiveUnrealizedLoss waive = WaiveUnrealizedLoss::No);
@@ -480,7 +481,7 @@ isSoleShareholder(ReadView const& view, AccountID const& account, SLE::ConstRef 
  * absent.
  */
 [[nodiscard]] VaultVersion
-getVaultVersion(SLE::ConstRef vault);
+getVaultVersion(VaultEntryR const& vault);
 
 /**
  * Decodes an already-extracted sfLEVersion value with the same range check as
@@ -518,7 +519,7 @@ getVaultDefaultVersion(Rules const& rules);
  * @param vault The vault SLE.
  */
 [[nodiscard]] VaultKind
-getVaultKind(SLE::ConstRef vault);
+getVaultKind(VaultEntryR const& vault);
 
 /**
  * Reads sfVaultKind from a transaction. An absent field resolves to
@@ -565,7 +566,7 @@ isValidClosedEndedGap(std::uint32_t sub, std::uint32_t red);
  * @param vault The vault SLE.
  */
 [[nodiscard]] VaultPhase
-getVaultPhase(ReadView const& view, SLE::ConstRef vault);
+getVaultPhase(ReadView const& view, VaultEntryR const& vault);
 
 /**
  * Raw-fields overload of getVaultPhase. Derives the phase from an already
