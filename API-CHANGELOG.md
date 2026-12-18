@@ -32,6 +32,7 @@ This version is supported by all `xrpld` versions. For WebSocket and HTTP JSON-R
 - `book_offers`, `get_aggregate_price`: A request with more than one problem may now report a different one of them. An invalid `ledger_hash` or `ledger_index` is reported before any other invalid parameter. For `book_offers`, `taker_pays` is checked in full before `taker_gets`, so for example a `taker_pays` without a `currency` is reported before a missing or non-object `taker_gets`, and every invalid parameter is reported before `tooBusy`, `lgrNotFound` and `badMarket`. For `get_aggregate_price`, an invalid `base_asset` is reported before a missing `quote_asset`. A request with a single problem returns the same error as before. [#8626](https://github.com/XRPLF/xrpld/pull/8626)
 - `get_aggregate_price`: An `oracles` entry whose `account` is an array or an object now returns an `invalidParams` error instead of an `internal` error. [#8626](https://github.com/XRPLF/xrpld/pull/8626)
 - `account_objects`: The `deletion_blockers_only` parameter includes `loan`, `loan_broker`, and `amm`. ([#8869](https://github.com/XRPLF/xrpld/pull/8869))
+- `fetch_info`: The `clear` parameter now returns `invalidParams` unless it is a Boolean. Previously, non-Boolean values could be coerced to `true` and unexpectedly clear fetch state. ([#7606](https://github.com/XRPLF/xrpld/pull/7606))
 
 ## XRP Ledger server version 3.5.0
 
