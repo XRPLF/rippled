@@ -10,6 +10,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/RippleStateEntry.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -66,9 +67,10 @@ deleteAMMTrustLines(
                     // LCOV_EXCL_STOP
                 }
 
+                RippleStateEntryW line(Keylet(ltRIPPLE_STATE, sleItem->key()), view, j);
                 return {
                     deleteAMMTrustLine(
-                        view, sleItem, ammAccountID, j, {.eraseMode = EraseMode::Persistent}),
+                        view, line, ammAccountID, j, {.eraseMode = EraseMode::Persistent}),
                     SkipEntry::No};
             }
             // LCOV_EXCL_START
@@ -206,7 +208,7 @@ AMMEntry<ViewT>::lpHolds(AccountID const& lpAccount) const
     auto const currency = ammLPTCurrency(this->sleRef().at(sfAsset), this->sleRef().at(sfAsset2));
     STAmount amount;
 
-    auto const sle = view.read(keylet::trustLine(lpAccount, ammAccount, currency));
+    RippleStateEntryR const sle(lpAccount, ammAccount, currency, view);
     if (!sle)
     {
         amount.clear(Issue{currency, ammAccount});

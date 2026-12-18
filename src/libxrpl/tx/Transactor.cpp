@@ -13,6 +13,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/DelegateEntry.h>
+#include <xrpl/ledger/entries/RippleStateEntry.h>
 #include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
@@ -1396,7 +1397,7 @@ removeDeletedTrustLines(
 
     for (auto const& index : trustLines)
     {
-        if (auto const sleState = view.peek({ltRIPPLE_STATE, index});
+        if (RippleStateEntryW sleState(Keylet(ltRIPPLE_STATE, index), view, viewJ);
             !isTesSuccess(deleteAMMTrustLine(view, sleState, std::nullopt, viewJ)))
         {
             JLOG(viewJ.error()) << "removeDeletedTrustLines: failed to delete AMM trustline";
@@ -1627,13 +1628,15 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
                                         << transToken(ter);
                 }
                 break;
-            case ltRIPPLE_STATE:
-                if (!isTesSuccess(deleteAMMTrustLine(view(), sle, std::nullopt, viewJ)))
+            case ltRIPPLE_STATE: {
+                RippleStateEntryW line(Keylet(ltRIPPLE_STATE, key), view(), viewJ);
+                if (!isTesSuccess(deleteAMMTrustLine(view(), line, std::nullopt, viewJ)))
                 {
                     JLOG(viewJ.error())
                         << "replayPersistentDeletes: failed to delete AMM trustline";
                 }
                 break;
+            }
             // LCOV_EXCL_START
             default:
                 UNREACHABLE(

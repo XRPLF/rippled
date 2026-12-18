@@ -4,6 +4,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/RippleStateEntry.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/IOUAmount.h>
@@ -173,7 +174,7 @@ struct TrustDeleteOptions
 [[nodiscard]] TER
 trustDelete(
     ApplyView& view,
-    SLE::Ref sleRippleState,
+    RippleStateEntryW& sleRippleState,
     AccountID const& uLowAccountID,
     AccountID const& uHighAccountID,
     beast::Journal j,
@@ -280,14 +281,26 @@ struct DeleteAMMTrustLineOptions
 };
 
 /**
- * Delete trustline to AMM. The passed `sle` must be obtained from a prior
- * call to view.peek(). Fail if neither side of the trustline is AMM or
- * if ammAccountID is seated and is not one of the trustline's side.
+ * Delete a trust line to an AMM.
+ *
+ * @param view The view to apply the deletion to.
+ * @param sleState The trust line to delete. It must exist and must have been
+ *        peeked from @p view.
+ * @param ammAccountID If set, the AMM account that must be one side of the
+ *        trust line.
+ * @param j The journal to log to.
+ * @param options Options for the deletion.
+ * @return tesSUCCESS if the trust line is deleted. terNO_AMM if neither side
+ *         of the trust line is an AMM account, or if @p ammAccountID is set
+ *         and is not a side of the trust line. tecINTERNAL if @p sleState is
+ *         not a trust line, if an account on either side does not exist, if
+ *         both sides are AMM accounts, or if the AMM side has no reserve
+ *         flag. The error from the removal if it fails.
  */
 [[nodiscard]] TER
 deleteAMMTrustLine(
     ApplyView& view,
-    SLE::Pointer sleState,
+    RippleStateEntryW& sleState,
     std::optional<AccountID> const& ammAccountID,
     beast::Journal j,
     DeleteAMMTrustLineOptions options = {});

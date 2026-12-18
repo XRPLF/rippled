@@ -10,6 +10,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/entries/AMMEntry.h>
+#include <xrpl/ledger/entries/RippleStateEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
@@ -270,7 +271,20 @@ checkDepositFreeze(
 //
 //------------------------------------------------------------------------------
 
-static SLE::ConstPointer
+/**
+ * Gets the trust line between @p account and @p issuer for a balance query.
+ *
+ * @param view The ledger to read from.
+ * @param account The account holding the IOU.
+ * @param currency The currency of the trust line.
+ * @param issuer The issuer of the IOU.
+ * @param zeroIfFrozen Whether to treat a frozen, deep-frozen, or
+ *        non-transferable trust line as missing.
+ * @param j The journal to log to.
+ * @return The trust line. An empty entry if the line does not exist, or if
+ *         @p zeroIfFrozen is ZeroIfFrozen and the line is unusable.
+ */
+static RippleStateEntryR
 getLineIfUsable(
     ReadView const& view,
     AccountID const& account,
@@ -279,11 +293,11 @@ getLineIfUsable(
     FreezeHandling zeroIfFrozen,
     beast::Journal j)
 {
-    auto sle = view.read(keylet::trustLine(account, issuer, currency));
+    RippleStateEntryR sle(account, issuer, currency, view);
 
     if (!sle)
     {
-        return nullptr;
+        return sle;
     }
 
     if (zeroIfFrozen == FreezeHandling::ZeroIfFrozen)
@@ -291,7 +305,7 @@ getLineIfUsable(
         if (isFrozen(view, account, currency, issuer) ||
             isDeepFrozen(view, account, currency, issuer))
         {
-            return nullptr;
+            return RippleStateEntryR(SLE::ConstPointer{}, view);
         }
 
         // when fixFrozenLPTokenTransfer is enabled, if currency is lptoken,
@@ -301,7 +315,7 @@ getLineIfUsable(
             auto const sleIssuer = view.read(keylet::account(issuer));
             if (!sleIssuer)
             {
-                return nullptr;  // LCOV_EXCL_LINE
+                return RippleStateEntryR(SLE::ConstPointer{}, view);  // LCOV_EXCL_LINE
             }
             if (sleIssuer->isFieldPresent(sfAMMID))
             {
@@ -310,7 +324,7 @@ getLineIfUsable(
                 if (!ammEntry ||
                     isLPTokenFrozen(view, account, ammEntry->at(sfAsset), ammEntry->at(sfAsset2)))
                 {
-                    return nullptr;
+                    return RippleStateEntryR(SLE::ConstPointer{}, view);
                 }
             }
         }
@@ -321,7 +335,7 @@ getLineIfUsable(
         // gated by featureMPTokensV2.
         if (!isTesSuccess(canTransferLPToken(view, account, account, issuer)))
         {
-            return nullptr;
+            return RippleStateEntryR(SLE::ConstPointer{}, view);
         }
     }
 
@@ -331,7 +345,7 @@ getLineIfUsable(
 static STAmount
 getTrustLineBalance(
     ReadView const& view,
-    SLE::ConstRef sle,
+    RippleStateEntryR const& sle,
     AccountID const& account,
     Currency const& currency,
     AccountID const& issuer,
@@ -391,7 +405,7 @@ accountHolds(
     }
 
     // IOU: Return balance on trust line modulo freeze
-    SLE::ConstPointer const sle = getLineIfUsable(view, account, currency, issuer, zeroIfFrozen, j);
+    RippleStateEntryR const sle = getLineIfUsable(view, account, currency, issuer, zeroIfFrozen, j);
 
     return getTrustLineBalance(view, sle, account, currency, issuer, returnSpendable, j);
 }
@@ -733,7 +747,7 @@ directSendNoFeeIOU(
         "xrpl::directSendNoFeeIOU : receiver is not XRP");
 
     // If the line exists, modify it accordingly.
-    if (auto const sleRippleState = view.peek(index))
+    if (RippleStateEntryW sleRippleState{index, view, j})
     {
         STAmount saBalance = sleRippleState->getFieldAmount(sfBalance);
 
@@ -779,11 +793,11 @@ directSendNoFeeIOU(
         {
             // Clear the reserve of the sender, possibly delete the line!
             auto const currentSponsor = getLedgerEntryReserveSponsor(
-                view, sleRippleState, !bSenderHigh ? sfLowSponsor : sfHighSponsor);
+                view, sleRippleState.rawSle(), !bSenderHigh ? sfLowSponsor : sfHighSponsor);
             decreaseOwnerCount(view, view.peek(keylet::account(uSenderID)), currentSponsor, 1, j);
 
             removeSponsorFromLedgerEntry(
-                sleRippleState, !bSenderHigh ? sfLowSponsor : sfHighSponsor);
+                sleRippleState.mutableRawSle(), !bSenderHigh ? sfLowSponsor : sfHighSponsor);
 
             sleRippleState->clearFlag(senderReserveFlag);
 
@@ -810,7 +824,7 @@ directSendNoFeeIOU(
                 j);
         }
 
-        view.update(sleRippleState);
+        sleRippleState.updateInView();
         return tesSUCCESS;
     }
 
