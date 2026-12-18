@@ -1,5 +1,7 @@
 #include <xrpl/protocol/Serializer.h>
 
+#include <tests/libxrpl/helpers/ThrowsOverflow.h>
+
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
@@ -7,7 +9,6 @@
 #include <xrpl/protocol/STVector256.h>
 
 #include <gtest/gtest.h>
-#include <helpers/ThrowsOverflow.h>
 
 #include <array>
 #include <cstddef>

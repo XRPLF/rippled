@@ -646,7 +646,7 @@ doWithdraw(
         dstAcct,
         destinationAmount,
         j,
-        rawSleOrNull(sponsor),
+        sponsorPtr(sponsor),
         WaiveTransferFee::Yes);
 }
 
