@@ -189,6 +189,7 @@ To change an option, set the environment variable of the sanitizer:
 `ASAN_OPTIONS`, `LSAN_OPTIONS`, `MSAN_OPTIONS`, `UBSAN_OPTIONS` or `TSAN_OPTIONS`.
 An option in the variable replaces the one that is built in, and the other options stay.
 A `suppressions=<file>` option adds suppressions. A built-in suppression cannot be removed.
+MemorySanitizer has no suppressions.
 This example lets the service of the UndefinedBehaviorSanitizer build continue after a finding.
 For the AddressSanitizer, MemorySanitizer or ThreadSanitizer build, set the same option in
 `ASAN_OPTIONS`, `MSAN_OPTIONS` or `TSAN_OPTIONS`:

@@ -190,9 +190,9 @@ More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html)
 
 MSan reports a read of uninitialized memory. It treats memory that uninstrumented code wrote as
 uninitialized, so every library of the program must be instrumented. The `sanitizers` profile
-instruments the Conan dependencies. It builds OpenSSL and ed25519 without their assembly, because
-MSan cannot see the memory that this assembly writes. It builds Boost.Filesystem without `statx`,
-because MSan does not intercept that call.
+instruments the Conan dependencies. The build compiles OpenSSL and ed25519 without their
+assembly, because MSan cannot see the memory that this assembly writes. It compiles
+Boost.Filesystem without `statx`, because MSan does not intercept that call.
 
 For the C++ standard library, the profile compiles with `msan-clang` and `msan-clang++`. These are
 `clang` and `clang++` with a libc++ that is built with MSan. The Nix dev shell `clang-msan` and the
@@ -235,9 +235,6 @@ causes one finding for each sanitizer of the build, in this order, and then exit
 | MemorySanitizer            | a read of an uninitialized value                   | `sanitizerSelfTestUninitialized` | none                      |
 | UndefinedBehaviorSanitizer | a signed integer overflow                          | `sanitizerSelfTestOverflow`      | `signed-integer-overflow` |
 
-MemorySanitizer and UndefinedBehaviorSanitizer stop the process at a finding, so a build
-with both shows only the first of the two.
-
 Use it to see if a report names functions and source files, and if a suppression matches them:
 
 ```bash
@@ -253,6 +250,8 @@ TSAN_OPTIONS=suppressions=/tmp/test.supp ./xrpld --sanitizer
   `UBSAN_OPTIONS=halt_on_error=false`.
 - ThreadSanitizer stops the process at its finding. A build with `thread,undefinedbehavior`
   shows the overflow only with `TSAN_OPTIONS=halt_on_error=false`.
+- MemorySanitizer stops the process at its finding. A build with `memory,undefinedbehavior`
+  shows the overflow only with `MSAN_OPTIONS=halt_on_error=false`.
 
 A sanitizer names a function or a file, and applies a suppression that names one, only with the
 debug info of the binary and a symbolizer on `PATH`. Without them, a frame of a report reads

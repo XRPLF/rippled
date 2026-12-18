@@ -76,8 +76,7 @@ source_file=src/xrpld/app/main/SanitizerSelfTest.cpp
 show_stack=()
 case "${sanitizer}" in
     asan) function=sanitizerSelfTestLeak type=leak variable=LSAN_OPTIONS ;;
-    # MSan has no suppressions.
-    msan) function=sanitizerSelfTestUninitialized type='' ;;
+    msan) function=sanitizerSelfTestUninitialized ;;
     tsan) function=sanitizerSelfTestRace type=race variable=TSAN_OPTIONS ;;
     ubsan)
         function=sanitizerSelfTestOverflow type=signed-integer-overflow variable=UBSAN_OPTIONS
@@ -107,9 +106,10 @@ if [[ "${found}" == false ]]; then
     fail "The report does not name ${function} with ${source_file}." "${work}/report.log"
 fi
 
-if [[ -z "${type}" ]]; then
-    # No suppression run follows that fails if the self-test crashed.
-    if ! grep -E 'MemorySanitizer: use-of-uninitialized-value' "${work}/report.log" >/dev/null; then
+if [[ "${sanitizer}" == msan ]]; then
+    # MSan has no suppressions, so no suppression run follows that fails if the
+    # self-test crashed.
+    if ! grep -q 'MemorySanitizer: use-of-uninitialized-value' "${work}/report.log"; then
         fail "The report is not a use of an uninitialized value." "${work}/report.log"
     fi
     exit 0

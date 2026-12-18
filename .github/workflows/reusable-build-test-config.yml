@@ -334,15 +334,15 @@ jobs:
           if-no-files-found: error
 
       # A gcc build combining sanitizers links shared runtimes; see above.
-      - name: Check `libstdc++` is statically linked (Linux)
+      - name: Check the C++ library is statically linked (Linux)
         if: ${{ runner.os == 'Linux' && !(inputs.compiler == 'gcc' && contains(inputs.sanitizers, ',')) }}
         working-directory: ${{ env.BUILD_DIR }}
         run: |
           ldd ./xrpld
-          if [ "$(ldd ./xrpld | grep -E 'libstdc\+\+' | wc -l)" -eq 0 ]; then
-              echo 'libstdc++ is statically linked.'
+          if [ "$(ldd ./xrpld | grep -E 'libstdc\+\+|libc\+\+' | wc -l)" -eq 0 ]; then
+              echo 'The C++ library is statically linked.'
           else
-              echo 'libstdc++ is dynamically linked.'
+              echo 'The C++ library is dynamically linked.'
               exit 1
           fi
 

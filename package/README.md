@@ -119,11 +119,11 @@ on `llvm` (`@SANITIZER_DEPENDS@` of `debian/control.in`), see
 [the sanitizer documentation](../docs/build/sanitizers.md#self-test-of-a-sanitizer-build).
 
 `docs/build/sanitizers.md` describes what the binaries report and how to read
-it. A TSan binary re-executes itself with ASLR disabled when the kernel's address
-layout does not suit TSan, so a sandbox that blocks `personality()`, such as
-Docker's default seccomp profile, stops it with `FATAL: ThreadSanitizer:
-encountered an incompatible memory layout`. Run such a container with
-`--security-opt seccomp=unconfined`.
+it. A TSan or MSan binary re-executes itself with ASLR disabled when the kernel's
+address layout does not suit the sanitizer, so a sandbox that blocks `personality()`,
+such as Docker's default seccomp profile, stops it. A TSan binary then prints
+`FATAL: ThreadSanitizer: encountered an incompatible memory layout`. Run such a
+container with `--security-opt seccomp=unconfined`.
 
 A switch is a removal plus an installation rather than an upgrade, so unlike a
 version upgrade it stops the service: Debian's scriptlets start it again, while
