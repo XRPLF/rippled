@@ -653,17 +653,24 @@ failWithOpenSslErrors(std::string const& what, OpenSslErrors const& errors = dra
  * @param name The OpenSSL name of the digest.
  * @return The algorithm. It is never freed, so that a hasher can also run during static
  *         destruction.
+ * @throws std::bad_alloc If memory ran out.
  */
 EVP_MD const*
-fetchDigest(char const* name) noexcept
+fetchDigest(char const* name)
 {
     EVP_MD const* const md = EVP_MD_fetch(nullptr, name, nullptr);
+    // The first fetch runs before any test can make OpenSSL allocations fail.
     // LCOV_EXCL_START
     if (md == nullptr)
     {
+        auto const errors = drainOpenSslErrors();
+        if (errors.outOfMemory)
+            throw std::bad_alloc();
         failWithOpenSslErrors(
             std::string("Cannot fetch the OpenSSL digest ") + name +
-            ". The OpenSSL configuration (OPENSSL_CONF) or the OpenSSL providers may be the cause");
+                ". The OpenSSL configuration (OPENSSL_CONF) or the OpenSSL providers may be the "
+                "cause",
+            errors);
     }
     // LCOV_EXCL_STOP
     return md;
@@ -673,9 +680,10 @@ fetchDigest(char const* name) noexcept
  * @brief Return the SHA-256 algorithm, fetched once.
  *
  * @return The algorithm.
+ * @throws std::bad_alloc If the first fetch ran out of memory.
  */
 EVP_MD const*
-sha256Algorithm() noexcept
+sha256Algorithm()
 {
     static EVP_MD const* const kAlgorithm = fetchDigest(OSSL_DIGEST_NAME_SHA2_256);
     return kAlgorithm;
@@ -685,9 +693,10 @@ sha256Algorithm() noexcept
  * @brief Return the SHA-512 algorithm, fetched once.
  *
  * @return The algorithm.
+ * @throws std::bad_alloc If the first fetch ran out of memory.
  */
 EVP_MD const*
-sha512Algorithm() noexcept
+sha512Algorithm()
 {
     static EVP_MD const* const kAlgorithm = fetchDigest(OSSL_DIGEST_NAME_SHA2_512);
     return kAlgorithm;
@@ -705,7 +714,6 @@ detail::EvpMdCtxPtr
 startDigest(EVP_MD const* algorithm)
 {
     detail::EvpMdCtxPtr ctx(EVP_MD_CTX_new());
-    // LCOV_EXCL_START
     if (ctx == nullptr)
     {
         // Clear the queued allocation error, so that later OpenSSL calls in this thread do not
@@ -718,9 +726,8 @@ startDigest(EVP_MD const* algorithm)
         auto const errors = drainOpenSslErrors();
         if (errors.outOfMemory)
             throw std::bad_alloc();
-        failWithOpenSslErrors("EVP_DigestInit_ex2 failed", errors);
+        failWithOpenSslErrors("EVP_DigestInit_ex2 failed", errors);  // LCOV_EXCL_LINE
     }
-    // LCOV_EXCL_STOP
     return ctx;
 }
 
