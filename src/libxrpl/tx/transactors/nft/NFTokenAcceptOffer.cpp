@@ -3,10 +3,11 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/View.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/Asset.h>
@@ -374,9 +375,15 @@ NFTokenAcceptOffer::transferNFToken(
         !isTesSuccess(ret))
         return ret;
 
-    auto const sleBuyer = view().read(keylet::account(buyer));
+    AccountRootEntryR const sleBuyer(buyer, view(), j_);
     if (!sleBuyer)
-        return tecINTERNAL;  // LCOV_EXCL_LINE
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE(
+            "xrpl::NFTokenAcceptOffer::transferNFToken : buyer account root does not exist");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
+    }
 
     std::uint32_t const buyerOwnerCountBefore = sleBuyer->getFieldU32(sfOwnerCount);
 
@@ -393,8 +400,7 @@ NFTokenAcceptOffer::transferNFToken(
     auto const buyerBalance = sleBuyer->getFieldAmount(sfBalance);
 
     auto const buyerOwnerCountAfter = sleBuyer->getFieldU32(sfOwnerCount);
-    if (buyerOwnerCountAfter > buyerOwnerCountBefore &&
-        buyerBalance < accountReserve(view(), sleBuyer, j_))
+    if (buyerOwnerCountAfter > buyerOwnerCountBefore && buyerBalance < sleBuyer.reserve())
         return tecINSUFFICIENT_RESERVE;
 
     return insertRet;

@@ -36,7 +36,7 @@ DIDEntry<ViewT>::addToLedger()
     // Check reserve availability for new object creation
     {
         auto const balance = sleAccount->at(sfBalance)->xrp();
-        auto const reserve = accountReserve(view, sleAccount.rawSle(), j, {.ownerCountDelta = 1});
+        auto const reserve = sleAccount.reserve({.ownerCountDelta = 1});
 
         if (balance < reserve)
             return tecINSUFFICIENT_RESERVE;
@@ -51,7 +51,7 @@ DIDEntry<ViewT>::addToLedger()
             return tecDIR_FULL;  // LCOV_EXCL_LINE
         this->sleRef().at(sfOwnerNode) = *page;
     }
-    increaseOwnerCount(view, sleAccount.mutableRawSle(), {}, 1, j);
+    sleAccount.increaseOwnerCount(1);
     sleAccount.updateInView();
 
     return tesSUCCESS;
@@ -83,7 +83,7 @@ DIDEntry<ViewT>::removeFromLedger()
         // LCOV_EXCL_STOP
     }
 
-    decreaseOwnerCountForObject(view, sleOwner.mutableRawSle(), this->mutableRawSle(), 1, j);
+    decreaseOwnerCountForObject(sleOwner, this->mutableRawSle(), 1);
 
     this->eraseFromView();
     return tesSUCCESS;

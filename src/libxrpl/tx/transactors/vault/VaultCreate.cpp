@@ -7,6 +7,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -205,8 +206,8 @@ VaultCreate::doApply()
     auto const& tx = ctx_.tx;
     auto const applyViewContext = ctx_.getApplyViewContext();
     auto const sequence = tx.getSeqProxy();
-    auto const owner = view().peek(keylet::account(accountID_));
-    if (owner == nullptr)
+    AccountRootEntryW owner(accountID_, view(), j_);
+    if (!owner)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
     auto const vault = std::make_shared<SLE>(keylet::vault(accountID_, sequence));
@@ -214,11 +215,11 @@ VaultCreate::doApply()
     if (auto ter = dirLink(view(), accountID_, vault))
         return ter;
     // We will create Vault and PseudoAccount, hence increase OwnerCount by 2
-    increaseOwnerCount(view(), owner, {}, 2, j_);
-    if (preFeeBalance_ < accountReserve(view(), owner, j_))
+    owner.increaseOwnerCount(2);
+    if (preFeeBalance_ < owner.reserve())
         return tecINSUFFICIENT_RESERVE;
 
-    auto maybePseudo = createPseudoAccount(view(), vault->key(), sfVaultID);
+    auto maybePseudo = AccountRootEntryW::createPseudoAccount(view(), vault->key(), sfVaultID, j_);
     if (!maybePseudo)
         return maybePseudo.error();  // LCOV_EXCL_LINE
     auto const& pseudo = *maybePseudo;
