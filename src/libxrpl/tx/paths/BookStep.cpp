@@ -8,6 +8,7 @@
 #include <xrpl/ledger/PaymentSandbox.h>
 #include <xrpl/ledger/Sandbox.h>
 #include <xrpl/ledger/entries/AMMEntry.h>
+#include <xrpl/ledger/entries/Token.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -874,7 +875,7 @@ BookStep<TIn, TOut, TDerived>::forEachOffer(
         // Missing MPTokens are allowed during offer discovery; they are
         // created later if the offer is actually consumed.
         auto const authType = isAssetInMPT ? AuthType::WeakAuth : AuthType::Legacy;
-        if (!isTesSuccess(requireAuth(applyView, assetIn, owner, authType)) ||
+        if (!isTesSuccess(Token(applyView, assetIn).requireAuth(owner, authType)) ||
             !checkMPTDEX(sb, owner))
         {
             // Offer owner not authorized to hold IOU/MPT from issuer.

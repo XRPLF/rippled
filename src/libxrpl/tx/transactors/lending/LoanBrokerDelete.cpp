@@ -125,7 +125,11 @@ LoanBrokerDelete::preclaim(PreclaimContext const& ctx)
             return ret;
         }
 
-        if (ctx.view.rules().enabled(fixCleanup3_2_0))
+        // With fixCleanup3_6_0, the issuer can always receive its own asset, as in
+        // LoanBrokerCoverWithdraw, so its own freeze does not block the payout.
+        bool const fix360Enabled = ctx.view.rules().enabled(fixCleanup3_6_0);
+        bool const toIssuer = fix360Enabled && brokerOwner == asset.getIssuer();
+        if (ctx.view.rules().enabled(fixCleanup3_2_0) && !toIssuer)
         {
             if (auto const ret = checkFrozen(ctx.view, brokerPseudo, asset))
             {

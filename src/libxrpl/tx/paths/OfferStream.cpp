@@ -11,6 +11,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/Token.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/PermissionedDEXHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
@@ -306,7 +307,7 @@ TOfferStreamBase<TIn, TOut>::step()
             continue;
         }
 
-        if (isDeepFrozen(view_, offer_.owner(), offer_.assetIn()))
+        if (Token(view_, offer_.assetIn()).isDeepFrozen(offer_.owner()))
         {
             JLOG(j_.trace()) << "Removing deep frozen unfunded offer " << entry->key();
             permRmOffer(entry->key());

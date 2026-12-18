@@ -7,6 +7,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/Token.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
@@ -105,6 +106,14 @@ escrowLockPreclaimHelper<Issue>(
     // If the issuer has frozen the destination, return tecFROZEN
     if (isFrozen(view, dest, issue))
         return tecFROZEN;
+
+    // With fixCleanup3_6_0, an IOU escrow honors the issuer's NoRipple setting like an MPT escrow
+    // honors lsfMPTCanTransfer. Before it, the transfer is allowed.
+    if (view.rules().enabled(fixCleanup3_6_0))
+    {
+        if (auto const ter = Token(view, issue).canTransfer(account, dest); !isTesSuccess(ter))
+            return tecNO_PERMISSION;
+    }
 
     STAmount const spendableAmount =
         accountHolds(view, account, issue.currency, issuer, FreezeHandling::IgnoreFreeze, j);
