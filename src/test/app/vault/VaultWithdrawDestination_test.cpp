@@ -227,6 +227,13 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
         return tx;
     }
 
+    // A payout to the submitter, with Destination naming it when named is set.
+    static json::Value
+    selfPayoutTx(Source const& src, Number const& amount, bool named)
+    {
+        return named ? payoutTx(src, amount, src.submitter) : payoutTx(src, amount);
+    }
+
     // What the payout is drawn from: the broker's CoverAvailable or the vault's
     // AssetsTotal.
     static Number
@@ -393,7 +400,6 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
     testExpiredCredentialKept()
     {
         using namespace test::jtx;
-        using namespace std::chrono_literals;
 
         for (bool const fix : {true, false})
         {
@@ -409,17 +415,7 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
                     PrettyAsset const asset = setupAsset(env, kind, a, {});
                     Source const src = setupSource(env, payout, a, asset);
 
-                    std::string const credType = "expiring";
-                    auto jv = credentials::create(src.submitter, a.credIssuer, credType);
-                    jv[sfExpiration.jsonName] =
-                        env.current()->header().parentCloseTime.time_since_epoch().count() + 100;
-                    env(jv);
-                    env(credentials::accept(src.submitter, a.credIssuer, credType));
-                    env.close();
-                    env.close(150s);
-
-                    Keylet const credKeylet =
-                        credentials::keylet(src.submitter, a.credIssuer, credType);
+                    Keylet const credKeylet = expiredCredential(env, src.submitter, a.credIssuer);
                     BEAST_EXPECT(env.le(credKeylet));
 
                     Number const sourceBefore = sourceBalance(env, src);
@@ -786,6 +782,218 @@ class VaultWithdrawDestination_test : public LoanFixedPrecisionBase
         }
     }
 
+    // The destination owes the issuer: its trust line has a limit of 100 and a
+    // balance of -10. The trust-limit check skips a line with a negative
+    // balance, so without the fix a payout far past the limit succeeds.
+    void
+    testDestinationOwesIssuer()
+    {
+        using namespace test::jtx;
+
+        for (bool const fix : {true, false})
+        {
+            for (auto const payout : {Payout::Vault, Payout::Cover})
+            {
+                testcase << payoutName(payout) << " destination owes the issuer" << fixSuffix(fix);
+
+                Env env{*this, featuresWith(fix)};
+                Accounts const a;
+                PrettyAsset const asset = setupAsset(env, AssetKind::Iou, a, {});
+                Source const src = setupSource(env, payout, a, asset);
+
+                Account const debtor{"debtor"};
+                env.fund(XRP(1'000), debtor);
+                env.close();
+                env(trust(debtor, asset(100)));
+                env(trust(a.issuer, debtor["USD"](1'000)));
+                env.close();
+                env(pay(debtor, a.issuer, debtor["USD"](10)));
+                env.close();
+                BEAST_EXPECT(balance(env, debtor, asset) == Number{-10});
+
+                // The line can take at most 110.
+                Number const sourceBefore = sourceBalance(env, src);
+                TER const expected = thirdPartyResult(fix, tesSUCCESS);
+                env(payoutTx(src, 500, debtor), Ter(expected));
+                env.close();
+                Number const paid = isTesSuccess(expected) ? asset(500).number() : Number{0};
+                BEAST_EXPECT(sourceBalance(env, src) == sourceBefore - paid);
+                BEAST_EXPECT(balance(env, debtor, asset) == Number{-10} + paid);
+
+                expectIssuerReturn(env, src, a);
+            }
+        }
+    }
+
+    // Shares round down, so a vault payout can be smaller than the request. The
+    // destination's trust limit fits the payout but not the request. Without
+    // the fix the limit is checked against the request, so the payout fails
+    // with tecNO_LINE.
+    void
+    testPayoutBelowRequest()
+    {
+        using namespace test::jtx;
+
+        for (bool const fix : {true, false})
+        {
+            testcase << "VaultWithdraw payout below the request" << fixSuffix(fix);
+
+            Env env{*this, featuresWith(fix)};
+            Accounts const a;
+            PrettyAsset const asset = setupAsset(env, AssetKind::Iou, a, {});
+            Source const src = setupSource(env, Payout::Vault, a, asset);
+
+            Account const capped{"capped"};
+            env.fund(XRP(1'000), capped);
+            env.close();
+            env(trust(capped, asset(10)));
+            env.close();
+
+            // At the vault's Scale of 6, 10.0000005 is half a share above 10.
+            Number const request{100'000'005, -7};
+            env(payoutTx(src, request, capped), Ter(thirdPartyResult(fix, tecNO_LINE)));
+            env.close();
+            BEAST_EXPECT(balance(env, capped, asset) == Number{0});
+
+            // The same request pays the submitter 10.
+            Number const submitterBefore = balance(env, src.submitter, asset);
+            env(payoutTx(src, request));
+            env.close();
+            BEAST_EXPECT(balance(env, src.submitter, asset) == submitterBefore + Number{10});
+
+            expectIssuerReturn(env, src, a);
+        }
+    }
+
+    // A payout to the submitter that presents an expired credential. With the
+    // fix it fails with tecEXPIRED and deletes the credential, as a payout to
+    // the issuer does. Without it the expired credential is ignored and stays.
+    // The same payout to the issuer fails with tecEXPIRED and deletes the
+    // credential either way. XRP has no issuer, so only the self case runs.
+    void
+    testSelfExpiredCredential()
+    {
+        using namespace test::jtx;
+
+        for (bool const fix : {true, false})
+        {
+            for (auto const kind : kAssetKinds)
+            {
+                for (auto const payout : {Payout::Vault, Payout::Cover})
+                {
+                    for (bool const toIssuer : {false, true})
+                    {
+                        if (toIssuer && kind == AssetKind::Xrp)
+                            continue;
+
+                        testcase << payoutName(payout) << " " << getAssetKindName(kind)
+                                 << (toIssuer ? " issuer" : " self")
+                                 << " destination, expired credential" << fixSuffix(fix);
+
+                        Env env{*this, featuresWith(fix)};
+                        Accounts const a;
+                        PrettyAsset const asset = setupAsset(env, kind, a, {});
+                        Source const src = setupSource(env, payout, a, asset);
+
+                        Keylet const credKeylet =
+                            expiredCredential(env, src.submitter, a.credIssuer);
+                        BEAST_EXPECT(env.le(credKeylet));
+
+                        bool const expired = fix || toIssuer;
+                        Number const sourceBefore = sourceBalance(env, src);
+                        env(toIssuer ? payoutTx(src, 10, a.issuer) : payoutTx(src, 10),
+                            credentials::Ids({to_string(credKeylet.key)}),
+                            Ter(expired ? TER{tecEXPIRED} : TER{tesSUCCESS}));
+                        env.close();
+                        Number const paid = expired ? Number{0} : asset(10).number();
+                        BEAST_EXPECT(sourceBalance(env, src) == sourceBefore - paid);
+                        BEAST_EXPECT(static_cast<bool>(env.le(credKeylet)) == !expired);
+                    }
+                }
+            }
+        }
+    }
+
+    // The submitter requires a destination tag. A VaultWithdraw to self needs
+    // one. With the fix so does a LoanBrokerCoverWithdraw to self; without it,
+    // that payout succeeds with no tag.
+    void
+    testSelfDestinationTag()
+    {
+        using namespace test::jtx;
+
+        for (bool const fix : {true, false})
+        {
+            for (auto const payout : {Payout::Vault, Payout::Cover})
+            {
+                for (bool const named : {false, true})
+                {
+                    testcase << payoutName(payout) << " self destination" << (named ? " named" : "")
+                             << ", tag required" << fixSuffix(fix);
+
+                    Env env{*this, featuresWith(fix)};
+                    Accounts const a;
+                    PrettyAsset const asset = setupAsset(env, AssetKind::Iou, a, {});
+                    Source const src = setupSource(env, payout, a, asset);
+                    env(fset(src.submitter, asfRequireDest));
+                    env.close();
+
+                    Number const sourceBefore = sourceBalance(env, src);
+                    bool const tagNeeded = fix || payout == Payout::Vault;
+                    env(selfPayoutTx(src, 10, named),
+                        Ter(tagNeeded ? TER{tecDST_TAG_NEEDED} : TER{tesSUCCESS}));
+                    env.close();
+                    Number const paid = tagNeeded ? Number{0} : asset(10).number();
+                    BEAST_EXPECT(sourceBalance(env, src) == sourceBefore - paid);
+
+                    env(selfPayoutTx(src, 10, named), DestTag(7));
+                    env.close();
+                    BEAST_EXPECT(
+                        sourceBalance(env, src) == sourceBefore - paid - asset(10).number());
+                }
+            }
+        }
+    }
+
+    // The issuer of an MPT holds vault shares or broker cover in it, and locks
+    // the MPT. Funds can always go to the issuer, so it can still withdraw to
+    // itself. Without the fix that payout fails with tefINTERNAL. A holder in
+    // the same position is still stopped by the lock.
+    void
+    testIssuerSelfWithdrawLockedMpt()
+    {
+        using namespace test::jtx;
+
+        for (bool const fix : {true, false})
+        {
+            for (auto const payout : {Payout::Vault, Payout::Cover})
+            {
+                testcase << payoutName(payout) << " MPT issuer to itself, MPT locked"
+                         << fixSuffix(fix);
+
+                Env env{*this, featuresWith(fix)};
+                Accounts const a;
+                PrettyAsset const asset = setupAsset(env, AssetKind::Mpt, a, {});
+                Source const issuerSrc = setupSource(env, payout, a, asset, a.issuer);
+                Source const holderSrc = setupSource(env, payout, a, asset);
+
+                MPTTester mpt{env, a.issuer, asset.raw().get<MPTIssue>().getMptID()};
+                mpt.set({.flags = tfMPTLock});
+                env.close();
+
+                Number const issuerBefore = sourceBalance(env, issuerSrc);
+                Number const holderBefore = sourceBalance(env, holderSrc);
+                env(payoutTx(issuerSrc, 10), Ter(fix ? TER{tesSUCCESS} : TER{tefINTERNAL}));
+                env(payoutTx(holderSrc, 10), Ter(tecLOCKED));
+                env.close();
+
+                Number const issuerPaid = fix ? asset(10).number() : Number{0};
+                BEAST_EXPECT(sourceBalance(env, issuerSrc) == issuerBefore - issuerPaid);
+                BEAST_EXPECT(sourceBalance(env, holderSrc) == holderBefore);
+            }
+        }
+    }
+
 public:
     void
     run() override
@@ -798,6 +1006,11 @@ public:
         testSelfDestination();
         testSubmitterCannotHold();
         testPrivateVaultLostAccess();
+        testDestinationOwesIssuer();
+        testPayoutBelowRequest();
+        testSelfExpiredCredential();
+        testSelfDestinationTag();
+        testIssuerSelfWithdrawLockedMpt();
     }
 };
 

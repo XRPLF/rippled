@@ -3,7 +3,9 @@
 #include <test/app/vault/VaultFixAfterCreate.h>
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/credentials.h>
 #include <test/jtx/vault.h>
 
 #include <xrpl/basics/chrono.h>
@@ -123,6 +125,26 @@ protected:
         Keylet const& vaultKeylet)
     {
         xrpl::enableFixAfterCreate(*this, env, features, vaultKeylet);
+    }
+
+    // Creates a credential of subject, issued by issuer and accepted by
+    // subject, then closes ledgers until it has expired. Returns its keylet.
+    // Here so that both the vault and the loan broker suites can use it.
+    static Keylet
+    expiredCredential(
+        test::jtx::Env& env,
+        test::jtx::Account const& subject,
+        test::jtx::Account const& issuer)
+    {
+        using namespace test::jtx;
+        using namespace std::chrono_literals;
+
+        std::string const credType = "expiring";
+        env(credentials::create(subject, issuer, credType), Expiration(env.now() + 100s));
+        env(credentials::accept(subject, issuer, credType));
+        env.close();
+        env.close(150s);
+        return credentials::keylet(subject, issuer, credType);
     }
 
     static std::string

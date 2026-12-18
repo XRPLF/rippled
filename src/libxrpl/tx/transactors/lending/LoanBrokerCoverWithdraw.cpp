@@ -156,9 +156,10 @@ LoanBrokerCoverWithdraw::preclaim(PreclaimContext const& ctx)
 
     // Withdrawal to a 3rd party destination account is essentially a transfer.
     // Enforce all the usual asset transfer checks. Under fixLendingProtocolV1_2
-    // only the asset's issuer reaches this branch.
-    AuthType authType = AuthType::WeakAuth;
-    if (account != dstAcct)
+    // the only third party is the asset's issuer, and a withdrawal to self is
+    // checked too, as in VaultWithdraw: for self, canWithdraw checks only the
+    // destination tag.
+    if (account != dstAcct || fixLending12Enabled)
     {
         // Check the amount actually sent: on FixedPrecision it is the rounded
         // amount, not sfAmount.
@@ -170,11 +171,11 @@ LoanBrokerCoverWithdraw::preclaim(PreclaimContext const& ctx)
                 tx.isFieldPresent(sfDestinationTag),
                 tx[~sfCredentialIDs]))
             return ret;
-
-        // The destination account must have consented to receive the asset by
-        // creating a RippleState or MPToken
-        authType = AuthType::StrongAuth;
     }
+
+    // A destination other than the submitter must have consented to receive
+    // the asset by creating a RippleState or MPToken.
+    AuthType const authType = account == dstAcct ? AuthType::WeakAuth : AuthType::StrongAuth;
 
     // Destination MPToken must exist (if asset is an MPT)
     if (auto const ter = requireAuth(ctx.view, vaultAsset, dstAcct, authType))

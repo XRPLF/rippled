@@ -4,6 +4,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/credentials.h>
 #include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
 #include <test/jtx/mpt.h>
@@ -788,6 +789,37 @@ class VaultDustExit_test : public VaultFixedPrecisionBase
         BEAST_EXPECT(w.shares(holder) == held);
     }
 
+    // A dust exit that presents an expired credential fails with tecEXPIRED and deletes the
+    // credential, as any withdrawal to self does, and the holder can then leave without it.
+    // Without fixLendingProtocolV1_2 there is no dust exit (see testWithoutFix).
+    void
+    testDustExitExpiredCredential()
+    {
+        using namespace test::jtx;
+        testcase("Dust exit with an expired credential");
+
+        Scenario const s = integralScenario(VaultVersion::FixedPrecision, AssetType::MPT);
+        Env env{*this, featuresFor(s.version, s.fix)};
+        World const w = setup(env, s);
+        auto const& holder = w.holders[0];
+        Number const held = w.shares(holder);
+        Keylet const credKeylet = expiredCredential(env, holder, w.issuer);
+        BEAST_EXPECT(env.le(credKeylet));
+
+        env(Vault::withdraw({
+                .depositor = holder,
+                .id = w.vaultKeylet.key,
+                .amount = STAmount{w.share(), held},
+            }),
+            credentials::Ids({to_string(credKeylet.key)}),
+            Ter(tecEXPIRED));
+        env.close();
+        BEAST_EXPECT(w.shares(holder) == held);
+        BEAST_EXPECT(!env.le(credKeylet));
+
+        expectDustExit(w, holder, [&] { return withdrawAll(w, holder); });
+    }
+
     // Two holders of 1000 each, one loan of all 2000 with no cover, impaired: LossUnrealized is
     // the vault's whole total, so shares priced net of the loss are worth nothing. Each share
     // still claims its part of the loan should it recover. A closed-ended vault is taken to its
@@ -956,6 +988,7 @@ public:
         testWithoutFix(VaultVersion::FixedPrecision);
         testWithoutFix(VaultVersion::CashBasis);
         testWithoutFix(VaultVersion::Legacy);
+        testDustExitExpiredCredential();
         for (auto const version :
              {VaultVersion::FixedPrecision, VaultVersion::CashBasis, VaultVersion::Legacy})
         {

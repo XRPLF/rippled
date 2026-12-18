@@ -579,25 +579,28 @@ doWithdraw(
 
     auto const dstSle = ctx.view.read(keylet::account(dstAcct));
 
+    // Post-fixLendingProtocolV1_2: a withdrawal to self also deletes the
+    // expired credentials it presents and fails with tecEXPIRED, as a
+    // withdrawal to the issuer does. checkDepositPreauth always passes when
+    // the sender is the destination.
+    if (dstAcct != senderAcct || ctx.view.rules().enabled(fixLendingProtocolV1_2))
+    {
+        if (auto const err = verifyDepositPreauth(ctx.tx, ctx.view, senderAcct, dstAcct, dstSle, j))
+            return err;
+    }
+
     // Create a trust line or MPToken for a self-destination only when there
     // is a payout to credit. Post-fixCleanup3_4_0, a zero-value withdraw
     // (e.g. share redemption from a fully impaired vault) must not insert
     // an empty holding: that records a one-sided zero delta and can also
     // create+delete MPTokens in the same transaction.
-    if (dstAcct == senderAcct)
+    if (dstAcct == senderAcct &&
+        (destinationAmount > beast::kZero || !ctx.view.rules().enabled(fixCleanup3_4_0)))
     {
-        if (destinationAmount > beast::kZero || !ctx.view.rules().enabled(fixCleanup3_4_0))
-        {
-            if (auto const ter =
-                    addEmptyHolding(ctx, senderAcct, priorBalance, destinationAmount.asset(), j);
-                !isTesSuccess(ter) && ter != tecDUPLICATE)
-                return ter;
-        }
-    }
-    else
-    {
-        if (auto err = verifyDepositPreauth(ctx.tx, ctx.view, senderAcct, dstAcct, dstSle, j))
-            return err;
+        if (auto const ter =
+                addEmptyHolding(ctx, senderAcct, priorBalance, destinationAmount.asset(), j);
+            !isTesSuccess(ter) && ter != tecDUPLICATE)
+            return ter;
     }
 
     // Sanity check

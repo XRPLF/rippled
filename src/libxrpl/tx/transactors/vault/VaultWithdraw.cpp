@@ -589,6 +589,7 @@ VaultWithdraw::doApply()
         assetsWithdrawn = allAvailable;
     }
 
+    // Only fails pre-fixLendingProtocolV1_2: with it the rate is always kParityRate.
     auto const assetsDelivered = subtractTransferFee(assetsWithdrawn, rate);
     if (assetsWithdrawn > beast::kZero && assetsDelivered == beast::kZero)
     {
@@ -646,9 +647,16 @@ VaultWithdraw::doApply()
 
     associateAsset(*vault, vaultAsset);
 
-    // A dust exit pays nothing: do not send a zero amount or create a holding for it.
+    // A dust exit pays nothing: do not send a zero amount or create a holding for it. It still
+    // deletes the expired credentials it presents, as doWithdraw does for a withdrawal to self.
     if (dustExit)
-        return tesSUCCESS;
+    {
+        XRPL_ASSERT(
+            dstAcct == accountID_ && fixLending12Enabled,
+            "xrpl::VaultWithdraw::doApply : dust exit is a post-fixLendingProtocolV1_2 "
+            "withdrawal to self");
+        return cleanupExpiredCredentials(ctx_.tx, view(), j_);
+    }
 
     return doWithdraw(
         applyViewContext,
