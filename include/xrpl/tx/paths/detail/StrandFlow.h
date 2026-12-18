@@ -528,15 +528,8 @@ addSelfCrossedOffers(
  * @param strands strands of one flow call
  * @param offers collection the offers are added to
  */
-inline void
-addOffersToOpenBook(std::vector<Strand> const& strands, boost::container::flat_set<UInt256>& offers)
-{
-    for (auto const& strand : strands)
-    {
-        for (auto const& step : strand)
-            step->addOffersToOpenBook(offers);
-    }
-}
+void
+addOffersToOpenBook(std::vector<Strand> const& strands, boost::container::flat_set<UInt256>& offers);
 
 /** @cond INTERNAL */
 /* Track the non-dry strands

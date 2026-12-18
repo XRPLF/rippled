@@ -1778,8 +1778,7 @@ class PermissionedDEX_test : public beast::unit_test::Suite
     {
         testcase("Ex-member hybrid offers at the domain book tip");
 
-        // BookStep::kMaxOffersToConsume
-        constexpr std::uint32_t kOffersAtTip = 1000;
+        constexpr std::uint32_t kOffersAtTip = kMaxOffersToConsume;
 
         Env env(*this, features);
         PermissionedDEX const dex(env);
