@@ -77,7 +77,14 @@ std::optional<TokenAndPage>
 findTokenAndPage(ApplyView& view, AccountID const& owner, UInt256 const& nftokenID);
 
 /**
- * Insert the token in the owner's token directory.
+ * Inserts the token into the owner's token directory. Creates or splits pages
+ * as needed.
+ *
+ * @param view the ledger view to modify.
+ * @param owner the account that owns the token.
+ * @param nft the token to insert. It must have an sfNFTokenID.
+ * @return tesSUCCESS, or tecNO_SUITABLE_NFTOKEN_PAGE if @p owner cannot store
+ *         the token because no page has room for it.
  */
 TER
 insertToken(ApplyView& view, AccountID owner, STObject&& nft);
