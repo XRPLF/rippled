@@ -4,7 +4,6 @@
 #include <xrpld/app/main/LoadManager.h>
 #include <xrpld/core/Config.h>
 
-#include <xrpl/basics/chrono.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/core/Job.h>
 #include <xrpl/core/JobQueue.h>
@@ -12,24 +11,20 @@
 
 #include <chrono>
 #include <memory>
-#include <thread>
 
 namespace xrpl::test {
 
 class LoadManager_test : public beast::unit_test::Suite
 {
-    // A short tick, so that the manager updates the fee many times in a short test.
-    static constexpr std::chrono::milliseconds kTickInterval{10};
-
-    // The longest time that a test waits for the manager to change the fee.
-    static constexpr std::chrono::seconds kTimeout{30};
-
-    // A latency far above the target of the job type, so that one sample overloads the queue.
+    // A latency far above the target of the job type, so that the samples overload the queue.
     static constexpr std::chrono::seconds kOverloadLatency{60};
 
+    // The load monitor drops a quarter of its samples each second. With this number of samples,
+    // the overload continues for some seconds.
+    static constexpr int kOverloadSamples = 4;
+
     /**
-     * Keeps the job queue overloaded. One sample stays in the load monitor for less than a
-     * second, so the caller must call this function again while it needs the overload.
+     * Makes sure that the job queue is overloaded.
      *
      * @param jobQueue The job queue to overload.
      */
@@ -37,43 +32,7 @@ class LoadManager_test : public beast::unit_test::Suite
     overload(JobQueue& jobQueue)
     {
         if (!jobQueue.isOverloaded())
-            jobQueue.addLoadEvents(JtClient, 1, kOverloadLatency);
-    }
-
-    /**
-     * Polls a condition until it is true or kTimeout has passed.
-     *
-     * @tparam Condition A callable that returns a bool.
-     * @param condition The condition to poll.
-     * @return True if the condition became true before the timeout.
-     */
-    template <class Condition>
-    static bool
-    waitFor(Condition&& condition)
-    {
-        auto const deadline = std::chrono::steady_clock::now() + kTimeout;
-        while (!condition())
-        {
-            if (std::chrono::steady_clock::now() >= deadline)
-                return false;
-            std::this_thread::sleep_for(std::chrono::milliseconds{1});
-        }
-        return true;
-    }
-
-    /**
-     * Replaces the load manager of the application with one that has a short tick.
-     *
-     * @param env The environment whose application the new manager uses.
-     * @return The new manager, which is running.
-     */
-    static std::unique_ptr<LoadManager>
-    startFastManager(jtx::Env& env)
-    {
-        env.app().getLoadManager().stop();
-        auto manager = makeLoadManager(env.app(), env.journal, stopwatch(), kTickInterval);
-        manager->start();
-        return manager;
+            jobQueue.addLoadEvents(JtClient, kOverloadSamples, kOverloadLatency);
     }
 
     void
@@ -88,19 +47,47 @@ class LoadManager_test : public beast::unit_test::Suite
                 })};
         auto& jobQueue = env.app().getJobQueue();
         auto const& feeTrack = env.app().getFeeTrack();
-        auto const manager = startFastManager(env);
+        auto& manager = env.app().getLoadManager();
 
+        // Stop the thread, so that only the test causes ticks.
+        manager.stop();
+        BEAST_EXPECT(!feeTrack.isLoadedLocal());
+
+        // The fee track ignores the first raise in a row, so the second tick raises the fee.
+        overload(jobQueue);
+        manager.tick();
         BEAST_EXPECT(feeTrack.getLocalFee() == LoadFeeTrack::getLoadBase());
+        overload(jobQueue);
+        manager.tick();
+        BEAST_EXPECT(feeTrack.getLocalFee() > LoadFeeTrack::getLoadBase());
+    }
 
-        // The manager raises the fee while the job queue is overloaded.
-        BEAST_EXPECT(waitFor([&] {
-            overload(jobQueue);
-            return feeTrack.getLocalFee() > LoadFeeTrack::getLoadBase();
-        }));
+    void
+    testFeeUpdatesEnabledNoOverload()
+    {
+        testcase("Fee updates enabled, no overload");
 
-        // The manager lowers the fee to normal after the overload ends.
-        BEAST_EXPECT(waitFor([&] { return !feeTrack.isLoadedLocal(); }));
-        BEAST_EXPECT(feeTrack.getLocalFee() == LoadFeeTrack::getLoadBase());
+        using namespace jtx;
+        Env env{*this, envconfig([](std::unique_ptr<Config> cfg) {
+                    cfg->localLoadFeeUpdatesEnabled = true;
+                    return cfg;
+                })};
+        auto& feeTrack = env.app().getFeeTrack();
+        auto& manager = env.app().getLoadManager();
+
+        manager.stop();
+        BEAST_EXPECT(!env.app().getJobQueue().isOverloaded());
+
+        feeTrack.raiseLocalFee();
+        feeTrack.raiseLocalFee();
+        auto const raisedFee = feeTrack.getLocalFee();
+        BEAST_EXPECT(raisedFee > LoadFeeTrack::getLoadBase());
+
+        // Each tick lowers the fee, until it is normal.
+        manager.tick();
+        BEAST_EXPECT(feeTrack.getLocalFee() < raisedFee);
+        manager.tick();
+        BEAST_EXPECT(!feeTrack.isLoadedLocal());
     }
 
     void
@@ -112,17 +99,26 @@ class LoadManager_test : public beast::unit_test::Suite
         Env env{*this};
         BEAST_EXPECT(!env.app().config().localLoadFeeUpdatesEnabled);
         auto& jobQueue = env.app().getJobQueue();
-        auto const& feeTrack = env.app().getFeeTrack();
-        auto const manager = startFastManager(env);
+        auto& feeTrack = env.app().getFeeTrack();
+        auto& manager = env.app().getLoadManager();
 
-        // The fee stays normal during many ticks with an overloaded job queue.
-        auto const end = std::chrono::steady_clock::now() + 20 * kTickInterval;
-        while (std::chrono::steady_clock::now() < end)
+        manager.stop();
+
+        // The ticks do not raise the fee while the job queue is overloaded.
+        for (auto i = 0uz; i < 3uz; ++i)
         {
             overload(jobQueue);
-            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+            manager.tick();
         }
         BEAST_EXPECT(!feeTrack.isLoadedLocal());
+
+        // The ticks do not lower a raised fee.
+        feeTrack.raiseLocalFee();
+        feeTrack.raiseLocalFee();
+        auto const raisedFee = feeTrack.getLocalFee();
+        BEAST_EXPECT(raisedFee > LoadFeeTrack::getLoadBase());
+        manager.tick();
+        BEAST_EXPECT(feeTrack.getLocalFee() == raisedFee);
     }
 
 public:
@@ -130,6 +126,7 @@ public:
     run() override
     {
         testFeeUpdatesEnabled();
+        testFeeUpdatesEnabledNoOverload();
         testFeeUpdatesDisabled();
     }
 };
