@@ -638,7 +638,7 @@ private:
             // Issuer attempts to claw back the FULL IOU balance (500)
             // directly from the vault pseudo. With the full amount, the
             // doApply path would drain the trust line to zero and (if
-            // both reserve flags clear) trustDelete would erase it - if
+            // both reserve flags clear) removeFromLedger would erase it - if
             // doApply ever ran. The same SAV pseudo-account guard
             // refuses at preclaim with tecPSEUDO_ACCOUNT. The amount's
             // STAmount issuer field is the holder, per IOU clawback
@@ -678,7 +678,7 @@ private:
             // pseudo. The pseudo's side of the line still has the
             // original (non-zero) limit and a non-zero balance, so the
             // line is preserved - even though the issuer cleared its
-            // own side. trustDelete only fires when both limits clear
+            // own side. removeFromLedger only fires when both limits clear
             // and the balance is zero.
             Account const pseudoAccount{"vault-pseudo", env.le(keylet)->at(sfAccount)};
             env(trust(issuer, pseudoAccount["IOU"](0)));

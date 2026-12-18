@@ -10,6 +10,7 @@
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STAmount.h>
+#include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/UintTypes.h>
 
 namespace xrpl {
@@ -127,6 +128,26 @@ public:
     {
         return this->sleRef().isFlag((account > issuer) ? lsfLowAuth : lsfHighAuth);
     }
+
+    /**
+     * Removes this line from the owner directories of @p lowAccount and
+     * @p highAccount, clears both sponsors, and erases it. Does not change
+     * the owner counts or the reserve flags.
+     *
+     * @param lowAccount the account on the low side of the line.
+     * @param highAccount the account on the high side of the line.
+     * @param eraseMode whether the erase is persistent, so that it survives
+     * the reset of a transaction that ends in a tec result.
+     * @return tesSUCCESS, or tefBAD_LEDGER if a directory removal fails.
+     *
+     * @throws std::logic_error if this entry does not exist.
+     */
+    [[nodiscard]] TER
+    removeFromLedger(
+        AccountID const& lowAccount,
+        AccountID const& highAccount,
+        EraseMode eraseMode = EraseMode::Normal)
+        requires Base::kIsWritable;
 };
 
 using RippleStateEntryR = RippleStateEntry<ReadView>;

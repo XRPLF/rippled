@@ -163,23 +163,6 @@ trustCreate(
     SLE::Ref sponsorSle,
     beast::Journal j);
 
-/**
- * Options for trustDelete().
- */
-struct TrustDeleteOptions
-{
-    EraseMode eraseMode = EraseMode::Normal;
-};
-
-[[nodiscard]] TER
-trustDelete(
-    ApplyView& view,
-    RippleStateEntryW& sleRippleState,
-    AccountID const& uLowAccountID,
-    AccountID const& uHighAccountID,
-    beast::Journal j,
-    TrustDeleteOptions options = {});
-
 //------------------------------------------------------------------------------
 //
 // IOU issuance/redemption
