@@ -500,9 +500,11 @@ def test_packaging_events_build_what_the_workflow_downloads() -> None:
             assert downloaded_by_name() <= set(build_names(event)), event
 
 
-def test_packaging_events_build_a_plain_deb() -> None:
+def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
     # The Docker job has no condition and copies only the plain xrpld deb into
     # its image context, so every event that packages anything packages it.
+    # Such an event also packages every format, so that no format can drop out
+    # of a release without a failure here.
     for event in EVENTS:
         entries = packaged(event)
         if not entries:
@@ -510,6 +512,8 @@ def test_packaging_events_build_a_plain_deb() -> None:
         assert any(
             e.package_type == "deb" and not e.package_variant for e in entries
         ), event
+        for package_type in g.PACKAGE_TYPES.values():
+            assert any(e.package_type == package_type for e in entries), event
 
 
 def test_tag_publishes_what_develop_publishes() -> None:
