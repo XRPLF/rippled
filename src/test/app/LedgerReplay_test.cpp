@@ -5,6 +5,7 @@
 #include <test/jtx/batch.h>
 #include <test/jtx/envconfig.h>
 #include <test/jtx/fee.h>
+#include <test/jtx/offer.h>
 #include <test/jtx/pay.h>
 #include <test/jtx/seq.h>
 #include <test/jtx/sig.h>
@@ -34,8 +35,10 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/json/json_value.h>
+#include <xrpl/ledger/AmendmentTable.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
+#include <xrpl/ledger/OrderBookDB.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/RippleLedgerHash.h>
@@ -45,6 +48,7 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/SecretKey.h>
 #include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFlags.h>
@@ -168,7 +172,7 @@ struct LedgerReplay_test : public beast::unit_test::Suite
 
         auto const okNormal =
             verifyLedgerTransition(validParent, validClosed, env.app(), env.journal);
-        BEAST_EXPECT(okNormal.ok);
+        BEAST_EXPECT(okNormal.ok());
 
         // 2. Valid Batch transaction ledger passes verification.
         auto const bSeq = env.seq(alice);
@@ -181,7 +185,7 @@ struct LedgerReplay_test : public beast::unit_test::Suite
 
         auto const batchClosed = ledgerMaster.getClosedLedger();
         auto const batchParent = ledgerMaster.getLedgerByHash(batchClosed->header().parentHash);
-        BEAST_EXPECT(verifyLedgerTransition(batchParent, batchClosed, env.app(), env.journal).ok);
+        BEAST_EXPECT(verifyLedgerTransition(batchParent, batchClosed, env.app(), env.journal).ok());
 
         // Helper to build an accepted forged ledger directly on top of a parent.
         auto buildForged = [&](std::shared_ptr<Ledger const> const& parent, auto&& mutate) {
@@ -211,7 +215,7 @@ struct LedgerReplay_test : public beast::unit_test::Suite
             accum.rawReplace(mSle);
         });
         auto const resBalance = verifyLedgerTransition(base, forgedBalance, env.app(), env.journal);
-        BEAST_EXPECT(!resBalance.ok);
+        BEAST_EXPECT(resBalance.status == LedgerVerifyStatus::Invalid);
 
         // 4. Forged XRP inflation (balance + header.drops minted) is rejected.
         auto const forgedInflate = buildForged(base, [&](OpenView& accum, auto const&) {
@@ -220,7 +224,9 @@ struct LedgerReplay_test : public beast::unit_test::Suite
             accum.rawReplace(mSle);
             accum.rawDestroyXRP(XRPAmount{-1000000000000LL});
         });
-        BEAST_EXPECT(!verifyLedgerTransition(base, forgedInflate, env.app(), env.journal).ok);
+        BEAST_EXPECT(
+            verifyLedgerTransition(base, forgedInflate, env.app(), env.journal).status ==
+            LedgerVerifyStatus::Invalid);
 
         // 5. Forged unsigned / bad-signature Payment injected into txMap is rejected
         // (proving TapVerify runs full signature verification unlike TapDryRun).
@@ -255,7 +261,9 @@ struct LedgerReplay_test : public beast::unit_test::Suite
             meta.add(*sMeta);
             accum.rawTxInsert(badTx.getTransactionID(), sTxn, sMeta);
         });
-        BEAST_EXPECT(!verifyLedgerTransition(base, forgedBadSig, env.app(), env.journal).ok);
+        BEAST_EXPECT(
+            verifyLedgerTransition(base, forgedBadSig, env.app(), env.journal).status ==
+            LedgerVerifyStatus::Invalid);
 
         // 6. Forged EnableAmendment outside post-flag ledger is rejected, and
         // TapVerify never mutates global amendment-blocked state.
@@ -275,13 +283,227 @@ struct LedgerReplay_test : public beast::unit_test::Suite
         });
         BEAST_EXPECT(!env.app().getOPs().isAmendmentBlocked());
         auto const resAmend = verifyLedgerTransition(base, forgedAmend, env.app(), env.journal);
-        BEAST_EXPECT(!resAmend.ok);
+        BEAST_EXPECT(resAmend.status == LedgerVerifyStatus::Invalid);
         BEAST_EXPECT(!env.app().getOPs().isAmendmentBlocked());
 
-        // 7. Header linkage mismatch (skipping parent) is rejected.
-        BEAST_EXPECT(!verifyLedgerTransition(validParent, batchClosed, env.app(), env.journal).ok);
+        // 7. Inner Batch OfferCreate inside a rejected candidate must NOT mutate
+        // global OrderBookDB (verifies TapVerify propagation into Batch inner txs).
+        {
+            auto const gw = Account("gw");
+            auto const FOO = gw["FOO"];
+            env.fund(XRP(10000), gw);
+            env.close();
+            env.trust(FOO(1000), alice);
+            env.close();
+            env(pay(gw, alice, FOO(100)));
+            env.close();
 
-        // 8. LedgerMaster verification cache and transitive quarantine.
+            BEAST_EXPECT(!env.app().getOrderBookDB().isBookToXRP(FOO.issue()));
+
+            auto const offerParent = ledgerMaster.getClosedLedger();
+            auto const oSeq = env.seq(alice);
+            auto const bFee = batch::calcBatchFee(env, 0, 1);
+            // TakerPays = FOO(10), TakerGets = XRP(10) -> book.in = FOO, book.out = XRP
+            auto const jvBatch = env.jt(
+                batch::outer(alice, oSeq, bFee, tfAllOrNothing),
+                batch::Inner(offer(alice, FOO(10), XRP(10)), oSeq + 1));
+            BEAST_EXPECT(jvBatch.stx != nullptr);
+
+            auto const forgedBatchOffer =
+                buildForged(offerParent, [&](OpenView& accum, auto const&) {
+                    applyTransaction(env.app(), accum, *jvBatch.stx, false, TapVerify, env.journal);
+                    // Corrupt Mallory's balance so the candidate fails hash verification.
+                    auto mSle = std::make_shared<SLE>(*accum.read(keylet::account(mallory.id())));
+                    mSle->setFieldAmount(sfBalance, mSle->getFieldAmount(sfBalance) + XRP(1));
+                    accum.rawReplace(mSle);
+                });
+
+            auto const resBatchOffer =
+                verifyLedgerTransition(offerParent, forgedBatchOffer, env.app(), env.journal);
+            BEAST_EXPECT(resBatchOffer.status == LedgerVerifyStatus::Invalid);
+            BEAST_EXPECT(!env.app().getOrderBookDB().isBookToXRP(FOO.issue()));
+            BEAST_EXPECT(env.app().getOrderBookDB().getBooksByTakerPays(FOO.issue()).empty());
+
+            // Control check: executing the same offer genuinely DOES register the book.
+            env(offer(alice, FOO(10), XRP(10)));
+            env.close();
+            BEAST_EXPECT(env.app().getOrderBookDB().isBookToXRP(FOO.issue()));
+        }
+
+        // 8. Missing/null ledger or missing SHAMap node reports Unavailable (not
+        // Invalid) so transient local failures never quarantine an honest candidate.
+        auto const resMissing =
+            verifyLedgerTransition(nullptr, batchClosed, env.app(), env.journal);
+        BEAST_EXPECT(resMissing.status == LedgerVerifyStatus::Unavailable);
+        {
+            auto brokenHeader = base->header();
+            brokenHeader.accountHash = UInt256{1};
+            auto const missingParent = std::make_shared<Ledger const>(
+                brokenHeader, base->rules(), env.app().getNodeFamily());
+            auto childHeader = base->header();
+            childHeader.seq = missingParent->header().seq + 1;
+            childHeader.parentHash = missingParent->header().hash;
+            childHeader.parentCloseTime = missingParent->header().closeTime;
+            childHeader.closeTime = missingParent->header().closeTime + 10s;
+            childHeader.txHash = beast::kZero;
+            auto const missingChild = std::make_shared<Ledger const>(
+                childHeader, base->rules(), env.app().getNodeFamily());
+            auto const resMissingNode =
+                verifyLedgerTransition(missingParent, missingChild, env.app(), env.journal);
+            BEAST_EXPECT(resMissingNode.status == LedgerVerifyStatus::Unavailable);
+            BEAST_EXPECT(!ledgerMaster.isLedgerInvalid(missingChild->header().hash));
+        }
+
+        // 9. Header linkage mismatch (skipping parent) is rejected as Invalid.
+        BEAST_EXPECT(
+            verifyLedgerTransition(validParent, batchClosed, env.app(), env.journal).status ==
+            LedgerVerifyStatus::Invalid);
+
+        // 10. Post-flag pseudo-transaction checks:
+        //   (a) Instant enabling ttAMENDMENT without matured sfMajorities is rejected
+        //       as Invalid and does NOT trigger setAmendmentBlocked().
+        //   (b) Genuine ttFEE on flag+1 verifies Valid; duplicate ttFEE is Invalid.
+        //   (c) Genuine matured ttAMENDMENT (tfGotMajority -> wait majorityTime ->
+        //       enable) verifies Valid without mutating AmendmentTable under TapVerify.
+        //   (d) Genuine ttUNL_MODIFY on a flag ledger verifies Valid.
+        {
+            auto const buildAt = [&](std::shared_ptr<Ledger const> const& parentL,
+                                     NetClock::TimePoint closeTime,
+                                     std::vector<STTx> const& txns) {
+                auto built = std::make_shared<Ledger>(*parentL, closeTime);
+                {
+                    OpenView accum(built.get());
+                    for (auto const& tx : txns)
+                        applyTransaction(env.app(), accum, tx, false, TapVerify, env.journal);
+                    accum.apply(*built);
+                }
+                built->updateSkipList();
+                built->unshare();
+                BEAST_EXPECT(
+                    built->setAccepted(closeTime, parentL->header().closeTimeResolution, true));
+                return std::shared_ptr<Ledger const>(std::move(built));
+            };
+
+            // Advance to a flag ledger (seq % 256 == 0).
+            while (!ledgerMaster.getClosedLedger()->isFlagLedger())
+                env.close();
+            auto const flagLedger = ledgerMaster.getClosedLedger();
+            BEAST_EXPECT(flagLedger->isFlagLedger());
+
+            UInt256 bogusAmendment2;
+            for (unsigned i = 0; i < 32; ++i)
+                bogusAmendment2.begin()[i] = static_cast<unsigned char>(0xB7 + i);
+
+            // (a) Forged instant enable on flag+1 (no prior sfMajorities entry).
+            STTx const instantEnable(ttAMENDMENT, [&](auto& obj) {
+                obj.setAccountID(sfAccount, beast::kZero);
+                obj.setFieldAmount(sfFee, XRPAmount{0});
+                obj.setFieldU32(sfSequence, 0);
+                obj.setFieldH256(sfAmendment, bogusAmendment2);
+                obj.setFieldU32(sfLedgerSequence, flagLedger->header().seq + 1);
+            });
+            auto const forgedInstant =
+                buildAt(flagLedger, flagLedger->header().closeTime + 10s, {instantEnable});
+            BEAST_EXPECT(forgedInstant != nullptr);
+            auto const resInstant =
+                verifyLedgerTransition(flagLedger, forgedInstant, env.app(), env.journal);
+            BEAST_EXPECT(resInstant.status == LedgerVerifyStatus::Invalid);
+            BEAST_EXPECT(!env.app().getOPs().isAmendmentBlocked());
+            BEAST_EXPECT(!env.app().getAmendmentTable().isEnabled(bogusAmendment2));
+
+            // (b) Genuine ttFEE on flag+1 verifies Valid; duplicate ttFEE is Invalid.
+            auto const makeFeeTx = [&](std::int64_t baseDrops) {
+                return STTx(ttFEE, [&](auto& obj) {
+                    obj.setAccountID(sfAccount, beast::kZero);
+                    obj.setFieldAmount(sfFee, XRPAmount{0});
+                    obj.setFieldU32(sfSequence, 0);
+                    obj.setFieldU32(sfLedgerSequence, flagLedger->header().seq + 1);
+                    obj.setFieldAmount(sfBaseFeeDrops, XRPAmount{baseDrops});
+                    obj.setFieldAmount(sfReserveBaseDrops, XRPAmount{10'000'000});
+                    obj.setFieldAmount(sfReserveIncrementDrops, XRPAmount{2'000'000});
+                    if (flagLedger->rules().enabled(featureSmartEscrow))
+                    {
+                        obj.setFieldU32(sfGasLimit, 1'000'000);
+                        obj.setFieldU32(sfBytecodeSizeLimit, 65'536);
+                        obj.setFieldU32(sfGasPrice, 1);
+                    }
+                });
+            };
+            auto const feeTx1 = makeFeeTx(10);
+            auto const validFeeLedger =
+                buildAt(flagLedger, flagLedger->header().closeTime + 10s, {feeTx1});
+            BEAST_EXPECT(validFeeLedger != nullptr);
+            BEAST_EXPECT(
+                verifyLedgerTransition(flagLedger, validFeeLedger, env.app(), env.journal).status ==
+                LedgerVerifyStatus::Valid);
+
+            auto const feeTx2 = makeFeeTx(20);
+            auto const dupFeeLedger =
+                buildAt(flagLedger, flagLedger->header().closeTime + 10s, {feeTx1, feeTx2});
+            BEAST_EXPECT(dupFeeLedger != nullptr);
+            BEAST_EXPECT(
+                verifyLedgerTransition(flagLedger, dupFeeLedger, env.app(), env.journal).status ==
+                LedgerVerifyStatus::Invalid);
+
+            // (c) Genuine matured amendment: tfGotMajority on flag+1 -> advance past
+            //     majorityTime -> enabling ttAMENDMENT on next flag+1 verifies Valid.
+            STTx const gotMaj(ttAMENDMENT, [&](auto& obj) {
+                obj.setAccountID(sfAccount, beast::kZero);
+                obj.setFieldAmount(sfFee, XRPAmount{0});
+                obj.setFieldU32(sfSequence, 0);
+                obj.setFieldH256(sfAmendment, bogusAmendment2);
+                obj.setFieldU32(sfFlags, tfGotMajority);
+                obj.setFieldU32(sfLedgerSequence, flagLedger->header().seq + 1);
+            });
+            auto const afterGotMaj =
+                buildAt(flagLedger, flagLedger->header().closeTime + 10s, {gotMaj});
+            BEAST_EXPECT(afterGotMaj != nullptr);
+            BEAST_EXPECT(
+                verifyLedgerTransition(flagLedger, afterGotMaj, env.app(), env.journal).status ==
+                LedgerVerifyStatus::Valid);
+
+            // Build forward to the next flag ledger, advancing closeTime past majorityTime,
+            // and also test (d) genuine ttUNL_MODIFY on that flag ledger.
+            auto cur = afterGotMaj;
+            auto const reqMaj = env.app().getAmendmentTable().getMajorityTime();
+            while ((cur->header().seq + 1) % 256 != 0)
+                cur = buildAt(cur, cur->header().closeTime + 10s, {});
+            auto const preNextFlag = cur;
+            auto const [valPk, _valSk] = randomKeyPair(KeyType::Ed25519);
+            STTx const unlMod(ttUNL_MODIFY, [&](auto& obj) {
+                obj.setAccountID(sfAccount, beast::kZero);
+                obj.setFieldAmount(sfFee, XRPAmount{0});
+                obj.setFieldU32(sfSequence, 0);
+                obj.setFieldU32(sfLedgerSequence, preNextFlag->header().seq + 1);
+                obj.setFieldU8(sfUNLModifyDisabling, 1);
+                obj.setFieldVL(sfUNLModifyValidator, valPk.slice());
+            });
+            auto const nextFlag =
+                buildAt(preNextFlag, preNextFlag->header().closeTime + reqMaj + 10s, {unlMod});
+            BEAST_EXPECT(nextFlag->isFlagLedger());
+            BEAST_EXPECT(
+                verifyLedgerTransition(preNextFlag, nextFlag, env.app(), env.journal).status ==
+                LedgerVerifyStatus::Valid);
+
+            STTx const maturedEnable(ttAMENDMENT, [&](auto& obj) {
+                obj.setAccountID(sfAccount, beast::kZero);
+                obj.setFieldAmount(sfFee, XRPAmount{0});
+                obj.setFieldU32(sfSequence, 0);
+                obj.setFieldH256(sfAmendment, bogusAmendment2);
+                obj.setFieldU32(sfLedgerSequence, nextFlag->header().seq + 1);
+            });
+            auto const validMatured =
+                buildAt(nextFlag, nextFlag->header().closeTime + 10s, {maturedEnable});
+            BEAST_EXPECT(validMatured != nullptr);
+            BEAST_EXPECT(
+                verifyLedgerTransition(nextFlag, validMatured, env.app(), env.journal).status ==
+                LedgerVerifyStatus::Valid);
+            // TapVerify must NOT mutate AmendmentTable or trigger amendment-blocked.
+            BEAST_EXPECT(!env.app().getOPs().isAmendmentBlocked());
+            BEAST_EXPECT(!env.app().getAmendmentTable().isEnabled(bogusAmendment2));
+        }
+
+        // 11. LedgerMaster verification cache and quarantine.
         ledgerMaster.markLedgerVerified(base);
         BEAST_EXPECT(ledgerMaster.isLedgerVerified(base->header().hash));
         BEAST_EXPECT(!ledgerMaster.isLedgerInvalid(base->header().hash));

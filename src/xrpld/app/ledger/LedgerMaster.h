@@ -39,6 +39,8 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -282,7 +284,7 @@ public:
      * @param ledger Verified immutable ledger.
      */
     void
-    markLedgerVerified(std::shared_ptr<Ledger const> const& ledger);
+    markLedgerVerified(std::shared_ptr<Ledger const> const& ledger, bool advanceTip = true);
 
     /**
      * Quarantine a ledger hash that failed transition verification and
@@ -313,16 +315,49 @@ public:
     isLedgerInvalid(LedgerHash const& hash) const;
 
     /**
+     * Report whether @p seq is at or below validLedgerSeq_ and @p hash
+     * positively matches the validated chain.
+     */
+    bool
+    isKnownValidatedHash(LedgerIndex seq, LedgerHash const& hash);
+
+    /**
+     * Retry missing-parent fetches for parked unverified ledgers and prune
+     * expired entries.
+     */
+    void
+    sweepPendingVerify();
+
+    /**
      * Verify an inbound peer ledger against its verified parent (or initiate a
-     * bounded ancestor walk back to the verified chain). Stores and returns
-     * true only once verified, or during cold-start bootstrap before the first
-     * validated ledger is established.
+     * bounded ancestor walk / batched catch-up back to the verified chain).
+     * Inserts into LedgerHistory and returns true only once verified, for
+     * compatible historical ledgers at or below the validated tip, or during
+     * cold-start bootstrap before the first validated ledger is established.
      *
      * @param ledger Immutable peer ledger to verify.
-     * @return true if @p ledger was stored and is safe to accept/advance.
+     * @return true if @p ledger was stored in LedgerHistory and is safe to accept/advance.
      */
     bool
     verifyAndStoreInboundLedger(std::shared_ptr<Ledger const> const& ledger);
+
+    /**
+     * Schedule deduplicated asynchronous verification for a cached ledger that
+     * is not yet in the verified cache, advancing acceptance if it succeeds.
+     *
+     * @param ledger Immutable ledger candidate.
+     */
+    void
+    scheduleVerifyIfUnverified(std::shared_ptr<Ledger const> const& ledger);
+
+    /**
+     * Notify the verification queue that an inbound acquisition for @p hash
+     * failed or timed out so pending children can retry or expire cleanly.
+     *
+     * @param hash Hash of the failed acquisition.
+     */
+    void
+    onInboundLedgerFailed(LedgerHash const& hash);
 
     /**
      * A new ledger has been accepted as part of the trusted chain: mark it
@@ -1180,17 +1215,44 @@ private:
      */
     TimeKeeper::time_point upgradeWarningPrevTime_;
 
-    static constexpr std::size_t kMaxVerifyCache = 2048;
-    static constexpr std::size_t kMaxPendingVerify = 64;
+    static constexpr std::size_t kMaxVerifyCache = 4096;
     static constexpr LedgerIndex kMaxVerifyWalk = 64;
+    static constexpr std::size_t kMaxPendingVerify = 192;
+    static constexpr std::chrono::seconds kPendingVerifyTTL{60};
+    static constexpr std::chrono::seconds kPendingVerifyMaxTTL{300};
+    static constexpr std::chrono::seconds kPendingRetryInterval{10};
+
+    struct PendingVerifyEntry
+    {
+        std::shared_ptr<Ledger const> ledger;
+        std::chrono::steady_clock::time_point addedAt;
+    };
+
+    struct PendingParentBucket
+    {
+        std::vector<PendingVerifyEntry> children;
+        LedgerIndex parentSeq{0};
+        std::chrono::steady_clock::time_point lastAcquireAt;
+    };
+
+    void
+    pruneExpiredPendingLocked(std::chrono::steady_clock::time_point now);
+
+    void
+    requestOrScheduleVerify(LedgerHash const& hash, LedgerIndex seq);
 
     mutable std::mutex verifyMutex_;
     HashSet<LedgerHash> verifiedLedgers_;
     std::deque<LedgerHash> verifiedOrder_;
     HashSet<LedgerHash> invalidLedgers_;
     std::deque<LedgerHash> invalidOrder_;
-    HashMap<LedgerHash, std::vector<std::shared_ptr<Ledger const>>> pendingByParent_;
+    HashSet<LedgerHash> inFlightVerify_;
+    HashSet<LedgerHash> activeVerify_;
+    HashMap<LedgerHash, PendingParentBucket> pendingByParent_;
     std::size_t pendingVerifyCount_{0};
+    std::atomic<LedgerIndex> maxVerifiedSeq_{0};
+    std::chrono::steady_clock::time_point lastVerifyProgress_{};
+    HashMap<LedgerIndex, std::chrono::steady_clock::time_point> stepAcquireAt_;
 
 private:
     /**

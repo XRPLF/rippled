@@ -64,15 +64,34 @@ buildLedger(
     beast::Journal j);
 
 /**
+ * Classification of a single ledger transition verification attempt.
+ */
+enum class LedgerVerifyStatus {
+    /** Deterministic replay reproduced candidate's exact header hash. */
+    Valid,
+    /** Transition violated header/tx/state rules; candidate should be quarantined. */
+    Invalid,
+    /** Local replay could not complete (e.g. missing SHAMap node); retry without quarantining. */
+    Unavailable,
+};
+
+/**
  * Outcome of verifying a single ledger state transition.
  */
 struct LedgerVerifyDetail
 {
-    /** True when deterministic replay reproduced candidate's exact header hash. */
-    bool ok{false};
+    /** Verification classification. */
+    LedgerVerifyStatus status{LedgerVerifyStatus::Invalid};
 
-    /** Diagnostic explanation populated when @ref ok is false. */
+    /** Diagnostic explanation populated when @ref status is not @ref LedgerVerifyStatus::Valid. */
     std::string reason;
+
+    /** Convenience check for @ref LedgerVerifyStatus::Valid. */
+    [[nodiscard]] bool
+    ok() const
+    {
+        return status == LedgerVerifyStatus::Valid;
+    }
 };
 
 /**
@@ -81,15 +100,15 @@ struct LedgerVerifyDetail
  *
  * Validates header linkage, close-time invariants, and pseudo-transaction
  * placement, then replays @p candidate's transaction set in memory under full
- * consensus rules (@ref TapVerify, without flushing dirty nodes to NodeStore
- * or mutating global server state) and compares the resulting ledger header
- * hash bit-for-bit.
+ * consensus rules (@ref TapVerify, without flushing replay-generated dirty
+ * nodes to NodeStore or mutating global server state) and compares the
+ * resulting ledger header hash bit-for-bit.
  *
  * @param parent Verified immutable parent ledger.
  * @param candidate Immutable candidate ledger claiming @p parent as predecessor.
  * @param app Application instance providing rules and services.
  * @param j Journal for diagnostic logging.
- * @return Verification outcome and failure reason, if any.
+ * @return Verification status and diagnostic reason, if not valid.
  */
 LedgerVerifyDetail
 verifyLedgerTransition(

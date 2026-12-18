@@ -156,10 +156,9 @@ RCLConsensus::Adaptor::acquireLedger(LedgerHash const& hash)
 
     // we need to switch the ledger we're working from
     auto const built = ledgerMaster_.getLedgerByHash(hash);
-    if (!built ||
-        (ledgerMaster_.getValidLedgerIndex() != 0 && !ledgerMaster_.isLedgerVerified(hash)))
+    if (!built)
     {
-        if (!built && acquiringLedger_ != hash)
+        if (acquiringLedger_ != hash)
         {
             // need to start acquiring the correct consensus LCL
             JLOG(j_.warn()) << "Need consensus ledger " << hash;
@@ -172,6 +171,12 @@ RCLConsensus::Adaptor::acquireLedger(LedgerHash const& hash)
                 app.getInboundLedgers().acquireAsync(id, 0, InboundLedger::Reason::CONSENSUS);
             });
         }
+        return std::nullopt;
+    }
+
+    if (ledgerMaster_.getValidLedgerIndex() != 0 && !ledgerMaster_.isLedgerVerified(hash))
+    {
+        ledgerMaster_.scheduleVerifyIfUnverified(built);
         return std::nullopt;
     }
 
@@ -836,10 +841,10 @@ RCLConsensus::Adaptor::buildLCL(
     {
         JLOG(j_.debug()) << "Consensus built new ledger";
     }
-    if (ledgerMaster_.isLedgerVerified(previousLedger.id()) || previousLedger.seq() <= 1 ||
-        ledgerMaster_.getValidLedgerIndex() == 0)
+    if (ledgerMaster_.isLedgerVerified(previousLedger.id()) ||
+        (previousLedger.seq() == 1 && ledgerMaster_.getHashBySeq(1) == previousLedger.id()))
     {
-        ledgerMaster_.markLedgerVerified(built);
+        ledgerMaster_.markLedgerVerified(built, /*advanceTip=*/false);
     }
     return RCLCxLedger{std::move(built)};
 }

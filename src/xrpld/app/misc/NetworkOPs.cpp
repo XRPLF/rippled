@@ -2334,12 +2334,18 @@ NetworkOPsImp::checkLastClosedLedger(Overlay::PeerSequence const& peerList, UInt
 
     if (consensus &&
         (!ledgerMaster_.canBeCurrent(consensus) ||
-         !ledgerMaster_.isCompatible(*consensus, journal_.debug(), "Not switching") ||
-         (ledgerMaster_.getValidLedgerIndex() != 0 &&
-          !ledgerMaster_.isLedgerVerified(consensus->header().hash))))
+         !ledgerMaster_.isCompatible(*consensus, journal_.debug(), "Not switching")))
     {
         // Don't switch to a ledger not on the validated chain
         // or with an invalid close time or sequence
+        networkClosed = ourClosed->header().hash;
+        return false;
+    }
+
+    if (consensus && ledgerMaster_.getValidLedgerIndex() != 0 &&
+        !ledgerMaster_.isLedgerVerified(consensus->header().hash))
+    {
+        ledgerMaster_.scheduleVerifyIfUnverified(consensus);
         networkClosed = ourClosed->header().hash;
         return false;
     }

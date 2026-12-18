@@ -121,16 +121,31 @@ public:
             if (!inbound->isComplete())
                 return {};
 
+            auto ledger = inbound->getLedger();
+            if (!ledger)
+                return {};
+
             if (!app_.config().standalone() && reason != InboundLedger::Reason::HISTORY)
             {
                 if (app_.getLedgerMaster().isLedgerInvalid(hash))
                     return {};
-                if (app_.getLedgerMaster().getValidLedgerIndex() != 0 &&
-                    !app_.getLedgerMaster().isLedgerVerified(hash))
-                    return {};
+                auto const valSeq = app_.getLedgerMaster().getValidLedgerIndex();
+                if (valSeq != 0)
+                {
+                    if (ledger->header().seq > valSeq)
+                    {
+                        if (!app_.getLedgerMaster().isLedgerVerified(hash))
+                            return {};
+                    }
+                    else if (!app_.getLedgerMaster().isKnownValidatedHash(
+                                 ledger->header().seq, hash))
+                    {
+                        return {};
+                    }
+                }
             }
 
-            return inbound->getLedger();
+            return ledger;
         };
         using namespace std::chrono_literals;
         std::shared_ptr<Ledger const> ledger =

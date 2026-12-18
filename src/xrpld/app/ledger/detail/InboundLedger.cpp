@@ -549,13 +549,14 @@ InboundLedger::done()
                 self->app_.getLedgerMaster().checkAccept(self->getLedger());
                 self->app_.getLedgerMaster().tryAdvance();
             }
-            else
+            else if (self->app_.getLedgerMaster().isLedgerInvalid(self->hash_))
             {
                 self->app_.getInboundLedgers().logFailure(self->hash_, self->seq_);
             }
         }
         else
         {
+            self->app_.getLedgerMaster().onInboundLedgerFailed(self->hash_);
             self->app_.getInboundLedgers().logFailure(self->hash_, self->seq_);
         }
     });

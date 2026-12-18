@@ -208,7 +208,7 @@ LedgerDeltaAcquire::tryBuild(std::shared_ptr<Ledger const> const& parent)
         "xrpl::LedgerDeltaAcquire::tryBuild : parent hash match");
     // build ledger
     LedgerReplay const replayData(parent, replayTemp_, std::move(orderedTxns_));
-    fullLedger_ = buildLedger(replayData, TapNone, app_, journal_);
+    fullLedger_ = buildLedger(replayData, TapVerify, app_, journal_);
     if (fullLedger_ && fullLedger_->header().hash == hash_)
     {
         JLOG(journal_.info()) << "Built " << hash_;
@@ -242,7 +242,9 @@ LedgerDeltaAcquire::onLedgerBuilt(ScopedLockType& sl, std::optional<InboundLedge
             {
                 // TODO: handle reasons other than GENERIC
                 if (reason == InboundLedger::Reason::GENERIC)
-                    app.getLedgerMaster().storeLedger(ledger);
+                {
+                    app.getLedgerMaster().verifyAndStoreInboundLedger(ledger);
+                }
             }
 
             if (firstTime)

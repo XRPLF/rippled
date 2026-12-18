@@ -88,6 +88,12 @@ public:
     [[nodiscard]] virtual std::optional<NetClock::TimePoint>
     firstUnsupportedExpected() const = 0;
 
+    /** Return the configured majority maturation period required before an
+        amendment can be enabled.
+    */
+    [[nodiscard]] virtual std::chrono::seconds
+    getMajorityTime() const = 0;
+
     [[nodiscard]] virtual json::Value
     getJson(bool isAdmin) const = 0;
 
