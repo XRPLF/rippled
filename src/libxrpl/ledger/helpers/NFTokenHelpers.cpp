@@ -272,28 +272,14 @@ changeTokenURI(
 
     // If the page couldn't be found, the given NFT isn't owned by this account
     if (!page)
-        return tecINTERNAL;  // LCOV_EXCL_LINE
-
-    // Locate the NFT in the page
-    STArray& arr = page->peekFieldArray(sfNFTokens);
-
-    auto const nftIter = std::ranges::find_if(
-        arr, [&nftokenID](STObject const& obj) { return (obj[sfNFTokenID] == nftokenID); });
-
-    if (nftIter == arr.end())
-        return tecINTERNAL;  // LCOV_EXCL_LINE
-
-    if (uri)
     {
-        nftIter->setFieldVL(sfURI, *uri);
-    }
-    else if (nftIter->isFieldPresent(sfURI))
-    {
-        nftIter->makeFieldAbsent(sfURI);
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::nft::changeTokenURI : page exists");
+        return tecINTERNAL;
+        // LCOV_EXCL_STOP
     }
 
-    page.updateInView();
-    return tesSUCCESS;
+    return page.changeTokenURI(nftokenID, uri);
 }
 
 /**
