@@ -117,10 +117,14 @@ isAnyFrozen(
 //------------------------------------------------------------------------------
 
 /**
- * Returns MPT transfer fee as Rate. Rate specifies
- * the fee as fractions of 1 billion. For example, 1% transfer rate
- * is represented as 1,010,000,000.
- * @param issuanceID MPTokenIssuanceID of MPTTokenIssuance object
+ * Returns the MPT transfer fee as a Rate. The Rate specifies the fee as
+ * fractions of 1 billion. For example, a 1% transfer fee is represented as
+ * 1,010,000,000. TransferFee is in tenths of a basis point.
+ *
+ * @param view The ledger to read.
+ * @param issuanceID The MPTokenIssuanceID of the MPTokenIssuance object.
+ * @return The transfer rate, or parity if the issuance does not exist or has
+ *         no TransferFee.
  */
 [[nodiscard]] Rate
 transferRate(ReadView const& view, MPTID const& issuanceID);

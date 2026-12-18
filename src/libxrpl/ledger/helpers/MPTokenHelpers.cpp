@@ -142,17 +142,8 @@ isAnyFrozen(
 Rate
 transferRate(ReadView const& view, MPTID const& issuanceID)
 {
-    // The fee is 0-50,000 (0-50%) and the rate is 1,000,000,000-1,500,000,000.
-    // The rate is 1,000,000,000 + 10,000 * fee. For example, a 50% fee is
-    // 50,000, so the rate is 1,000,000,000 + 500,000,000 = 1,500,000,000.
-    if (MPTokenIssuanceEntryR const sle(issuanceID, view);
-        sle && sle->isFieldPresent(sfTransferFee))
-    {
-        auto const fee = sle->getFieldU16(sfTransferFee);
-        XRPL_ASSERT(fee <= kMaxTransferFee, "xrpl::transferRate : fee is too large");
-        return Rate{1'000'000'000u + (10'000 * fee)};
-    }
-
+    if (MPTokenIssuanceEntryR const sle(issuanceID, view); sle)
+        return sle.transferRate();
     return kParityRate;
 }
 

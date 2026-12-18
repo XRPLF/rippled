@@ -8,6 +8,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/Rate.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/UintTypes.h>
 
@@ -88,6 +89,17 @@ public:
         auto const outstanding = this->sleRef().at(sfOutstandingAmount);
         return max - outstanding;
     }
+
+    /**
+     * Returns the MPT transfer fee as a Rate, in fractions of 1 billion
+     * (a 1% fee is 1,010,000,000). TransferFee is in tenths of a basis point.
+     *
+     * @return the transfer fee rate for this issuance, or parity if
+     *         TransferFee is absent.
+     * @throws std::logic_error if the entry does not exist.
+     */
+    [[nodiscard]] Rate
+    transferRate() const;
 };
 
 using MPTokenIssuanceEntryR = MPTokenIssuanceEntry<ReadView>;
