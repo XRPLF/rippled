@@ -44,6 +44,14 @@ Regardless of where the branch is created, please open a _draft_ pull
 request as soon as possible after pushing the branch to Github, to
 increase visibility, and ease feedback during the development process.
 
+## New contributors
+
+A contributor with fewer than 5 merged pull requests in this repository is a new contributor. To keep review time manageable, a new contributor's pull request must change fewer than 100 lines (additions plus deletions, counting tests and generated files), and a new contributor may have at most 3 pull requests open at a time. A pull request that adds or changes an amendment is far over the size limit, so new contributors cannot send one. Start with a [Good First Issue](https://github.com/XRPLF/xrpld/labels/Good%20First%20Issue), documentation, tests, or a small bug fix.
+
+If a pull request breaks a limit, an automated bot comments with what to change and closes it. You can reopen the pull request once it meets the limits. A maintainer can waive the limits for a pull request by adding the `policy-exempt` label. In every case, the author must understand every line of the pull request and be able to explain it in their own words.
+
+If the size limit is a problem, split the work into a stack of smaller pull requests: shared helpers and tests first, then one pull request per transactor.
+
 ## Major contributions
 
 If your contribution is a major feature or breaking change, then you
