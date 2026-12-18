@@ -3,6 +3,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/MPTokenEntry.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
@@ -47,8 +48,18 @@ isGlobalFrozen(SLE const& issuanceSle);
 [[nodiscard]] bool
 isIndividualFrozen(ReadView const& view, AccountID const& account, MPTIssue const& mptIssue);
 
+/**
+ * Returns true if @p mptSle carries the individual-lock flag (lsfMPTLocked).
+ *
+ * @warning This checks only the raw per-holder lock bit. It does not perform
+ * the transitive vault pseudo-account check. Use isFrozen() to decide whether
+ * an account may send or receive tokens.
+ *
+ * @param mptSle The MPToken to check. Must exist.
+ * @return true if lsfMPTLocked is set on @p mptSle
+ */
 [[nodiscard]] bool
-isIndividualFrozen(SLE const& mptSle);
+isIndividualFrozen(MPTokenEntryR const& mptSle);
 
 /**
  * Returns true if @p account cannot send or receive tokens of @p mptIssue
