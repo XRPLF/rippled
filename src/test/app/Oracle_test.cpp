@@ -4,8 +4,10 @@
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/acctdelete.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/fee.h>
 #include <test/jtx/flags.h>
 #include <test/jtx/multisign.h>
+#include <test/jtx/noop.h>
 #include <test/jtx/owners.h>
 #include <test/jtx/regkey.h>
 #include <test/jtx/seq.h>
@@ -826,6 +828,166 @@ private:
     }
 
     void
+    testUpdateReserve(FeatureBitset features)
+    {
+        bool const fixed = features[fixCleanup3_6_0];
+        testcase(std::string("Update below reserve") + (fixed ? "" : ", no fixCleanup3_6_0"));
+        using namespace jtx;
+        Account const owner("owner");
+
+        auto const balance = [&](Env& env) { return env.balance(owner).value().xrp().drops(); };
+        auto const reserve = [](Env& env, std::uint32_t owners) {
+            return env.current()->fees().accountReserve(owners, 1).drops();
+        };
+        // Burn XRP as a fee so that the owner is left with `target` drops
+        auto const burnTo = [&](Env& env, std::int64_t target) {
+            env(noop(owner), Fee(drops(balance(env) - target)));
+            env.close();
+            BEAST_EXPECT(balance(env) == target);
+        };
+        // An update that doesn't add to the owner count, sent by an account
+        // that is below its reserve, fails without the fix.
+        Ter const below(fixed ? TER{tesSUCCESS} : TER{tecINSUFFICIENT_RESERVE});
+        DataSeries const five = {
+            {"XRP", "USD", 740, 1},
+            {"XRP", "EUR", 740, 1},
+            {"XRP", "GBP", 740, 1},
+            {"XRP", "CNY", 740, 1},
+            {"XRP", "CAD", 740, 1},
+        };
+        DataSeries six = five;
+        six.emplace_back("XRP", "AUD", 740, 1);
+
+        // Update the price
+        {
+            Env env(*this, features);
+            auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+            env.fund(XRP(1'000), owner);
+            Oracle oracle(env, {.owner = owner, .fee = baseFee});
+            BEAST_EXPECT(ownerCount(env, owner) == 1);
+
+            // balance == reserve
+            burnTo(env, reserve(env, 1));
+            oracle.set(UpdateArg{.series = {{"XRP", "USD", 741, 1}}, .fee = baseFee});
+            BEAST_EXPECT(oracle.expectPrice({{"XRP", "USD", 741, 1}}));
+
+            // balance == reserve - fee
+            BEAST_EXPECT(balance(env) == reserve(env, 1) - baseFee);
+            oracle.set(UpdateArg{.series = {{"XRP", "USD", 742, 1}}, .fee = baseFee, .err = below});
+            BEAST_EXPECT(oracle.expectPrice({{"XRP", "USD", fixed ? 742 : 741, 1}}));
+
+            // balance == fee
+            burnTo(env, baseFee);
+            oracle.set(UpdateArg{.series = {{"XRP", "USD", 743, 1}}, .fee = baseFee, .err = below});
+            BEAST_EXPECT(oracle.expectPrice({{"XRP", "USD", fixed ? 743 : 741, 1}}));
+            BEAST_EXPECT(balance(env) == 0);
+        }
+
+        // Add and delete a pair, the owner count is not changed
+        {
+            Env env(*this, features);
+            auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+            env.fund(XRP(1'000), owner);
+            Oracle oracle(env, {.owner = owner, .fee = baseFee});
+            burnTo(env, reserve(env, 1) - 1);
+
+            oracle.set(UpdateArg{.series = {{"XRP", "EUR", 700, 1}}, .fee = baseFee, .err = below});
+            BEAST_EXPECT(ownerCount(env, owner) == 1);
+            if (fixed)
+            {
+                BEAST_EXPECT(oracle.expectPrice({{"XRP", "USD", 0, 0}, {"XRP", "EUR", 700, 1}}));
+                oracle.set(
+                    UpdateArg{
+                        .series = {{"XRP", "EUR", std::nullopt, std::nullopt}},
+                        .fee = baseFee,
+                    });
+                BEAST_EXPECT(oracle.expectPrice({{"XRP", "USD", 0, 0}}));
+                BEAST_EXPECT(ownerCount(env, owner) == 1);
+            }
+            else
+            {
+                BEAST_EXPECT(oracle.expectPrice({{"XRP", "USD", 740, 1}}));
+            }
+        }
+
+        // 5 -> 6 pairs adds to the owner count, the reserve is required
+        {
+            Env env(*this, features);
+            auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+            env.fund(XRP(1'000), owner);
+            Oracle oracle(env, {.owner = owner, .series = five, .fee = baseFee});
+            burnTo(env, reserve(env, 2) - 1);
+
+            oracle.set(
+                UpdateArg{
+                    .series = {{"XRP", "AUD", 740, 1}},
+                    .fee = baseFee,
+                    .err = Ter(tecINSUFFICIENT_RESERVE),
+                });
+            BEAST_EXPECT(ownerCount(env, owner) == 1);
+        }
+
+        // 6 -> 5 pairs, balance is between the new and the old reserve
+        {
+            Env env(*this, features);
+            auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+            env.fund(XRP(1'000), owner);
+            Oracle oracle(env, {.owner = owner, .series = six, .fee = baseFee});
+            BEAST_EXPECT(ownerCount(env, owner) == 2);
+            burnTo(env, reserve(env, 2) - 1);
+
+            oracle.set(
+                UpdateArg{
+                    .series = {{"XRP", "AUD", std::nullopt, std::nullopt}},
+                    .fee = baseFee,
+                });
+            BEAST_EXPECT(ownerCount(env, owner) == 1);
+        }
+
+        // 6 -> 5 pairs, balance is below the new reserve
+        {
+            Env env(*this, features);
+            auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+            env.fund(XRP(1'000), owner);
+            Oracle oracle(env, {.owner = owner, .series = six, .fee = baseFee});
+            burnTo(env, reserve(env, 1) - 1);
+
+            oracle.set(
+                UpdateArg{
+                    .series = {{"XRP", "AUD", std::nullopt, std::nullopt}},
+                    .fee = baseFee,
+                    .err = below,
+                });
+            BEAST_EXPECT(ownerCount(env, owner) == (fixed ? 1 : 2));
+        }
+
+        // Create below the reserve fails
+        {
+            Env env(*this, features);
+            auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+            env.fund(XRP(1'000), owner);
+            // Not submitted yet, the constructor sets the test clock
+            Oracle oracle(env, {.owner = owner, .fee = baseFee}, false);
+            burnTo(env, reserve(env, 1) - 1);
+            oracle.set(
+                CreateArg{.owner = owner, .fee = baseFee, .err = Ter(tecINSUFFICIENT_RESERVE)});
+            BEAST_EXPECT(!oracle.exists());
+        }
+
+        // Delete below the reserve succeeds
+        {
+            Env env(*this, features);
+            auto const baseFee = static_cast<int>(env.current()->fees().base.drops());
+            env.fund(XRP(1'000), owner);
+            Oracle oracle(env, {.owner = owner, .fee = baseFee});
+            burnTo(env, baseFee);
+            oracle.remove({.fee = baseFee});
+            BEAST_EXPECT(!oracle.exists());
+            BEAST_EXPECT(ownerCount(env, owner) == 0);
+        }
+    }
+
+    void
     testAmendment()
     {
         testcase("Amendment");
@@ -859,6 +1021,8 @@ public:
         testCreate(all - fixIncludeKeyletFields);
         testDelete();
         testUpdate();
+        testUpdateReserve(all);
+        testUpdateReserve(all - fixCleanup3_6_0);
         testAmendment();
         testMultisig();
     }
