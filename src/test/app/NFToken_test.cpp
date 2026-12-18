@@ -7630,6 +7630,7 @@ public:
     run() override
     {
         testWithFeats(allFeatures_ - featureNFTokenMintOffer - featureDynamicNFT - fixCleanup3_1_3);
+        testCreateOfferExpiration(allFeatures_ - fixCleanup3_5_1);
     }
 };
 
