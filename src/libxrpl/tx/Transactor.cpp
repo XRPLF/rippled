@@ -14,6 +14,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/entries/DelegateEntry.h>
 #include <xrpl/ledger/entries/SponsorshipEntry.h>
+#include <xrpl/ledger/entries/TicketEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
@@ -883,8 +884,8 @@ Transactor::ticketDelete(
 {
     // Delete the Ticket, adjust the account root ticket count, and
     // reduce the owner count.
-    SLE::Pointer const sleTicket = view.peek(keylet::ticket(ticketIndex));
-    if (!sleTicket)
+    TicketEntryW ticket(ticketIndex, view, j);
+    if (!ticket)
     {
         // LCOV_EXCL_START
         JLOG(j.fatal()) << "Ticket disappeared from ledger.";
@@ -892,7 +893,7 @@ Transactor::ticketDelete(
         // LCOV_EXCL_STOP
     }
 
-    std::uint64_t const page{(*sleTicket)[sfOwnerNode]};
+    std::uint64_t const page{ticket->at(sfOwnerNode)};
     if (!view.dirRemove(keylet::ownerDir(account), page, ticketIndex, true))
     {
         // LCOV_EXCL_START
@@ -932,11 +933,11 @@ Transactor::ticketDelete(
     }
 
     // Update the Ticket owner's reserve.
-    decreaseOwnerCountForObject(view, sleAccount, sleTicket, 1, j);
+    decreaseOwnerCountForObject(view, sleAccount, ticket.mutableRawSle(), 1, j);
 
-    std::uint32_t const ticketSeq{(*sleTicket)[sfTicketSequence]};
+    std::uint32_t const ticketSeq{ticket->at(sfTicketSequence)};
 
-    view.erase(sleTicket);
+    ticket.eraseFromView();
 
     // Once the Ticket is gone, a TransactionProposal keyed to it can never
     // execute: its proposed transaction would fail with tefNO_TICKET. Clean
