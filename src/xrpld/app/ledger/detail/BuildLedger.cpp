@@ -14,20 +14,28 @@
 #include <xrpl/ledger/BuildReadView.h>
 #include <xrpl/ledger/CanonicalTXSet.h>
 #include <xrpl/ledger/Ledger.h>
+#include <xrpl/ledger/LedgerTiming.h>
 #include <xrpl/ledger/OpenView.h>
 #include <xrpl/ledger/entries/FeeSettingsEntry.h>
 #include <xrpl/nodestore/NodeObject.h>
 #include <xrpl/protocol/Indexes.h>  // IWYU pragma: keep
 #include <xrpl/protocol/LedgerHeader.h>
 #include <xrpl/protocol/Protocol.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/SystemParameters.h>  // IWYU pragma: keep
 #include <xrpl/protocol/TxFlags.h>
+#include <xrpl/protocol/TxFormats.h>
 #include <xrpl/tx/apply.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <map>
 #include <memory>
 #include <set>
+#include <sstream>
+#include <string>
+#include <utility>
 
 namespace xrpl {
 
@@ -46,7 +54,8 @@ buildLedgerImpl(
     NetClock::Duration closeResolution,
     Application& app,
     beast::Journal j,
-    ApplyTxs&& applyTxs)
+    ApplyTxs&& applyTxs,
+    bool const flushDirty = true)
 {
     auto built = std::make_shared<Ledger>(*parent, closeTime);
 
@@ -75,6 +84,7 @@ buildLedgerImpl(
     }
 
     built->updateSkipList();
+    if (flushDirty)
     {
         // Write the final version of all modified SHAMap
         // nodes to the node store to preserve the new LCL
@@ -269,6 +279,94 @@ buildLedger(
                 applyTransaction(app, accum, *tx.second, false, applyFlags, j);
             }
         });
+}
+
+LedgerVerifyDetail
+verifyLedgerTransition(
+    std::shared_ptr<Ledger const> const& parent,
+    std::shared_ptr<Ledger const> const& candidate,
+    Application& app,
+    beast::Journal j)
+{
+    if (!parent || !candidate || !parent->isImmutable() || !candidate->isImmutable())
+        return {false, "parent or candidate ledger is null or mutable"};
+
+    auto const& ph = parent->header();
+    auto const& ch = candidate->header();
+
+    if (ch.seq != ph.seq + 1)
+        return {false, "sequence mismatch"};
+    if (ch.parentHash != ph.hash)
+        return {false, "parentHash mismatch"};
+    if (ch.parentCloseTime != ph.closeTime)
+        return {false, "parentCloseTime mismatch"};
+    if (ch.closeTime <= ph.closeTime)
+        return {false, "closeTime does not advance past parentCloseTime"};
+    if ((ch.closeFlags & ~kSLcfNoConsensusTime) != 0)
+        return {false, "unknown closeFlags bits set"};
+
+    auto const expectedRes =
+        getNextLedgerTimeResolution(ph.closeTimeResolution, getCloseAgree(ph), ch.seq);
+    if (ch.closeTimeResolution != expectedRes)
+        return {false, "closeTimeResolution mismatch"};
+
+    std::map<std::uint32_t, std::shared_ptr<STTx const>> orderedTxns;
+    try
+    {
+        for (auto const& item : candidate->txMap())
+        {
+            auto txPair = candidate->txRead(item.key());
+            if (!txPair.first || !txPair.second ||
+                !txPair.second->isFieldPresent(sfTransactionIndex))
+                return {false, "malformed transaction or metadata entry in txMap"};
+
+            auto const txType = txPair.first->getTxnType();
+            if ((txType == ttAMENDMENT || txType == ttFEE) && !parent->isFlagLedger())
+                return {false, "system pseudo-transaction outside post-flag ledger"};
+
+            auto const txIndex = (*txPair.second)[sfTransactionIndex];
+            if (!orderedTxns.emplace(txIndex, std::move(txPair.first)).second)
+                return {false, "duplicate sfTransactionIndex in txMap"};
+        }
+
+        auto const rebuilt = buildLedgerImpl(
+            parent,
+            ch.closeTime,
+            ((ch.closeFlags & kSLcfNoConsensusTime) == 0),
+            ch.closeTimeResolution,
+            app,
+            j,
+            [&](OpenView& accum, std::shared_ptr<Ledger> const&) {
+                for (auto const& [idx, tx] : orderedTxns)
+                {
+                    if (tx->isFlag(tfInnerBatchTxn))
+                        continue;
+                    applyTransaction(app, accum, *tx, false, TapVerify, j);
+                }
+            },
+            /*flushDirty=*/false);
+
+        if (!rebuilt)
+            return {false, "replay failed to construct ledger"};
+
+        auto const& rh = rebuilt->header();
+        if (rh.hash != ch.hash)
+        {
+            std::ostringstream oss;
+            oss << "deterministic replay hash mismatch for seq=" << ch.seq
+                << " expected_hash=" << rh.hash << " got_hash=" << ch.hash
+                << " expected_acct=" << rh.accountHash << " got_acct=" << ch.accountHash
+                << " expected_tx=" << rh.txHash << " got_tx=" << ch.txHash
+                << " expected_drops=" << rh.drops.drops() << " got_drops=" << ch.drops.drops();
+            return {false, oss.str()};
+        }
+    }
+    catch (std::exception const& ex)
+    {
+        return {false, std::string("replay threw exception: ") + ex.what()};
+    }
+
+    return {true, {}};
 }
 
 }  // namespace xrpl

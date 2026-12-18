@@ -238,13 +238,16 @@ Change::applyAmendment()
         amendments.pushBack(amendment);
         amendmentObject->setFieldV256(sfAmendments, amendments);
 
-        ctx_.registry.get().getAmendmentTable().enable(amendment);
-
-        if (!ctx_.registry.get().getAmendmentTable().isSupported(amendment))
+        if ((ctx_.flags() & TapVerify) == TapNone)
         {
-            JLOG(j_.error()) << "Unsupported amendment " << amendment
-                             << " activated: server blocked.";
-            ctx_.registry.get().getOPs().setAmendmentBlocked();
+            ctx_.registry.get().getAmendmentTable().enable(amendment);
+
+            if (!ctx_.registry.get().getAmendmentTable().isSupported(amendment))
+            {
+                JLOG(j_.error()) << "Unsupported amendment " << amendment
+                                 << " activated: server blocked.";
+                ctx_.registry.get().getOPs().setAmendmentBlocked();
+            }
         }
 
         if (amendment == featureSmartEscrow)

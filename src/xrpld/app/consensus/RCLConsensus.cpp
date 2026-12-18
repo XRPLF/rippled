@@ -148,11 +148,18 @@ RCLConsensus::Adaptor::Adaptor(
 std::optional<RCLCxLedger>
 RCLConsensus::Adaptor::acquireLedger(LedgerHash const& hash)
 {
+    if (ledgerMaster_.isLedgerInvalid(hash))
+    {
+        JLOG(j_.error()) << "Refusing to acquire quarantined invalid consensus ledger " << hash;
+        return std::nullopt;
+    }
+
     // we need to switch the ledger we're working from
     auto const built = ledgerMaster_.getLedgerByHash(hash);
-    if (!built)
+    if (!built ||
+        (ledgerMaster_.getValidLedgerIndex() != 0 && !ledgerMaster_.isLedgerVerified(hash)))
     {
-        if (acquiringLedger_ != hash)
+        if (!built && acquiringLedger_ != hash)
         {
             // need to start acquiring the correct consensus LCL
             JLOG(j_.warn()) << "Need consensus ledger " << hash;
@@ -309,6 +316,12 @@ RCLConsensus::Adaptor::getPrevLedger(
     UInt256 netLgr = vals.getPreferred(
         RCLValidatedLedger{ledger.ledger, vals.adaptor().journal()},
         ledgerMaster_.getValidLedgerIndex());
+
+    if (ledgerMaster_.isLedgerInvalid(netLgr))
+    {
+        JLOG(j_.error()) << "Ignoring consensus switch to quarantined invalid ledger " << netLgr;
+        return ledger.id();
+    }
 
     if (netLgr != ledgerID)
     {
@@ -822,6 +835,11 @@ RCLConsensus::Adaptor::buildLCL(
     else
     {
         JLOG(j_.debug()) << "Consensus built new ledger";
+    }
+    if (ledgerMaster_.isLedgerVerified(previousLedger.id()) || previousLedger.seq() <= 1 ||
+        ledgerMaster_.getValidLedgerIndex() == 0)
+    {
+        ledgerMaster_.markLedgerVerified(built);
     }
     return RCLCxLedger{std::move(built)};
 }

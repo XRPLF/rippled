@@ -59,7 +59,7 @@ ApplyContext::apply(TER ter)
 void
 ApplyContext::addOrderBook(Book const& book)
 {
-    if ((flags_ & TapDryRun) == TapNone)
+    if ((flags_ & (TapDryRun | TapVerify)) == TapNone)
         registry.get().getOrderBookDB().addOrderBook(book);
 }
 

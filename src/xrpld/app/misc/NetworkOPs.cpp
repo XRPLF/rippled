@@ -2316,6 +2316,14 @@ NetworkOPsImp::checkLastClosedLedger(Overlay::PeerSequence const& peerList, UInt
     if (!switchLedgers)
         return false;
 
+    if (ledgerMaster_.isLedgerInvalid(closedLedger))
+    {
+        JLOG(journal_.error()) << "Refusing LCL jump to quarantined invalid ledger "
+                               << closedLedger;
+        networkClosed = ourClosed->header().hash;
+        return false;
+    }
+
     auto consensus = ledgerMaster_.getLedgerByHash(closedLedger);
 
     if (!consensus)
@@ -2326,7 +2334,9 @@ NetworkOPsImp::checkLastClosedLedger(Overlay::PeerSequence const& peerList, UInt
 
     if (consensus &&
         (!ledgerMaster_.canBeCurrent(consensus) ||
-         !ledgerMaster_.isCompatible(*consensus, journal_.debug(), "Not switching")))
+         !ledgerMaster_.isCompatible(*consensus, journal_.debug(), "Not switching") ||
+         (ledgerMaster_.getValidLedgerIndex() != 0 &&
+          !ledgerMaster_.isLedgerVerified(consensus->header().hash))))
     {
         // Don't switch to a ledger not on the validated chain
         // or with an invalid close time or sequence

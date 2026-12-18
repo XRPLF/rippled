@@ -13,6 +13,7 @@
 #include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/basics/RangeSet.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/UptimeClock.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -33,6 +34,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -270,6 +272,57 @@ public:
      */
     bool
     storeLedger(std::shared_ptr<Ledger const> ledger);
+
+    /**
+     * Record a ledger as cryptographically verified (locally built from a
+     * verified parent, established as the initial validated bootstrap anchor,
+     * or verified via deterministic replay) and trigger verification of any
+     * pending child ledgers waiting on it.
+     *
+     * @param ledger Verified immutable ledger.
+     */
+    void
+    markLedgerVerified(std::shared_ptr<Ledger const> const& ledger);
+
+    /**
+     * Quarantine a ledger hash that failed transition verification and
+     * transitively quarantine any pending descendants referencing it.
+     *
+     * @param hash Hash of the invalid ledger.
+     * @param reason Human-readable diagnostic reason.
+     */
+    void
+    markLedgerInvalid(LedgerHash const& hash, std::string const& reason);
+
+    /**
+     * Report whether @p hash is in the verified-ledger cache.
+     *
+     * @param hash Ledger hash to check.
+     * @return true if @p hash has been verified.
+     */
+    bool
+    isLedgerVerified(LedgerHash const& hash) const;
+
+    /**
+     * Report whether @p hash has been quarantined as invalid.
+     *
+     * @param hash Ledger hash to check.
+     * @return true if @p hash is quarantined.
+     */
+    bool
+    isLedgerInvalid(LedgerHash const& hash) const;
+
+    /**
+     * Verify an inbound peer ledger against its verified parent (or initiate a
+     * bounded ancestor walk back to the verified chain). Stores and returns
+     * true only once verified, or during cold-start bootstrap before the first
+     * validated ledger is established.
+     *
+     * @param ledger Immutable peer ledger to verify.
+     * @return true if @p ledger was stored and is safe to accept/advance.
+     */
+    bool
+    verifyAndStoreInboundLedger(std::shared_ptr<Ledger const> const& ledger);
 
     /**
      * A new ledger has been accepted as part of the trusted chain: mark it
@@ -1126,6 +1179,18 @@ private:
      * Time that the previous upgrade warning was issued.
      */
     TimeKeeper::time_point upgradeWarningPrevTime_;
+
+    static constexpr std::size_t kMaxVerifyCache = 2048;
+    static constexpr std::size_t kMaxPendingVerify = 64;
+    static constexpr LedgerIndex kMaxVerifyWalk = 64;
+
+    mutable std::mutex verifyMutex_;
+    HashSet<LedgerHash> verifiedLedgers_;
+    std::deque<LedgerHash> verifiedOrder_;
+    HashSet<LedgerHash> invalidLedgers_;
+    std::deque<LedgerHash> invalidOrder_;
+    HashMap<LedgerHash, std::vector<std::shared_ptr<Ledger const>>> pendingByParent_;
+    std::size_t pendingVerifyCount_{0};
 
 private:
     /**

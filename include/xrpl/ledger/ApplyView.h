@@ -53,6 +53,12 @@ enum ApplyFlags : std::uint32_t {
     // are skipped at proposal-creation time (On-Chain Cosigner spec
     // §5.3.1.2).
     TapProposal = 0x2000,
+
+    // Speculative deterministic replay verification of an inbound peer ledger.
+    // Enforces full consensus validation (including signature checks) without
+    // mutating global server state (OrderBookDB, AmendmentTable, or
+    // amendment-blocked status).
+    TapVerify = 0x4000,
 };
 
 /**
