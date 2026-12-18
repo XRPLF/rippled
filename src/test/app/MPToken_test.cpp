@@ -650,7 +650,7 @@ class MPToken_test : public beast::unit_test::Suite
                 // A universal flag such as tfFullyCanonicalSig changes nothing,
                 // so with fixCleanup3_6_0 a transaction carrying only that flag
                 // is rejected as a no-op.
-                auto const universalOnlyErr = [&]() -> TER {
+                auto const universalOnlyErr = [&] -> TER {
                     if (features[fixCleanup3_6_0])
                         return temMALFORMED;
                     if (features[featureSingleAssetVault] || features[featureDynamicMPT])
