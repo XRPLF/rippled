@@ -513,9 +513,9 @@ OverlayImpl::remove(std::shared_ptr<peer_finder::Slot> const& slot)
 
 // Well-known high-capacity servers to bootstrap from when [ips] and [ips_fixed] are empty.
 static constexpr auto kDefaultBootstrapIps = std::to_array<std::string_view>({
-    "r.ripple.com 51235",          // Ripple Labs Inc. - https://ripple.com
-    "hubs.xrpkuwait.com 51235",    // @Xrpkuwait - https://xrpkuwait.com
-    "hub.xrpl-commons.org 51235",  // XRPL Commons - https://xrpl-commons.org
+    "r.ripple.com 51235",                // Ripple Labs Inc. - https://ripple.com
+    "hubs.xrpkuwait.com 51235",          // @Xrpkuwait - https://xrpkuwait.com
+    "peers.hub.xrpl-commons.org 51235",  // XRPL Commons - https://xrpl-commons.org
 });
 
 // Resolved names without an explicit port get the default peer port.
