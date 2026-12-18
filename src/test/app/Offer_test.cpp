@@ -5695,8 +5695,10 @@ public:
         env(pay(gw, bob, eur(10)));
         env.close();
 
+        std::vector<Keylet> offerKeys;
         for (std::uint32_t i = 0; i < offerCount; ++i)
         {
+            offerKeys.push_back(keylet::offer(bob, SeqProxy::rawSequence(env.seq(bob))));
             env(offer(bob, usd(10), eur(10)));
             if (i % 100 == 99)
                 env.close();
@@ -5709,6 +5711,17 @@ public:
         env.close();
 
         env.require(Owners(bob, remaining + 1));
+
+        // The replay visits the recorded keys in key order, so the offers with
+        // the lowest keys are the ones that stay deleted.
+        std::ranges::sort(
+            offerKeys, [](Keylet const& a, Keylet const& b) { return a.key < b.key; });
+        for (std::uint32_t i = 0; i < offerCount; ++i)
+        {
+            BEAST_EXPECT(
+                static_cast<bool>(env.le(offerKeys[i])) ==
+                (fixEnabled && i >= kMaxPersistentDeletes));
+        }
     }
 
     void

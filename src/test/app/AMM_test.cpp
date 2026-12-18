@@ -30,10 +30,12 @@
 #include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
+#include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/protocol/AMMCore.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/AmountConversions.h>
@@ -59,6 +61,7 @@
 #include <array>
 #include <cassert>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
@@ -4885,9 +4888,22 @@ private:
             amm.withdrawAll(gw_);
             BEAST_EXPECT(amm.ammExists());
 
-            // AMMDelete has to be called twice to delete AMM.
+            auto const countTrustLines = [&] {
+                std::size_t count = 0;
+                forEachItem(*env.current(), amm.ammAccount(), [&](SLE::ConstRef sle) {
+                    if (sle->getType() == ltRIPPLE_STATE)
+                        ++count;
+                });
+                return count;
+            };
+            auto const linesBefore = countTrustLines();
+
+            // AMMDelete has to be called twice to delete AMM. The first call
+            // keeps its deletions despite the tec result.
             amm.ammDelete(alice_, Ter(tecINCOMPLETE));
             BEAST_EXPECT(amm.ammExists());
+            // The limit also counts the AMM entry that the cleanup skips.
+            BEAST_EXPECT(countTrustLines() == linesBefore - (kMaxDeletableAmmTrustLines - 1));
             // Deletes remaining trustlines and deletes AMM.
             amm.ammDelete(alice_);
             BEAST_EXPECT(!amm.ammExists());
