@@ -1,7 +1,6 @@
 #include <xrpl/rdb/SociDB.h>
 
 #include <tests/libxrpl/helpers/CaptureSink.h>
-#include <tests/libxrpl/helpers/PerfLogStub.h>
 #include <tests/libxrpl/helpers/TestServiceRegistry.h>
 
 #include <xrpl/basics/FileUtilities.h>
