@@ -128,9 +128,11 @@ CheckOptions:
   readability-identifier-naming.GlobalFunctionIgnoredRegexp: "^(to_string|hash_append|tuple_hash)$"
 
 HeaderFilterRegex: '^.*\.(h|hpp|ipp)$'
-# Skip headers reached via xrpl_isolate_headers' symlinks (<build-dir>/src/libxrpl/modules/xrpl.lib*/...).
+# Skip headers reached via xrpl_isolate_headers' symlinks,
+# both the modules' (<build-dir>/src/libxrpl/modules/xrpl.lib*/...)
+# and the test directories' (<build-dir>/src/tests/libxrpl/modules/xrpl.tests.*/...).
 # xrpl_verify_headers already checks each one under its real path,
 # so reporting it twice would also apply its fixes twice.
 # .ipp files are kept: they are only ever reached via the symlink.
-ExcludeHeaderFilterRegex: '^.*/modules/xrpl\.lib[^/]+/.*\.(h|hpp)$'
+ExcludeHeaderFilterRegex: '^.*/modules/xrpl\.(lib|tests\.)[^/]+/.*\.(h|hpp)$'
 WarningsAsErrors: "*"

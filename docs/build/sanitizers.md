@@ -110,6 +110,8 @@ The options that are compiled into a binary decide what a finding that is not su
 | MemorySanitizer            | `halt_on_error=true` | stops with status 1  |
 | ThreadSanitizer            | `halt_on_error=true` | stops with status 66 |
 
+In a Clang build that also has ThreadSanitizer, an UndefinedBehaviorSanitizer finding gives status 66.
+
 LeakSanitizer reports a leak when the process exits, and the AddressSanitizer option then makes
 the exit status 1.
 
@@ -158,7 +160,8 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 > job, see [above](#what-a-finding-does). The job uploads the test logs as the
 > `tsan-logs-<config>` artifact, which has the complete reports.
 >
-> The other TSan configs run in the Weekly workflow and on a manual run of the Trigger workflow.
+> The other TSan configs run in the Weekly workflow and on a manual run of the
+> Trigger workflow.
 
 > [!IMPORTANT]
 > Check lock order on Linux, where TSan reports

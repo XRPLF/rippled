@@ -203,30 +203,6 @@ def strip_sanitizers(reported: str, variant: str) -> str:
     return f"{version}+{'.'.join(tokens)}" if tokens else version
 
 
-def sanitizer_depends(name: str) -> str:
-    """The lines that a sanitizer package adds to the Depends field of control.in.
-
-    @param name The name of the package.
-    @return The line for SANITIZER_SYMBOLIZER, or nothing for a package without
-            a sanitizer.
-    """
-    if name.removeprefix(f"{BASE_NAME}-") not in SANITIZER_VARIANTS:
-        return ""
-    return f" {SANITIZER_SYMBOLIZER},"
-
-
-def sanitizer_lintian_overrides(name: str) -> str:
-    """The lines that a sanitizer package adds to lintian-overrides.in.
-
-    @param name The name of the package.
-    @return The override for its binaries, which keep their symbols, or nothing
-            for a package without a sanitizer.
-    """
-    if name.removeprefix(f"{BASE_NAME}-") not in SANITIZER_VARIANTS:
-        return ""
-    return f"{name}: unstripped-binary-or-object [usr/bin/*]"
-
-
 def deb_build_options(variant: str) -> str:
     """The DEB_BUILD_OPTIONS that a variant is built with.
 
@@ -347,11 +323,16 @@ def stage_debian(dest: Path, name: str) -> None:
         source, dest, ignore=shutil.ignore_patterns("*.in", *DEBIAN_PKG_FILES)
     )
 
+    is_sanitizer = name.removeprefix(f"{BASE_NAME}-") in SANITIZER_VARIANTS
     values = {
         "PKG": name,
         "VARIANT_FIELDS": "" if name == BASE_NAME else DEB_VARIANT_FIELDS,
-        "SANITIZER_DEPENDS": sanitizer_depends(name),
-        "SANITIZER_LINTIAN_OVERRIDES": sanitizer_lintian_overrides(name),
+        # A sanitizer package requires a symbolizer, and its binaries keep
+        # their symbols, which lintian reports.
+        "SANITIZER_DEPENDS": f" {SANITIZER_SYMBOLIZER}," if is_sanitizer else "",
+        "SANITIZER_LINTIAN_OVERRIDES": (
+            f"{name}: unstripped-binary-or-object [usr/bin/*]" if is_sanitizer else ""
+        ),
     }
     render(source / "control.in", dest / "control", values)
     render(source / "lintian-overrides.in", dest / f"{name}.lintian-overrides", values)

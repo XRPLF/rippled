@@ -91,6 +91,12 @@ repos:
         language: python
         files: ^(package/|cmake/)
         pass_filenames: false
+      - id: test-sanitizer-reports
+        name: test the sanitizer report scripts
+        entry: ./.github/scripts/test_sanitizer_reports.py
+        language: python
+        files: ^\.github/scripts/((sanitizer-report-pattern|limit-sanitizer-reports|report-sanitizer-findings)\.sh|test_sanitizer_reports\.py)$
+        pass_filenames: false
 
   - repo: https://github.com/pre-commit/mirrors-clang-format
     rev: 98ad4ddb9c057de2f5b9e93e44e6db959807d68c # frozen: v23.1.3

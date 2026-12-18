@@ -9,10 +9,14 @@ work="$(mktemp -d)"
 
 # Print a message and a log file, and stop.
 fail() {
-    cat "$2"
-    echo "$1" >&2
+    local message="$1" log="$2"
+    cat "${log}"
+    echo "${message}" >&2
     exit 1
 }
+
+# The pattern finds a report in the output of a process of the package.
+report='SUMMARY: [A-Za-z]+Sanitizer|runtime error:'
 
 # The package must work with the options and suppressions that are compiled in.
 if env | grep -E '^[A-Z]+SAN_OPTIONS='; then
@@ -23,16 +27,17 @@ fi
 # Fail if a process of the package crashed, stopped with a failure or has a report.
 # Usage: check <name> <status> <log>
 check() {
+    local name="$1" exit_status="$2" log="$3"
     # TSan exits with the status of a finding after a crash, and this line tells them apart.
-    if grep -E '[A-Za-z]+Sanitizer:DEADLYSIGNAL' "$3" >/dev/null; then
-        fail "The $1 crashed, and stopped with status $2." "$3"
+    if grep -E '[A-Za-z]+Sanitizer:DEADLYSIGNAL' "${log}" >/dev/null; then
+        fail "The ${name} crashed, and stopped with status ${exit_status}." "${log}"
     fi
-    if (($2 != 0)); then
-        fail "The $1 stopped with status $2." "$3"
+    if ((exit_status != 0)); then
+        fail "The ${name} stopped with status ${exit_status}." "${log}"
     fi
     # Every build stops at a finding, so a report with status 0 is an error.
-    if grep -E 'SUMMARY: [A-Za-z]+Sanitizer|runtime error:' "$3" >/dev/null; then
-        fail "The $1 has a report, and stopped with status $2." "$3"
+    if grep -E "${report}" "${log}" >/dev/null; then
+        fail "The ${name} has a report, and stopped with status ${exit_status}." "${log}"
     fi
 }
 
@@ -40,6 +45,8 @@ config=/etc/xrpld/xrpld.cfg
 xrpld --standalone --silent --conf "${config}" >"${work}/server.log" 2>&1 &
 server=$!
 answered=false
+# The client log must exist when the server stops before the first request.
+: >"${work}/client.log"
 while ((SECONDS < 240)) && kill -0 "${server}" 2>/dev/null; do
     client_status=0
     output="$(xrpld --conf "${config}" server_info 2>"${work}/client.log")" || client_status=$?
@@ -57,11 +64,15 @@ for ((second = 0; second < 60; second++)); do
     sleep 1
 done
 if kill -KILL "${server}" 2>/dev/null; then
+    # The client log can show the cause.
+    cat "${work}/client.log"
     fail "The server did not stop." "${work}/server.log"
 fi
 status=0
 wait "${server}" || status=$?
 if [[ "${answered}" == false ]]; then
+    # The client log can show the cause.
+    cat "${work}/client.log"
     fail "The server did not answer." "${work}/server.log"
 fi
 # The client is the same binary, so it can have a finding of its own.
@@ -119,7 +130,7 @@ for template in "${function}" "${source_file}"; do
     echo "${type}:${template}" >"${work}/test.supp"
     status=0
     env "${variable}=suppressions=${work}/test.supp" xrpld --sanitizer >"${work}/suppressed.log" 2>&1 || status=$?
-    if ((status != 0)) || grep -E 'SUMMARY: [A-Za-z]+Sanitizer|runtime error:' "${work}/suppressed.log"; then
+    if ((status != 0)) || grep -E "${report}" "${work}/suppressed.log"; then
         fail "The suppression ${type}:${template} did not match (status ${status})." "${work}/suppressed.log"
     fi
     echo "The suppression ${type}:${template} matched."

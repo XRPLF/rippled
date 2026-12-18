@@ -1,5 +1,7 @@
 #include <xrpl/protocol/STValidation.h>
 
+#include <tests/libxrpl/helpers/ThrowsOverflow.h>
+
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
@@ -14,7 +16,6 @@
 #include <xrpl/protocol/Serializer.h>
 
 #include <gtest/gtest.h>
-#include <helpers/ThrowsOverflow.h>
 
 #include <cstddef>
 #include <functional>
