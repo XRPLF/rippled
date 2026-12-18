@@ -432,8 +432,8 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
     rpm-build) is taken from the distro's archive rather than from nixpkgs.
 
     Two entries of one package type must not build the same package name. The
-    install-test and publish jobs download every package into one directory,
-    so one package would silently replace the other.
+    docker job downloads every package into one directory, so one package
+    would silently replace the other.
 
     @param linux The parsed linux.json.
     @param event The event to generate the packaging matrix for.

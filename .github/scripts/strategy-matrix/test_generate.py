@@ -284,6 +284,8 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
     for event in EVENTS:
         for entry in g.expand_linux_packaging(LINUX, event):
             assert entry.package_variant in build_pkg.VARIANTS, (event, entry)
+            # build_pkg.py packages a sanitizer build only as a DEB.
+            assert not entry.sanitizer or entry.package_type == "deb", (event, entry)
 
 
 def test_install_test_finds_the_package_and_its_sanitizer() -> None:
@@ -333,12 +335,15 @@ def test_no_suppression_hides_the_self_test_of_a_sanitizer_build() -> None:
     assert functions
     for function in functions:
         assert f"\n{function}()\n" in source, function
-    # A sanitizer sees the source file with its absolute path.
+    # A sanitizer sees the source file with its absolute path, and a function
+    # with its namespace.
     names = [
         path.group(1),
         str(SRC_DIR / path.group(1)),
         "runSanitizerSelfTest",
         *functions,
+        "xrpl::runSanitizerSelfTest()",
+        *(f"xrpl::(anonymous namespace)::{function}()" for function in functions),
     ]
 
     for file in sorted(SUPPRESSIONS_DIR.glob("*.supp")):
