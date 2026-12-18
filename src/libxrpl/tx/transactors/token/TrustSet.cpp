@@ -179,7 +179,7 @@ TrustSet::preclaim(PreclaimContext const& ctx)
         return temDST_IS_SRC;
 
     // This might be nullptr
-    auto const sleDst = AccountRootEntryR(uDstAccountID, ctx.view);
+    AccountRootEntryR const sleDst(uDstAccountID, ctx.view);
     if (!sleDst)
         return tecNO_DST;
 
@@ -316,7 +316,7 @@ TrustSet::doApply()
     // well. A person with no intention of using the gateway
     // could use the extra XRP for their own purposes.
 
-    auto sponsorExp = getTxReserveSponsor(ctx_.getApplyViewContext());
+    auto sponsorExp = getTxReserveSponsor(ctx_.getApplyViewContext(), j_);
     if (!sponsorExp)
         return sponsorExp.error();  // LCOV_EXCL_LINE
     auto& sponsorSle = *sponsorExp;
@@ -331,8 +331,7 @@ TrustSet::doApply()
     bool const freeTrustLine = !sponsorSle && (ownerCount(sle, j_) < 2);
     std::uint32_t const uOwnerCount = ownerCount(sle, j_);
     XRPAmount const reserveCreate(
-        (uOwnerCount < 2) ? XRPAmount(beast::kZero)
-                          : accountReserve(view(), sle, j_, {.ownerCountDelta = 1}));
+        (uOwnerCount < 2) ? XRPAmount(beast::kZero) : sle.reserve({.ownerCountDelta = 1}));
 
     std::uint32_t const uQualityIn(bQualityIn ? ctx_.tx.getFieldU32(sfQualityIn) : 0);
     std::uint32_t uQualityOut(bQualityOut ? ctx_.tx.getFieldU32(sfQualityOut) : 0);
@@ -350,7 +349,7 @@ TrustSet::doApply()
 
     auto const viewJ = ctx_.registry.get().getJournal("View");
 
-    auto sleDst = AccountRootEntryW(uDstAccountID, view());
+    AccountRootEntryW sleDst(uDstAccountID, view(), j_);
 
     if (!sleDst)
     {
@@ -519,8 +518,9 @@ TrustSet::doApply()
         bool bReserveIncrease = false;
 
         auto currentHighSponsor =
-            getLedgerEntryReserveSponsor(view(), sleRippleState, sfHighSponsor);
-        auto currentLowSponsor = getLedgerEntryReserveSponsor(view(), sleRippleState, sfLowSponsor);
+            getLedgerEntryReserveSponsor(view(), sleRippleState, j_, sfHighSponsor);
+        auto currentLowSponsor =
+            getLedgerEntryReserveSponsor(view(), sleRippleState, j_, sfLowSponsor);
 
         if (bSetAuth)
         {

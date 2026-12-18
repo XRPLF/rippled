@@ -214,9 +214,9 @@ removeSignersFromLedger(
         // LCOV_EXCL_STOP
     }
 
-    AccountRootEntryW accountSle(accountKeylet, view);
-    decreaseOwnerCountForObject(
-        view, accountSle, signers, removeFromOwnerCount, registry.getJournal("View"));
+    auto const viewJ = registry.getJournal("View");
+    AccountRootEntryW accountSle(accountKeylet, view, viewJ);
+    decreaseOwnerCountForObject(view, accountSle, signers, removeFromOwnerCount, viewJ);
 
     view.erase(signers);
 
@@ -311,7 +311,7 @@ SignerListSet::replaceSignerList()
             ctx_.registry, view(), accountKeylet, ownerDirKeylet, signerListKeylet, j_))
         return ter;
 
-    auto sle = AccountRootEntryW(accountKeylet, view());
+    AccountRootEntryW sle(accountKeylet, view(), ctx_.journal);
     if (!sle)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

@@ -125,7 +125,7 @@ SponsorshipSet::preclaim(PreclaimContext const& ctx)
     if (sponseeID == sponsorID)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
-    auto const sponsorAccSle = AccountRootEntryR(sponsorID, ctx.view);
+    AccountRootEntryR const sponsorAccSle(sponsorID, ctx.view);
     if (!sponsorAccSle)
         return tecNO_DST;
 
@@ -255,7 +255,7 @@ SponsorshipSet::doApply()
     if (sponseeID == sponsorID)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
-    auto sponsorAccSle = AccountRootEntryW(sponsorID, ctx_.view());
+    AccountRootEntryW sponsorAccSle(sponsorID, ctx_.view(), ctx_.journal);
     if (!sponsorAccSle)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -281,7 +281,7 @@ SponsorshipSet::doApply()
     auto const maxFee = ctx_.tx[~sfMaxFee];
     auto const remainingOwnerCountDelta = ctx_.tx[~sfRemainingOwnerCountDelta];
 
-    auto reserveSponsorAccSle = getTxReserveSponsor(ctx_.getApplyViewContext());
+    auto reserveSponsorAccSle = getTxReserveSponsor(ctx_.getApplyViewContext(), ctx_.journal);
     if (!reserveSponsorAccSle)
         return reserveSponsorAccSle.error();  // LCOV_EXCL_LINE
 

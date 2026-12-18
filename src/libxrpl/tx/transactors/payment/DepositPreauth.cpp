@@ -163,7 +163,7 @@ DepositPreauth::doApply()
     auto const applyViewContext = ctx_.getApplyViewContext();
     if (ctx_.tx.isFieldPresent(sfAuthorize))
     {
-        auto sleOwner = AccountRootEntryW(accountID_, view());
+        AccountRootEntryW sleOwner(accountID_, view(), j_);
         if (!sleOwner)
             return {tefINTERNAL};
 
@@ -208,7 +208,7 @@ DepositPreauth::doApply()
     }
     else if (ctx_.tx.isFieldPresent(sfAuthorizeCredentials))
     {
-        auto sleOwner = AccountRootEntryW(accountID_, view());
+        AccountRootEntryW sleOwner(accountID_, view(), j_);
         if (!sleOwner)
             return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -291,7 +291,7 @@ DepositPreauth::removeFromLedger(ApplyView& view, UInt256 const& preauthIndex, b
     }
 
     // If we succeeded, update the DepositPreauth owner's reserve.
-    auto sleOwner = AccountRootEntryW(account, view);
+    AccountRootEntryW sleOwner(account, view, j);
     if (!sleOwner)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

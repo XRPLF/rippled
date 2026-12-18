@@ -124,7 +124,7 @@ MPTokenIssuanceCreate::create(
     beast::Journal journal,
     MPTCreateArgs const& args)
 {
-    auto acct = AccountRootEntryW(args.account, ctx.view);
+    AccountRootEntryW acct(args.account, ctx.view, journal);
     if (!acct)
         return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
 

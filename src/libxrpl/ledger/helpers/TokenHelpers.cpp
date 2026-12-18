@@ -780,9 +780,9 @@ directSendNoFeeIOU(
         // Sender quality out is 0.
         {
             // Clear the reserve of the sender, possibly delete the line!
-            AccountRootEntryW senderSle(uSenderID, view);
+            AccountRootEntryW senderSle(uSenderID, view, j);
             auto currentSponsor = getLedgerEntryReserveSponsor(
-                view, sleRippleState, !bSenderHigh ? sfLowSponsor : sfHighSponsor);
+                view, sleRippleState, j, !bSenderHigh ? sfLowSponsor : sfHighSponsor);
             decreaseOwnerCount(view, senderSle, sponsorPtr(currentSponsor), 1, j);
 
             removeSponsorFromLedgerEntry(

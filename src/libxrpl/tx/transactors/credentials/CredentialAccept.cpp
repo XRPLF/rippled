@@ -88,13 +88,13 @@ CredentialAccept::doApply()
     AccountID const issuer{ctx_.tx[sfIssuer]};
 
     // Both exist as credential object exist itself (checked in preclaim)
-    auto sleSubject = AccountRootEntryW(accountID_, view());
-    auto sleIssuer = AccountRootEntryW(issuer, view());
+    AccountRootEntryW sleSubject(accountID_, view(), j_);
+    AccountRootEntryW sleIssuer(issuer, view(), j_);
 
     if (!sleSubject || !sleIssuer)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
-    auto txSponsorSle = getTxReserveSponsor(ctx_.getApplyViewContext());
+    auto txSponsorSle = getTxReserveSponsor(ctx_.getApplyViewContext(), j_);
     if (!txSponsorSle)
         return txSponsorSle.error();  // LCOV_EXCL_LINE
 

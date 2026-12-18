@@ -682,16 +682,20 @@ AMMWithdraw::withdraw(
                 reserveHandling == ReserveHandling::IgnoreReserve)
                 return tesSUCCESS;
 
-            auto sleAccount = AccountRootEntryW(account, view);
+            AccountRootEntryW sleAccount(account, view, journal);
             if (!sleAccount)
-                return tecINTERNAL;  // LCOV_EXCL_LINE
+            {
+                // LCOV_EXCL_START
+                UNREACHABLE("xrpl::AMMWithdraw::withdraw : account root does not exist");
+                return tecINTERNAL;
+                // LCOV_EXCL_STOP
+            }
 
             auto const balance = (*sleAccount)[sfBalance]->xrp();
             // See also TrustSet::doApply() and MPTokenAuthorize::authorize()
             XRPAmount const reserve(
-                (ownerCount(sleAccount, journal) < 2)
-                    ? XRPAmount(beast::kZero)
-                    : accountReserve(view, sleAccount, journal, {.ownerCountDelta = 1}));
+                (ownerCount(sleAccount, journal) < 2) ? XRPAmount(beast::kZero)
+                                                      : sleAccount.reserve({.ownerCountDelta = 1}));
 
             auto const balanceAdj = std::max(priorBalance, balance);
             if (balanceAdj < reserve)

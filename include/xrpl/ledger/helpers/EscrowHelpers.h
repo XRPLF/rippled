@@ -52,7 +52,10 @@ escrowDestNotAccountResult(ApplyViewContext ctx, SLE::ConstRef sleDest)
 {
     if (sleDest->getAccountID(sfAccount) == ctx.tx[sfAccount])
     {
-        if (auto const sponsor = getTxReserveSponsor(ctx); !sponsor)
+        // Only the error is read, so the sponsor entry needs no journal.
+        if (auto const sponsor =
+                getTxReserveSponsor(ctx, beast::Journal{beast::Journal::getNullSink()});
+            !sponsor)
             return sponsor.error();  // LCOV_EXCL_LINE
     }
     return tefINTERNAL;

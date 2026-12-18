@@ -170,7 +170,7 @@ LoanBrokerDelete::doApply()
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     }
 
-    auto owner = AccountRootEntryW(accountID_, view());
+    AccountRootEntryW owner(accountID_, view(), j_);
     if (!owner)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 

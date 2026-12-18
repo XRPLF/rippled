@@ -362,7 +362,7 @@ updateTrustLine(
     if (!state)
         return false;
 
-    auto sle = AccountRootEntryW(sender, view);
+    AccountRootEntryW sle(sender, view, j);
     if (!sle)
         return false;
 
@@ -389,8 +389,8 @@ updateTrustLine(
     {
         // VFALCO Where is the line being deleted?
         // Clear the reserve of the sender, possibly delete the line!
-        auto currentSponsor =
-            getLedgerEntryReserveSponsor(view, state, bSenderHigh ? sfHighSponsor : sfLowSponsor);
+        auto currentSponsor = getLedgerEntryReserveSponsor(
+            view, state, j, bSenderHigh ? sfHighSponsor : sfLowSponsor);
         decreaseOwnerCount(view, sle, sponsorPtr(currentSponsor), 1, j);
 
         // Clear reserve flag.
@@ -741,7 +741,7 @@ removeEmptyHolding(
 {
     if (issue.native())
     {
-        auto const sle = AccountRootEntryR(accountID, ctx.view);
+        AccountRootEntryR const sle(accountID, ctx.view);
         if (!sle)
             return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -766,12 +766,13 @@ removeEmptyHolding(
     if (line->isFlag(lsfLowReserve))
     {
         // Clear reserve for low account.
-        auto sleLowAccount =
-            AccountRootEntryW(line->getFieldAmount(sfLowLimit).getIssuer(), ctx.view);
+        AccountRootEntryW sleLowAccount(
+            line->getFieldAmount(sfLowLimit).getIssuer(), ctx.view, journal);
         if (!sleLowAccount)
             return tecINTERNAL;  // LCOV_EXCL_LINE
 
-        auto currentLowSponsor = getLedgerEntryReserveSponsor(ctx.view, line, sfLowSponsor);
+        auto currentLowSponsor =
+            getLedgerEntryReserveSponsor(ctx.view, line, journal, sfLowSponsor);
 
         decreaseOwnerCount(ctx.view, sleLowAccount, sponsorPtr(currentLowSponsor), 1, journal);
         // It's not really necessary to clear the reserve flag, since the line
@@ -784,12 +785,13 @@ removeEmptyHolding(
     if (line->isFlag(lsfHighReserve))
     {
         // Clear reserve for high account.
-        auto sleHighAccount =
-            AccountRootEntryW(line->getFieldAmount(sfHighLimit).getIssuer(), ctx.view);
+        AccountRootEntryW sleHighAccount(
+            line->getFieldAmount(sfHighLimit).getIssuer(), ctx.view, journal);
         if (!sleHighAccount)
             return tecINTERNAL;  // LCOV_EXCL_LINE
 
-        auto currentHighSponsor = getLedgerEntryReserveSponsor(ctx.view, line, sfHighSponsor);
+        auto currentHighSponsor =
+            getLedgerEntryReserveSponsor(ctx.view, line, journal, sfHighSponsor);
 
         decreaseOwnerCount(ctx.view, sleHighAccount, sponsorPtr(currentHighSponsor), 1, journal);
         // It's not really necessary to clear the reserve flag, since the line
@@ -821,8 +823,8 @@ deleteAMMTrustLine(
     auto const& [low, high] = std::minmax(
         sleState->getFieldAmount(sfLowLimit).getIssuer(),
         sleState->getFieldAmount(sfHighLimit).getIssuer());
-    auto sleLow = AccountRootEntryW(low, view);
-    auto sleHigh = AccountRootEntryW(high, view);
+    AccountRootEntryW sleLow(low, view, j);
+    AccountRootEntryW sleHigh(high, view, j);
     if (!sleLow || !sleHigh)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
@@ -842,7 +844,7 @@ deleteAMMTrustLine(
         return terNO_AMM;
 
     auto sponsorSle =
-        getLedgerEntryReserveSponsor(view, sleState, !ammLow ? sfLowSponsor : sfHighSponsor);
+        getLedgerEntryReserveSponsor(view, sleState, j, !ammLow ? sfLowSponsor : sfHighSponsor);
 
     if (auto const ter =
             trustDelete(view, sleState, low, high, j, {.eraseMode = options.eraseMode});

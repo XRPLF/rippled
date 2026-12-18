@@ -66,7 +66,7 @@ OracleSet::preflight(PreflightContext const& ctx)
 TER
 OracleSet::preclaim(PreclaimContext const& ctx)
 {
-    auto const sleSetter = AccountRootEntryR(ctx.tx.getAccountID(sfAccount), ctx.view);
+    AccountRootEntryR const sleSetter(ctx.tx.getAccountID(sfAccount), ctx.view, ctx.j);
     if (!sleSetter)
     {
         // checkSeqProxy runs before preclaim and returns terNO_ACCOUNT for a missing account.
@@ -179,8 +179,7 @@ OracleSet::preclaim(PreclaimContext const& ctx)
     if (pairs.size() > kMaxOracleDataSeries)
         return tecARRAY_TOO_LARGE;
 
-    auto const reserve =
-        accountReserve(ctx.view, sleSetter, ctx.j, {.ownerCountDelta = adjustReserve});
+    auto const reserve = sleSetter.reserve({.ownerCountDelta = adjustReserve});
     auto const& balance = sleSetter->getFieldAmount(sfBalance);
 
     if (balance < reserve)
@@ -194,7 +193,7 @@ adjustOracleOwnerCount(ApplyContext& ctx, int count)
 {
     XRPL_ASSERT(std::abs(count) <= 2, "xrpl::adjustOracleOwnerCount : abs(counter) <= 2");
 
-    auto sleAccount = AccountRootEntryW(ctx.tx[sfAccount], ctx.view());
+    AccountRootEntryW sleAccount(ctx.tx[sfAccount], ctx.view(), ctx.journal);
     if (!sleAccount)
     {
         // The source account pays the fee and consumes the sequence before doApply.

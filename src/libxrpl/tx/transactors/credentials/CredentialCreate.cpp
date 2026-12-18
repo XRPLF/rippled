@@ -135,7 +135,7 @@ CredentialCreate::doApply()
         sleCred->setFieldU32(sfExpiration, *optExp);
     }
 
-    auto sleIssuer = AccountRootEntryW(accountID_, view());
+    AccountRootEntryW sleIssuer(accountID_, view(), j_);
     if (!sleIssuer)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

@@ -123,7 +123,7 @@ deleteProposal(ApplyView& view, SLE::Pointer const& sleProposal, beast::Journal 
         // LCOV_EXCL_STOP
     }
 
-    auto sleOwner = AccountRootEntryW(owner, view);
+    AccountRootEntryW sleOwner(owner, view, j);
     if (!sleOwner)
     {
         // LCOV_EXCL_START

@@ -47,7 +47,7 @@ DIDDelete::deleteSLE(ApplyView& view, SLE::Pointer sle, AccountID const owner, b
         // LCOV_EXCL_STOP
     }
 
-    auto sleOwner = AccountRootEntryW(owner, view);
+    AccountRootEntryW sleOwner(owner, view, j);
     if (!sleOwner)
         return tecINTERNAL;  // LCOV_EXCL_LINE
 

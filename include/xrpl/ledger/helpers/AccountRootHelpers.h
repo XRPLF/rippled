@@ -46,32 +46,22 @@ isGlobalFrozen(ReadView const& view, AccountID const& issuer);
 [[nodiscard]] XRPAmount
 xrpLiquid(ReadView const& view, AccountID const& id, std::int32_t ownerCountAdj, beast::Journal j);
 
-struct Adjustment
-{
-    std::int32_t ownerCountDelta = 0;
-    std::int32_t accountCountDelta = 0;
-};
+namespace detail {
 
 /**
- * Returns the account reserve, in drops.
+ * Returns the number of account reserves funded by this account: 1 for itself
+ * (0 if sponsored by another account) plus the count of accounts it sponsors.
+ * Shared by AccountRootEntry::reserve() and xrpLiquid().
  *
- * The reserve is calculated as:
- * (ownerCount + "sponsoring object count" - "sponsored object count" + additionalOwnerCount) *
- * increment + (1 if not sponsored account + sponsoringAccountCount) * "reserve base"
- *
- * @param view The ledger view to read from
- * @param sle The ledger entry for the account
+ * @param sle The account entry
+ * @param accountCountAdj Positive to add to the count, negative to reduce it
  * @param j Journal for logging
- * @param adj Adjustment to the owner/account count (default: 0/0). Positive to add, negative to
- * subtract.
- * @return The account reserve amount in drops
+ * @return The account count, clamped to the range of std::uint32_t
  */
-[[nodiscard]] XRPAmount
-accountReserve(
-    ReadView const& view,
-    AccountRootEntryR const& sle,
-    beast::Journal j,
-    Adjustment adj = {});
+std::uint32_t
+accountCountImpl(AccountRootEntryR const& sle, std::int32_t accountCountAdj, beast::Journal j);
+
+}  // namespace detail
 
 /**
  * Convenience overload that accepts AccountID instead of SLE.
@@ -84,9 +74,13 @@ accountReserve(
  * @return The account reserve amount in drops
  */
 [[nodiscard]] inline XRPAmount
-accountReserve(ReadView const& view, AccountID const& id, beast::Journal j, Adjustment adj = {})
+accountReserve(
+    ReadView const& view,
+    AccountID const& id,
+    beast::Journal j,
+    ReserveAdjustment adj = {})
 {
-    return accountReserve(view, AccountRootEntryR(id, view), j, adj);
+    return AccountRootEntryR(id, view, j).reserve(adj);
 }
 
 /**
@@ -109,7 +103,7 @@ checkReserve(
     AccountRootEntryR const& accSle,
     XRPAmount accBalance,
     std::optional<AccountRootEntryR> const& sponsorSle,
-    Adjustment adj,
+    ReserveAdjustment adj,
     beast::Journal j,
     TER insufReserveCode = tecINSUFFICIENT_RESERVE);
 
@@ -135,7 +129,7 @@ checkReserve(
     ApplyViewContext ctx,
     AccountRootEntryR const& accSle,
     XRPAmount accBalance,
-    Adjustment adj,
+    ReserveAdjustment adj,
     beast::Journal j = beast::Journal{beast::Journal::getNullSink()});
 
 /**
@@ -210,7 +204,7 @@ increaseOwnerCount(
     std::uint32_t count,
     beast::Journal j)
 {
-    AccountRootEntryW accountSle(account, view);
+    AccountRootEntryW accountSle(account, view, j);
     std::optional<AccountRootEntryW> sponsorSle;
     // A sponsor account that does not exist counts as no sponsor.
     if (sponsor && AccountRootEntryW(*sponsor, view).exists())
@@ -257,7 +251,7 @@ decreaseOwnerCount(
     std::uint32_t count,
     beast::Journal j)
 {
-    AccountRootEntryW accountSle(account, view);
+    AccountRootEntryW accountSle(account, view, j);
     std::optional<AccountRootEntryW> sponsorSle;
     // A sponsor account that does not exist counts as no sponsor.
     if (sponsor && AccountRootEntryW(*sponsor, view).exists())
@@ -304,7 +298,7 @@ decreaseOwnerCountForObject(
     std::uint32_t count,
     beast::Journal j)
 {
-    AccountRootEntryW accountSle(account, view);
+    AccountRootEntryW accountSle(account, view, j);
     decreaseOwnerCountForObject(view, accountSle, objectSle, count, j);
 }
 

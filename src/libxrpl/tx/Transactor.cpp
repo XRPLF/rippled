@@ -644,7 +644,7 @@ Transactor::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
 
         if (feePayer.type == FeePayerType::SponsorCoSigned)
         {
-            auto const sponsorReserve = accountReserve(ctx.view, payer, ctx.j);
+            auto const sponsorReserve = payer.reserve();
             maxSpendable = payer->getFieldAmount(sfBalance).xrp() - sponsorReserve;
         }
         else
@@ -710,7 +710,7 @@ Transactor::payFee()
     XRPAmount spendable = balance;
     if (feePayer.type == FeePayerType::SponsorCoSigned)
     {
-        auto const sponsorReserve = accountReserve(view(), AccountRootEntryR(sle, view(), j_), j_);
+        auto const sponsorReserve = AccountRootEntryR(sle, view(), j_).reserve();
         // max(balance - reserve, 0) with overflow handling
         spendable = balance > sponsorReserve ? balance - sponsorReserve : beast::kZero;
     }
@@ -906,7 +906,7 @@ Transactor::ticketDelete(
 
     // Update the account root's TicketCount.  If the ticket count drops to
     // zero remove the (optional) field.
-    auto sleAccount = AccountRootEntryW(account, view);
+    AccountRootEntryW sleAccount(account, view, j);
     if (!sleAccount)
     {
         // LCOV_EXCL_START
@@ -1453,8 +1453,7 @@ Transactor::reset(XRPAmount fee)
     XRPAmount spendable = balance;
     if (feePayer.type == FeePayerType::SponsorCoSigned)
     {
-        auto const sponsorReserve =
-            accountReserve(view(), AccountRootEntryR(payerSle, view(), j_), j_);
+        auto const sponsorReserve = AccountRootEntryR(payerSle, view(), j_).reserve();
         // max(balance - reserve, 0) with overflow handling
         spendable = balance > sponsorReserve ? balance - sponsorReserve : beast::kZero;
     }

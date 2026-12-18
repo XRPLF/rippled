@@ -114,7 +114,7 @@ CheckCash::preclaim(PreclaimContext const& ctx)
     }
     {
         auto const sleSrc = AccountRootEntryR(srcId, ctx.view);
-        auto const sleDst = AccountRootEntryR(dstId, ctx.view);
+        AccountRootEntryR const sleDst(dstId, ctx.view);
         if (!sleSrc || !sleDst)
         {
             // If the check exists this should never occur.
@@ -319,7 +319,7 @@ CheckCash::doApply()
         // LCOV_EXCL_STOP
     }
 
-    auto const sponsorCheckSle = getLedgerEntryReserveSponsor(psb, sleCheck.rawSle());
+    auto const sponsorCheckSle = getLedgerEntryReserveSponsor(psb, sleCheck.rawSle(), j_);
 
     // Preclaim already checked that source has at least the requested
     // funds.
@@ -412,7 +412,7 @@ CheckCash::doApply()
             };
 
             auto applyViewContext = ApplyViewContext({.view = psb, .tx = ctx_.tx});
-            auto sponsorSle = getTxReserveSponsor(applyViewContext);
+            auto sponsorSle = getTxReserveSponsor(applyViewContext, j_);
             if (!sponsorSle)
                 return sponsorSle.error();  // LCOV_EXCL_LINE
 
