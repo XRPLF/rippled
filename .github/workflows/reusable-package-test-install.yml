@@ -63,8 +63,7 @@ jobs:
           PACKAGE_TYPE: ${{ inputs.package_type }}
         run: |
           # The version follows the name, separated by '_' in a DEB and '-' in an
-          # RPM. Requiring a digit after it is what keeps 'xrpld' from picking up
-          # another package, such as 'xrpld-assert'.
+          # RPM, and starts with a digit.
           pattern="${PACKAGE_NAME}[_-][0-9]*.${PACKAGE_TYPE}"
           package="$(find "${PACKAGE_DIR}" -type f -name "${pattern}" -print -quit)"
           test -n "${package}" || {
