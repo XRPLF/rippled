@@ -141,6 +141,48 @@ MPTokenEntry<ViewT>::lockEscrow(STAmount const& amount)
     return tesSUCCESS;
 }
 
+template <typename ViewT>
+TER
+MPTokenEntry<ViewT>::unlockEscrow(STAmount const& grossAmount)
+    requires Base::kIsWritable
+{
+    auto const j = this->journal();
+    auto const& mptIssue = grossAmount.get<MPTIssue>();
+    AccountID const holder = this->sleRef().at(sfAccount);
+
+    if (!this->sleRef().isFieldPresent(sfLockedAmount))
+    {  // LCOV_EXCL_START
+        JLOG(j.error()) << "MPTokenEntry::unlockEscrow: no locked amount in MPToken for "
+                        << to_string(holder);
+        UNREACHABLE("xrpl::MPTokenEntry::unlockEscrow : no locked amount");
+        return tecINTERNAL;
+    }  // LCOV_EXCL_STOP
+
+    std::uint64_t const locked = this->sleRef().at(sfLockedAmount);
+    auto const delta = grossAmount.mpt().value();
+
+    // Underflow check for subtraction.
+    if (!canSubtract(STAmount(mptIssue, locked), STAmount(mptIssue, delta)))
+    {  // LCOV_EXCL_START
+        JLOG(j.error()) << "MPTokenEntry::unlockEscrow: insufficient locked amount for "
+                        << to_string(holder) << ": " << locked << " < " << delta;
+        UNREACHABLE("xrpl::MPTokenEntry::unlockEscrow : insufficient locked amount");
+        return tecINTERNAL;
+    }  // LCOV_EXCL_STOP
+
+    auto const newLocked = locked - delta;
+    if (newLocked == 0)
+    {
+        this->sleRef().makeFieldAbsent(sfLockedAmount);
+    }
+    else
+    {
+        this->sleRef().setFieldU64(sfLockedAmount, newLocked);
+    }
+    this->updateInView();
+    return tesSUCCESS;
+}
+
 template class MPTokenEntry<ReadView>;
 template class MPTokenEntry<ApplyView>;
 
