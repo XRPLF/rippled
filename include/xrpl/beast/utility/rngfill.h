@@ -37,11 +37,7 @@ void
 rngfill(std::array<std::uint8_t, N>& a, Generator& g)
     requires(N % sizeof(typename Generator::result_type) == 0)
 {
-    using ResultType = Generator::result_type;
-    auto i = N / sizeof(ResultType);
-    auto* p = reinterpret_cast<ResultType*>(a.data());
-    while (i--)
-        *p++ = g();
+    rngfill(a.data(), a.size(), g);
 }
 
 }  // namespace beast
