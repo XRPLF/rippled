@@ -2483,17 +2483,20 @@ private:
                         env(tx);
                         env.close();
                     }
-                    // Behavioral shift introduced by share inheritance:
-                    // before fixCleanup3_2_0 this share Payment succeeded
-                    // and the underlying IOU's NoRipple restriction surfaced
-                    // only later on Charlie's withdrawal (terNO_RIPPLE).
-                    // Post-amendment, canTransfer reads the share's
-                    // sfReferenceHolding and dispatches to the underlying IOU;
-                    // rippling is disabled between owner and charlie so the
-                    // share payment itself is now blocked. tecPATH_DRY is
-                    // the path-find layer's translation of the underlying
-                    // terNO_RIPPLE under featureMPTokensV2.
-                    env(pay(owner, charlie, shares(100)), Ter{tecPATH_DRY});
+                    // The share follows the vault's IOU. Rippling is enabled
+                    // on owner's line, so the share moves in both directions,
+                    // as the IOU does.
+                    env(pay(owner, charlie, shares(100)));
+                    env.close();
+
+                    // Charlie cannot redeem: rippling is disabled on his line
+                    // and on the vault's.
+                    env(vault.withdraw(
+                            {.depositor = charlie, .id = keylet.key, .amount = shares(100)}),
+                        Ter{terNO_RIPPLE});
+                    env.close();
+
+                    env(pay(charlie, owner, shares(100)));
                     env.close();
                 }
 

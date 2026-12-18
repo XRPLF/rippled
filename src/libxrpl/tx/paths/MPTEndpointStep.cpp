@@ -369,7 +369,8 @@ MPTEndpointPaymentStep::check(StrandContext const& ctx, SLE::ConstRef sleSrc) co
             if (isFrozen(ctx.view, holder, mptIssue_))
                 return tecLOCKED;
 
-            if (auto const ter = canTransfer(ctx.view, mptIssue_, holder, ctx.strandDst);
+            // A vault share follows its asset, which depends on the sender and the recipient.
+            if (auto const ter = canTransfer(ctx.view, mptIssue_, ctx.strandSrc, ctx.strandDst);
                 !isTesSuccess(ter))
                 return ter;
         }
