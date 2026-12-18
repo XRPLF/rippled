@@ -134,8 +134,7 @@ isFrozen(
 {
     if (isXRP(currency))
         return false;
-    auto const sleIssuer = AccountRootEntryR(issuer, view);
-    if (sleIssuer && sleIssuer->isFlag(lsfGlobalFreeze))
+    if (AccountRootEntryR(issuer, view).isGlobalFrozen())
         return true;
     if (issuer != account)
     {

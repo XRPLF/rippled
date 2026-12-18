@@ -1,7 +1,10 @@
 #include <xrpl/ledger/entries/AccountRootEntry.h>
 
 #include <xrpl/basics/Log.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/safe_cast.h>
+#include <xrpl/beast/utility/Journal.h>
+#include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OwnerCounts.h>
@@ -11,12 +14,16 @@
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
+#include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/SField.h>
+#include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STTx.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <expected>
 #include <limits>
 
 namespace xrpl {
@@ -176,6 +183,42 @@ AccountRootEntry<ViewT>::checkReserve(
         return sponsorExp.error();  // LCOV_EXCL_LINE
 
     return checkReserve(ctx, accBalance, sponsorPtr(*sponsorExp), adj);
+}
+
+template <typename ViewT>
+XRPAmount
+AccountRootEntry<ViewT>::xrpLiquid(std::int32_t ownerCountAdj) const
+{
+    if (!this->exists())
+        return beast::kZero;
+
+    auto const& view = this->readView();
+    auto const j = this->journal();
+    AccountID const id = this->sleRef().at(sfAccount);
+
+    // Return the balance minus the reserve.
+    std::uint32_t const currentOwnerCount = detail::confineOwnerCount(
+        view.ownerCountHook(id, OwnerCounts(this->rawSle())).count(), ownerCountAdj);
+    std::uint32_t const currentAccountCount = detail::accountCountImpl(*this, 0, j);
+
+    // Pseudo-accounts have no reserve requirement.
+    auto const reserve = isPseudoAccount()
+        ? XRPAmount{0}
+        : view.fees().accountReserve(currentOwnerCount, currentAccountCount);
+
+    STAmount const fullBalance = this->sleRef().at(sfBalance);
+
+    auto const balance = view.balanceHookIOU(id, xrpAccount(), fullBalance);
+
+    STAmount const amount = (balance < reserve) ? STAmount{0} : balance - reserve;
+
+    JLOG(j.trace()) << "AccountRootEntry::xrpLiquid:" << " account=" << to_string(id)
+                    << " amount=" << amount.getFullText()
+                    << " fullBalance=" << fullBalance.getFullText()
+                    << " balance=" << balance.getFullText() << " reserve=" << reserve
+                    << " ownerCount=" << currentOwnerCount << " ownerCountAdj=" << ownerCountAdj;
+
+    return amount.xrp();
 }
 
 template <typename ViewT>
@@ -343,6 +386,55 @@ AccountRootEntry<ViewT>::decreaseOwnerCount(
         return;  // LCOV_EXCL_LINE
 
     adjustOwnerCountSigned(sponsor, -unsafeCast<std::int32_t>(count));
+}
+
+template <typename ViewT>
+std::expected<AccountRootEntry<ApplyView>, TER>
+AccountRootEntry<ViewT>::createPseudoAccount(
+    ApplyView& view,
+    UInt256 const& pseudoOwnerKey,
+    SField const& ownerField,
+    beast::Journal j)
+    requires Base::kIsWritable
+{
+    [[maybe_unused]]
+    auto const& fields = getPseudoAccountFields();
+    XRPL_ASSERT(
+        std::count_if(
+            fields.begin(),
+            fields.end(),
+            [&ownerField](SField const* sf) -> bool { return *sf == ownerField; }) == 1,
+        "xrpl::AccountRootEntry::createPseudoAccount : valid owner field");
+
+    auto const accountId = pseudoAccountAddress(view, pseudoOwnerKey);
+    if (accountId == beast::kZero)
+        return std::unexpected(tecDUPLICATE);
+
+    // Create pseudo-account.
+    AccountRootEntry<ApplyView> account(accountId, view, j);
+    account.newSle();
+    account->setAccountID(sfAccount, accountId);
+    account->setFieldAmount(sfBalance, STAmount{});
+
+    // Pseudo-accounts can't submit transactions. With featureSingleAssetVault or
+    // featureLendingProtocol, the sequence number is 0, which makes them easier to spot and
+    // verify and adds an extra level of protection. Without them, it is the ledger sequence.
+    std::uint32_t const seqno =                           //
+        view.rules().enabled(featureSingleAssetVault) ||  //
+            view.rules().enabled(featureLendingProtocol)  //
+        ? 0                                               //
+        : view.seq();
+    account->setFieldU32(sfSequence, seqno);
+    // Ignore reserves requirement, disable the master key, allow default
+    // rippling, and enable deposit authorization to prevent payments into
+    // pseudo-account.
+    account->setFieldU32(sfFlags, lsfDisableMaster | lsfDefaultRipple | lsfDepositAuth);
+    // Link the pseudo-account with its owner object.
+    account->setFieldH256(ownerField, pseudoOwnerKey);
+
+    account.insertIntoView();
+
+    return account;
 }
 
 template class AccountRootEntry<ReadView>;
