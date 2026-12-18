@@ -27,6 +27,7 @@
 #include <boost/endian/conversion.hpp>
 
 #include <openssl/core_names.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 
 #include <array>
@@ -598,6 +599,56 @@ operator ResultType() noexcept
 namespace {
 
 /**
+ * @brief The errors in the OpenSSL error queue of the calling thread.
+ */
+struct OpenSslErrors
+{
+    /**
+     * The text of all errors, in the order they were raised, or an empty string if none.
+     */
+    std::string text;
+
+    /**
+     * True if one of the errors says that a memory allocation failed.
+     */
+    bool outOfMemory = false;
+};
+
+/**
+ * @brief Remove all errors from the OpenSSL error queue of the calling thread.
+ *
+ * @return The text of the errors and whether one of them is an allocation failure.
+ */
+OpenSslErrors
+drainOpenSslErrors()
+{
+    OpenSslErrors errors;
+    while (auto const code = ERR_get_error())
+    {
+        if (ERR_GET_REASON(code) == ERR_R_MALLOC_FAILURE)
+            errors.outOfMemory = true;
+        char buffer[256];
+        ERR_error_string_n(code, buffer, sizeof(buffer));
+        if (!errors.text.empty())
+            errors.text += ", ";
+        errors.text += buffer;
+    }
+    return errors;
+}
+
+/**
+ * @brief Stop the process with logicError, with the OpenSSL errors in the message.
+ *
+ * @param what The message, without the OpenSSL errors.
+ * @param errors The OpenSSL errors. By default, the errors that are in the queue now.
+ */
+[[noreturn]] void
+failWithOpenSslErrors(std::string const& what, OpenSslErrors const& errors = drainOpenSslErrors())
+{
+    logicError(what + (errors.text.empty() ? "" : ": " + errors.text));
+}
+
+/**
  * @brief Fetch a digest algorithm from OpenSSL.
  *
  * @param name The OpenSSL name of the digest.
@@ -608,8 +659,14 @@ EVP_MD const*
 fetchDigest(char const* name) noexcept
 {
     EVP_MD const* const md = EVP_MD_fetch(nullptr, name, nullptr);
+    // LCOV_EXCL_START
     if (md == nullptr)
-        logicError(std::string("EVP_MD_fetch failed for ") + name);  // LCOV_EXCL_LINE
+    {
+        failWithOpenSslErrors(
+            std::string("Cannot fetch the OpenSSL digest ") + name +
+            ". The OpenSSL configuration (OPENSSL_CONF) or the OpenSSL providers may be the cause");
+    }
+    // LCOV_EXCL_STOP
     return md;
 }
 
@@ -722,10 +779,12 @@ threadCache() noexcept
  * @tparam Cache The cache of the algorithm, or None to take a new context.
  * @param algorithm The digest algorithm.
  * @return The context. Its deleter gives the context back to the cache.
+ * @throws std::bad_alloc If memory ran out. EVP_MD_CTX_new returns null only for that reason, and
+ *         OpenSSL raises ERR_R_MALLOC_FAILURE when the context of the algorithm cannot be made.
  */
 template <detail::EvpMdCtxDeleter::Cache Cache>
 detail::EvpMdCtxPtr
-startDigest(EVP_MD const* algorithm) noexcept
+startDigest(EVP_MD const* algorithm)
 {
     constexpr auto kCache = kCacheContexts ? Cache : detail::EvpMdCtxDeleter::Cache::None;
     EVP_MD_CTX* raw = nullptr;
@@ -735,8 +794,22 @@ startDigest(EVP_MD const* algorithm) noexcept
         raw = std::exchange(cache.slot, nullptr);
     }
     detail::EvpMdCtxPtr ctx(raw != nullptr ? raw : EVP_MD_CTX_new(), {kCache});
-    if (ctx == nullptr || EVP_DigestInit_ex2(ctx.get(), algorithm, nullptr) != 1)
-        logicError("EVP_DigestInit_ex2 failed");  // LCOV_EXCL_LINE
+    // LCOV_EXCL_START
+    if (ctx == nullptr)
+    {
+        // Clear the queued allocation error, so that later OpenSSL calls in this thread do not
+        // report it.
+        static_cast<void>(drainOpenSslErrors());
+        throw std::bad_alloc();
+    }
+    if (EVP_DigestInit_ex2(ctx.get(), algorithm, nullptr) != 1)
+    {
+        auto const errors = drainOpenSslErrors();
+        if (errors.outOfMemory)
+            throw std::bad_alloc();
+        failWithOpenSslErrors("EVP_DigestInit_ex2 failed", errors);
+    }
+    // LCOV_EXCL_STOP
     return ctx;
 }
 
@@ -752,7 +825,7 @@ appendToDigest(detail::EvpMdCtxPtr const& ctx, void const* data, std::size_t siz
 {
     XRPL_ASSERT(ctx != nullptr, "xrpl::appendToDigest : hasher has a context");
     if (EVP_DigestUpdate(ctx.get(), data, size) != 1)
-        logicError("EVP_DigestUpdate failed");  // LCOV_EXCL_LINE
+        failWithOpenSslErrors("EVP_DigestUpdate failed");  // LCOV_EXCL_LINE
 }
 
 /**
@@ -769,7 +842,7 @@ finishDigest(detail::EvpMdCtxPtr const& ctx) noexcept
     XRPL_ASSERT(ctx != nullptr, "xrpl::finishDigest : hasher has a context");
     Digest digest{};
     if (EVP_DigestFinal_ex(ctx.get(), digest.data(), nullptr) != 1)
-        logicError("EVP_DigestFinal_ex failed");  // LCOV_EXCL_LINE
+        failWithOpenSslErrors("EVP_DigestFinal_ex failed");  // LCOV_EXCL_LINE
     return digest;
 }
 

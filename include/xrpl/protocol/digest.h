@@ -114,8 +114,9 @@ enum class SecureHashing : bool { No = false, Yes };
  * is not secure leaves its state in the cached context until the next hasher starts. A secure
  * hasher never caches its context, so OpenSSL clears the state when the hasher is destroyed.
  *
- * @note If OpenSSL fails (for example, no memory for the context), the hasher stops the process
- *       with logicError. It never returns a wrong digest.
+ * @note If memory runs out while the hasher starts, the constructor throws std::bad_alloc. Any
+ *       other OpenSSL failure stops the process with logicError, with the OpenSSL error text in
+ *       the message. The hasher never returns a wrong digest.
  */
 struct Sha512Hasher
 {
@@ -129,6 +130,8 @@ public:
 
     /**
      * @brief Start a new message.
+     *
+     * @throws std::bad_alloc If memory runs out.
      */
     Sha512Hasher();
 
@@ -137,6 +140,7 @@ public:
      *
      * @param secure If Yes, the context is never cached, so OpenSSL clears the state when the
      *        hasher is destroyed.
+     * @throws std::bad_alloc If memory runs out.
      */
     explicit Sha512Hasher(SecureHashing secure);
 
@@ -169,8 +173,9 @@ public:
  * hasher, and the next hasher of that thread takes it. The cache holds one context. The state stays
  * in the cached context until the next hasher starts, so do not use this hasher for secret data.
  *
- * @note If OpenSSL fails (for example, no memory for the context), the hasher stops the process
- *       with logicError. It never returns a wrong digest.
+ * @note If memory runs out while the hasher starts, the constructor throws std::bad_alloc. Any
+ *       other OpenSSL failure stops the process with logicError, with the OpenSSL error text in
+ *       the message. The hasher never returns a wrong digest.
  */
 struct Sha256Hasher
 {
@@ -184,6 +189,8 @@ public:
 
     /**
      * @brief Start a new message.
+     *
+     * @throws std::bad_alloc If memory runs out.
      */
     Sha256Hasher();
 
