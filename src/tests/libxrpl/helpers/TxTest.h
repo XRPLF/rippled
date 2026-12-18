@@ -1,5 +1,9 @@
 #pragma once
 
+#include <tests/libxrpl/helpers/Account.h>
+#include <tests/libxrpl/helpers/IOU.h>
+#include <tests/libxrpl/helpers/TestServiceRegistry.h>
+
 #include <xrpl/basics/Number.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/chrono.h>
@@ -21,10 +25,6 @@
 #include <xrpl/protocol_autogen/TransactionBuilderBase.h>
 #include <xrpl/protocol_autogen/ledger_entries/AccountRoot.h>
 #include <xrpl/tx/applySteps.h>
-
-#include <helpers/Account.h>
-#include <helpers/IOU.h>
-#include <helpers/TestServiceRegistry.h>
 
 #include <cmath>
 #include <concepts>
@@ -319,13 +319,13 @@ public:
      * @param duration The amount of time to advance.
      */
     void
-    advanceTime(NetClock::duration duration);
+    advanceTime(NetClock::Duration duration);
 
     /**
      * @brief Get the current ledger close time.
      * @return The current close time.
      */
-    [[nodiscard]] NetClock::time_point
+    [[nodiscard]] NetClock::TimePoint
     getCloseTime() const;
 
     /**
@@ -367,7 +367,7 @@ private:
     /**
      * Current time (can be advanced arbitrarily for testing).
      */
-    NetClock::time_point now_;
+    NetClock::TimePoint now_;
 };
 
 }  // namespace xrpl::test

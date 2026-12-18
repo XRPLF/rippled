@@ -128,7 +128,6 @@ private:
     beast::ip::Endpoint const remoteAddress_;
 
     // These are up here to prevent warnings about order of initializations
-    //
     OverlayImpl& overlay_;
     bool const inbound_;
 
@@ -144,7 +143,6 @@ private:
     std::shared_mutex mutable nameMutex_;
 
     // The indices of the smallest and largest ledgers this peer has available
-    //
     LedgerIndex minLedger_ = 0;
     LedgerIndex maxLedger_ = 0;
     UInt256 closedLedgerHash_;
@@ -353,7 +351,6 @@ public:
     /**
      * Create outgoing, handshaked peer.
      */
-    // VFALCO legacyPublicKey should be implied by the Slot
     template <class Buffers>
     PeerImp(
         Application& app,
@@ -1104,7 +1101,7 @@ private:
     onDuplicateValidation(
         protocol::TMValidation const& packet,
         UInt256 const& key,
-        std::optional<Stopwatch::time_point> const& relayed);
+        std::optional<Stopwatch::TimePoint> const& relayed);
 
     /**
      * A validation deserialized from a peer, with its signer's trust status.
@@ -1167,9 +1164,16 @@ private:
 
 protected:
     /**
-     * Answer a request from the ledger or transaction set it names, or relay it to a peer that has
-     * it. Nodes stop at kHardMaxReplyNodes or about kSoftMaxReplyBytes of node data. Does nothing
-     * while the send queue is busy (for a transaction set candidate, only by bytes).
+     * @brief Answer a request from the ledger or transaction set it names, or relay it to a peer
+     * that has it.
+     *
+     * Nodes stop at kHardMaxReplyNodes or about kSoftMaxReplyBytes of node data. Each node is
+     * collected in wire form by SHAMap::getNodeFat(), which stops at the room left in the reply.
+     * Does nothing while the send queue is busy (for a transaction set candidate, only by bytes).
+     *
+     * @param m The request. Its ledger and info type select the map.
+     * @param nodeIDs The positions of the nodes asked for, parsed and bounded in count by the
+     * caller.
      */
     void
     processLedgerRequest(

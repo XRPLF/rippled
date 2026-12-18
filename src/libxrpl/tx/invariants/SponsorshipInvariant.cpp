@@ -1,5 +1,5 @@
 #include <xrpl/tx/invariants/SponsorshipInvariant.h>
-//
+
 #include <xrpl/basics/Log.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
@@ -15,7 +15,6 @@
 
 namespace xrpl {
 
-// Add new sponsorship-related invariants implementations
 void
 SponsorshipOwnerCountsMatch::visitEntry(bool isDelete, SLE::ConstRef before, SLE::ConstRef after)
 {

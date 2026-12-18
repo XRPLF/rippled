@@ -1,11 +1,12 @@
+// cspell:words trustgraph
 #pragma once
 
-#include <csf/Proposal.h>
-#include <csf/SimTime.h>
-#include <csf/Tx.h>
-#include <csf/Validation.h>
-#include <csf/events.h>
-#include <csf/ledgers.h>
+#include <tests/libxrpl/csf/Proposal.h>
+#include <tests/libxrpl/csf/SimTime.h>
+#include <tests/libxrpl/csf/Tx.h>
+#include <tests/libxrpl/csf/Validation.h>
+#include <tests/libxrpl/csf/events.h>
+#include <tests/libxrpl/csf/ledgers.h>
 
 #include <memory>
 #include <vector>
@@ -135,7 +136,6 @@ class CollectorRef
         {
         }
 
-        // Can't copy
         Any(Any const&) = delete;
         Any&
         operator=(Any const&) = delete;
@@ -275,11 +275,10 @@ class CollectorRef
 
 public:
     template <class T>
-    CollectorRef(T& t) : impl_{new Any<T>(t)}
+    CollectorRef(T& t) : impl_{std::make_unique<Any<T>>(t)}
     {
     }
 
-    // Non-copyable
     CollectorRef(CollectorRef const& c) = delete;
     CollectorRef&
     operator=(CollectorRef& c) = delete;

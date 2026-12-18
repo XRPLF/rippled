@@ -361,7 +361,7 @@ public:
     getKBUsedAll() override;
 
     /**
-     * @brief getKBUsedLedger Returns the amount of space space used by the
+     * @brief getKBUsedLedger Returns the amount of space used by the
      *        ledger database.
      * @return Space in kilobytes.
      */
@@ -391,6 +391,12 @@ public:
     SQLiteDatabase(ServiceRegistry& registry, Config const& config, JobQueue& jobQueue);
 
     SQLiteDatabase(SQLiteDatabase const&) = delete;
+
+    /**
+     * @brief Take the databases of another object.
+     *
+     * @param rhs The object to move from.
+     */
     SQLiteDatabase(SQLiteDatabase&& rhs) noexcept;
 
     SQLiteDatabase&
@@ -458,7 +464,7 @@ private:
     }
 
     /**
-     * @brief checkoutTransaction Checks out and returns node store ledger
+     * @brief checkoutLedger Checks out and returns node store ledger
      *        database.
      * @return Session to the node store ledger database.
      */
