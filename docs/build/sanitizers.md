@@ -188,7 +188,8 @@ More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html)
 
 MSan reports a read of uninitialized memory. It treats memory that uninstrumented code wrote as
 uninitialized, so every library of the program must be instrumented. The `sanitizers` profile
-instruments the Conan dependencies, and OpenSSL is built without its assembly.
+instruments the Conan dependencies. It builds OpenSSL and ed25519 without their assembly, because
+MSan cannot see the memory that this assembly writes.
 
 For the C++ standard library, the profile compiles with `msan-clang` and `msan-clang++`. These are
 `clang` and `clang++` with a libc++ that is built with MSan. The Nix dev shell `clang-msan` and the

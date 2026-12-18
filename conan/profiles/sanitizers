@@ -136,6 +136,8 @@ compiler.libcxx=libc++
 {% if enable_msan %}
 {# These use a libc++ that is built with MemorySanitizer. #}
 tools.build:compiler_executables={'c':'msan-clang','cpp':'msan-clang++'}
+{# MSan cannot see the memory that the inline assembly of ed25519-donna writes. #}
+ed25519/*:tools.build:defines+=["ED25519_NO_INLINE_ASM"]
 {% endif %}
 tools.build:defines+={{ defines }}
 tools.build:cflags+={{ sanitizer_compiler_flags }}
