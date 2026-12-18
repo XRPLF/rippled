@@ -279,7 +279,7 @@ NFTokenMint::doApply()
         return tokenSeq.error();
 
     std::uint32_t const ownerCountBefore =
-        AccountRootEntryW(accountID_, view())->getFieldU32(sfOwnerCount);
+        AccountRootEntryR(accountID_, view())->getFieldU32(sfOwnerCount);
 
     // Assemble the new NFToken.
     SOTemplate const* nfTokenTemplate =
@@ -332,7 +332,7 @@ NFTokenMint::doApply()
     // allows NFTs to be added to the page (and burn fees) without
     // requiring the reserve to be met each time.  The reserve is
     // only managed when a new NFT page or sell offer is added.
-    AccountRootEntryW const sleAccount(accountID_, view(), j_);
+    AccountRootEntryR const sleAccount(accountID_, view(), j_);
     if (!sleAccount)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 

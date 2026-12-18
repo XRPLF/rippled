@@ -56,8 +56,7 @@ OfferCancel::doApply()
 {
     auto const offerSequence = ctx_.tx[sfOfferSequence];
 
-    auto const sle = AccountRootEntryW(accountID_, view());
-    if (!sle)
+    if (!AccountRootEntryR::exists(view(), keylet::account(accountID_)))
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
     auto const seqProxy = SeqProxy::rawSequence(offerSequence);

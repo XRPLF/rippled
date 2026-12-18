@@ -310,9 +310,8 @@ ConfidentialMPTSend::doApply()
     auto const sleDestinationMPToken = view().peek(keylet::mptoken(mptIssuanceID, destination));
     auto const sleIssuance = view().read(keylet::mptokenIssuance(mptIssuanceID));
 
-    auto const sleDestAcct = AccountRootEntryW(destination, view());
-
-    if (!sleSenderMPToken || !sleDestinationMPToken || !sleIssuance || !sleDestAcct)
+    if (!sleSenderMPToken || !sleDestinationMPToken || !sleIssuance ||
+        !AccountRootEntryR::exists(view(), keylet::account(destination)))
     {
         // LCOV_EXCL_START
         UNREACHABLE(
