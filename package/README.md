@@ -331,8 +331,9 @@ Nexus owns the repository metadata; nothing here indexes anything. Worth knowing
 - Each job uploads only what it built, and uploads are not transactional, so a
   failure can leave one format published alone. Re-running is safe: both the apt
   POST and the yum PUT replace an existing asset.
-- The `develop` repositories gain a package per push, so they need a cleanup
-  policy to stay bounded; tagged channels publish each version once.
+- The `develop` repositories gain packages per push and per nightly run, so
+  they need a cleanup policy to stay bounded; tagged channels publish each
+  version once.
 
 ### Publishing from other repositories
 
@@ -345,8 +346,8 @@ build their packages elsewhere.
 The `docker` job installs the tested `xrpld` DEB on `ubuntu:26.04` using
 [`images/xrpld/Dockerfile`](images/xrpld/Dockerfile), once per target, and
 checks that the server starts in each image. A tag's images are tagged with the
-tag name, a develop image as `develop`. With `publish: true` on a push, since
-the nightly run publishes no image:
+tag name, a develop image as `develop`. With `publish: true` on a push or a
+tag, since the nightly run publishes no image:
 
 - `xrpld` is pushed to `xrplf/xrpld` on Docker Hub using the `DOCKERHUB_TOKEN`
   secret, an organization access token for `xrplf`. Builds of a non-public

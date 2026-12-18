@@ -282,7 +282,7 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
         for sanitizer in g._SANITIZER_SUFFIX
     } == set(build_pkg.SANITIZER_VARIANTS)
     for event in EVENTS:
-        for entry in g.expand_linux_packaging(LINUX, event):
+        for entry in packaged(event):
             assert entry.package_variant in build_pkg.VARIANTS, (event, entry)
             # build_pkg.py packages a sanitizer build only as a DEB.
             assert not entry.sanitizer or entry.package_type == "deb", (event, entry)
@@ -417,7 +417,8 @@ def test_pull_request_builds_part_of_what_the_merge_events_build() -> None:
 
 def test_merge_events_build_the_same_matrix() -> None:
     def packages(event: g.Event) -> list[g.PackagingEntry]:
-        # Only a push publishes, so that field is left out of the comparison.
+        # Of the merge events, only a push publishes, so the comparison ignores
+        # that field.
         return [dataclasses.replace(e, publish=False) for e in packaged(event)]
 
     for event in MERGE_EVENTS:
@@ -438,15 +439,16 @@ def test_each_package_is_published_by_a_push_or_by_the_nightly_run() -> None:
 
 
 def test_tag_builds_only_what_it_publishes() -> None:
-    entries = g.expand_linux_packaging(LINUX, g.Event.TAG)
-    packaged = {e.xrpld_artifact_name.removeprefix("xrpld-") for e in entries}
-    assert set(build_names(g.Event.TAG)) == packaged | downloaded_by_name()
+    artifacts = {
+        e.xrpld_artifact_name.removeprefix("xrpld-") for e in packaged(g.Event.TAG)
+    }
+    assert set(build_names(g.Event.TAG)) == artifacts | downloaded_by_name()
 
 
 def test_packaging_consumes_what_the_same_event_builds() -> None:
     for event in EVENTS:
         built = set(build_names(event))
-        for entry in g.expand_linux_packaging(LINUX, event):
+        for entry in packaged(event):
             assert entry.xrpld_artifact_name.removeprefix("xrpld-") in built, event
             assert (
                 entry.validator_keys_artifact_name.removeprefix("validator-keys-")
@@ -460,7 +462,7 @@ def test_packaging_events_build_what_the_workflow_downloads() -> None:
     # its Docker job downloads these artifacts whether or not their config is
     # disabled, so disabling one of them needs a workflow change as well.
     for event in EVENTS:
-        if g.expand_linux_packaging(LINUX, event):
+        if packaged(event):
             assert downloaded_by_name() <= set(build_names(event)), event
 
 
@@ -470,7 +472,7 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
     # event that packages anything packages the plain deb and at least one
     # package of every format.
     for event in EVENTS:
-        entries = g.expand_linux_packaging(LINUX, event)
+        entries = packaged(event)
         if not entries:
             continue
         assert any(
