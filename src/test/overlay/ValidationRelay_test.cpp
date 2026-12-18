@@ -2,6 +2,7 @@
 #include <test/jtx/ReorderFields.h>
 #include <test/overlay/CapturePeer.h>
 
+#include <xrpld/app/consensus/RCLValidations.h>
 #include <xrpld/app/main/Application.h>
 #include <xrpld/overlay/Peer.h>
 
@@ -15,7 +16,6 @@
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STValidation.h>
 #include <xrpl/protocol/SecretKey.h>
-#include <xrpl/protocol/digest.h>
 #include <xrpl/resource/Fees.h>
 
 #include <xrpl.pb.h>
@@ -29,7 +29,7 @@ using namespace jtx;
 
 // Drives PeerImp::onMessage(TMValidation) directly to prove that a validation
 // delivered in a non-canonical wire encoding (fields reordered) is rejected:
-// the peer is charged a fee and the message is dropped before its suppression
+// the peer is charged a fee and the message is dropped after its suppression
 // key is registered.
 class ValidationRelay_test : public beast::unit_test::Suite
 {
@@ -78,7 +78,7 @@ class ValidationRelay_test : public beast::unit_test::Suite
         // early-return gates.
         auto const val = makeValidation(env, 1, UInt256{1}, UInt256{2});
         Blob const canonical = val->getSerialized();
-        UInt256 const canonicalKey = sha512Half(makeSlice(canonical));
+        UInt256 const canonicalKey = validationUniqueId(makeSlice(canonical));
 
         peer->onMessage(makeMessage(canonical));
 
@@ -108,8 +108,8 @@ class ValidationRelay_test : public beast::unit_test::Suite
         auto const val = makeValidation(env, 2, UInt256{3}, UInt256{4});
         Blob const canonical = val->getSerialized();
         Blob const reordered = reverseFieldOrder(*val);
-        UInt256 const canonicalKey = sha512Half(makeSlice(canonical));
-        UInt256 const reorderedKey = sha512Half(makeSlice(reordered));
+        UInt256 const canonicalKey = validationUniqueId(makeSlice(canonical));
+        UInt256 const reorderedKey = validationUniqueId(makeSlice(reordered));
 
         // Sanity: the reordered encoding is genuinely different bytes.
         BEAST_EXPECT(reordered != canonical);
@@ -125,11 +125,11 @@ class ValidationRelay_test : public beast::unit_test::Suite
         // presence of the key entry matters for the returned status.
         Peer::ID constexpr kProbe = 0xFFFF;
 
-        // The handler returned before registering any suppression key, so
-        // neither the canonical nor the reordered key was recorded: both probes
-        // create a new entry (addSuppressionPeer returns true).
+        // Duplicates are checked before parsing, so only the reordered key was
+        // recorded: the canonical probe creates a new entry (addSuppressionPeer
+        // returns true), the reordered one does not.
         BEAST_EXPECT(env.app().getHashRouter().addSuppressionPeer(canonicalKey, kProbe));
-        BEAST_EXPECT(env.app().getHashRouter().addSuppressionPeer(reorderedKey, kProbe));
+        BEAST_EXPECT(!env.app().getHashRouter().addSuppressionPeer(reorderedKey, kProbe));
     }
 
 public:

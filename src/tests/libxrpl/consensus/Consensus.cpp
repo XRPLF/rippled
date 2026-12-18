@@ -1,32 +1,37 @@
 #include <xrpl/consensus/Consensus.h>
 
+#include <tests/libxrpl/csf/Peer.h>
+#include <tests/libxrpl/csf/PeerGroup.h>
+#include <tests/libxrpl/csf/Sim.h>
+#include <tests/libxrpl/csf/SimTime.h>
+#include <tests/libxrpl/csf/Tx.h>
+#include <tests/libxrpl/csf/Validation.h>
+#include <tests/libxrpl/csf/collectors.h>
+#include <tests/libxrpl/csf/events.h>
+#include <tests/libxrpl/csf/random.h>
+#include <tests/libxrpl/csf/submitters.h>
+#include <tests/libxrpl/helpers/TestSink.h>
+
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/scope.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/consensus/ConsensusParms.h>
 #include <xrpl/consensus/ConsensusTypes.h>
 #include <xrpl/consensus/DisputedTx.h>
 #include <xrpl/ledger/LedgerTiming.h>
 
-#include <csf/Peer.h>
-#include <csf/PeerGroup.h>
-#include <csf/Sim.h>
-#include <csf/SimTime.h>
-#include <csf/Tx.h>
-#include <csf/Validation.h>
-#include <csf/collectors.h>
-#include <csf/events.h>
-#include <csf/random.h>
-#include <csf/submitters.h>
 #include <gtest/gtest.h>
-#include <helpers/TestSink.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <iostream>
+#include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -115,7 +120,6 @@ isStalled(
     return dispute.stalled(parms, proposing, peersUnchanged, journal(), clog);
 }
 
-// Helper collector for testPreferredByBranch
 // Invasively disconnects network at bad times to cause splits
 struct Disruptor
 {
@@ -163,7 +167,6 @@ struct Disruptor
     }
 };
 
-// Helper collector for testPauseForLaggards
 // This will remove the ledgerAccept delay used to
 // initially create the slow vs. fast validator groups.
 struct UndoDelay
@@ -817,18 +820,18 @@ TEST(ConsensusTest, consensus_close_time_rounding)
     // network delay settings, the round of consensus will take 5s, so
     // the next ledger's close time will
 
-    NetClock::duration when = network[0]->now().time_since_epoch();
+    NetClock::Duration when = network[0]->now().time_since_epoch();
 
     // Check we are before the 30s to 20s transition
-    NetClock::duration const resolution = network[0]->lastClosedLedger.closeTimeResolution();
-    EXPECT_TRUE(resolution == NetClock::duration{30s});
+    NetClock::Duration const resolution = network[0]->lastClosedLedger.closeTimeResolution();
+    EXPECT_TRUE(resolution == NetClock::Duration{30s});
 
-    while (((when % NetClock::duration{30s}) != NetClock::duration{15s}) ||
-           ((when % NetClock::duration{20s}) != NetClock::duration{15s}))
+    while (((when % NetClock::Duration{30s}) != NetClock::Duration{15s}) ||
+           ((when % NetClock::Duration{20s}) != NetClock::Duration{15s}))
         when += 1s;
     // Advance the clock without consensus running (IS THIS WHAT
     // PREVENTS IT IN PRACTICE?)
-    sim.scheduler.stepFor(NetClock::time_point{when} - network[0]->now());
+    sim.scheduler.stepFor(NetClock::TimePoint{when} - network[0]->now());
 
     // Run one more ledger with 30s resolution
     sim.run(1);
@@ -926,6 +929,83 @@ TEST(ConsensusTest, fork)
             EXPECT_TRUE(sim.branches() <= 3);
         }
     }
+}
+
+TEST(ConsensusTest, failed_round_log)
+{
+    using namespace csf;
+    using namespace std::chrono;
+
+    // The fork test's setup with one peer in both UNLs: that peer cannot
+    // reach consensus with either clique.
+    ConsensusParms const parms{};
+    Sim sim;
+    sim.sink.threshold(beast::Severity::Error);
+
+    PeerGroup const common = sim.createGroup(1);
+    PeerGroup a = sim.createGroup(4) + common;
+    PeerGroup b = sim.createGroup(5) + common;
+    SimDuration const delay = round<milliseconds>(0.2 * parms.ledgerGRANULARITY);
+    a.trustAndConnect(a, delay);
+    b.trustAndConnect(b, delay);
+
+    std::stringstream out;
+    {
+        auto* const oldBuf = std::cout.rdbuf(out.rdbuf());
+        ScopeExit const restoreCout{[oldBuf] noexcept { std::cout.rdbuf(oldBuf); }};
+        sim.run(1);
+        for (Peer* peer : a + b)
+        {
+            peer->openTxs.insert(Tx{static_cast<std::uint32_t>(peer->id)});
+            for (Peer const* to : sim.trustGraph.trustedPeers(peer))
+                peer->openTxs.insert(Tx{static_cast<std::uint32_t>(to->id)});
+        }
+        sim.run(1);
+    }
+
+    // Keyed by "Peer N: ... ledger S": the rounds with a reason line, and how
+    // many full-state summaries each round logged.
+    std::set<std::string> failedRounds;
+    std::map<std::string, int> summaries;
+    std::size_t details = 0;
+    auto const roundKey = [](std::string const& line, std::size_t seqPos) {
+        auto const peerPos = line.find("Peer ");
+        auto const seqEnd = line.find_first_not_of("0123456789", seqPos);
+        return line.substr(peerPos, line.find(':', peerPos) - peerPos) + " ledger " +
+            line.substr(seqPos, seqEnd - seqPos);
+    };
+    std::string line;
+    while (std::getline(out, line))
+    {
+        EXPECT_LT(line.size(), 12 * 1024u);
+        static std::string const kState = "Consensus state for ledger ";
+        if (auto const pos = line.find(kState); pos != std::string::npos)
+        {
+            if (!line.contains(" summary "))
+            {
+                ++details;
+                continue;
+            }
+            ++summaries[roundKey(line, pos + kState.size())];
+            // The summary leaves out the per-entry collections.
+            EXPECT_EQ(line.find("\"disputes\""), std::string::npos);
+            EXPECT_EQ(line.find("\"peer_positions\""), std::string::npos);
+            continue;
+        }
+        for (std::string const reason :
+             {"Consensus expired for ledger ", "Unable to reach consensus for ledger "})
+        {
+            if (auto const pos = line.find(reason); pos != std::string::npos)
+                failedRounds.insert(roundKey(line, pos + reason.size()));
+        }
+    }
+
+    EXPECT_FALSE(failedRounds.empty());
+    EXPECT_GT(details, 0u);
+    // Each failed round logs its full state once.
+    for (auto const& key : failedRounds)
+        EXPECT_EQ(summaries[key], 1) << key;
+    EXPECT_EQ(summaries.size(), failedRounds.size());
 }
 
 TEST(ConsensusTest, hub_network)
@@ -1492,15 +1572,15 @@ TEST(ConsensusTest, median_close_offset)
     SCOPED_TRACE("median close offset");
 
     // 815_000_000 seconds past the XRPL epoch (2000-01-01) lands in late 2025.
-    constexpr NetClock::rep baseSec = 815'000'000;
+    constexpr NetClock::Rep baseSec = 815'000'000;
     auto const tp = [&](std::int64_t deltaSec) {
         auto const v = static_cast<std::int64_t>(baseSec) + deltaSec;
-        return NetClock::time_point{NetClock::duration{static_cast<NetClock::rep>(v)}};
+        return NetClock::TimePoint{NetClock::Duration{static_cast<NetClock::Rep>(v)}};
     };
     auto const base = tp(0);
 
-    auto const make = [](NetClock::time_point self,
-                         std::initializer_list<std::pair<NetClock::time_point, int>> peers) {
+    auto const make = [](NetClock::TimePoint self,
+                         std::initializer_list<std::pair<NetClock::TimePoint, int>> peers) {
         ConsensusCloseTimes c;
         c.self = self;
         for (auto const& [t, w] : peers)
@@ -1517,7 +1597,7 @@ TEST(ConsensusTest, median_close_offset)
     // Empty peers map: self alone -> 0s.
     EXPECT_EQ(medianCloseOffset(make(base, {})), 0s);
 
-    // Negative offset round-trips correctly through unsigned NetClock::duration.
+    // Negative offset round-trips correctly through unsigned NetClock::Duration.
     EXPECT_EQ(medianCloseOffset(make(plusHour, {{base, 5}})), -1h);
 
     // Smallest non-trivial sample: self + 1 peer (total=2, halfway=1).
@@ -1667,7 +1747,7 @@ TEST(ConsensusTest, byzantine_close_time_no_quorum)
     }
     ASSERT_TRUE(runBounded(sim, network, 2, 2 * kLedgerTimeLimit));
 
-    NetClock::time_point const before = h->lastClosedLedger.closeTime();
+    NetClock::TimePoint const before = h->lastClosedLedger.closeTime();
 
     for (Peer* peer : byzantine)
         peer->clockSkew = 24h;

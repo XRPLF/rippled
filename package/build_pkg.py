@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# cspell:words topdir
 """Build an RPM or Debian package from the pre-built xrpld and validator-keys binaries.
 
 The build tool for the chosen format has to be on PATH, so this runs in the
@@ -37,7 +38,7 @@ BASE_NAME = "xrpld"
 # A sanitizer variant names the compiler, the build type and the sanitizer of
 # its build, such as clang-release-asan. Only a Release build is packaged.
 # Each maps to the build metadata that its binary reports, as
-# cmake/XrplSanitizers.cmake names it.
+# cmake/Settings.cmake names it.
 SANITIZER_VARIANTS = {
     f"{compiler}-release-{sanitizer}": sanitizer.upper()
     for compiler in ("gcc", "clang")
@@ -206,7 +207,7 @@ def check_binaries(build_dir: Path) -> None:
     # No package goes out without the attribution.
     notice = build_dir / "validator-keys-LICENSE"
     assert notice.is_file(), (
-        f"missing {notice}. cmake/XrplValidatorKeys.cmake copies it out of the "
+        f"missing {notice}. cmake/ValidatorKeys.cmake copies it out of the "
         "fetched validator-keys-tool source, so reconfigure with -Dvalidator_keys=ON."
     )
 

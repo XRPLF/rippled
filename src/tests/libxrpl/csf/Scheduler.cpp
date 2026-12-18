@@ -1,7 +1,8 @@
-#include <csf/Scheduler.h>
+#include <tests/libxrpl/csf/Scheduler.h>
 
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <set>
 
 namespace xrpl::test {
@@ -56,6 +57,24 @@ TEST(SchedulerTest, scheduler)
     EXPECT_TRUE(!scheduler.step());
     EXPECT_TRUE(seen == std::set<int>({1, 2, 4, 8}));
     EXPECT_TRUE(scheduler.now() == (start + 8s));
+}
+
+TEST(SchedulerTest, destruction_releases_the_pending_events)
+{
+    using namespace std::chrono_literals;
+    auto const resource = std::make_shared<int>(0);
+    auto calls = 0;
+
+    {
+        csf::Scheduler scheduler;
+        scheduler.in(1s, [resource, &calls] { ++calls; });
+        scheduler.in(1s, [resource, &calls] { ++calls; });
+        scheduler.in(2s, [resource, &calls] { ++calls; });
+        EXPECT_EQ(resource.use_count(), 4);
+    }
+
+    EXPECT_EQ(resource.use_count(), 1);
+    EXPECT_EQ(calls, 0);
 }
 
 }  // namespace xrpl::test

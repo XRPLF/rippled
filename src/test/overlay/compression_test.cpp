@@ -244,8 +244,8 @@ public:
         ledgerData->mutable_nodes()->Reserve(n);
         UInt256 parentHash(0);
 
-        NetClock::duration const resolution{10};
-        NetClock::time_point ct{resolution};
+        NetClock::Duration const resolution{10};
+        NetClock::TimePoint ct{resolution};
 
         for (int i = 0; i < n; i++)
         {
@@ -323,14 +323,6 @@ public:
     {
         auto const thresh = beast::Severity::Info;
         auto logs = std::make_unique<Logs>(thresh);
-
-        protocol::TMManifests const manifests;
-        protocol::TMEndpoints const endpoints;
-        protocol::TMTransaction const transaction;
-        protocol::TMGetLedger const getLedger;
-        protocol::TMLedgerData const ledgerData;
-        protocol::TMGetObjectByHash const getObject;
-        protocol::TMValidatorListCollection const validatorListCollection;
 
         // 4.5KB
         doTest(buildManifests(20), protocol::mtMANIFESTS, 4, "TMManifests20");
@@ -457,7 +449,7 @@ public:
         std::shared_ptr<T const> const original = std::make_shared<T const>(*proto);
         // No unknown fields to start with
         BEAST_EXPECT(original->unknown_fields().empty());
-        Message mOriginal(*original, mt);
+        Message const mOriginal(*original, mt);
 
         addJunkData(proto.get());
         auto const numChildren = modifyChildren ? modifyChildren(proto.get()) : 0;
@@ -497,8 +489,9 @@ public:
         // The unknown fields should have been stripped during parsing.
         // clang-tidy doesn't seem to understand that BEAST_EXPECT is a check
         // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-        BEAST_EXPECT(parsed->unknown_fields().empty());
-        BEAST_EXPECT(parsed->SerializeAsString() == original->SerializeAsString());
+        auto const& message = *parsed;
+        BEAST_EXPECT(message->unknown_fields().empty());
+        BEAST_EXPECT(message->SerializeAsString() == original->SerializeAsString());
 
         // Every known field is preserved unchanged. Compare against
         // the original with its unknown field removed: both serialize to the

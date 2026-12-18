@@ -138,7 +138,6 @@ class InvariantsPermissioned_test : public InvariantsBase
             makeEnv(features),
             {{"permissioned domain with no rules."}},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                // create PD
                 auto const slePd = createPermissionedDomain(ac, a1, a2);
 
                 // update PD with empty rules
@@ -159,7 +158,6 @@ class InvariantsPermissioned_test : public InvariantsBase
             makeEnv(features),
             {{"permissioned domain bad credentials size " + std::to_string(kTooBig)}},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                // create PD
                 auto const slePd = createPermissionedDomain(ac, a1, a2);
 
                 // update PD
@@ -190,7 +188,6 @@ class InvariantsPermissioned_test : public InvariantsBase
             makeEnv(features),
             {{"permissioned domain credentials aren't sorted"}},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                // create PD
                 auto const slePd = createPermissionedDomain(ac, a1, a2);
 
                 // update PD
@@ -220,7 +217,6 @@ class InvariantsPermissioned_test : public InvariantsBase
             makeEnv(features),
             {{"permissioned domain credentials aren't unique"}},
             [&](Account const& a1, Account const& a2, ApplyContext& ac) {
-                // create PD
                 auto const slePd = createPermissionedDomain(ac, a1, a2);
 
                 // update PD
@@ -971,7 +967,7 @@ class InvariantsPermissioned_test : public InvariantsBase
         }
     }
 
-    static SLE::pointer
+    static SLE::Pointer
     createPermissionedDomain(
         ApplyContext& ac,
         test::jtx::Account const& a1,
