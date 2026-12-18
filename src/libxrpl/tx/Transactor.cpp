@@ -17,7 +17,6 @@
 #include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
-#include <xrpl/ledger/helpers/NFTokenHelpers.h>
 #include <xrpl/ledger/helpers/OfferHelpers.h>
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
@@ -1358,7 +1357,7 @@ removeExpiredNFTokenOffers(
     {
         if (NFTokenOfferEntryW offer{index, view, viewJ})
         {
-            nft::deleteTokenOffer(view, offer);
+            offer.removeFromLedger();
             if (++removed == kExpiredOfferRemoveLimit)
                 return;
         }
@@ -1619,7 +1618,7 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
                 break;
             case ltNFTOKEN_OFFER: {
                 NFTokenOfferEntryW offer(sle->key(), view(), viewJ);
-                nft::deleteTokenOffer(view(), offer);
+                offer.removeFromLedger();
                 break;
             }
             case ltCREDENTIAL:

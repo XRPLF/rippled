@@ -38,6 +38,26 @@ public:
         : Base(keylet::nftokenOffer(offerID), view, j)
     {
     }
+
+    /**
+     * Deletes this offer from the ledger.
+     *
+     * An offer is tracked in two separate places: the token's buy directory
+     * (for a buy offer) or sell directory (for a sell offer), and the owner
+     * directory of the account that placed it. This function unlinks the offer
+     * from both, decreases the owner's reserve count, and erases the entry.
+     * With EraseMode::Normal, the entry reports !exists() afterwards.
+     *
+     * @param eraseMode With EraseMode::Persistent, the erase survives a tec
+     *        reset of the view.
+     * @return true on success. false if the entry does not exist or if
+     *         unlinking it from either directory fails.
+     * @throws STObject::FieldErr if sfOwner, sfOwnerNode, sfNFTokenID, or
+     *         sfNFTokenOfferNode is missing.
+     */
+    bool
+    removeFromLedger(EraseMode eraseMode = EraseMode::Normal)
+        requires Base::kIsWritable;
 };
 
 using NFTokenOfferEntryR = NFTokenOfferEntry<ReadView>;
