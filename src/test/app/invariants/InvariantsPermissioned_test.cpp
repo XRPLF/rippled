@@ -26,6 +26,7 @@
 #include <xrpl/protocol/STLedgerEntry.h>
 #include <xrpl/protocol/STObject.h>
 #include <xrpl/protocol/STTx.h>
+#include <xrpl/protocol/STVector256.h>
 #include <xrpl/protocol/SeqProxy.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/TxFormats.h>
@@ -719,6 +720,91 @@ class InvariantsPermissioned_test : public InvariantsBase
     }
 
     void
+    testPermissionedDEXDirectoryPageDomain()
+    {
+        using namespace test::jtx;
+
+        testcase << "PermissionedDEX directory page domain";
+
+        enum class ExpectedInvariant { Pass, Fail };
+
+        // Tx is OfferCreate on pd2; the visited page is a book directory page of pd1.
+        auto const check = [this](
+                               FeatureBitset features,
+                               std::optional<std::vector<UInt256>> const& entriesBefore,
+                               std::vector<UInt256> const& entriesAfter,
+                               ExpectedInvariant const expected) {
+            Env env(*this, features);
+
+            Account const a1{"A1"};
+            Account const a2{"A2"};
+            env.fund(XRP(1000), a1, a2);
+            env.close();
+
+            [[maybe_unused]] auto [seq1, pd1] = createPermissionedDomainEnv(env, a1, a2);
+            [[maybe_unused]] auto [seq2, pd2] = createPermissionedDomainEnv(env, a1, a2);
+            env.close();
+
+            Book const book{xrpIssue(), a1["USD"], pd1};
+            Keylet const dir = keylet::quality(keylet::book(book), STAmount::kURateOne);
+            auto const makePage = [&](std::vector<UInt256> const& entries) {
+                auto sleDir = std::make_shared<SLE>(dir);
+                sleDir->setFieldH256(sfRootIndex, dir.key);
+                sleDir->setFieldV256(sfIndexes, STVector256{entries});
+                sleDir->setFieldH256(sfDomainID, pd1);
+                return sleDir;
+            };
+
+            CurrentTransactionRulesGuard const rulesGuard(env.current()->rules());
+
+            ValidPermissionedDEX invariant;
+            invariant.visitEntry(
+                false, entriesBefore ? makePage(*entriesBefore) : nullptr, makePage(entriesAfter));
+
+            STTx const tx{ttOFFER_CREATE, [&pd2, &a1](STObject& tx) {
+                              tx.setFieldH256(sfDomainID, pd2);
+                              tx.setFieldAmount(sfTakerPays, a1["USD"](10));
+                              tx.setFieldAmount(sfTakerGets, XRP(1));
+                          }};
+
+            test::StreamSink sink{beast::Severity::Warning};
+            beast::Journal const jlog{sink};
+            bool const passed =
+                invariant.finalize(tx, tesSUCCESS, XRPAmount{}, *env.current(), jlog);
+            BEAST_EXPECT(passed == (expected == ExpectedInvariant::Pass));
+            if (expected == ExpectedInvariant::Fail)
+            {
+                BEAST_EXPECT(sink.messages().str().contains("transaction consumed wrong domains"));
+            }
+            else
+            {
+                BEAST_EXPECT(sink.messages().str().empty());
+            }
+        };
+
+        auto const pre = all_ - fixCleanup3_6_0;
+        auto const post = all_;
+        UInt256 const k1{1};
+        UInt256 const k2{2};
+        UInt256 const k3{3};
+
+        // The page lost an entry: an offer left pd1's book.
+        check(pre, {{k1, k2}}, {k1}, ExpectedInvariant::Fail);
+        check(post, {{k1, k2}}, {k1}, ExpectedInvariant::Pass);
+
+        // The page kept its entries and was only relinked.
+        check(pre, {{k1, k2}}, {k1, k2}, ExpectedInvariant::Fail);
+        check(post, {{k1, k2}}, {k1, k2}, ExpectedInvariant::Pass);
+
+        // The page gained an entry, even while losing another: an offer entered pd1's book.
+        check(post, {{k1, k2}}, {k1, k2, k3}, ExpectedInvariant::Fail);
+        check(post, {{k1, k2}}, {k1, k3}, ExpectedInvariant::Fail);
+
+        // The page is new.
+        check(post, std::nullopt, {k1}, ExpectedInvariant::Fail);
+    }
+
+    void
     testBookDirectoryExchangeRate()
     {
         using namespace test::jtx;
@@ -947,6 +1033,7 @@ class InvariantsPermissioned_test : public InvariantsBase
         testPermissionedDEX(all_);
         testPermissionedDEX(all_ - fixCleanup3_1_3);
         testPermissionedDEXDeletedOfferFallback();
+        testPermissionedDEXDirectoryPageDomain();
         testBookDirectoryExchangeRate();
     }
 };
