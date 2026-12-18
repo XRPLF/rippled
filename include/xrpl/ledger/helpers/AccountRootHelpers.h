@@ -19,12 +19,16 @@ namespace xrpl {
 
 /**
  * Check if the issuer has the global freeze flag set.
+ *
+ * @param view The ledger view to read from
  * @param issuer The account to check
- * @return true if the account has global freeze set
+ * @return true if the account has global freeze set. false if it does not, if the account does
+ * not exist, or if issuer is XRP.
  */
 [[nodiscard]] bool
 isGlobalFrozen(ReadView const& view, AccountID const& issuer);
 
+// TODO: Port the callers to AccountRootEntry::xrpLiquid() and remove this shim.
 /**
  * Calculate liquid XRP balance for an account.
  *
@@ -41,8 +45,11 @@ isGlobalFrozen(ReadView const& view, AccountID const& issuer);
  * @param j Journal for logging
  * @return The liquid XRP amount available to the account
  */
-[[nodiscard]] XRPAmount
-xrpLiquid(ReadView const& view, AccountID const& id, std::int32_t ownerCountAdj, beast::Journal j);
+[[nodiscard]] inline XRPAmount
+xrpLiquid(ReadView const& view, AccountID const& id, std::int32_t ownerCountAdj, beast::Journal j)
+{
+    return AccountRootEntryR(id, view, j).xrpLiquid(ownerCountAdj);
+}
 
 namespace detail {
 
@@ -180,11 +187,15 @@ adjustLoanBrokerOwnerCount(
     std::int32_t delta,
     beast::Journal j);
 
+// TODO: Port the callers to AccountRootEntry::transferRate() and remove this shim.
 /**
  * Returns IOU issuer transfer fee as Rate. Rate specifies
  * the fee as fractions of 1 billion. For example, 1% transfer rate
  * is represented as 1,010,000,000.
+ *
+ * @param view The ledger view to read from
  * @param issuer The IOU issuer
+ * @return The issuer's transfer fee, or kParityRate if the issuer sets none or does not exist.
  */
 [[nodiscard]] Rate
 transferRate(ReadView const& view, AccountID const& issuer);

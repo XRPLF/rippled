@@ -8,6 +8,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/Rate.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
@@ -133,6 +134,54 @@ public:
      */
     [[nodiscard]] bool
     isPseudoAccount() const;
+
+    /**
+     * Calculate the liquid XRP balance of this account.
+     *
+     * This is the amount of XRP that the holder is able to freely spend. It
+     * subtracts reserve requirements. Returns zero if the entry does not exist.
+     *
+     * ownerCountAdj adjusts the owner count in case the caller calculates
+     * before ledger entries are added or removed. Positive to add, negative
+     * to subtract.
+     *
+     * The member logs to the journal of this entry. An entry that has no journal logs nothing.
+     *
+     * @param ownerCountAdj Positive to add to count, negative to reduce count
+     * @return The liquid XRP amount available to the account, or zero if this entry does not
+     * exist.
+     */
+    [[nodiscard]] XRPAmount
+    xrpLiquid(std::int32_t ownerCountAdj) const;
+
+    /**
+     * Returns true if this account has the global freeze flag set.
+     *
+     * @return true if this account exists and has the global freeze flag set, false otherwise.
+     */
+    [[nodiscard]] bool
+    isGlobalFrozen() const
+    {
+        return this->exists() && this->sleRef().isFlag(lsfGlobalFreeze);
+    }
+
+    /**
+     * Returns this account's IOU transfer fee as Rate, or kParityRate if it
+     * sets none. Rate specifies the fee as fractions of 1 billion. For
+     * example, 1% transfer rate is represented as 1,010,000,000.
+     *
+     * @return This account's IOU transfer fee, or kParityRate if it sets none or if this entry
+     * does not exist.
+     */
+    [[nodiscard]] Rate
+    transferRate() const
+    {
+        if (!this->exists())
+            return kParityRate;
+        if (auto const rate = this->sleRef().at(~sfTransferRate))
+            return Rate{*rate};
+        return kParityRate;
+    }
 
     /**
      * Checks the destination and tag.
