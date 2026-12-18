@@ -15,9 +15,9 @@
 #include <xrpl/server/NetworkOPs.h>
 
 #include <algorithm>
-#include <chrono>
 #include <memory>
 #include <mutex>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -162,7 +162,7 @@ public:
 
         auto const messages = capturedLogs->messages();
         BEAST_EXPECT(netOPs.getOperatingMode() == OperatingMode::CONNECTED);
-        BEAST_EXPECT(std::any_of(messages.begin(), messages.end(), [](auto const& message) {
+        BEAST_EXPECT(std::ranges::any_of(messages, [](auto const& message) {
             return message.first == beast::Severity::Warning &&
                 message.second.contains("STATE->connected") &&
                 message.second.contains("stale ledger reason") &&
