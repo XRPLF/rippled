@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/Blob.h>
 #include <xrpl/basics/Slice.h>
+#include <xrpl/basics/StringUtilities.h>
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/basics/base64.h>
 #include <xrpl/basics/base_uint.h>
@@ -190,11 +191,12 @@ to_string(Manifest const& m);
  *       sfSigningPubKey (33)     1          1    33    35
  *       sfSignature (72)         1          1    72    74
  *       sfMasterSignature (72)   2          1    72    75
- *       sfDomain    (128)        1          1   128   130
+ *       sfDomain    (128)        1          1   128   130   (kMaxTomlDomainLength)
  *                                                    -----
  *                                                      358
  */
-constexpr std::size_t kMaxManifestBytes = 358;
+constexpr std::size_t kMaxManifestBytes =
+    4 + 5 + 35 + 35 + 74 + 75 + (1 + 1 + kMaxTomlDomainLength);
 
 /**
  * Largest a valid manifest can be, in base64 characters.

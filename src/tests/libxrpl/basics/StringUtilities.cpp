@@ -308,6 +308,15 @@ TEST_F(StringUtilitiesTest, parse_url_rejects_an_overlong_authority)
     EXPECT_FALSE(parseUrl(parsed, std::format("s://{}", std::string(8192, ':'))));
 }
 
+TEST_F(StringUtilitiesTest, toml_domain_length_limit)
+{
+    // Two segments of 63 characters or fewer, then a TLD, fill the limit exactly.
+    std::string const longest = std::string(63, 'a') + "." + std::string(60, 'a') + ".com";
+    ASSERT_EQ(longest.size(), kMaxTomlDomainLength);
+    EXPECT_TRUE(isProperlyFormedTomlDomain(longest));
+    EXPECT_FALSE(isProperlyFormedTomlDomain(longest + "m"));
+}
+
 TEST_F(StringUtilitiesTest, to_string)
 {
     auto const result = to_string("hello");

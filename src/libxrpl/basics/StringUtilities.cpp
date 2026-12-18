@@ -142,8 +142,8 @@ toUInt64(std::string const& s)
 bool
 isProperlyFormedTomlDomain(std::string_view domain)
 {
-    // The domain must be between 4 and 128 characters long
-    if (domain.size() < 4 || domain.size() > 128)
+    // The domain must be between 4 and kMaxTomlDomainLength characters long.
+    if (domain.size() < 4 || domain.size() > kMaxTomlDomainLength)
         return false;
 
     // This regular expression should do a decent job of weeding out

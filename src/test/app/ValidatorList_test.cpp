@@ -49,6 +49,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -76,6 +77,17 @@ private:
         return derivePublicKey(KeyType::Ed25519, randomSecretKey());
     }
 
+    /**
+     * Builds a signed manifest and returns it serialized.
+     *
+     * @param pk The master public key.
+     * @param sk The master secret key that signs the manifest.
+     * @param spk The signing public key. Ignored when seq is the revocation sequence.
+     * @param ssk The signing secret key. Ignored when seq is the revocation sequence.
+     * @param seq The manifest sequence number.
+     * @param domain The domain to include, or empty for none. Both signatures cover it.
+     * @return The serialized manifest bytes, not base64 encoded.
+     */
     static std::string
     makeManifestString(
         PublicKey const& pk,
@@ -83,7 +95,7 @@ private:
         PublicKey const& spk,
         SecretKey const& ssk,
         int seq,
-        std::string const& domain = "")
+        std::string_view domain = {})
     {
         STObject st(sfGeneric);
         st[sfSequence] = seq;
@@ -805,10 +817,10 @@ private:
             ListDisposition::Invalid,
             ListDisposition::Invalid);
 
-        // An oversized manifest string is rejected as invalid. Its length is
-        // a multiple of four, so it is well-formed base64.
+        // An oversized collection manifest is rejected by the size guard in
+        // applyLists. Its length is a multiple of four, so it is well-formed base64.
         std::string const oversizedManifest(kMaxManifestBase64 + 4, 'A');
-        BEAST_EXPECT(oversizedManifest.size() % 4 == 0);
+        static_assert((kMaxManifestBase64 + 4) % 4 == 0);
         BEAST_EXPECT(oversizedManifest.size() > kMaxManifestBase64);
         checkResult(
             trustedKeys->applyLists(
@@ -820,24 +832,62 @@ private:
             ListDisposition::Invalid,
             ListDisposition::Invalid);
 
-        // A manifest with the longest allowed domain passes the size guard.
-        // Its master key is not trusted, so the result is Untrusted.
+        // Characters after the first '=' are not decoded, so padding after a valid
+        // manifest decodes to that manifest. The blob has its own valid manifest, so
+        // only the size guard in applyLists rejects the padded collection manifest.
+        auto const paddedManifest = manifest1 + std::string(kMaxManifestBase64, '=');
+        BEAST_EXPECT(base64Decode(paddedManifest) == base64Decode(manifest1));
+        checkResult(
+            trustedKeys->applyLists(
+                paddedManifest,
+                version,
+                {{.blob = blob7, .signature = sig7, .manifest = manifest1}},
+                siteUri),
+            publisherPublic,
+            ListDisposition::Invalid,
+            ListDisposition::Invalid);
+
+        // An oversized manifest in a blob is rejected by the size guard in
+        // applyList. The collection manifest is valid and trusted.
+        checkResult(
+            trustedKeys->applyLists(
+                manifest1,
+                version,
+                {{.blob = blob7, .signature = sig7, .manifest = oversizedManifest}},
+                siteUri),
+            publisherPublic,
+            ListDisposition::Invalid,
+            ListDisposition::Invalid);
+
+        // Only the size guard in applyList rejects a padded blob manifest, because it
+        // decodes to the valid manifest1.
+        checkResult(
+            trustedKeys->applyLists(
+                manifest1,
+                version,
+                {{.blob = blob7, .signature = sig7, .manifest = paddedManifest}},
+                siteUri),
+            publisherPublic,
+            ListDisposition::Invalid,
+            ListDisposition::Invalid);
+
+        // A manifest with the longest allowed domain passes the size guards. Its
+        // master key is valid but not trusted, so the result is Untrusted.
         //
-        // isProperlyFormedTomlDomain accepts at most 128 characters. Each
-        // segment holds at most 63.
-        static constexpr std::size_t kMaxTomlDomainLength = 128;
+        // Each domain segment holds at most 63 characters.
         std::string const maxDomain = std::string(63, 'a') + "." + std::string(60, 'a') + ".com";
         BEAST_EXPECT(maxDomain.size() == kMaxTomlDomainLength);
         BEAST_EXPECT(isProperlyFormedTomlDomain(maxDomain));
-        BEAST_EXPECT(!isProperlyFormedTomlDomain(maxDomain + "m"));
-        auto const largeManifest = base64Encode(makeManifestString(
-            randomMasterKey(),
-            publisherSecret,
-            pubSigningKeys1.first,
-            pubSigningKeys1.second,
-            1,
-            maxDomain));
+        auto const largeSecret = randomSecretKey();
+        auto const largePublic = derivePublicKey(KeyType::Ed25519, largeSecret);
+        auto const largeManifestString = makeManifestString(
+            largePublic, largeSecret, pubSigningKeys1.first, pubSigningKeys1.second, 1, maxDomain);
+        auto const largeManifest = base64Encode(largeManifestString);
         BEAST_EXPECT(largeManifest.size() <= kMaxManifestBase64);
+
+        // The manifest verifies, so Untrusted comes from the trust check.
+        auto const decodedLarge = deserializeManifest(largeManifestString);
+        BEAST_EXPECT(decodedLarge && decodedLarge->verify());
         checkResult(
             trustedKeys->applyLists(
                 largeManifest,
