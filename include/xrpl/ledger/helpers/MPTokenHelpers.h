@@ -3,6 +3,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/MPTokenIssuanceEntry.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
@@ -29,6 +30,23 @@ namespace xrpl {
 [[nodiscard]] bool
 isGlobalFrozen(ReadView const& view, MPTIssue const& mptIssue);
 
+/**
+ * Returns true if the issuer locked the whole MPT issuance (lsfMPTLocked).
+ *
+ * @param issuanceSle The MPTokenIssuance entry.
+ * @return `true` if the issuance is locked.
+ *
+ * @pre @p issuanceSle exists. Unlike the MPTIssue overload, this overload
+ *      throws for an absent issuance instead of returning `false`.
+ */
+[[nodiscard]] bool
+isGlobalFrozen(MPTokenIssuanceEntryR const& issuanceSle);
+
+/**
+ * @copydoc isGlobalFrozen(MPTokenIssuanceEntryR const&)
+ *
+ * @pre @p issuanceSle is an ltMPTOKEN_ISSUANCE SLE.
+ */
 [[nodiscard]] bool
 isGlobalFrozen(SLE const& issuanceSle);
 
@@ -174,9 +192,15 @@ enforceMPTokenAuthorization(
  *
  * @pre Both SLEs must exist and @p sleHolding must be of type ltMPTOKEN
  *      or ltRIPPLE_STATE. Passing any other type is undefined behaviour.
- * @param sleShareIssuance  MPTokenIssuance SLE for the vault share token.
+ * @param sleShareIssuance  MPTokenIssuance entry for the vault share token.
  * @param sleHolding        SLE referenced by sfReferenceHolding.
  * @return The underlying Asset (MPTIssue or Issue).
+ */
+[[nodiscard]] Asset
+assetOfHolding(MPTokenIssuanceEntryR const& sleShareIssuance, SLE const& sleHolding);
+
+/**
+ * @copydoc assetOfHolding(MPTokenIssuanceEntryR const&, SLE const&)
  */
 [[nodiscard]] Asset
 assetOfHolding(SLE const& sleShareIssuance, SLE const& sleHolding);
@@ -314,24 +338,46 @@ checkCreateMPT(
 //------------------------------------------------------------------------------
 
 /**
- * MaximumAmount doesn't exceed 2**63-1
+ * Returns the issuance's MaximumAmount. It never exceeds 2**63-1.
+ *
+ * @param sleIssuance The MPTokenIssuance SLE.
+ * @return The MaximumAmount, or the protocol maximum if the field is absent.
  */
 std::int64_t
 maxMPTAmount(SLE const& sleIssuance);
 
 /**
- * std::nullopt if the issuance doesn't exist.
+ * Returns the MaximumAmount of an issuance, looked up by ID.
+ *
+ * @param view The ledger to read.
+ * @param mptID The MPTokenIssuanceID.
+ * @return The MaximumAmount, or std::nullopt if the issuance does not exist.
  */
 std::optional<std::int64_t>
 maxMPTAmount(ReadView const& view, MPTID const& mptID);
 
 /**
- * OutstandingAmount may overflow and available amount might be negative.
- * But available amount is always <= |MaximumAmount - OutstandingAmount|.
+ * Returns how much of an issuance can still be issued: its maximum amount
+ * minus OutstandingAmount.
+ *
+ * OutstandingAmount may overflow, so the result might be negative. It is
+ * always <= |MaximumAmount - OutstandingAmount|.
+ *
+ * @param sleIssuance The MPTokenIssuance entry.
+ * @return The amount still available to issue.
+ * @throws std::logic_error if @p sleIssuance does not exist.
  */
 std::int64_t
-availableMPTAmount(SLE const& sleIssuance);
+availableMPTAmount(MPTokenIssuanceEntryR const& sleIssuance);
 
+/**
+ * Same as the entry overload, for a caller that holds only the issuance ID.
+ *
+ * @param view The ledger to read.
+ * @param mptID The MPTokenIssuanceID.
+ * @return The amount still available to issue.
+ * @throws std::runtime_error (tecINTERNAL) if the issuance does not exist.
+ */
 std::int64_t
 availableMPTAmount(ReadView const& view, MPTID const& mptID);
 

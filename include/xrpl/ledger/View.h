@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/MPTokenIssuanceEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
 #include <xrpl/protocol/Issue.h>
@@ -81,6 +82,33 @@ isVaultPseudoAccountFrozen(
     MPTIssue const& mptShare,
     std::uint8_t depth);
 
+/**
+ * Same check as the MPTIssue overload, for a caller that holds the
+ * MPTokenIssuance entry.
+ *
+ * @param view The ledger to read.
+ * @param account The account whose holdings are checked.
+ * @param issuanceSle The MPTokenIssuance entry of the vault share.
+ * @param depth The current recursion depth. It limits the recursion.
+ * @return `true` if the vault's underlying asset is frozen for @p account
+ *         or the issuer.
+ *
+ * @pre @p issuanceSle exists. Unlike the MPTIssue overload, this overload
+ *      throws for an absent issuance instead of returning `false`.
+ */
+[[nodiscard]] bool
+isVaultPseudoAccountFrozen(
+    ReadView const& view,
+    AccountID const& account,
+    MPTokenIssuanceEntryR const& issuanceSle,
+    std::uint8_t depth);
+
+/**
+ * @copydoc isVaultPseudoAccountFrozen(ReadView const&, AccountID const&, MPTokenIssuanceEntryR
+ * const&, std::uint8_t)
+ *
+ * @pre @p issuanceSle is an ltMPTOKEN_ISSUANCE SLE.
+ */
 [[nodiscard]] bool
 isVaultPseudoAccountFrozen(
     ReadView const& view,

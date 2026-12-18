@@ -3,6 +3,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/MPTokenIssuanceEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/STAmount.h>
 #include <xrpl/protocol/STTx.h>
@@ -46,10 +47,22 @@ public:
         beast::Journal const& j) override;
 
 private:
+    /**
+     * Computes the assets to recover and the shares to burn for a clawback.
+     *
+     * @param vault The vault SLE.
+     * @param sleShareIssuance The MPTokenIssuance entry for the vault's shares.
+     * @param holder The account whose shares are clawed back.
+     * @param clawbackAmount The amount of assets to claw back. Zero claws back
+     *                       all of the holder's shares.
+     * @return The assets recovered and the shares destroyed, or tecINTERNAL if
+     *         the asset does not match the vault's or a share/asset
+     *         conversion fails.
+     */
     std::expected<std::pair<STAmount, STAmount>, TER>
     assetsToClawback(
         SLE::Ref vault,
-        SLE::ConstRef sleShareIssuance,
+        MPTokenIssuanceEntryR const& sleShareIssuance,
         AccountID const& holder,
         STAmount const& clawbackAmount);
 };

@@ -13,6 +13,7 @@
 #include <xrpl/ledger/entries/AmendmentsEntry.h>
 #include <xrpl/ledger/entries/DepositPreauthEntry.h>
 #include <xrpl/ledger/entries/LedgerHashesEntry.h>
+#include <xrpl/ledger/entries/MPTokenIssuanceEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
@@ -156,11 +157,21 @@ isVaultPseudoAccountFrozen(
     if (auto const result = checkVaultPseudoAccountFrozenPreconditions(view, depth))
         return *result;
 
-    auto const issuanceSle = view.read(keylet::mptokenIssuance(mptShare.getMptID()));
-    if (issuanceSle == nullptr)
+    MPTokenIssuanceEntryR const issuanceSle(mptShare.getMptID(), view);
+    if (!issuanceSle)
         return false;  // zero MPToken won't block deletion of MPTokenIssuance
 
     return isVaultPseudoAccountFrozenForIssuance(view, account, *issuanceSle, depth);
+}
+
+bool
+isVaultPseudoAccountFrozen(
+    ReadView const& view,
+    AccountID const& account,
+    MPTokenIssuanceEntryR const& issuanceSle,
+    std::uint8_t depth)
+{
+    return isVaultPseudoAccountFrozen(view, account, *issuanceSle, depth);
 }
 
 bool
