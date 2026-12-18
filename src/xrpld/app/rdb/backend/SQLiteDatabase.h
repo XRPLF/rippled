@@ -391,6 +391,12 @@ public:
     SQLiteDatabase(ServiceRegistry& registry, Config const& config, JobQueue& jobQueue);
 
     SQLiteDatabase(SQLiteDatabase const&) = delete;
+
+    /**
+     * @brief Take the databases of another object.
+     *
+     * @param rhs The object to move from.
+     */
     SQLiteDatabase(SQLiteDatabase&& rhs) noexcept;
 
     SQLiteDatabase&

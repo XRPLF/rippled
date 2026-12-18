@@ -340,7 +340,7 @@ EscrowCreate::doApply()
 
     // Check destination account
     {
-        auto const sled = AccountRootEntryW(ctx_.tx[sfDestination], ctx_.view());
+        AccountRootEntryR const sled(ctx_.tx[sfDestination], ctx_.view());
         if (!sled)
             return tecNO_DST;  // LCOV_EXCL_LINE
         if (sled->isFlag(lsfRequireDestTag) && !ctx_.tx[~sfDestinationTag])

@@ -7,12 +7,14 @@
 #include <xrpl/protocol/MPTIssue.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/Quality.h>
+#include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/UintTypes.h>
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 
 using namespace xrpl;
@@ -84,4 +86,21 @@ TEST(STAmount, mul_ratio_xrp)
         mulRatio(
             STAmount{XRPAmount{31}}, QUALITY_ONE, kTransferRate125, Number::RoundingMode::Upward),
         STAmount{XRPAmount{25}});
+}
+
+TEST(STAmount, negative_integer_keeps_its_magnitude)
+{
+    constexpr auto kLowest = std::numeric_limits<std::int64_t>::min();
+    // The magnitude of the lowest value does not fit in the signed type.
+    constexpr auto kLowestMagnitude = std::uint64_t{1} << 63;
+
+    auto const expectMagnitude = [](std::int64_t value, std::uint64_t magnitude) {
+        STAmount const amount{sfAmount, value};
+        EXPECT_TRUE(amount.negative()) << value;
+        EXPECT_EQ(amount.mantissa(), magnitude) << value;
+    };
+    expectMagnitude(-1, 1);
+    expectMagnitude(-1'234'567'890'123, 1'234'567'890'123);
+    expectMagnitude(kLowest + 1, kLowestMagnitude - 1);
+    expectMagnitude(kLowest, kLowestMagnitude);
 }
