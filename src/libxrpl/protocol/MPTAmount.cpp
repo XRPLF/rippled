@@ -4,8 +4,11 @@
 #include <xrpl/basics/contract.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Rules.h>
+#include <xrpl/protocol/detail/MulRatio.h>
 
+#include <cstdint>
 #include <stdexcept>
+#include <type_traits>
 
 namespace xrpl {
 
@@ -65,6 +68,14 @@ MPTAmount
 MPTAmount::minPositiveAmount()
 {
     return MPTAmount{1};
+}
+
+MPTAmount
+mulRatio(MPTAmount const& amt, std::uint32_t num, std::uint32_t den, bool roundUp)
+{
+    static_assert(std::is_same_v<MPTAmount::value_type, std::int64_t>);
+    return MPTAmount(
+        detail::mulRatioInt64(amt.value(), num, den, roundUp, "MPT mulRatio overflow"));
 }
 
 }  // namespace xrpl

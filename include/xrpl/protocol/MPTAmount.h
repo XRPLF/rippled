@@ -1,14 +1,11 @@
 #pragma once
 
 #include <xrpl/basics/Number.h>
-#include <xrpl/basics/contract.h>
 #include <xrpl/beast/utility/Zero.h>
 
-#include <boost/multiprecision/cpp_int.hpp>
 #include <boost/operators.hpp>
 
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <ostream>
 #include <stdexcept>
@@ -151,29 +148,17 @@ to_string(MPTAmount const& amount)
     return std::to_string(amount.value());
 }
 
-inline MPTAmount
-mulRatio(MPTAmount const& amt, std::uint32_t num, std::uint32_t den, bool roundUp)
-{
-    using namespace boost::multiprecision;
-
-    if (den == 0u)
-        Throw<std::runtime_error>("division by zero");
-
-    int128_t const amt128(amt.value());
-    auto const neg = amt.value() < 0;
-    auto const m = amt128 * num;
-    auto r = m / den;
-    if (m % den)
-    {
-        if (!neg && roundUp)
-            r += 1;
-        if (neg && !roundUp)
-            r -= 1;
-    }
-    if (r > std::numeric_limits<MPTAmount::value_type>::max())
-        Throw<std::overflow_error>("MPT mulRatio overflow");
-    return MPTAmount(r.convert_to<MPTAmount::value_type>());
-}
+/**
+ * Returns amt * num / den, computed exactly and rounded as requested.
+ *
+ * @throws std::runtime_error if den is zero.
+ * @throws std::overflow_error if the result is above the largest MPTAmount,
+ *     or, with fixLendingProtocolV1_2, below the smallest. Without the
+ *     amendment a result below the smallest MPTAmount is returned as the
+ *     smallest.
+ */
+MPTAmount
+mulRatio(MPTAmount const& amt, std::uint32_t num, std::uint32_t den, bool roundUp);
 
 inline std::optional<MPTAmount>
 tryMulRatio(MPTAmount const& amt, std::uint32_t num, std::uint32_t den, bool roundUp)

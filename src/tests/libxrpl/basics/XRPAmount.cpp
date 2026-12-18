@@ -313,14 +313,6 @@ TEST_F(XRPAmountMulRatioTest, overflowing_the_maximum_throws)
     EXPECT_ANY_THROW({ mulRatio(big, 2, 1, true); });
 }
 
-TEST_F(XRPAmountMulRatioTest, underflow_saturates_at_the_minimum)
-{
-    // Unlike overflow, underflow clamps rather than throwing.
-    XRPAmount const bigNegative(kMinXrp + 10);
-
-    EXPECT_EQ(mulRatio(bigNegative, 2, 1, true), kMinXrp);
-}
-
 namespace {
 
 constexpr auto kMaxDrops = std::numeric_limits<XRPAmount::value_type>::max();
@@ -330,10 +322,78 @@ Rules
 makeRules(bool withFix)
 {
     // Rules keeps a reference to its presets, so they must outlive it.
-    static std::unordered_set<uint256, beast::Uhash<>> const kWithFix{fixCleanup3_5_0};
+    static std::unordered_set<uint256, beast::Uhash<>> const kWithFix{
+        fixCleanup3_5_0,
+        fixLendingProtocolV1_2,
+    };
     static std::unordered_set<uint256, beast::Uhash<>> const kWithoutFix;
     return Rules{withFix ? kWithFix : kWithoutFix};
 }
+
+// -67'280'421'310'721 * 274'177 is -(2^64 + 1), so with a denominator of 2 the
+// exact result is half a unit below the minimum.
+constexpr XRPAmount kHalfBelowMinDividend{-67'280'421'310'721LL};
+constexpr std::uint32_t kHalfBelowMinNum = 274'177;
+
+void
+expectMulRatioBelowMinimumThrows()
+{
+    EXPECT_THROW((void)mulRatio(XRPAmount{kMinDrops + 10}, 2, 1, true), std::overflow_error);
+    EXPECT_THROW((void)mulRatio(XRPAmount{kMinDrops}, 2, 1, false), std::overflow_error);
+    EXPECT_THROW(
+        (void)mulRatio(XRPAmount{kMinDrops}, std::numeric_limits<std::uint32_t>::max(), 1, false),
+        std::overflow_error);
+    // One below the minimum, reached only by rounding down
+    EXPECT_THROW(
+        (void)mulRatio(kHalfBelowMinDividend, kHalfBelowMinNum, 2, false), std::overflow_error);
+}
+
+void
+expectMulRatioBoundariesDoNotThrow()
+{
+    XRPAmount const min(kMinDrops);
+    constexpr auto kMaxUInt32 = std::numeric_limits<std::uint32_t>::max();
+
+    EXPECT_EQ(mulRatio(min, 1, 1, false), min);
+    EXPECT_EQ(mulRatio(min, kMaxUInt32, kMaxUInt32, false), min);
+    EXPECT_EQ(mulRatio(XRPAmount{kMinDrops / 2}, 2, 1, false), min);
+    // Half a unit below the minimum rounds up to it
+    EXPECT_EQ(mulRatio(kHalfBelowMinDividend, kHalfBelowMinNum, 2, true), min);
+
+    // A result above the maximum throws with or without the amendment
+    EXPECT_THROW((void)mulRatio(XRPAmount{kMaxDrops}, 2, 1, true), std::overflow_error);
+}
+
+}  // namespace
+
+TEST(XRPAmountTest, mul_ratio_below_minimum_throws_with_fix)
+{
+    CurrentTransactionRulesGuard const rg(makeRules(true));
+    expectMulRatioBelowMinimumThrows();
+    expectMulRatioBoundariesDoNotThrow();
+}
+
+// With no rules set (RPC, pathfinding) mulRatio throws as if the amendment
+// were enabled.
+TEST(XRPAmountTest, mul_ratio_below_minimum_throws_without_rules)
+{
+    ASSERT_FALSE(getCurrentTransactionRules());
+    expectMulRatioBelowMinimumThrows();
+    expectMulRatioBoundariesDoNotThrow();
+}
+
+// Without the amendment a result below the minimum is returned as the minimum.
+TEST(XRPAmountTest, mul_ratio_below_minimum_saturates_without_fix)
+{
+    CurrentTransactionRulesGuard const rg(makeRules(false));
+    XRPAmount const min(kMinDrops);
+
+    EXPECT_EQ(mulRatio(XRPAmount{kMinDrops + 10}, 2, 1, true), min);
+    EXPECT_EQ(mulRatio(kHalfBelowMinDividend, kHalfBelowMinNum, 2, false), min);
+    expectMulRatioBoundariesDoNotThrow();
+}
+
+namespace {
 
 void
 expectBoundariesDoNotThrow()
