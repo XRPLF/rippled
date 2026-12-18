@@ -1201,11 +1201,8 @@ private:
         env(credentials::deleteCred(broker, broker, issuer, credType));
         env.close();
 
-        // The loan has no origination fee, so nothing reaches the broker owner
-        // here; the service fee is paid later and LoanPay reroutes it to the
-        // broker pseudo-account.
-        // Pre-fixLendingProtocolV1_2: the owner's authorization was checked anyway.
-        bool const fixLending12Enabled = features[fixLendingProtocolV1_2];
+        // The broker owner still holds an MPToken but is no longer authorized,
+        // so the loan fails even without an origination fee.
         auto const sleBroker = env.le(keylet::loanBroker(brokerInfo.brokerID));
         if (!BEAST_EXPECT(sleBroker))
             return;
@@ -1217,10 +1214,10 @@ private:
             kLoanServiceFee(mpt(100).value()),
             kPaymentInterval(100),
             Fee(XRP(100)),
-            Ter(fixLending12Enabled ? TER{tesSUCCESS} : TER{tecNO_AUTH}));
+            Ter(tecNO_AUTH));
         env.close();
 
-        BEAST_EXPECT(static_cast<bool>(env.le(loanKeylet)) == fixLending12Enabled);
+        BEAST_EXPECT(!env.le(loanKeylet));
     }
 
     // LoanSet checks the freeze state of the broker pseudo-account and of the broker owner. A deep

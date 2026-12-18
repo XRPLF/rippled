@@ -804,7 +804,8 @@ private:
     }
 
     // The broker owner is paid only when the loan carries an origination fee, so
-    // only then does it have to be able to hold the vault asset.
+    // only then does it have to be able to hold the vault asset. An owner whose
+    // authorization was revoked is still rejected.
     void
     testLoanSetZeroFeeUnauthorizedOwner(FeatureBitset features)
     {
@@ -819,9 +820,9 @@ private:
         Account const lender{"lender"};
         Account const borrower{"borrower"};
 
-        // MPT. The issuer revokes the broker owner's authorization after the
-        // vault is funded. An origination fee still has to reach the owner, so
-        // only the zero-fee loan changes.
+        // MPT. The broker owner deletes its MPToken after the vault is funded.
+        // An origination fee still has to reach the owner, so only the
+        // zero-fee loan changes.
         {
             Env env(*this, features);
             env.fund(XRP(1'000'000), issuer, lender, borrower);
@@ -878,6 +879,63 @@ private:
             BEAST_EXPECT(static_cast<bool>(env.le(loanKeylet)) == fixLending12Enabled);
             // The broker owner was paid nothing, so it gained no holding.
             BEAST_EXPECT(!env.le(lenderMPToken));
+        }
+
+        // MPT. The issuer revokes the broker owner's authorization and the
+        // MPToken stays. addEmptyHolding finds the MPToken, so requireAuth
+        // alone rejects the loan, with or without an origination fee.
+        {
+            Env env(*this, features);
+            env.fund(XRP(1'000'000), issuer, lender, borrower);
+            env.close();
+
+            MPTTester mptt{env, issuer, kMptInitNoFund};
+            mptt.create({.flags = tfMPTCanTransfer | tfMPTCanLock | tfMPTRequireAuth});
+            env.close();
+            PrettyAsset const asset = mptt.issuanceID();
+            mptt.authorize({.account = lender});
+            mptt.authorize({.account = borrower});
+            env.close();
+            mptt.authorize({.account = issuer, .holder = lender});
+            mptt.authorize({.account = issuer, .holder = borrower});
+            env.close();
+
+            env(pay(issuer, lender, asset(10'000'000)));
+            env.close();
+
+            auto const broker = createVaultAndBroker(env, asset, lender);
+
+            mptt.authorize({.account = issuer, .holder = lender, .flags = tfMPTUnauthorize});
+            env.close();
+            auto const lenderMPToken = keylet::mptoken(mptt.issuanceID(), lender);
+            auto const sleLender = env.le(lenderMPToken);
+            if (!BEAST_EXPECT(sleLender))
+                return;
+            BEAST_EXPECT(!sleLender->isFlag(lsfMPTAuthorized));
+
+            auto const sleBrokerBefore = env.le(keylet::loanBroker(broker.brokerID));
+            if (!BEAST_EXPECT(sleBrokerBefore))
+                return;
+            auto const loanKeylet = keylet::loan(
+                broker.brokerID, SeqProxy::rawSequence(sleBrokerBefore->at(sfLoanSequence)));
+
+            env(set(borrower, broker.brokerID, asset(1'000).value()),
+                kLoanOriginationFee(asset(1).value()),
+                kCounterparty(lender),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 5),
+                Ter{tecNO_AUTH});
+            env.close();
+
+            env(set(borrower, broker.brokerID, asset(1'000).value()),
+                kCounterparty(lender),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 5),
+                Ter{tecNO_AUTH});
+            env.close();
+
+            BEAST_EXPECT(!env.le(loanKeylet));
+            BEAST_EXPECT(env.le(lenderMPToken));
         }
 
         // IOU. The broker owner closes its trust line. A loan with a fee
