@@ -1,5 +1,6 @@
 #include <xrpl/nodestore/Database.h>
 
+#include <xrpl/basics/CondVarWait.h>
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/contract.h>
@@ -72,7 +73,7 @@ Database::Database(
                         if (read_.empty())
                         {
                             runningThreads_--;
-                            readCondVar_.wait(lock);
+                            waitOnCondVar(readCondVar_, lock, "Database read thread");
                             runningThreads_++;
                         }
 

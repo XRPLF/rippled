@@ -137,6 +137,9 @@ words:
   - doxyfile
   - dsymutil
   - dxrpl
+  - EBUSY
+  - EINTR
+  - EINVAL
   - elgamal
   - enabled
   - enablerepo
@@ -144,6 +147,7 @@ words:
   - endfunction
   - endmacro
   - envrc
+  - ETIMEDOUT
   - exceptioned
   - exelinkflags
   - EXPECT_STREQ
