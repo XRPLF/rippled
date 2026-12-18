@@ -95,6 +95,10 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     container: ${{ inputs.image != '' && inputs.image || null }}
     timeout-minutes: ${{ inputs.sanitizers != '' && 360 || 180 }}
+    # The job runs the code of the PR, so it gets no more than it needs, even
+    # when the caller grants more for the `cancel-later-prs` job.
+    permissions:
+      contents: read
     # Within one PR stack, one build per configuration runs at a time, so that a
     # build can reuse the ccache objects of the builds before it. Other runs get
     # a unique group, so this does not hold them back.
@@ -508,3 +512,12 @@ jobs:
           plugins: noop
           token: ${{ secrets.CODECOV_TOKEN }}
           verbose: true
+
+  # When this configuration fails in a PR stack, the runs of the later PRs are
+  # cancelled, because they contain the same failure. The job has no
+  # permissions block, so it gets the grants of the caller, which must include
+  # `actions: write` and `pull-requests: read` for the cancel to work.
+  cancel-later-prs:
+    needs: build-and-test
+    if: ${{ failure() && github.event.pull_request.stack }}
+    uses: ./.github/workflows/reusable-stack-cancel.yml

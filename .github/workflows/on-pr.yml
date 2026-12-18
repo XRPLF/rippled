@@ -52,9 +52,35 @@ jobs:
         || contains(github.event.pull_request.labels.*.name, 'Full CI')
       }}
     runs-on: ubuntu-latest
+    # The step that cancels this run needs `actions: write`.
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A PR in a stack contains the code of the previous PR. When a build or a
+      # check of the previous PR has failed, this PR must be rebased onto its
+      # fix commit, which starts a new run, so this run is cancelled. The first
+      # PR of the stack has no previous PR, so the step is skipped there.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Test the stack cancel script
+        working-directory: .github/scripts/stack-cancel
+        run: ./test_stack_cancel.py
+      - name: Cancel this run when the previous PR has a failed build or check
+        if: >-
+          ${{
+            github.event.pull_request.stack
+            && github.event.pull_request.stack.base.ref
+              != github.event.pull_request.base.ref
+          }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./.github/scripts/stack-cancel/stack_cancel.py if-previous-failed
       - name: Determine changed files
         # This step checks whether any files have changed that should
         # cause the next jobs to run. We do it this way rather than
@@ -76,6 +102,8 @@ jobs:
           files: |
             # These paths are unique to `on-pr.yml`.
             .github/scripts/levelization/**
+            .github/scripts/stack-cancel/**
+            .github/workflows/reusable-stack-cancel.yml
             .github/workflows/reusable-check-levelization.yml
             .github/workflows/on-pr.yml
 
@@ -170,10 +198,80 @@ jobs:
     with:
       create_issue_on_failure: false
 
+  # A failed check in this PR needs a fix commit here. The later PRs must then
+  # be rebased onto it, which starts new runs for them, so their current runs
+  # are cancelled.
+  # Each check has its own job, so that the cancel does not wait for the other
+  # checks. Each job tests the result of its own check, because `failure()`
+  # is also true when an earlier job that the check needs has failed.
+  cancel-later-prs-autogen:
+    needs: check-autogen
+    if: >-
+      ${{
+        !cancelled()
+        && needs.check-autogen.result == 'failure'
+        && github.event.pull_request.stack
+      }}
+    uses: ./.github/workflows/reusable-stack-cancel.yml
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+
+  cancel-later-prs-levelization:
+    needs: check-levelization
+    if: >-
+      ${{
+        !cancelled()
+        && needs.check-levelization.result == 'failure'
+        && github.event.pull_request.stack
+      }}
+    uses: ./.github/workflows/reusable-stack-cancel.yml
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+
+  cancel-later-prs-clang-tidy:
+    needs: clang-tidy
+    if: >-
+      ${{
+        !cancelled()
+        && needs.clang-tidy.result == 'failure'
+        && github.event.pull_request.stack
+      }}
+    uses: ./.github/workflows/reusable-stack-cancel.yml
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+
+  cancel-later-prs-rust:
+    needs: rust
+    if: >-
+      ${{
+        !cancelled()
+        && needs.rust.result == 'failure'
+        && github.event.pull_request.stack
+      }}
+    uses: ./.github/workflows/reusable-stack-cancel.yml
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+
   build-test:
     needs: should-run
     if: ${{ needs.should-run.outputs.go == 'true' }}
     uses: ./.github/workflows/reusable-build-test.yml
+    # The `cancel-later-prs` job in `reusable-build-test-config.yml` needs
+    # these grants. The `build-and-test` job in that file sets its own
+    # permissions to `contents: read`, so the builds do not get
+    # `actions: write`.
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
     strategy:
       fail-fast: false
       matrix:
