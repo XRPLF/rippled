@@ -108,10 +108,8 @@ isFrozen(ReadView const& view, AccountID const& account, SLE const& sle, std::ui
 
     // Non-owning pointer (aliasing constructor): the caller owns sle for the
     // whole call, so this avoids copying the SLE.
-    MPTokenIssuanceEntryR const issuanceSle(SLE::ConstPointer(SLE::ConstPointer{}, &sle), view);
-    MPTIssue const mptIssue{sle[sfSequence], sle[sfIssuer]};
-    return issuanceSle.isGlobalFrozen() || isIndividualFrozen(view, account, mptIssue) ||
-        issuanceSle.isVaultPseudoAccountFrozen(account, depth);
+    return MPTokenIssuanceEntryR(SLE::ConstPointer(SLE::ConstPointer{}, &sle), view)
+        .isFrozen(account, depth);
 }
 
 [[nodiscard]] bool
