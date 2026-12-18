@@ -93,8 +93,9 @@ public:
  * moved but not copied. A moved-from hasher can only be destroyed or assigned to. OpenSSL clears
  * the state when the hasher is destroyed.
  *
- * @note If OpenSSL fails (for example, no memory for the context), the hasher stops the process
- *       with logicError. It never returns a wrong digest.
+ * @note If memory runs out while the hasher starts, the constructor throws std::bad_alloc. Any
+ *       other OpenSSL failure stops the process with logicError, with the OpenSSL error text in
+ *       the message. The hasher never returns a wrong digest.
  */
 struct Sha512Hasher
 {
@@ -108,6 +109,8 @@ public:
 
     /**
      * @brief Start a new message.
+     *
+     * @throws std::bad_alloc If memory runs out.
      */
     Sha512Hasher();
 
@@ -137,8 +140,9 @@ public:
  * moved but not copied. A moved-from hasher can only be destroyed or assigned to. OpenSSL clears
  * the state when the hasher is destroyed.
  *
- * @note If OpenSSL fails (for example, no memory for the context), the hasher stops the process
- *       with logicError. It never returns a wrong digest.
+ * @note If memory runs out while the hasher starts, the constructor throws std::bad_alloc. Any
+ *       other OpenSSL failure stops the process with logicError, with the OpenSSL error text in
+ *       the message. The hasher never returns a wrong digest.
  */
 struct Sha256Hasher
 {
@@ -152,6 +156,8 @@ public:
 
     /**
      * @brief Start a new message.
+     *
+     * @throws std::bad_alloc If memory runs out.
      */
     Sha256Hasher();
 
