@@ -2,6 +2,7 @@
 
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
@@ -305,7 +306,7 @@ AccountRootEntry<ViewT>::increaseOwnerCount(
     if (count == 0 || count > std::numeric_limits<std::int32_t>::max())
         return;  // LCOV_EXCL_LINE
 
-    adjustOwnerCountSigned(sponsor, static_cast<std::int32_t>(count));
+    adjustOwnerCountSigned(sponsor, unsafeCast<std::int32_t>(count));
 }
 
 template <typename ViewT>
@@ -316,6 +317,14 @@ AccountRootEntry<ViewT>::increaseOwnerCount(ApplyViewContext ctx, std::uint32_t 
     XRPL_ASSERT(
         &ctx.view == &this->applyView(),
         "xrpl::AccountRootEntry::increaseOwnerCount : context view is the view of the entry");
+    if (!this->exists())
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::AccountRootEntry::increaseOwnerCount : entry exists");
+        return;
+        // LCOV_EXCL_STOP
+    }
+
     auto sponsorExp = getEffectiveTxReserveSponsor(ctx, *this);
 
     // The sponsor's existence is validated by checkReserve/checkSponsor before
@@ -340,7 +349,7 @@ AccountRootEntry<ViewT>::decreaseOwnerCount(
     if (count == 0 || count > std::numeric_limits<std::int32_t>::max())
         return;  // LCOV_EXCL_LINE
 
-    adjustOwnerCountSigned(sponsor, -static_cast<std::int32_t>(count));
+    adjustOwnerCountSigned(sponsor, -unsafeCast<std::int32_t>(count));
 }
 
 template <typename ViewT>

@@ -1,6 +1,7 @@
 #include <xrpl/tx/transactors/oracle/OracleSet.h>
 
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
@@ -204,11 +205,11 @@ adjustOracleOwnerCount(ApplyContext& ctx, int count)
 
     if (count > 0)
     {
-        sleAccount.increaseOwnerCount(static_cast<std::uint32_t>(count));
+        sleAccount.increaseOwnerCount(unsafeCast<std::uint32_t>(count));
     }
     else if (count < 0)
     {
-        sleAccount.decreaseOwnerCount(static_cast<std::uint32_t>(-count));
+        sleAccount.decreaseOwnerCount(unsafeCast<std::uint32_t>(-count));
     }
     return true;
 }
