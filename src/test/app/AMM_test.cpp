@@ -6203,9 +6203,7 @@ private:
             return AMM(env, alice_, poolXRP, poolEUR);
         };
 
-        auto const carolXRP = [&](Env& env) {
-            return env.balance(carol_, XRP).value().xrp();
-        };
+        auto const carolXRP = [&](Env& env) { return env.balance(carol_, XRP).value().xrp(); };
 
         // No CLOB offer: carol's offer does not cross the pool and is placed.
         {
