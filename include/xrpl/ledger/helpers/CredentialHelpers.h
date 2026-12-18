@@ -5,7 +5,6 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
-#include <xrpl/ledger/entries/CredentialEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STArray.h>
@@ -24,32 +23,6 @@ namespace credentials {
 // These function will be used by the code that use DepositPreauth / Credentials
 // (and any future pre-authorization modes) as part of authorization (all the
 // transfer funds transactions)
-
-/**
- * Options for deleteSLE().
- */
-struct DeleteSLEOptions
-{
-    EraseMode eraseMode = EraseMode::Normal;
-};
-
-/**
- * @brief Remove a credential from the ledger.
- *
- * Deletes the credential from the issuer's and subject's owner directories,
- * adjusts owner counts, and erases the entry.
- *
- * @param sleCredential Credential entry to remove. Its view is used for all
- *        changes.
- * @param j Journal for diagnostics.
- * @param options Erase mode. With EraseMode::Persistent the erase survives a
- *        tec reset of the view.
- * @return tesSUCCESS on success; tecNO_ENTRY if the entry does not exist;
- *         tecINTERNAL if an owner account is missing; tefBAD_LEDGER if the
- *         entry is not in an owner directory.
- */
-[[nodiscard]] TER
-deleteSLE(CredentialEntryW& sleCredential, beast::Journal j, DeleteSLEOptions options = {});
 
 // Amendment and parameters checks for sfCredentialIDs field
 NotTEC

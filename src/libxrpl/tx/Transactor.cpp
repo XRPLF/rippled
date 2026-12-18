@@ -16,7 +16,6 @@
 #include <xrpl/ledger/entries/DelegateEntry.h>
 #include <xrpl/ledger/entries/SponsorshipEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
-#include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/NFTokenHelpers.h>
 #include <xrpl/ledger/helpers/OfferHelpers.h>
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
@@ -1372,7 +1371,7 @@ removeExpiredCredentials(ApplyView& view, std::vector<UInt256> const& creds, bea
     {
         if (CredentialEntryW sle(index, view, viewJ); sle)
         {
-            if (auto const ter = credentials::deleteSLE(sle, viewJ); !isTesSuccess(ter))
+            if (auto const ter = sle.removeFromLedger(); !isTesSuccess(ter))
             {
                 JLOG(viewJ.error())
                     << "removeExpiredCredentials: failed to delete expired credential. Err: "
@@ -1622,7 +1621,7 @@ Transactor::replayPersistentDeletes(TER result, XRPAmount fee)
                 break;
             case ltCREDENTIAL: {
                 CredentialEntryW cred(sle->key(), view(), viewJ);
-                if (auto const ter = credentials::deleteSLE(cred, viewJ); !isTesSuccess(ter))
+                if (auto const ter = cred.removeFromLedger(); !isTesSuccess(ter))
                 {
                     JLOG(viewJ.error()) << "replayPersistentDeletes: failed to delete "
                                            "expired credential. Err: "
