@@ -85,6 +85,27 @@ jobs:
           sed -i 's|deb.debian.org|archive.debian.org|' /etc/apt/sources.list
           echo 'Acquire::Check-Valid-Until "false";' >/etc/apt/apt.conf.d/99archive
 
+      # Every job of the matrix runs `apt-get update` at the same time, and the
+      # public archives throttle that. The XRPLF apt cache serves the same
+      # signed archives, checked by apt against the same distribution keys, so
+      # point the image's sources at it. The originals are kept for the
+      # fallback in the next step.
+      - name: Use the XRPLF apt cache
+        if: ${{ inputs.package_type == 'deb' }}
+        run: |
+          cache=http://packages-upload.xrplf.org/upstream
+          mkdir -p /tmp/apt-sources
+          cp -a /etc/apt/sources.list /etc/apt/sources.list.d /tmp/apt-sources/ 2>/dev/null || true
+          find /etc/apt/sources.list /etc/apt/sources.list.d -type f \( -name '*.list' -o -name '*.sources' \) \
+              -exec sed -i -E \
+              -e "s#https?://deb\.debian\.org/debian-security#${cache}/debian-security#g" \
+              -e "s#https?://deb\.debian\.org/debian#${cache}/debian#g" \
+              -e "s#https?://archive\.debian\.org/debian-security#${cache}/debian-archive-security#g" \
+              -e "s#https?://archive\.debian\.org/debian#${cache}/debian-archive#g" \
+              -e "s#https?://(archive|security)\.ubuntu\.com/ubuntu#${cache}/ubuntu#g" \
+              {} + 2>/dev/null || true
+          grep -rhE '^(deb |URIs:)' /etc/apt/sources.list /etc/apt/sources.list.d 2>/dev/null || true
+
       - name: Install the DEB
         if: ${{ inputs.package_type == 'deb' }}
         env:
@@ -99,14 +120,17 @@ jobs:
           }
           export -f fetch_deps
 
-          # Canonical's mirrors sometimes hang; fall back to Azure's on Ubuntu.
-          # Only downloads are time-limited, so dpkg is never interrupted.
-          if [[ "${IMAGE}" != ubuntu:* ]]; then
-              fetch_deps
-          elif ! timeout 60 bash -e -c fetch_deps; then
-              echo "::warning::Fetch failed or timed out; retrying from azure.archive.ubuntu.com"
-              grep -rlE '(archive|security)\.ubuntu\.com' /etc/apt/sources.list /etc/apt/sources.list.d |
-                  xargs sed -i -E 's#http://(archive|security)\.ubuntu\.com/#http://azure.archive.ubuntu.com/#'
+          # When the cache fails, put the image's own sources back and fetch
+          # from the public archive; on Ubuntu use Azure's mirror, as
+          # Canonical's sometimes hang. Only downloads are time-limited, so
+          # dpkg is never interrupted.
+          if ! timeout 120 bash -e -c fetch_deps; then
+              echo "::warning::Fetch through the XRPLF apt cache failed or timed out; retrying from the public archive"
+              cp -a /tmp/apt-sources/. /etc/apt/
+              if [[ "${IMAGE}" == ubuntu:* ]]; then
+                  grep -rlE '(archive|security)\.ubuntu\.com' /etc/apt/sources.list /etc/apt/sources.list.d |
+                      xargs sed -i -E 's#http://(archive|security)\.ubuntu\.com/#http://azure.archive.ubuntu.com/#'
+              fi
               fetch_deps
           fi
           apt-get install -y "./${PACKAGE}"
