@@ -134,7 +134,6 @@ private:
                 in,
                 out,
                 ctx.ammContext,
-                ctx.offerCrossing != OfferCrossing::No,
                 ctx.j);
         }
     }

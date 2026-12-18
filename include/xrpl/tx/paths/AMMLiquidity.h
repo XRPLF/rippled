@@ -39,9 +39,6 @@ private:
     // is only used in multiplication. Do not change it without an amendment.
     inline static Number const kInitialFibSeqPct = Number(5) / 20000;
     AMMContext& ammContext_;
-    // The offer is generated for offer crossing, whose limit quality is
-    // compared with the offer's quality.
-    bool const offerCrossing_;
     AccountID const ammAccountID_;
     std::uint32_t const tradingFee_;
     Asset const assetIn_;
@@ -58,7 +55,6 @@ public:
         Asset const& in,
         Asset const& out,
         AMMContext& ammContext,
-        bool offerCrossing,
         beast::Journal j);
     ~AMMLiquidity() = default;
     AMMLiquidity(AMMLiquidity const&) = delete;

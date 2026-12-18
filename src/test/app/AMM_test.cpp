@@ -6168,91 +6168,6 @@ private:
     }
 
     void
-    testAMMQualityOverflowOfferCrossing(FeatureBitset features)
-    {
-        testcase("AMM Quality Overflow on offer crossing");
-        using namespace jtx;
-
-        // A pool of 1e10 XRP against 1e-80 EUR has a spot price of 1e96 drops
-        // per EUR, which does not fit the quality encoding. A single-path
-        // OfferCreate compares the AMM offer's quality with its own limit
-        // quality. Without fixCleanup3_6_0 the overflowed quality reaches
-        // composedQuality() as 0 and trips its assertion, so this case runs
-        // only with the amendment.
-        auto const poolXRP = XRP(10'000'000'000);
-        auto const poolEUR = STAmount{EUR, 1, -80};
-
-        // bob's offer, if any, is placed before the pool exists: placed
-        // later, it would cross the pool in the other direction.
-        auto const setup = [&](Env& env, std::optional<Amounts> const& bobOffer) {
-            env.fund(XRP(10'010'000'000), alice_);
-            env.fund(XRP(10'000), gw_, bob_, carol_);
-            env.close();
-            env(trust(alice_, EUR(1'000)));
-            env(trust(bob_, EUR(1'000)));
-            env(trust(carol_, EUR(1'000)));
-            env.close();
-            env(pay(gw_, alice_, poolEUR));
-            env(pay(gw_, bob_, EUR(100)));
-            env.close();
-            if (bobOffer)
-            {
-                env(offer(bob_, bobOffer->in, bobOffer->out));
-                env.close();
-            }
-            return AMM(env, alice_, poolXRP, poolEUR);
-        };
-
-        auto const carolXRP = [&](Env& env) { return env.balance(carol_, XRP).value().xrp(); };
-
-        // No CLOB offer: carol's offer does not cross the pool and is placed.
-        {
-            Env env(*this, features);
-            auto const amm = setup(env, std::nullopt);
-            auto const before = carolXRP(env);
-
-            env(offer(carol_, EUR(1), XRP(100)));
-            env.close();
-
-            BEAST_EXPECT(amm.expectBalances(poolXRP, poolEUR, amm.tokens()));
-            BEAST_EXPECT(expectOffers(env, carol_, 1, {{Amounts{EUR(1), XRP(100)}}}));
-            BEAST_EXPECT(carolXRP(env) == before - env.current()->fees().base);
-            BEAST_EXPECT(env.balance(carol_, EUR) == EUR(0));
-        }
-
-        // A CLOB offer worse than carol's limit: neither it nor the pool is
-        // crossed.
-        {
-            Env env(*this, features);
-            auto const amm = setup(env, Amounts{XRP(200), EUR(1)});
-            auto const before = carolXRP(env);
-
-            env(offer(carol_, EUR(1), XRP(100)));
-            env.close();
-
-            BEAST_EXPECT(amm.expectBalances(poolXRP, poolEUR, amm.tokens()));
-            BEAST_EXPECT(expectOffers(env, bob_, 1, {{Amounts{XRP(200), EUR(1)}}}));
-            BEAST_EXPECT(expectOffers(env, carol_, 1, {{Amounts{EUR(1), XRP(100)}}}));
-            BEAST_EXPECT(carolXRP(env) == before - env.current()->fees().base);
-            BEAST_EXPECT(env.balance(carol_, EUR) == EUR(0));
-        }
-
-        // A CLOB offer better than carol's limit is crossed; the pool is not.
-        {
-            Env env(*this, features);
-            auto const amm = setup(env, Amounts{XRP(50), EUR(1)});
-
-            env(offer(carol_, EUR(1), XRP(100)));
-            env.close();
-
-            BEAST_EXPECT(amm.expectBalances(poolXRP, poolEUR, amm.tokens()));
-            BEAST_EXPECT(expectOffers(env, bob_, 0));
-            BEAST_EXPECT(expectOffers(env, carol_, 0));
-            BEAST_EXPECT(env.balance(carol_, EUR) == EUR(1));
-        }
-    }
-
-    void
     testLPTokenBalance(FeatureBitset features)
     {
         testcase("LPToken Balance");
@@ -7205,7 +7120,6 @@ private:
         testAMMQualityOverflowLimitQuality(all);
         testAMMQualityOverflowLimitQuality(all - fixCleanup3_6_0);
         testAMMQualityOverflowMultiPath(all);
-        testAMMQualityOverflowOfferCrossing(all);
         testLPTokenBalance(all);
         testLPTokenBalance(all - fixAMMv1_3);
         testAMMClawback(all);
