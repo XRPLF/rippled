@@ -529,7 +529,9 @@ addSelfCrossedOffers(
  * @param offers collection the offers are added to
  */
 void
-addOffersToOpenBook(std::vector<Strand> const& strands, boost::container::flat_set<UInt256>& offers);
+addOffersToOpenBook(
+    std::vector<Strand> const& strands,
+    boost::container::flat_set<UInt256>& offers);
 
 /** @cond INTERNAL */
 /* Track the non-dry strands
