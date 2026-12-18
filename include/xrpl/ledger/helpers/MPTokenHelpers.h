@@ -428,6 +428,11 @@ issuerFundsToSelfIssue(ReadView const& view, MPTIssue const& issue);
  * can still consume a zero slice of a funded remainder. The hook must
  * accept 0: first call still snapshots origBalance; a zero debit adds
  * nothing to selfDebit.
+ *
+ * @param view The ledger to update.
+ * @param issue The MPT the issuer sold.
+ * @param amount The amount of the MPT the issuer sold.
+ * @throws std::runtime_error (tecINTERNAL) if the issuance does not exist.
  */
 void
 issuerSelfDebitHookMPT(ApplyView& view, MPTIssue const& issue, std::uint64_t amount);

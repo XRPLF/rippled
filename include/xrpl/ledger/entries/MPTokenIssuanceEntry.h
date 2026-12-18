@@ -135,6 +135,18 @@ public:
      */
     [[nodiscard]] STAmount
     issuerFundsToSelfIssue() const;
+
+    /**
+     * Records @p amount of this MPT sold by the issuer through an
+     * issuer-owned sell offer, via the view's issuerSelfDebitHookMPT().
+     * See ApplyView::issuerSelfDebitHookMPT().
+     *
+     * @param amount the amount of this MPT the issuer sold.
+     * @throws std::logic_error if the entry does not exist.
+     */
+    void
+    issuerSelfDebitHook(std::uint64_t amount)
+        requires Base::kIsWritable;
 };
 
 using MPTokenIssuanceEntryR = MPTokenIssuanceEntry<ReadView>;
