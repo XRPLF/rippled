@@ -15,6 +15,7 @@
 #include <new>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -134,8 +135,11 @@ template <class T>
 struct LoggingAllocator
 {
     // Required by std::allocator_traits.
-    // NOLINTNEXTLINE(readability-identifier-naming)
+    // NOLINTBEGIN(readability-identifier-naming)
     using value_type = T;
+    // A copy assignment gives the allocator of the source to the target.
+    using propagate_on_container_copy_assignment = std::true_type;
+    // NOLINTEND(readability-identifier-naming)
 
     AllocationLog* log;
 
@@ -372,6 +376,21 @@ struct TransparentEqual
     operator()(ProbeKey const& probe, std::size_t key) const noexcept
     {
         return probe.key == key;
+    }
+};
+
+/**
+ * A hash function that puts each key in the same bucket.
+ */
+struct OneBucketHash
+{
+    /**
+     * @return The same hash for each key.
+     */
+    std::size_t
+    operator()(std::size_t) const noexcept
+    {
+        return 0;
     }
 };
 
@@ -1007,19 +1026,19 @@ TEST(AgedUnorderedContainer, constructor_that_cannot_allocate_frees_its_elements
 
 TEST(AgedUnorderedContainer, rehash_rounds_the_bucket_count_up)
 {
-    // With a maximum load factor just below 43 / 11, 43 elements need more than 11 buckets.
-    constexpr std::size_t kElements = 43;
-    constexpr std::size_t kTooFewBuckets = 11;
+    // With a maximum load factor just below kLoad, kLoad elements for each bucket of a new
+    // container need more buckets.
+    constexpr std::size_t kLoad = 4;
     Clock clock;
     Map map(clock);
-    map.maxLoadFactor(
-        std::nextafter(static_cast<float>(kElements) / static_cast<float>(kTooFewBuckets), 0.f));
-    fill(map, kElements);
+    auto const buckets = map.bucketCount();
+    map.maxLoadFactor(std::nextafter(static_cast<float>(kLoad), 0.f));
+    fill(map, kLoad * buckets);
 
     map.rehash(0);
-    EXPECT_EQ(map.bucketCount(), kTooFewBuckets + 1);
+    EXPECT_GT(map.bucketCount(), buckets);
     EXPECT_LE(map.loadFactor(), map.maxLoadFactor());
-    ASSERT_NO_FATAL_FAILURE(expectFilled(map, kElements));
+    ASSERT_NO_FATAL_FAILURE(expectFilled(map, kLoad * buckets));
 }
 
 TEST(AgedUnorderedContainer, transparent_functions_get_the_lookup_key_unchanged)
@@ -1063,11 +1082,10 @@ TEST(AgedUnorderedContainer, other_functions_get_the_lookup_key_as_the_key_type)
     ProbeKey const present{.key = 1, .conversions = &conversions};
     {
         // Each element is in one bucket, so a lookup compares the key more than once.
-        Map map(clock);
-        map.maxLoadFactor(static_cast<float>(kFew));
-        fill(map, kFew);
-        map.rehash(1);
-        ASSERT_EQ(map.bucketCount(), 1u);
+        AgedUnorderedMap<std::size_t, std::size_t, std::chrono::steady_clock, OneBucketHash> map(
+            clock);
+        fillRange(map, 0, kFew);
+        ASSERT_EQ(map.bucketSize(map.bucket(present.key)), kFew);
 
         auto const found = map.find(present);
         ASSERT_NE(found, map.end());
@@ -1086,6 +1104,25 @@ TEST(AgedUnorderedContainer, other_functions_get_the_lookup_key_as_the_key_type)
         EXPECT_EQ(found->second, 1u);
         EXPECT_EQ(map.count(1), 1u);
         EXPECT_EQ(map.at(1), 1u);
+        EXPECT_EQ(map.erase(1), 1u);
+    }
+    {
+        // The key equality accepts each type and the hash function does not say that it does.
+        AgedUnorderedMap<
+            std::size_t,
+            std::size_t,
+            std::chrono::steady_clock,
+            SizedHash,
+            std::equal_to<>>
+            map(clock);
+        fillRange(map, 0, kFew);
+        ASSERT_NO_FATAL_FAILURE(expectRange(map, 0, kFew));
+
+        ASSERT_NE(map.find(1), map.end());
+        EXPECT_EQ(map.count(1), 1u);
+        EXPECT_EQ(map.equalRange(1).first, map.find(1));
+        EXPECT_EQ(map.at(1), 1u);
+        EXPECT_EQ(map.touch(1), 1u);
         EXPECT_EQ(map.erase(1), 1u);
     }
 }

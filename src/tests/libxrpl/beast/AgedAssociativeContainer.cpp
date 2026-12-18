@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <functional>
 #include <initializer_list>
@@ -187,7 +188,7 @@ struct TestAllocator
     void
     deallocate(T* pointer, std::size_t) noexcept
     {
-        ::operator delete(pointer);
+        ::operator delete(static_cast<void*>(pointer));
     }
 
     template <class U>
@@ -316,7 +317,7 @@ struct TrackingAllocator
     void
     deallocate(T* pointer, std::size_t count) noexcept
     {
-        auto const block = log->live.find(pointer);
+        auto const block = log->live.find(static_cast<void const*>(pointer));
         if (block == log->live.end() || block->second != id)
             ++log->mismatches;
         if (block != log->live.end())
@@ -510,17 +511,6 @@ withInitList(Use const& use)
         use(list);
     }
 }
-
-/**
- * true if erase() with a key compiles for a container type.
- *
- * A requires expression cannot find this: the member is a template without a constraint, so
- * the expression is valid also for a type whose member has an error in its body.
- *
- * @tparam Cont The container type.
- */
-template <class Cont>
-constexpr bool kErasesByKey = Cont::IsUnorderedType::value;
 
 /**
  * Get the key of a set value.
@@ -1354,6 +1344,7 @@ TYPED_TEST(AgedAssociativeContainer, constructs_empty)
     TypeParam const c(this->clock);
     EXPECT_TRUE(c.begin() == c.end());
     EXPECT_TRUE(c.chronological.begin() == c.chronological.end());
+    EXPECT_GT(c.maxSize(), 0u);
 }
 
 TYPED_TEST(AgedAssociativeContainer, constructs_from_a_range)
@@ -1448,7 +1439,7 @@ TYPED_TEST(AgedOrderedAssociativeContainer, std_swap_exchanges_the_elements)
     ASSERT_NO_FATAL_FAILURE(expectContents(c2, v));
 }
 
-TYPED_TEST(AgedUnorderedAssociativeContainer, swap_exchanges_the_elements_the_ages_and_the_clocks)
+TYPED_TEST(AgedAssociativeContainer, swap_exchanges_the_elements_the_ages_and_the_clocks)
 {
     using namespace std::chrono_literals;
     auto const& v = this->values;
@@ -1489,6 +1480,26 @@ TYPED_TEST(AgedUnorderedAssociativeContainer, swap_exchanges_the_elements_the_ag
     auto const added = positionOf(c2.insert(makeValue<TypeParam>(numberedKey(0), kExtraMapped)));
     ASSERT_TRUE(added != c2.end());
     EXPECT_EQ(added.when(), otherClock.now());
+}
+
+TYPED_TEST(AgedAssociativeContainer, swap_without_a_namespace_keeps_the_times)
+{
+    auto const& v = this->values;
+    TypeParam c1(this->clock);
+    fillInReverseKeyOrder(c1, this->clock, v);
+    TypeParam c2(this->clock);
+    c2.insert(this->extra);
+    auto const ages1 = agesOf(c1);
+    auto const ages2 = agesOf(c2);
+    ++this->clock;
+
+    // This call uses only the swap that the argument types give. A swap through a move
+    // construction and two move assignments gives each element the time of the clock.
+    std::ranges::swap(c1, c2);
+
+    EXPECT_EQ(agesOf(c1), ages2);
+    EXPECT_EQ(agesOf(c2), ages1);
+    static_assert(std::is_nothrow_swappable_v<TypeParam>);
 }
 
 TYPED_TEST(AgedAssociativeContainer, copy_gives_an_equal_container_with_new_times)
@@ -2069,6 +2080,53 @@ TYPED_TEST(AgedOrderedAssociativeContainer, lower_and_upper_bound_enclose_the_eq
     EXPECT_TRUE(c.upperBound(after) == c.end());
 }
 
+TYPED_TEST(AgedAssociativeContainer, touch_of_a_key_makes_its_elements_the_newest)
+{
+    auto const& v = this->values;
+    TypeParam c(v.begin(), v.end(), this->clock);
+    auto const key = keyOf(v.front());
+    if constexpr (TypeParam::IsMultiType::value)
+        c.insert(v.front());
+    auto const count = c.count(key);
+    ASSERT_EQ(count, TypeParam::IsMultiType::value ? 2u : 1u);
+    auto const before = this->clock.now();
+    ++this->clock;
+
+    EXPECT_EQ(c.touch(key), count);
+    EXPECT_EQ(c.touch(Key("missing")), 0u);
+
+    ASSERT_EQ(c.size(), v.size() + count - 1);
+    ASSERT_EQ(
+        std::distance(c.chronological.cbegin(), c.chronological.cend()),
+        static_cast<std::ptrdiff_t>(c.size()));
+    auto newest = c.chronological.crbegin();
+    for (auto i = 0uz; i < count; ++i, ++newest)
+    {
+        EXPECT_EQ(keyOf(*newest), key);
+        EXPECT_EQ(newest.when(), this->clock.now());
+    }
+    EXPECT_EQ(newest.when(), before);
+    EXPECT_EQ(c.chronological.cbegin().when(), before);
+}
+
+TYPED_TEST(AgedAssociativeContainer, iterator_to_finds_the_element_of_a_value)
+{
+    auto const& v = this->values;
+    TypeParam c(v.begin(), v.end(), this->clock);
+
+    for (auto iter = c.begin(); iter != c.end(); ++iter)
+    {
+        EXPECT_TRUE(c.iteratorTo(*iter) == iter);
+        EXPECT_TRUE(std::as_const(c).iteratorTo(*iter) == iter);
+    }
+    auto& chronological = c.chronological;
+    for (auto iter = chronological.begin(); iter != chronological.end(); ++iter)
+    {
+        EXPECT_TRUE(chronological.iteratorTo(*iter) == iter);
+        EXPECT_TRUE(std::as_const(chronological).iteratorTo(*iter) == iter);
+    }
+}
+
 TYPED_TEST(AgedUniqueMapContainer, subscript_creates_an_element)
 {
     auto const& v = this->values;
@@ -2262,59 +2320,52 @@ TYPED_TEST(AgedAssociativeContainer, erase_of_a_range_keeps_the_elements_outside
 
 TYPED_TEST(AgedAssociativeContainer, erase_of_a_key_removes_each_element_with_the_key)
 {
-    if constexpr (kErasesByKey<TypeParam>)
+    auto const& v = this->values;
+    std::size_t const perKey = TypeParam::IsMultiType::value ? 2 : 1;
+    TypeParam c(this->clock);
+    fillInReverseKeyOrder(c, this->clock, v);
+    // Only a container with equal keys takes these values.
+    for (auto const& value : v)
     {
-        auto const& v = this->values;
-        std::size_t const perKey = TypeParam::IsMultiType::value ? 2 : 1;
-        TypeParam c(this->clock);
-        fillInReverseKeyOrder(c, this->clock, v);
-        // Only a container with equal keys takes these values.
-        for (auto const& value : v)
-        {
-            ++this->clock;
-            c.insert(withOtherMapped<TypeParam>(value));
-        }
-        ASSERT_EQ(c.size(), perKey * v.size());
-        auto const ages = agesOf(c);
-        auto size = c.size();
-
-        EXPECT_EQ(c.erase(Key(kExtraKey)), 0u);
-        EXPECT_EQ(c.erase(kExtraKey), 0u);
-        EXPECT_EQ(agesOf(c), ages);
-
-        // The last key is erased first, and one key is erased through a type that converts to it.
-        for (auto const& key : {keyOf(v.back()), keyOf(v[1]), keyOf(v[0])})
-        {
-            EXPECT_EQ(key == keyOf(v[1]) ? c.erase(key.c_str()) : c.erase(key), perKey) << key;
-            size -= perKey;
-            ASSERT_EQ(c.size(), size) << key;
-            EXPECT_EQ(c.count(key), 0u) << key;
-            EXPECT_TRUE(c.find(key) == c.end()) << key;
-            EXPECT_EQ(c.erase(key), 0u) << key;
-            ASSERT_NO_FATAL_FAILURE(expectAgesKept(c, ages));
-        }
-
-        Values<TypeParam> expected;
-        for (auto const& value : Values<TypeParam>(v.begin() + 2, v.end() - 1))
-        {
-            expected.push_back(value);
-            if constexpr (TypeParam::IsMultiType::value)
-                expected.push_back(withOtherMapped<TypeParam>(value));
-        }
-        ASSERT_NO_FATAL_FAILURE(expectContents(c, expected));
-
-        for (auto const& value : v)
-            c.erase(keyOf(value));
-        ASSERT_NO_FATAL_FAILURE(expectContents(c, Values<TypeParam>{}));
-        EXPECT_EQ(c.erase(keyOf(v[0])), 0u);
-
-        c.insert(this->extra);
-        ASSERT_NO_FATAL_FAILURE(expectContents(c, Values<TypeParam>{this->extra}));
+        ++this->clock;
+        c.insert(withOtherMapped<TypeParam>(value));
     }
-    else
+    ASSERT_EQ(c.size(), perKey * v.size());
+    auto const ages = agesOf(c);
+    auto size = c.size();
+
+    EXPECT_EQ(c.erase(Key(kExtraKey)), 0u);
+    EXPECT_EQ(c.erase(kExtraKey), 0u);
+    EXPECT_EQ(agesOf(c), ages);
+
+    // The last key is erased first, and one key is erased through a type that converts to it.
+    for (auto const& key : {keyOf(v.back()), keyOf(v[1]), keyOf(v[0])})
     {
-        GTEST_SKIP() << "erase() with a key does not compile for this container type.";
+        EXPECT_EQ(key == keyOf(v[1]) ? c.erase(key.c_str()) : c.erase(key), perKey) << key;
+        size -= perKey;
+        ASSERT_EQ(c.size(), size) << key;
+        EXPECT_EQ(c.count(key), 0u) << key;
+        EXPECT_TRUE(c.find(key) == c.end()) << key;
+        EXPECT_EQ(c.erase(key), 0u) << key;
+        ASSERT_NO_FATAL_FAILURE(expectAgesKept(c, ages));
     }
+
+    Values<TypeParam> expected;
+    for (auto const& value : Values<TypeParam>(v.begin() + 2, v.end() - 1))
+    {
+        expected.push_back(value);
+        if constexpr (TypeParam::IsMultiType::value)
+            expected.push_back(withOtherMapped<TypeParam>(value));
+    }
+    ASSERT_NO_FATAL_FAILURE(expectContents(c, expected));
+
+    for (auto const& value : v)
+        c.erase(keyOf(value));
+    ASSERT_NO_FATAL_FAILURE(expectContents(c, Values<TypeParam>{}));
+    EXPECT_EQ(c.erase(keyOf(v[0])), 0u);
+
+    c.insert(this->extra);
+    ASSERT_NO_FATAL_FAILURE(expectContents(c, Values<TypeParam>{this->extra}));
 }
 
 TYPED_TEST(AgedAssociativeContainer, equality_compares_the_keys)
@@ -2585,7 +2636,6 @@ TYPED_TEST(AgedAssociativeContainer, allocator_with_state_frees_what_it_allocate
             c.insert(this->extra);
             EXPECT_EQ(c.count(keyOf(this->extra)), 1u);
         }
-        if constexpr (TypeParam::IsUnorderedType::value)
         {
             SCOPED_TRACE("swap");
             Cont c1(source);
@@ -2649,6 +2699,539 @@ TYPED_TEST(AgedAssociativeContainer, emplace_that_throws_changes_nothing)
     }
     EXPECT_TRUE(log.live.empty());
     EXPECT_EQ(log.mismatches, 0u);
+}
+
+namespace {
+
+// The allocator identifiers of the two containers of an assignment.
+constexpr int kTargetId = 1;
+constexpr int kSourceId = 2;
+
+// The allocator tags of the two containers of an assignment.
+constexpr int kTargetTag = 10;
+constexpr int kSourceTag = 20;
+
+// The numbers of elements of the two containers of an assignment.
+constexpr int kTargetSize = 7;
+constexpr int kSourceSize = 5;
+
+/**
+ * A TrackingAllocator that states whether it goes along in an assignment of a container.
+ *
+ * Two allocators with the same identifier are equal, also if their tags are different.
+ *
+ * @tparam T The type to allocate.
+ * @tparam OnCopy true if the allocator propagates on a copy assignment of a container.
+ * @tparam OnMove true if the allocator propagates on a move assignment of a container.
+ */
+template <class T, bool OnCopy, bool OnMove>
+struct PropagatingAllocator : TrackingAllocator<T>
+{
+    // Required by std::allocator_traits.
+    // NOLINTBEGIN(readability-identifier-naming)
+    using propagate_on_container_copy_assignment = std::bool_constant<OnCopy>;
+    using propagate_on_container_move_assignment = std::bool_constant<OnMove>;
+
+    /**
+     * Gives the allocator type for another type to allocate.
+     *
+     * @tparam U The other type to allocate.
+     */
+    template <class U>
+    struct rebind
+    {
+        using other = PropagatingAllocator<U, OnCopy, OnMove>;
+    };
+    // NOLINTEND(readability-identifier-naming)
+
+    // State that the comparison of two allocators ignores.
+    int tag;
+
+    /**
+     * @param log The record of the storage, which must exist for longer than the allocator.
+     * @param id The identifier of the allocator.
+     * @param tag The tag of the allocator.
+     */
+    PropagatingAllocator(TrackingLog& log, int id, int tag)
+        : TrackingAllocator<T>(log, id), tag(tag)
+    {
+    }
+
+    /**
+     * @tparam U The type that the other allocator allocates.
+     * @param other The allocator to take the identifier, the tag and the record of.
+     */
+    template <class U>
+    PropagatingAllocator(PropagatingAllocator<U, OnCopy, OnMove> const& other) noexcept
+        : TrackingAllocator<T>(other), tag(other.tag)
+    {
+    }
+};
+
+template <bool OnCopy, bool OnMove>
+using PropagatingSet = detail::AgedOrderedContainer<
+    false,
+    false,
+    int,
+    void,
+    BaseClock,
+    std::less<int>,
+    PropagatingAllocator<int, OnCopy, OnMove>>;
+
+template <bool OnCopy, bool OnMove>
+using PropagatingUnorderedSet = detail::AgedUnorderedContainer<
+    false,
+    false,
+    int,
+    void,
+    BaseClock,
+    std::hash<int>,
+    std::equal_to<int>,
+    PropagatingAllocator<int, OnCopy, OnMove>>;
+
+/**
+ * A function object whose exchange with another one can throw.
+ *
+ * @tparam Function The function object type to derive from.
+ */
+template <class Function>
+struct ThrowingSwap : Function
+{
+    ThrowingSwap() = default;
+
+    /**
+     * A copy that the compiler must assume can throw.
+     */
+    ThrowingSwap(ThrowingSwap const&) noexcept(false)
+    {
+    }
+
+    /**
+     * A copy that the compiler must assume can throw.
+     *
+     * @return This object.
+     */
+    ThrowingSwap&
+    operator=(ThrowingSwap const&) noexcept(false)
+    {
+        return *this;
+    }
+};
+
+/**
+ * true if the member swap() and the free swap() of a container type cannot throw.
+ *
+ * @tparam Cont The container type.
+ */
+template <class Cont>
+constexpr bool kSwapIsNoexcept = noexcept(std::declval<Cont&>().swap(std::declval<Cont&>())) &&
+    noexcept(swap(std::declval<Cont&>(), std::declval<Cont&>()));
+
+static_assert(kSwapIsNoexcept<detail::AgedOrderedContainer<false, false, int, void>>);
+static_assert(kSwapIsNoexcept<detail::AgedUnorderedContainer<false, false, int, void>>);
+static_assert(
+    !kSwapIsNoexcept<
+        detail::
+            AgedOrderedContainer<false, false, int, void, BaseClock, ThrowingSwap<std::less<>>>>);
+static_assert(!kSwapIsNoexcept<detail::AgedUnorderedContainer<
+                  false,
+                  false,
+                  int,
+                  void,
+                  BaseClock,
+                  ThrowingSwap<std::hash<int>>>>);
+static_assert(!kSwapIsNoexcept<detail::AgedUnorderedContainer<
+                  false,
+                  false,
+                  int,
+                  void,
+                  BaseClock,
+                  std::hash<int>,
+                  ThrowingSwap<std::equal_to<>>>>);
+
+using PropagatingTypes = ::testing::Types<
+    PropagatingSet<false, false>,
+    PropagatingSet<false, true>,
+    PropagatingSet<true, false>,
+    PropagatingSet<true, true>,
+    PropagatingUnorderedSet<false, false>,
+    PropagatingUnorderedSet<false, true>,
+    PropagatingUnorderedSet<true, false>,
+    PropagatingUnorderedSet<true, true>>;
+
+}  // namespace
+
+/**
+ * Tests of the allocator that a container has after an assignment.
+ *
+ * @tparam Cont The container type, with a PropagatingAllocator.
+ */
+template <class Cont>
+struct AgedContainerAllocator : ::testing::Test
+{
+    /**
+     * Make a container with the keys [0, count).
+     *
+     * @param id The identifier of the allocator of the container.
+     * @param count The number of keys.
+     * @param tag The tag of the allocator of the container.
+     * @return The container.
+     */
+    Cont
+    make(int id, int count, int tag = kTargetTag)
+    {
+        Cont c(clock, typename Cont::AllocatorType(log, id, tag));
+        for (auto i = 0; i < count; ++i)
+            c.insert(i);
+        return c;
+    }
+
+    /**
+     * Check that a container has exactly the keys [0, count).
+     *
+     * @param c The container.
+     * @param count The number of keys.
+     */
+    static void
+    expectKeys(Cont const& c, int count)
+    {
+        ASSERT_EQ(c.size(), static_cast<std::size_t>(count));
+        for (auto i = 0; i < count; ++i)
+            EXPECT_EQ(c.count(i), 1u) << i;
+    }
+
+    /**
+     * Check that each block went back to an allocator that is equal to the one that gave it.
+     */
+    void
+    expectAllFreedByTheirAllocator() const
+    {
+        EXPECT_EQ(log.mismatches, 0u);
+        EXPECT_TRUE(log.live.empty());
+    }
+
+    TestClock clock;
+    TrackingLog log;
+};
+
+TYPED_TEST_SUITE(AgedContainerAllocator, PropagatingTypes);
+
+TYPED_TEST(AgedContainerAllocator, copy_assignment_takes_the_allocator_only_if_it_propagates)
+{
+    using Allocator = TypeParam::AllocatorType;
+    {
+        auto target = this->make(kTargetId, kTargetSize);
+        auto const source = this->make(kSourceId, kSourceSize);
+
+        target = source;
+
+        EXPECT_EQ(
+            target.getAllocator().id,
+            Allocator::propagate_on_container_copy_assignment::value ? kSourceId : kTargetId);
+        EXPECT_EQ(source.getAllocator().id, kSourceId);
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(target, kSourceSize));
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(source, kSourceSize));
+
+        target.insert(kSourceSize);
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(target, kSourceSize + 1));
+    }
+    this->expectAllFreedByTheirAllocator();
+}
+
+TYPED_TEST(AgedContainerAllocator, move_assignment_takes_the_allocator_only_if_it_propagates)
+{
+    using Allocator = TypeParam::AllocatorType;
+    {
+        auto target = this->make(kTargetId, kTargetSize);
+        auto source = this->make(kSourceId, kSourceSize);
+
+        target = std::move(source);
+
+        EXPECT_EQ(
+            target.getAllocator().id,
+            Allocator::propagate_on_container_move_assignment::value ? kSourceId : kTargetId);
+        // NOLINTNEXTLINE(bugprone-use-after-move)
+        EXPECT_EQ(source.getAllocator().id, kSourceId);
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(target, kSourceSize));
+        EXPECT_TRUE(source.empty());
+
+        target.insert(kSourceSize);
+        source.insert(0);
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(target, kSourceSize + 1));
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(source, 1));
+    }
+    this->expectAllFreedByTheirAllocator();
+}
+
+TYPED_TEST(AgedContainerAllocator, assignment_with_equal_allocators_keeps_the_allocator)
+{
+    {
+        auto target = this->make(kTargetId, kTargetSize);
+        auto const source = this->make(kTargetId, kSourceSize);
+
+        target = source;
+        EXPECT_EQ(target.getAllocator().id, kTargetId);
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(target, kSourceSize));
+
+        target = this->make(kTargetId, kTargetSize);
+        EXPECT_EQ(target.getAllocator().id, kTargetId);
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(target, kTargetSize));
+    }
+    this->expectAllFreedByTheirAllocator();
+}
+
+TYPED_TEST(AgedContainerAllocator, copy_assignment_takes_an_equal_allocator_only_if_it_propagates)
+{
+    using Allocator = TypeParam::AllocatorType;
+    {
+        auto target = this->make(kTargetId, kTargetSize, kTargetTag);
+        auto const source = this->make(kTargetId, kSourceSize, kSourceTag);
+        ASSERT_TRUE(target.getAllocator() == source.getAllocator());
+
+        target = source;
+
+        EXPECT_EQ(
+            target.getAllocator().tag,
+            Allocator::propagate_on_container_copy_assignment::value ? kSourceTag : kTargetTag);
+        EXPECT_EQ(source.getAllocator().tag, kSourceTag);
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(target, kSourceSize));
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(source, kSourceSize));
+    }
+    this->expectAllFreedByTheirAllocator();
+}
+
+TYPED_TEST(AgedContainerAllocator, move_assignment_takes_an_equal_allocator_only_if_it_propagates)
+{
+    using Allocator = TypeParam::AllocatorType;
+    {
+        auto target = this->make(kTargetId, kTargetSize, kTargetTag);
+        auto source = this->make(kTargetId, kSourceSize, kSourceTag);
+
+        target = std::move(source);
+
+        EXPECT_EQ(
+            target.getAllocator().tag,
+            Allocator::propagate_on_container_move_assignment::value ? kSourceTag : kTargetTag);
+        // NOLINTNEXTLINE(bugprone-use-after-move)
+        EXPECT_EQ(source.getAllocator().tag, kSourceTag);
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(target, kSourceSize));
+        EXPECT_TRUE(source.empty());
+    }
+    this->expectAllFreedByTheirAllocator();
+}
+
+TYPED_TEST(AgedContainerAllocator, move_assignment_to_itself_keeps_the_elements)
+{
+    {
+        auto c = this->make(kTargetId, kSourceSize);
+        auto& self = c;
+
+        c = std::move(self);
+
+        // NOLINTNEXTLINE(bugprone-use-after-move)
+        ASSERT_NO_FATAL_FAILURE(this->expectKeys(c, kSourceSize));
+        EXPECT_EQ(c.getAllocator().id, kTargetId);
+    }
+    this->expectAllFreedByTheirAllocator();
+}
+
+namespace {
+
+/**
+ * A key without a standard layout: its two members do not have the same access.
+ */
+class MixedAccessKey
+{
+public:
+    /**
+     * @param id The identifier of the key.
+     */
+    explicit MixedAccessKey(int id) : id(id), hash_(std::hash<int>()(id))
+    {
+    }
+
+    /**
+     * @return The hash of the identifier.
+     */
+    [[nodiscard]] std::size_t
+    hash() const
+    {
+        return hash_;
+    }
+
+    /**
+     * @param other The key to compare with.
+     * @return true if the two keys have the same identifier.
+     */
+    bool
+    operator==(MixedAccessKey const& other) const
+    {
+        return id == other.id;
+    }
+
+    /**
+     * @param other The key to compare with.
+     * @return true if the identifier of this key is the smaller one.
+     */
+    bool
+    operator<(MixedAccessKey const& other) const
+    {
+        return id < other.id;
+    }
+
+    int id;
+
+private:
+    std::size_t hash_;
+};
+
+static_assert(!std::is_standard_layout_v<MixedAccessKey>);
+
+/**
+ * The hash function of MixedAccessKey.
+ */
+struct MixedAccessKeyHash
+{
+    /**
+     * @param key The key.
+     * @return The hash of the key.
+     */
+    std::size_t
+    operator()(MixedAccessKey const& key) const
+    {
+        return key.hash();
+    }
+};
+
+using MixedAccessTypes = ::testing::Types<
+    AgedSet<MixedAccessKey>,
+    AgedMultiset<MixedAccessKey>,
+    AgedMap<MixedAccessKey, Mapped>,
+    AgedMultimap<MixedAccessKey, Mapped>,
+    AgedUnorderedSet<MixedAccessKey, BaseClock, MixedAccessKeyHash>,
+    AgedUnorderedMultiset<MixedAccessKey, BaseClock, MixedAccessKeyHash>,
+    AgedUnorderedMap<MixedAccessKey, Mapped, BaseClock, MixedAccessKeyHash>,
+    AgedUnorderedMultimap<MixedAccessKey, Mapped, BaseClock, MixedAccessKeyHash>>;
+
+}  // namespace
+
+/**
+ * Tests of a container whose elements do not have a standard layout.
+ *
+ * @tparam Cont The container type, with a MixedAccessKey.
+ */
+template <class Cont>
+struct AgedContainerLayout : ::testing::Test
+{
+    TestClock clock;
+};
+
+TYPED_TEST_SUITE(AgedContainerLayout, MixedAccessTypes, ContainerNames);
+
+TYPED_TEST(AgedContainerLayout, iterator_to_finds_the_element_of_a_value)
+{
+    constexpr int kKeyCount = 4;
+    TypeParam c(this->clock);
+    // A container with equal keys gets two elements for each key.
+    for (auto round = 0; round < 2; ++round)
+    {
+        for (auto id = 0; id < kKeyCount; ++id)
+        {
+            if constexpr (TypeParam::IsMapType::value)
+            {
+                c.emplace(MixedAccessKey(id), round);
+            }
+            else
+            {
+                c.emplace(id);
+            }
+        }
+    }
+    auto const expectedSize = TypeParam::IsMultiType::value ? 2 * kKeyCount : kKeyCount;
+    ASSERT_EQ(c.size(), static_cast<std::size_t>(expectedSize));
+
+    for (auto iter = c.begin(); iter != c.end(); ++iter)
+    {
+        EXPECT_TRUE(c.iteratorTo(*iter) == iter);
+        EXPECT_TRUE(std::as_const(c).iteratorTo(*iter) == iter);
+    }
+    auto& chronological = c.chronological;
+    for (auto iter = chronological.begin(); iter != chronological.end(); ++iter)
+    {
+        EXPECT_TRUE(chronological.iteratorTo(*iter) == iter);
+        EXPECT_TRUE(std::as_const(chronological).iteratorTo(*iter) == iter);
+    }
+}
+
+namespace {
+
+/**
+ * A lookup key of another type than the key of a set, which counts its conversions to that key.
+ */
+struct CountedKey
+{
+    int key;
+    // Owned by the test.
+    std::size_t* conversions;
+
+    /**
+     * @return The key as the key type of a set. Each call adds one to the count.
+     */
+    operator int() const
+    {
+        ++*conversions;
+        return key;
+    }
+};
+
+/**
+ * A key comparison that takes each type and does not declare that it does.
+ */
+struct AnyTypeLess
+{
+    /**
+     * @tparam L The type of the first key.
+     * @tparam R The type of the second key.
+     * @param lhs The first key.
+     * @param rhs The second key.
+     * @return true if the first key is before the second key.
+     */
+    template <class L, class R>
+    bool
+    operator()(L const& lhs, R const& rhs) const
+    {
+        return static_cast<int>(lhs) < static_cast<int>(rhs);
+    }
+};
+
+}  // namespace
+
+TEST(AgedOrderedContainer, lookup_converts_a_key_of_another_type_one_time)
+{
+    constexpr int kKeyCount = 100;
+    TestClock clock;
+    AgedSet<int, BaseClock, AnyTypeLess> set(clock);
+    for (auto key = 0; key < kKeyCount; ++key)
+        set.insert(key);
+    std::size_t conversions = 0;
+    CountedKey const present{.key = kKeyCount / 2, .conversions = &conversions};
+
+    auto const found = set.find(present);
+    ASSERT_NE(found, set.end());
+    EXPECT_EQ(*found, present.key);
+    EXPECT_EQ(conversions, 1u);
+    EXPECT_EQ(set.count(present), 1u);
+    EXPECT_EQ(conversions, 2u);
+    auto const lower = set.lowerBound(present);
+    ASSERT_NE(lower, set.end());
+    EXPECT_EQ(*lower, present.key);
+    EXPECT_EQ(conversions, 3u);
+    auto const upper = set.upperBound(present);
+    ASSERT_NE(upper, set.end());
+    EXPECT_EQ(*upper, present.key + 1);
+    EXPECT_EQ(conversions, 4u);
+    EXPECT_EQ(set.erase(present), 1u);
+    EXPECT_EQ(conversions, 5u);
 }
 
 }  // namespace beast
