@@ -9,6 +9,7 @@ add_executable(
     xrpl_tests
     main.cpp
     helpers/Account.cpp
+    helpers/OpenSslAllocCounter.cpp
     helpers/TestSink.cpp
     helpers/TxTest.cpp
 )

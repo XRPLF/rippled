@@ -654,8 +654,8 @@ constexpr bool kCacheContexts = false;
 /**
  * @brief The cached context of one algorithm for the current thread.
  *
- * The slot is a plain pointer, so it stays valid while the thread exits. The guard frees the
- * context at thread exit and closes the cache. A hasher that ends later (for example, in the
+ * The type is trivially destructible, so it stays usable while the thread exits. The guard frees
+ * the context at thread exit and closes the cache. A hasher that ends later (for example, in the
  * destructor of another thread-local object) frees its context.
  */
 struct CtxCache
@@ -666,6 +666,8 @@ struct CtxCache
 
 /**
  * @brief Free the context of a cache and close the cache when the thread exits.
+ *
+ * This is the only object of the cache with a destructor.
  */
 struct CtxCacheGuard
 {
@@ -683,17 +685,32 @@ struct CtxCacheGuard
 };
 
 /**
+ * @brief The cache of the current thread for one algorithm.
+ *
+ * The cache is constant-initialized and trivially destructible, so no flow of control passes
+ * through a definition of an object that was destroyed.
+ */
+template <detail::EvpMdCtxDeleter::Cache Cache>
+constinit thread_local CtxCache gThreadCache{};
+
+/**
  * @brief Return the cache of the current thread for one algorithm.
  *
  * @tparam Cache The algorithm of the cache.
- * @return The cache. The first call in a thread registers the thread-exit cleanup.
+ * @return The cache. The first call in a thread registers the thread-exit cleanup. After the
+ *         cleanup ran, the cache is closed and the function returns before the definition of the
+ *         guard, so the destroyed guard is never reached again.
  */
 template <detail::EvpMdCtxDeleter::Cache Cache>
 CtxCache&
 threadCache() noexcept
 {
-    thread_local CtxCache cache;
-    thread_local CtxCacheGuard const kGuard{cache};
+    CtxCache& cache = gThreadCache<Cache>;
+    if (!cache.closed)
+    {
+        thread_local CtxCacheGuard const kGuard{cache};
+        static_cast<void>(&kGuard);
+    }
     return cache;
 }
 
@@ -785,14 +802,15 @@ detail::EvpMdCtxDeleter::operator()(EVP_MD_CTX* ctx) const noexcept
     }
 }
 
-Sha512Hasher::Sha512Hasher() : Sha512Hasher(false)
+Sha512Hasher::Sha512Hasher() : Sha512Hasher(SecureHashing::No)
 {
 }
 
-Sha512Hasher::Sha512Hasher(bool secure)
+Sha512Hasher::Sha512Hasher(SecureHashing secure)
     : ctx_(
-          secure ? startDigest<detail::EvpMdCtxDeleter::Cache::None>(sha512Algorithm())
-                 : startDigest<detail::EvpMdCtxDeleter::Cache::Sha512>(sha512Algorithm()))
+          secure == SecureHashing::Yes
+              ? startDigest<detail::EvpMdCtxDeleter::Cache::None>(sha512Algorithm())
+              : startDigest<detail::EvpMdCtxDeleter::Cache::Sha512>(sha512Algorithm()))
 {
 }
 

@@ -99,6 +99,11 @@ public:
 };
 
 /**
+ * @brief Tells a SHA-512 hasher whether to clear its state when it is destroyed.
+ */
+enum class SecureHashing : bool { No = false, Yes };
+
+/**
  * @brief SHA-512 digest.
  *
  * The hasher owns an OpenSSL digest context on the heap, which holds the state. The hasher can be
@@ -130,10 +135,10 @@ public:
     /**
      * @brief Start a new message.
      *
-     * @param secure If true, the context is never cached, so OpenSSL clears the state when the
+     * @param secure If Yes, the context is never cached, so OpenSSL clears the state when the
      *        hasher is destroyed.
      */
-    explicit Sha512Hasher(bool secure);
+    explicit Sha512Hasher(SecureHashing secure);
 
     /**
      * @brief Append bytes to the message.
@@ -274,7 +279,7 @@ template <bool Secure>
 struct BasicSha512HalfHasher
 {
 private:
-    Sha512Hasher h_{Secure};
+    Sha512Hasher h_{Secure ? SecureHashing::Yes : SecureHashing::No};
 
 public:
     static constexpr auto kEndian = boost::endian::order::big;
