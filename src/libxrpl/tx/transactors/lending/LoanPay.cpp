@@ -7,6 +7,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/LoanEntry.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
@@ -162,7 +163,7 @@ LoanPay::calculateBaseFee(ReadView const& view, STTx const& tx)
         return normalCost;
     }
 
-    auto const loanSle = view.read(keylet::loan(loanID));
+    LoanEntryR const loanSle(loanID, view);
     if (!loanSle)
     {
         // Let preclaim worry about the error for this
@@ -176,7 +177,7 @@ LoanPay::calculateBaseFee(ReadView const& view, STTx const& tx)
         return normalCost;
     }
 
-    if (isPaymentLate(view, loanSle))
+    if (isPaymentLate(loanSle))
     {
         // If the payment is late, and the late payment flag is not set, it'll
         // fail. Uses isPaymentLate() so the fee matches apply at the exact
@@ -259,7 +260,7 @@ LoanPay::preclaim(PreclaimContext const& ctx)
     auto const loanID = tx[sfLoanID];
     auto const amount = tx[sfAmount];
 
-    auto const loanSle = ctx.view.read(keylet::loan(loanID));
+    LoanEntryR const loanSle(loanID, ctx.view);
     if (!loanSle)
     {
         JLOG(ctx.j.warn()) << "Loan does not exist.";
@@ -362,7 +363,7 @@ LoanPay::doApply()
     auto const amount = tx[sfAmount];
 
     auto const loanID = tx[sfLoanID];
-    auto const loanSle = view.peek(keylet::loan(loanID));
+    LoanEntryW loanSle(loanID, view);
     if (!loanSle)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     std::int32_t const loanScale = loanSle->at(sfLoanScale);
@@ -438,7 +439,7 @@ LoanPay::doApply()
     // change will be discarded.
     if (loanSle->isFlag(lsfLoanImpaired))
     {
-        if (auto const ret = LoanManage::unimpairLoan(view, loanSle, vaultSle, asset, j_))
+        if (auto const ret = LoanManage::unimpairLoan(loanSle, vaultSle, asset, j_))
         {
             JLOG(j_.fatal()) << "Failed to unimpair loan before payment.";
             return ret;  // LCOV_EXCL_LINE
@@ -463,7 +464,7 @@ LoanPay::doApply()
     }();
 
     std::expected<LoanPaymentParts, TER> const paymentParts =
-        loanMakePayment(asset, view, loanSle, brokerSle, amount, paymentType, j_);
+        loanMakePayment(asset, loanSle, brokerSle, amount, paymentType, j_);
     if (!paymentParts)
     {
         XRPL_ASSERT_PARTS(
@@ -472,7 +473,7 @@ LoanPay::doApply()
     }
 
     // If the payment computation completed without error, the loanSle object has been modified.
-    view.update(loanSle);
+    loanSle.updateInView();
 
     Number const scheduledInterestDelta =
         fixedPrecision ? scheduledInterest() - scheduledInterestBefore : kNumZero;

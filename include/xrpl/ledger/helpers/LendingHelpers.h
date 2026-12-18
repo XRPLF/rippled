@@ -5,8 +5,8 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
-#include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/LoanEntry.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Asset.h>
@@ -388,7 +388,7 @@ constructLoanState(
 // directly from a Loan ledger object, which always holds rounded values,
 // rather than taking them as separate Number arguments.
 LoanState
-constructLoanState(SLE::ConstRef loan);
+constructLoanState(LoanEntryR const& loan);
 
 Number
 computeManagementFee(
@@ -411,7 +411,7 @@ computeFullPaymentInterest(
 // boundary is amendment-gated: with fixCleanup3_4_0 the due date must be
 // strictly in the past, otherwise the exact due-date instant counts as late.
 [[nodiscard]] bool
-isPaymentLate(ReadView const& view, SLE::ConstRef loanSle);
+isPaymentLate(LoanEntryR const& loanSle);
 
 // Deltas applied to Vault.AssetsTotal and LoanBroker.DebtTotal at a single
 // accounting touch point (origination, payment, impair/unimpair/default).
@@ -439,7 +439,7 @@ loanOriginationExceedsVaultMaximum(
 
 // LoanManage impair/unimpair/default: the vault's exposure to this loan
 Number
-loanVaultExposure(SLE::ConstRef loanSle);
+loanVaultExposure(LoanEntryR const& loanSle);
 
 // LoanPay: what's added to Vault.AssetsTotal and subtracted from LoanBroker.DebtTotal for a payment
 AccountingDeltas
@@ -455,7 +455,7 @@ AccountingDeltas
 loanOriginationDeltas(Number const& principalRequested);
 
 Number
-loanVaultExposure(SLE::ConstRef loanSle);
+loanVaultExposure(LoanEntryR const& loanSle);
 
 AccountingDeltas
 loanPaymentDeltas(LoanPaymentParts const& parts);
@@ -479,7 +479,7 @@ loanOriginationExceedsVaultMaximum(
     Number const& interestDue);
 
 Number
-loanVaultExposure(SLE::ConstRef vaultSle, SLE::ConstRef loanSle);
+loanVaultExposure(SLE::ConstRef vaultSle, LoanEntryR const& loanSle);
 
 AccountingDeltas
 loanPaymentDeltas(SLE::ConstRef vaultSle, LoanPaymentParts const& parts);
@@ -746,11 +746,27 @@ isRounded(Asset const& asset, Number const& value, std::int32_t scale);
 // potential extra work at the end.
 enum class LoanPaymentType { Regular = 0, Late, Full, Overpayment };
 
+/**
+ * @brief Apply a payment to a Loan. Handles regular, late, full, and overpayments, as in
+ * make_payment from the XLS-66 spec, section 3.2.4.4.
+ *
+ * Modifies the Loan and updates it in the loan's view.
+ *
+ * @param asset The Vault's Asset.
+ * @param loan The Loan being paid. Its view supplies the rules and the parent close time.
+ * @param brokerSle The Loan's LoanBroker.
+ * @param amount The amount the borrower sends.
+ * @param paymentType The kind of payment. A late payment must use LoanPaymentType::Late.
+ * @param j Journal for logging.
+ * @return The parts of the payment on success. On failure, the error: tecKILLED if the Loan is
+ * already paid off, tecINTERNAL if the next payment due date is unset or the payment type is
+ * invalid, tecEXPIRED if the payment is late and the type is not Late, or the error that the
+ * payment computation returns (for example tecTOO_SOON or tecINSUFFICIENT_PAYMENT).
+ */
 std::expected<LoanPaymentParts, TER>
 loanMakePayment(
     Asset const& asset,
-    ApplyView& view,
-    SLE::Ref loan,
+    LoanEntryW& loan,
     SLE::ConstRef brokerSle,
     STAmount const& amount,
     LoanPaymentType const paymentType,
