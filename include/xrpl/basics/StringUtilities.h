@@ -153,6 +153,11 @@ std::optional<std::uint64_t>
 toUInt64(std::string const& s);
 
 /**
+ * Longest domain, in characters, that isProperlyFormedTomlDomain accepts.
+ */
+constexpr std::size_t kMaxTomlDomainLength = 128;
+
+/**
  * Determines if the given string looks like a TOML-file hosting domain.
  *
  * Do not use this function to determine if a particular string is a valid
