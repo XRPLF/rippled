@@ -330,8 +330,12 @@ def test_limit_ends_the_writer_with_sigpipe() -> None:
 def main() -> int:
     """Run each test of this file.
 
-    @return 0 if all tests pass, else 1.
+    @return 0 if all tests pass or the system is Windows, else 1.
     """
+    # Windows cannot start a shell script directly, and it has no SIGPIPE.
+    if sys.platform == "win32":
+        print("Skipped: the tests need a POSIX system.")
+        return 0
     tests = sorted(
         (name, fn)
         for name, fn in globals().items()
