@@ -222,7 +222,10 @@ TEST(Seed, base58_round_trips_random_seeds)
 //------------------------------------------------------------------------------
 // Key derivation from the master passphrase
 
-class SeedMasterPassphraseTest : public ::testing::TestWithParam<MasterPassphraseCase>
+/**
+ * Fixture for the key pairs derived from the master passphrase, one case per key type.
+ */
+struct SeedMasterPassphraseTest : public ::testing::TestWithParam<MasterPassphraseCase>
 {
 };
 
@@ -269,7 +272,10 @@ INSTANTIATE_TEST_SUITE_P(
 //------------------------------------------------------------------------------
 // Parsing
 
-class SeedParsingTest : public ::testing::TestWithParam<KeyType>
+/**
+ * Fixture for the seed parsing tests, one instance per key type.
+ */
+struct SeedParsingTest : public ::testing::TestWithParam<KeyType>
 {
 };
 

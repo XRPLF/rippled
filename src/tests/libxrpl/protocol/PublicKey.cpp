@@ -175,7 +175,10 @@ TEST(PublicKey, copy_construction_and_assignment)
 //------------------------------------------------------------------------------
 // Base58
 
-class PublicKeyBase58Test : public ::testing::TestWithParam<KeyType>
+/**
+ * Fixture for the Base58 public key tests, one instance per key type.
+ */
+struct PublicKeyBase58Test : public ::testing::TestWithParam<KeyType>
 {
 };
 

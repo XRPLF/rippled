@@ -1247,7 +1247,10 @@ TEST(SecretKey, ed25519_key_derivation_matches_the_test_vectors)
 //------------------------------------------------------------------------------
 // Signing and verification, per key type
 
-class SecretKeySigningTest : public ::testing::TestWithParam<KeyType>
+/**
+ * Fixture for the signing and verification tests, one instance per key type.
+ */
+struct SecretKeySigningTest : public ::testing::TestWithParam<KeyType>
 {
 };
 
@@ -1382,7 +1385,10 @@ TEST(SecretKey, secp256k1_canonicality)
 //------------------------------------------------------------------------------
 // Base58
 
-class SecretKeyBase58Test : public ::testing::TestWithParam<KeyType>
+/**
+ * Fixture for the Base58 secret key tests, one instance per key type.
+ */
+struct SecretKeyBase58Test : public ::testing::TestWithParam<KeyType>
 {
 };
 

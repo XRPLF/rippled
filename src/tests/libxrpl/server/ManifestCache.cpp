@@ -74,22 +74,32 @@ struct Validator
 constexpr auto kCapped = ManifestRateLimitCapPolicy::Capped;
 constexpr auto kUncapped = ManifestRateLimitCapPolicy::Uncapped;
 
-class ManifestCacheTiers : public ::testing::Test
+/**
+ * Fixture with a capped manifest cache on a manual clock, for the untrusted tier tests.
+ */
+struct ManifestCacheTiers : public ::testing::Test
 {
-protected:
     static constexpr std::size_t kMax = 3;
     static constexpr std::size_t kProbation = kMax * kProbationMultiplier;
     static constexpr std::size_t kRecent = kMax * kRecentValidatorsMultiplier;
 
-    TestStopwatch clock_;
-    ManifestCache cache_{beast::Journal(beast::Journal::getNullSink()), kMax, clock_};
+    TestStopwatch clock;
+    ManifestCache cache{beast::Journal(beast::Journal::getNullSink()), kMax, clock};
 
+    /**
+     * Find the untrusted tier of a cached master key.
+     *
+     * A key that is not in the cache fails the test.
+     *
+     * @param masterKey The master public key to look up.
+     * @return The tier of the key, or no value if the key is not in an untrusted tier.
+     */
     std::optional<UntrustedTier>
     tierOf(PublicKey const& masterKey) const
     {
         std::optional<UntrustedTier> found;
         bool seen = false;
-        cache_.forEachManifest(
+        cache.forEachManifest(
             [](std::size_t) {},
             [&](Manifest const& m, std::optional<UntrustedTier> tier) {
                 if (m.masterKey == masterKey)
@@ -102,40 +112,66 @@ protected:
         return found;
     }
 
+    /**
+     * Check if the cache holds a manifest for a master key.
+     *
+     * @param masterKey The master public key to look up.
+     * @return True if the cache has a sequence for the key.
+     */
     bool
     cached(PublicKey const& masterKey) const
     {
-        return cache_.getSequence(masterKey).has_value();
+        return cache.getSequence(masterKey).has_value();
     }
 
+    /**
+     * Count the manifests in the cache.
+     *
+     * @return The number of cached manifests.
+     */
     std::size_t
     size() const
     {
         std::size_t n = 0;
-        cache_.forEachManifest([&n](Manifest const&) { ++n; });
+        cache.forEachManifest([&n](Manifest const&) { ++n; });
         return n;
     }
 
-    // Promote a probation key by feeding a validation from its signing key.
+    /**
+     * Promote a probation key by feeding a validation from its signing key.
+     *
+     * @param v The validator to admit to probation and then promote.
+     */
     void
     promote(Validator const& v)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
-        ASSERT_TRUE(cache_.noteKeyUse(v.signing.first).has_value());
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+        ASSERT_TRUE(cache.noteKeyUse(v.signing.first).has_value());
         ASSERT_EQ(tierOf(v.masterPublic), UntrustedTier::Live);
     }
 
-    // A new key whose validation arrived first: admitted past a full
-    // probation tier, live if a slot is free, else into probation.
+    /**
+     * Admit a new key whose validation arrived first.
+     *
+     * The key passes a full probation tier. It is live if a slot is free, else it goes into
+     * probation.
+     *
+     * @param v The validator whose validation arrives before its manifest.
+     * @return The disposition of the manifest.
+     */
     ManifestDisposition
     admitValidated(Validator const& v)
     {
-        EXPECT_FALSE(cache_.noteKeyUse(v.signing.first).has_value());
-        return cache_.applyManifest(v.manifest(0), kCapped);
+        EXPECT_FALSE(cache.noteKeyUse(v.signing.first).has_value());
+        return cache.applyManifest(v.manifest(0), kCapped);
     }
 
-    // Fill the live tier directly, leaving probation untouched.
+    /**
+     * Fill the live tier directly, leaving probation untouched.
+     *
+     * @param vs The validators to make live.
+     */
     void
     fillLive(std::vector<Validator> const& vs)
     {
@@ -167,13 +203,13 @@ TEST(ManifestCache, default_cap_uses_production_constant)
 TEST_F(ManifestCacheTiers, first_sight_capped_enters_probation)
 {
     Validator const v;
-    auto const seq = cache_.sequence();
+    auto const seq = cache.sequence();
 
-    EXPECT_EQ(cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
-    EXPECT_EQ(cache_.sequence(), seq);
-    EXPECT_EQ(cache_.getMasterKey(v.signing.first), v.masterPublic);
-    EXPECT_EQ(cache_.getSigningKey(v.masterPublic), v.signing.first);
-    EXPECT_EQ(cache_.getSequence(v.masterPublic), 0u);
+    EXPECT_EQ(cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    EXPECT_EQ(cache.sequence(), seq);
+    EXPECT_EQ(cache.getMasterKey(v.signing.first), v.masterPublic);
+    EXPECT_EQ(cache.getSigningKey(v.masterPublic), v.signing.first);
+    EXPECT_EQ(cache.getSequence(v.masterPublic), 0u);
     EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Probation);
 }
 
@@ -181,11 +217,11 @@ TEST_F(ManifestCacheTiers, first_sight_capped_enters_probation)
 TEST_F(ManifestCacheTiers, first_sight_recently_validated_is_live)
 {
     Validator const v;
-    EXPECT_FALSE(cache_.noteKeyUse(v.signing.first).has_value());
+    EXPECT_FALSE(cache.noteKeyUse(v.signing.first).has_value());
 
-    auto const seq = cache_.sequence();
-    EXPECT_EQ(cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::Accepted);
-    EXPECT_GT(cache_.sequence(), seq);
+    auto const seq = cache.sequence();
+    EXPECT_EQ(cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::Accepted);
+    EXPECT_GT(cache.sequence(), seq);
     EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Live);
 }
 
@@ -193,10 +229,10 @@ TEST_F(ManifestCacheTiers, first_sight_recently_validated_is_live)
 TEST_F(ManifestCacheTiers, first_sight_expired_validation_enters_probation)
 {
     Validator const v;
-    EXPECT_FALSE(cache_.noteKeyUse(v.signing.first).has_value());
-    clock_.advance(kLivenessWindow);
+    EXPECT_FALSE(cache.noteKeyUse(v.signing.first).has_value());
+    clock.advance(kLivenessWindow);
 
-    EXPECT_EQ(cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    EXPECT_EQ(cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Probation);
 }
 
@@ -211,37 +247,37 @@ TEST_F(ManifestCacheTiers, probation_displaces_oldest)
     for (auto const& v : vs)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
-    auto const seq = cache_.sequence();
+    auto const seq = cache.sequence();
 
     std::vector<Validator> const flood(kProbation);
     for (auto const& v : flood)
     {
         EXPECT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::UntrustedCapacity);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::UntrustedCapacity);
         EXPECT_FALSE(cached(v.masterPublic));
     }
-    EXPECT_EQ(cache_.sequence(), seq);
+    EXPECT_EQ(cache.sequence(), seq);
     EXPECT_EQ(size(), kMax + kProbation);
     for (auto const& v : vs)
         EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Probation);
 
     Validator const validated;
     EXPECT_EQ(admitValidated(validated), ManifestDisposition::AcceptedProbation);
-    EXPECT_EQ(cache_.sequence(), seq);
+    EXPECT_EQ(cache.sequence(), seq);
     EXPECT_EQ(size(), kMax + kProbation);
     EXPECT_FALSE(cached(vs[0].masterPublic));
-    EXPECT_EQ(cache_.getMasterKey(vs[0].signing.first), vs[0].signing.first);
+    EXPECT_EQ(cache.getMasterKey(vs[0].signing.first), vs[0].signing.first);
     EXPECT_EQ(tierOf(validated.masterPublic), UntrustedTier::Probation);
 
     // The displaced key is refused until it validates again, then re-enters
     // as first sight.
     EXPECT_EQ(
-        cache_.applyManifest(vs[0].manifest(0), kCapped), ManifestDisposition::UntrustedCapacity);
+        cache.applyManifest(vs[0].manifest(0), kCapped), ManifestDisposition::UntrustedCapacity);
     EXPECT_EQ(admitValidated(vs[0]), ManifestDisposition::AcceptedProbation);
     EXPECT_FALSE(cached(vs[1].masterPublic));
-    EXPECT_EQ(cache_.sequence(), seq);
+    EXPECT_EQ(cache.sequence(), seq);
 }
 
 // A3, A4: an update inside the interval is stored (resolvable, not counted in
@@ -249,30 +285,28 @@ TEST_F(ManifestCacheTiers, probation_displaces_oldest)
 TEST_F(ManifestCacheTiers, probation_update_throttled)
 {
     Validator v;
-    ASSERT_EQ(cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    ASSERT_EQ(cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     auto const firstSigning = v.signing.first;
     v.rotate();
 
-    auto const seq = cache_.sequence();
-    EXPECT_EQ(
-        cache_.applyManifest(v.manifest(1), kCapped), ManifestDisposition::UntrustedThrottled);
-    EXPECT_EQ(cache_.sequence(), seq);
-    EXPECT_EQ(cache_.getSequence(v.masterPublic), 1u);
-    EXPECT_EQ(cache_.getSigningKey(v.masterPublic), v.signing.first);
-    EXPECT_EQ(cache_.getMasterKey(firstSigning), firstSigning);
+    auto const seq = cache.sequence();
+    EXPECT_EQ(cache.applyManifest(v.manifest(1), kCapped), ManifestDisposition::UntrustedThrottled);
+    EXPECT_EQ(cache.sequence(), seq);
+    EXPECT_EQ(cache.getSequence(v.masterPublic), 1u);
+    EXPECT_EQ(cache.getSigningKey(v.masterPublic), v.signing.first);
+    EXPECT_EQ(cache.getMasterKey(firstSigning), firstSigning);
     EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Probation);
 
     // The throttled store does not move the window: still inside it.
-    clock_.advance(kUntrustedUpdateMinInterval / 2);
+    clock.advance(kUntrustedUpdateMinInterval / 2);
     v.rotate();
-    EXPECT_EQ(
-        cache_.applyManifest(v.manifest(2), kCapped), ManifestDisposition::UntrustedThrottled);
+    EXPECT_EQ(cache.applyManifest(v.manifest(2), kCapped), ManifestDisposition::UntrustedThrottled);
 
-    clock_.advance(kUntrustedUpdateMinInterval / 2);
+    clock.advance(kUntrustedUpdateMinInterval / 2);
     v.rotate();
-    EXPECT_EQ(cache_.applyManifest(v.manifest(3), kCapped), ManifestDisposition::AcceptedProbation);
-    EXPECT_EQ(cache_.sequence(), seq);
-    EXPECT_EQ(cache_.getSequence(v.masterPublic), 3u);
+    EXPECT_EQ(cache.applyManifest(v.manifest(3), kCapped), ManifestDisposition::AcceptedProbation);
+    EXPECT_EQ(cache.sequence(), seq);
+    EXPECT_EQ(cache.getSequence(v.masterPublic), 3u);
     EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Probation);
 }
 
@@ -286,13 +320,13 @@ TEST_F(ManifestCacheTiers, probation_update_keeps_order)
     for (auto const& v : vs)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
 
-    clock_.advance(kUntrustedUpdateMinInterval);
+    clock.advance(kUntrustedUpdateMinInterval);
     vs[0].rotate();
     ASSERT_EQ(
-        cache_.applyManifest(vs[0].manifest(1), kCapped), ManifestDisposition::AcceptedProbation);
+        cache.applyManifest(vs[0].manifest(1), kCapped), ManifestDisposition::AcceptedProbation);
 
     Validator const fresh;
     ASSERT_EQ(admitValidated(fresh), ManifestDisposition::AcceptedProbation);
@@ -312,31 +346,30 @@ TEST_F(ManifestCacheTiers, live_update_throttled_relays_on_validation)
     auto m = v.manifest(1);
     auto const serialized = m.serialized;
 
-    auto const seq = cache_.sequence();
-    EXPECT_EQ(cache_.applyManifest(std::move(m), kCapped), ManifestDisposition::UntrustedThrottled);
-    EXPECT_GT(cache_.sequence(), seq);
-    EXPECT_EQ(cache_.getSequence(v.masterPublic), 1u);
-    EXPECT_EQ(cache_.getSigningKey(v.masterPublic), v.signing.first);
+    auto const seq = cache.sequence();
+    EXPECT_EQ(cache.applyManifest(std::move(m), kCapped), ManifestDisposition::UntrustedThrottled);
+    EXPECT_GT(cache.sequence(), seq);
+    EXPECT_EQ(cache.getSequence(v.masterPublic), 1u);
+    EXPECT_EQ(cache.getSigningKey(v.masterPublic), v.signing.first);
     EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Live);
 
     // Inside the interval: liveness refreshed, nothing relayed.
-    clock_.advance(kUntrustedUpdateMinInterval / 2);
-    EXPECT_FALSE(cache_.noteKeyUse(v.signing.first).has_value());
+    clock.advance(kUntrustedUpdateMinInterval / 2);
+    EXPECT_FALSE(cache.noteKeyUse(v.signing.first).has_value());
 
-    clock_.advance(kUntrustedUpdateMinInterval / 2);
-    auto const relay = cache_.noteKeyUse(v.signing.first);
+    clock.advance(kUntrustedUpdateMinInterval / 2);
+    auto const relay = cache.noteKeyUse(v.signing.first);
     ASSERT_TRUE(relay.has_value());
     EXPECT_EQ(*relay, serialized);  // NOLINT(bugprone-unchecked-optional-access)
-    EXPECT_FALSE(cache_.noteKeyUse(v.signing.first).has_value());
+    EXPECT_FALSE(cache.noteKeyUse(v.signing.first).has_value());
     EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Live);
 
     // The release restarts the window.
     v.rotate();
-    EXPECT_EQ(
-        cache_.applyManifest(v.manifest(2), kCapped), ManifestDisposition::UntrustedThrottled);
-    clock_.advance(kUntrustedUpdateMinInterval);
+    EXPECT_EQ(cache.applyManifest(v.manifest(2), kCapped), ManifestDisposition::UntrustedThrottled);
+    clock.advance(kUntrustedUpdateMinInterval);
     v.rotate();
-    EXPECT_EQ(cache_.applyManifest(v.manifest(3), kCapped), ManifestDisposition::Accepted);
+    EXPECT_EQ(cache.applyManifest(v.manifest(3), kCapped), ManifestDisposition::Accepted);
 }
 
 // A3, A5: an accepted update supersedes a pending relay, and a probation
@@ -347,25 +380,25 @@ TEST_F(ManifestCacheTiers, deferred_relay_superseded_by_update)
     promote(live);
     live.rotate();
     EXPECT_EQ(
-        cache_.applyManifest(live.manifest(1), kCapped), ManifestDisposition::UntrustedThrottled);
+        cache.applyManifest(live.manifest(1), kCapped), ManifestDisposition::UntrustedThrottled);
 
-    clock_.advance(kUntrustedUpdateMinInterval);
+    clock.advance(kUntrustedUpdateMinInterval);
     live.rotate();
-    EXPECT_EQ(cache_.applyManifest(live.manifest(2), kCapped), ManifestDisposition::Accepted);
-    EXPECT_FALSE(cache_.noteKeyUse(live.signing.first).has_value());
+    EXPECT_EQ(cache.applyManifest(live.manifest(2), kCapped), ManifestDisposition::Accepted);
+    EXPECT_FALSE(cache.noteKeyUse(live.signing.first).has_value());
 
     Validator probation;
     ASSERT_EQ(
-        cache_.applyManifest(probation.manifest(0), kCapped),
+        cache.applyManifest(probation.manifest(0), kCapped),
         ManifestDisposition::AcceptedProbation);
     probation.rotate();
     EXPECT_EQ(
-        cache_.applyManifest(probation.manifest(1), kCapped),
+        cache.applyManifest(probation.manifest(1), kCapped),
         ManifestDisposition::UntrustedThrottled);
-    EXPECT_TRUE(cache_.noteKeyUse(probation.signing.first).has_value());
+    EXPECT_TRUE(cache.noteKeyUse(probation.signing.first).has_value());
     EXPECT_EQ(tierOf(probation.masterPublic), UntrustedTier::Live);
-    clock_.advance(kUntrustedUpdateMinInterval);
-    EXPECT_FALSE(cache_.noteKeyUse(probation.signing.first).has_value());
+    clock.advance(kUntrustedUpdateMinInterval);
+    EXPECT_FALSE(cache.noteKeyUse(probation.signing.first).has_value());
 }
 
 // B3, A3: the promotion relay starts the interval, so an update just short
@@ -373,19 +406,19 @@ TEST_F(ManifestCacheTiers, deferred_relay_superseded_by_update)
 TEST_F(ManifestCacheTiers, promotion_starts_relay_interval)
 {
     Validator v;
-    ASSERT_EQ(cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
-    clock_.advance(kUntrustedUpdateMinInterval / 2);
-    ASSERT_TRUE(cache_.noteKeyUse(v.signing.first).has_value());
+    ASSERT_EQ(cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    clock.advance(kUntrustedUpdateMinInterval / 2);
+    ASSERT_TRUE(cache.noteKeyUse(v.signing.first).has_value());
 
-    clock_.advance(kUntrustedUpdateMinInterval - std::chrono::seconds{1});
+    clock.advance(kUntrustedUpdateMinInterval - std::chrono::seconds{1});
     v.rotate();
     auto m = v.manifest(1);
     auto const serialized = m.serialized;
-    EXPECT_EQ(cache_.applyManifest(std::move(m), kCapped), ManifestDisposition::UntrustedThrottled);
-    EXPECT_FALSE(cache_.noteKeyUse(v.signing.first).has_value());
+    EXPECT_EQ(cache.applyManifest(std::move(m), kCapped), ManifestDisposition::UntrustedThrottled);
+    EXPECT_FALSE(cache.noteKeyUse(v.signing.first).has_value());
 
-    clock_.advance(std::chrono::seconds{1});
-    auto const relay = cache_.noteKeyUse(v.signing.first);
+    clock.advance(std::chrono::seconds{1});
+    auto const relay = cache.noteKeyUse(v.signing.first);
     ASSERT_TRUE(relay.has_value());
     EXPECT_EQ(*relay, serialized);  // NOLINT(bugprone-unchecked-optional-access)
 }
@@ -395,10 +428,10 @@ TEST_F(ManifestCacheTiers, promotion_starts_relay_interval)
 TEST_F(ManifestCacheTiers, stale_replay_not_throttled)
 {
     Validator const v;
-    ASSERT_EQ(cache_.applyManifest(v.manifest(1), kCapped), ManifestDisposition::AcceptedProbation);
+    ASSERT_EQ(cache.applyManifest(v.manifest(1), kCapped), ManifestDisposition::AcceptedProbation);
 
-    EXPECT_EQ(cache_.applyManifest(v.manifest(1), kCapped), ManifestDisposition::Stale);
-    EXPECT_EQ(cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::Stale);
+    EXPECT_EQ(cache.applyManifest(v.manifest(1), kCapped), ManifestDisposition::Stale);
+    EXPECT_EQ(cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::Stale);
 }
 
 // A6, A7: revocations bypass the throttle in both tiers.
@@ -406,20 +439,20 @@ TEST_F(ManifestCacheTiers, revocation_not_throttled)
 {
     Validator const probation;
     ASSERT_EQ(
-        cache_.applyManifest(probation.manifest(0), kCapped),
+        cache.applyManifest(probation.manifest(0), kCapped),
         ManifestDisposition::AcceptedProbation);
     EXPECT_EQ(
-        cache_.applyManifest(probation.revocation(), kCapped),
+        cache.applyManifest(probation.revocation(), kCapped),
         ManifestDisposition::AcceptedProbation);
-    EXPECT_TRUE(cache_.revoked(probation.masterPublic));
+    EXPECT_TRUE(cache.revoked(probation.masterPublic));
     EXPECT_EQ(tierOf(probation.masterPublic), UntrustedTier::Probation);
 
     Validator const live;
     promote(live);
-    auto const seq = cache_.sequence();
-    EXPECT_EQ(cache_.applyManifest(live.revocation(), kCapped), ManifestDisposition::Accepted);
-    EXPECT_GT(cache_.sequence(), seq);
-    EXPECT_TRUE(cache_.revoked(live.masterPublic));
+    auto const seq = cache.sequence();
+    EXPECT_EQ(cache.applyManifest(live.revocation(), kCapped), ManifestDisposition::Accepted);
+    EXPECT_GT(cache.sequence(), seq);
+    EXPECT_TRUE(cache.revoked(live.masterPublic));
     EXPECT_EQ(tierOf(live.masterPublic), UntrustedTier::Live);
 }
 
@@ -429,7 +462,7 @@ TEST_F(ManifestCacheTiers, uncapped_never_throttled)
     Validator v;
     for (std::uint32_t seq = 0; seq < 3; ++seq)
     {
-        EXPECT_EQ(cache_.applyManifest(v.manifest(seq), kUncapped), ManifestDisposition::Accepted);
+        EXPECT_EQ(cache.applyManifest(v.manifest(seq), kUncapped), ManifestDisposition::Accepted);
         v.rotate();
     }
     EXPECT_EQ(tierOf(v.masterPublic), std::nullopt);
@@ -440,14 +473,14 @@ TEST_F(ManifestCacheTiers, uncapped_never_throttled)
 TEST_F(ManifestCacheTiers, uncapped_update_clears_tier)
 {
     Validator v;
-    ASSERT_EQ(cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    ASSERT_EQ(cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     v.rotate();
 
-    EXPECT_EQ(cache_.applyManifest(v.manifest(1), kUncapped), ManifestDisposition::Accepted);
+    EXPECT_EQ(cache.applyManifest(v.manifest(1), kUncapped), ManifestDisposition::Accepted);
     EXPECT_EQ(tierOf(v.masterPublic), std::nullopt);
 
     v.rotate();
-    EXPECT_EQ(cache_.applyManifest(v.manifest(2), kCapped), ManifestDisposition::Accepted);
+    EXPECT_EQ(cache.applyManifest(v.manifest(2), kCapped), ManifestDisposition::Accepted);
     EXPECT_EQ(tierOf(v.masterPublic), std::nullopt);
 }
 
@@ -459,15 +492,15 @@ TEST_F(ManifestCacheTiers, uncapped_update_frees_live_slot)
         promote(v);
 
     Validator const d;
-    ASSERT_EQ(cache_.applyManifest(d.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
-    EXPECT_FALSE(cache_.noteKeyUse(d.signing.first).has_value());
+    ASSERT_EQ(cache.applyManifest(d.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    EXPECT_FALSE(cache.noteKeyUse(d.signing.first).has_value());
     EXPECT_EQ(tierOf(d.masterPublic), UntrustedTier::Probation);
 
     vs[0].rotate();
-    EXPECT_EQ(cache_.applyManifest(vs[0].manifest(1), kUncapped), ManifestDisposition::Accepted);
+    EXPECT_EQ(cache.applyManifest(vs[0].manifest(1), kUncapped), ManifestDisposition::Accepted);
     EXPECT_EQ(tierOf(vs[0].masterPublic), std::nullopt);
 
-    EXPECT_TRUE(cache_.noteKeyUse(d.signing.first).has_value());
+    EXPECT_TRUE(cache.noteKeyUse(d.signing.first).has_value());
     EXPECT_EQ(tierOf(d.masterPublic), UntrustedTier::Live);
 }
 
@@ -477,28 +510,28 @@ TEST_F(ManifestCacheTiers, promote_to_trusted_clears_tier)
 {
     Validator probation;
     ASSERT_EQ(
-        cache_.applyManifest(probation.manifest(0), kCapped),
+        cache.applyManifest(probation.manifest(0), kCapped),
         ManifestDisposition::AcceptedProbation);
-    auto seq = cache_.sequence();
-    cache_.promoteToTrusted(probation.masterPublic);
-    EXPECT_EQ(cache_.sequence(), seq + 1);
+    auto seq = cache.sequence();
+    cache.promoteToTrusted(probation.masterPublic);
+    EXPECT_EQ(cache.sequence(), seq + 1);
     EXPECT_EQ(tierOf(probation.masterPublic), std::nullopt);
     probation.rotate();
-    EXPECT_EQ(cache_.applyManifest(probation.manifest(1), kCapped), ManifestDisposition::Accepted);
+    EXPECT_EQ(cache.applyManifest(probation.manifest(1), kCapped), ManifestDisposition::Accepted);
 
     Validator const live;
     promote(live);
-    seq = cache_.sequence();
-    cache_.promoteToTrusted(live.masterPublic);
-    EXPECT_EQ(cache_.sequence(), seq + 1);
+    seq = cache.sequence();
+    cache.promoteToTrusted(live.masterPublic);
+    EXPECT_EQ(cache.sequence(), seq + 1);
     EXPECT_EQ(tierOf(live.masterPublic), std::nullopt);
-    cache_.promoteToTrusted(live.masterPublic);  // idempotent
-    EXPECT_EQ(cache_.sequence(), seq + 1);
+    cache.promoteToTrusted(live.masterPublic);  // idempotent
+    EXPECT_EQ(cache.sequence(), seq + 1);
     EXPECT_TRUE(cached(live.masterPublic));
 
     Validator const untracked;
-    cache_.promoteToTrusted(untracked.masterPublic);
-    EXPECT_EQ(cache_.sequence(), seq + 1);
+    cache.promoteToTrusted(untracked.masterPublic);
+    EXPECT_EQ(cache.sequence(), seq + 1);
 }
 
 // B2, B3, B5: noteKeyUse promotes only a probation key with a free slot and
@@ -508,22 +541,22 @@ TEST_F(ManifestCacheTiers, note_key_use_promotes_probation_key)
     Validator const v;
     auto m = v.manifest(0);
     auto const serialized = m.serialized;
-    ASSERT_EQ(cache_.applyManifest(std::move(m), kCapped), ManifestDisposition::AcceptedProbation);
+    ASSERT_EQ(cache.applyManifest(std::move(m), kCapped), ManifestDisposition::AcceptedProbation);
 
-    auto const seq = cache_.sequence();
-    auto const relay = cache_.noteKeyUse(v.signing.first);
+    auto const seq = cache.sequence();
+    auto const relay = cache.noteKeyUse(v.signing.first);
     ASSERT_TRUE(relay.has_value());
     EXPECT_EQ(*relay, serialized);  // NOLINT(bugprone-unchecked-optional-access)
-    EXPECT_GT(cache_.sequence(), seq);
+    EXPECT_GT(cache.sequence(), seq);
     EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Live);
 
     // Already live: nothing to relay.
-    EXPECT_FALSE(cache_.noteKeyUse(v.signing.first).has_value());
-    EXPECT_EQ(cache_.sequence(), seq + 1);
+    EXPECT_FALSE(cache.noteKeyUse(v.signing.first).has_value());
+    EXPECT_EQ(cache.sequence(), seq + 1);
 
     Validator const listed;
-    ASSERT_EQ(cache_.applyManifest(listed.manifest(0), kUncapped), ManifestDisposition::Accepted);
-    EXPECT_FALSE(cache_.noteKeyUse(listed.signing.first).has_value());
+    ASSERT_EQ(cache.applyManifest(listed.manifest(0), kUncapped), ManifestDisposition::Accepted);
+    EXPECT_FALSE(cache.noteKeyUse(listed.signing.first).has_value());
     EXPECT_EQ(tierOf(listed.masterPublic), std::nullopt);
 }
 
@@ -533,13 +566,12 @@ TEST_F(ManifestCacheTiers, unknown_signers_bounded)
 {
     std::vector<Validator> const vs(kRecent + 1);
     for (auto const& v : vs)
-        EXPECT_FALSE(cache_.noteKeyUse(v.signing.first).has_value());
+        EXPECT_FALSE(cache.noteKeyUse(v.signing.first).has_value());
 
     // Oldest was displaced; newest is still remembered.
     EXPECT_EQ(
-        cache_.applyManifest(vs[0].manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
-    EXPECT_EQ(
-        cache_.applyManifest(vs[kRecent].manifest(0), kCapped), ManifestDisposition::Accepted);
+        cache.applyManifest(vs[0].manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    EXPECT_EQ(cache.applyManifest(vs[kRecent].manifest(0), kCapped), ManifestDisposition::Accepted);
 }
 
 // B4, C1, C2: with the live tier full of active keys, promotion waits; once
@@ -551,21 +583,21 @@ TEST_F(ManifestCacheTiers, live_full_promotion_waits_for_stale_keys)
         promote(v);
 
     Validator const d;
-    ASSERT_EQ(cache_.applyManifest(d.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
-    EXPECT_FALSE(cache_.noteKeyUse(d.signing.first).has_value());
+    ASSERT_EQ(cache.applyManifest(d.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    EXPECT_FALSE(cache.noteKeyUse(d.signing.first).has_value());
     EXPECT_EQ(tierOf(d.masterPublic), UntrustedTier::Probation);
     for (auto const& v : vs)
         EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Live);
 
-    clock_.advance(kLivenessWindow);
-    auto const seq = cache_.sequence();
-    EXPECT_TRUE(cache_.noteKeyUse(d.signing.first).has_value());
-    EXPECT_GT(cache_.sequence(), seq);
+    clock.advance(kLivenessWindow);
+    auto const seq = cache.sequence();
+    EXPECT_TRUE(cache.noteKeyUse(d.signing.first).has_value());
+    EXPECT_GT(cache.sequence(), seq);
     EXPECT_EQ(tierOf(d.masterPublic), UntrustedTier::Live);
     for (auto const& v : vs)
     {
         EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Probation);
-        EXPECT_EQ(cache_.getMasterKey(v.signing.first), v.masterPublic);
+        EXPECT_EQ(cache.getMasterKey(v.signing.first), v.masterPublic);
     }
 }
 
@@ -576,12 +608,12 @@ TEST_F(ManifestCacheTiers, sweep_keeps_active_live_keys)
     for (auto const& v : vs)
         promote(v);
     Validator const d;
-    ASSERT_EQ(cache_.applyManifest(d.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    ASSERT_EQ(cache.applyManifest(d.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
 
-    clock_.advance(kLivenessWindow);
-    EXPECT_FALSE(cache_.noteKeyUse(vs[0].signing.first).has_value());  // refresh lastUse
+    clock.advance(kLivenessWindow);
+    EXPECT_FALSE(cache.noteKeyUse(vs[0].signing.first).has_value());  // refresh lastUse
 
-    EXPECT_TRUE(cache_.noteKeyUse(d.signing.first).has_value());
+    EXPECT_TRUE(cache.noteKeyUse(d.signing.first).has_value());
     EXPECT_EQ(tierOf(vs[0].masterPublic), UntrustedTier::Live);
     EXPECT_EQ(tierOf(vs[1].masterPublic), UntrustedTier::Probation);
     EXPECT_EQ(tierOf(vs[2].masterPublic), UntrustedTier::Probation);
@@ -597,15 +629,15 @@ TEST_F(ManifestCacheTiers, sweep_deferred_within_interval)
         promote(v);
     Validator const d;
     Validator const e;
-    ASSERT_EQ(cache_.applyManifest(d.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
-    ASSERT_EQ(cache_.applyManifest(e.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    ASSERT_EQ(cache.applyManifest(d.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    ASSERT_EQ(cache.applyManifest(e.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
 
     // Live full, inside the interval: both requests defer the sweep.
-    EXPECT_FALSE(cache_.noteKeyUse(d.signing.first).has_value());
-    clock_.advance(kUntrustedSweepMinInterval / 2);
-    auto const seq = cache_.sequence();
-    EXPECT_FALSE(cache_.noteKeyUse(e.signing.first).has_value());
-    EXPECT_EQ(cache_.sequence(), seq);
+    EXPECT_FALSE(cache.noteKeyUse(d.signing.first).has_value());
+    clock.advance(kUntrustedSweepMinInterval / 2);
+    auto const seq = cache.sequence();
+    EXPECT_FALSE(cache.noteKeyUse(e.signing.first).has_value());
+    EXPECT_EQ(cache.sequence(), seq);
     for (auto const& v : vs)
         EXPECT_EQ(tierOf(v.masterPublic), UntrustedTier::Live);
     EXPECT_EQ(tierOf(d.masterPublic), UntrustedTier::Probation);
@@ -619,13 +651,13 @@ TEST_F(ManifestCacheTiers, sweep_demotes_stale_key_before_tier_full)
     Validator const a;
     promote(a);
     Validator const b;
-    ASSERT_EQ(cache_.applyManifest(b.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    ASSERT_EQ(cache.applyManifest(b.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
 
-    clock_.advance(kLivenessWindow);
-    EXPECT_TRUE(cache_.noteKeyUse(b.signing.first).has_value());
+    clock.advance(kLivenessWindow);
+    EXPECT_TRUE(cache.noteKeyUse(b.signing.first).has_value());
 
     EXPECT_EQ(tierOf(a.masterPublic), UntrustedTier::Probation);
-    EXPECT_EQ(cache_.getMasterKey(a.signing.first), a.masterPublic);
+    EXPECT_EQ(cache.getMasterKey(a.signing.first), a.masterPublic);
     EXPECT_EQ(tierOf(b.masterPublic), UntrustedTier::Live);
 }
 
@@ -640,11 +672,11 @@ TEST_F(ManifestCacheTiers, demotion_into_full_probation_displaces_front)
     for (auto const& v : probation)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
 
-    clock_.advance(kLivenessWindow);
-    EXPECT_TRUE(cache_.noteKeyUse(probation[0].signing.first).has_value());
+    clock.advance(kLivenessWindow);
+    EXPECT_TRUE(cache.noteKeyUse(probation[0].signing.first).has_value());
 
     EXPECT_EQ(tierOf(probation[0].masterPublic), UntrustedTier::Live);
     for (auto const& v : live)
@@ -665,16 +697,16 @@ TEST_F(ManifestCacheTiers, demotion_orders_by_last_use)
     for (auto const& v : probation)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
 
     // Validate every probation key while live is still fresh and full.
-    clock_.advance(kLivenessWindow / 2);
+    clock.advance(kLivenessWindow / 2);
     for (auto const& v : probation)
-        EXPECT_FALSE(cache_.noteKeyUse(v.signing.first).has_value());
+        EXPECT_FALSE(cache.noteKeyUse(v.signing.first).has_value());
 
-    clock_.advance(kLivenessWindow / 2);
-    EXPECT_TRUE(cache_.noteKeyUse(probation[0].signing.first).has_value());
+    clock.advance(kLivenessWindow / 2);
+    EXPECT_TRUE(cache.noteKeyUse(probation[0].signing.first).has_value());
 
     EXPECT_EQ(tierOf(probation[0].masterPublic), UntrustedTier::Live);
     for (std::size_t i = 1; i < probation.size(); ++i)
@@ -707,32 +739,32 @@ TEST_F(ManifestCacheTiers, demotion_of_many_keys_interleaves_by_last_use)
     for (auto const& v : probation)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
 
     // lastUse timeline: live[0]=0; probation[0..3]=5m; live[1]=10m;
     // probation[4..7]=15m; live[2]=20m; probation[8..11]=25m.
     auto const validateProbation = [&](std::size_t from, std::size_t to) {
         for (std::size_t i = from; i < to; ++i)
-            EXPECT_FALSE(cache_.noteKeyUse(probation[i].signing.first).has_value());
+            EXPECT_FALSE(cache.noteKeyUse(probation[i].signing.first).has_value());
     };
-    clock_.advance(5min);
+    clock.advance(5min);
     validateProbation(0, 4);
-    clock_.advance(5min);
-    EXPECT_FALSE(cache_.noteKeyUse(live[1].signing.first).has_value());
-    clock_.advance(5min);
+    clock.advance(5min);
+    EXPECT_FALSE(cache.noteKeyUse(live[1].signing.first).has_value());
+    clock.advance(5min);
     validateProbation(4, 8);
-    clock_.advance(5min);
-    EXPECT_FALSE(cache_.noteKeyUse(live[2].signing.first).has_value());
-    clock_.advance(5min);
+    clock.advance(5min);
+    EXPECT_FALSE(cache.noteKeyUse(live[2].signing.first).has_value());
+    clock.advance(5min);
     validateProbation(8, 12);
 
     // All three live keys are stale; a recently validated newcomer triggers
     // the sweep and takes a freed slot.
-    clock_.advance(kLivenessWindow);
+    clock.advance(kLivenessWindow);
     Validator const newcomer;
-    EXPECT_FALSE(cache_.noteKeyUse(newcomer.signing.first).has_value());
-    ASSERT_EQ(cache_.applyManifest(newcomer.manifest(0), kCapped), ManifestDisposition::Accepted);
+    EXPECT_FALSE(cache.noteKeyUse(newcomer.signing.first).has_value());
+    ASSERT_EQ(cache.applyManifest(newcomer.manifest(0), kCapped), ManifestDisposition::Accepted);
     EXPECT_EQ(tierOf(newcomer.masterPublic), UntrustedTier::Live);
 
     // Merged order before trimming: live[0], p0..p3, live[1], p4..p7, live[2],
@@ -782,17 +814,17 @@ TEST_F(ManifestCacheTiers, probation_position_refreshes_once_per_interval)
     for (auto const& v : probation)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
 
     // Make the sweep not due, then let the probation keys' lastUse age past
     // the interval so the first validation of each is a refresh.
-    clock_.advance(kUntrustedSweepMinInterval);
-    EXPECT_FALSE(cache_.noteKeyUse(probation[0].signing.first).has_value());  // sweeps, moves p0
+    clock.advance(kUntrustedSweepMinInterval);
+    EXPECT_FALSE(cache.noteKeyUse(probation[0].signing.first).has_value());  // sweeps, moves p0
 
-    clock_.advance(kUntrustedSweepMinInterval / 2);
-    EXPECT_FALSE(cache_.noteKeyUse(probation[1].signing.first).has_value());  // refresh, moves p1
-    EXPECT_FALSE(cache_.noteKeyUse(probation[0].signing.first).has_value());  // gated, stays
+    clock.advance(kUntrustedSweepMinInterval / 2);
+    EXPECT_FALSE(cache.noteKeyUse(probation[1].signing.first).has_value());  // refresh, moves p1
+    EXPECT_FALSE(cache.noteKeyUse(probation[0].signing.first).has_value());  // gated, stays
 
     // Order now: p2.., p0, p1. Each new probation key evicts the front.
     for (std::size_t i = 2; i < kProbation; ++i)
@@ -823,7 +855,7 @@ TEST_F(ManifestCacheTiers, probation_position_refreshes_for_frequent_validator)
     for (auto const& v : probation)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
 
     // p0 and p1 both validate five times per interval. p0 goes first each
@@ -831,9 +863,9 @@ TEST_F(ManifestCacheTiers, probation_position_refreshes_for_frequent_validator)
     // can only move through its own refresh.
     for (int i = 0; i < 5; ++i)
     {
-        clock_.advance(kUntrustedSweepMinInterval / 5);
-        EXPECT_FALSE(cache_.noteKeyUse(probation[0].signing.first).has_value());
-        EXPECT_FALSE(cache_.noteKeyUse(probation[1].signing.first).has_value());
+        clock.advance(kUntrustedSweepMinInterval / 5);
+        EXPECT_FALSE(cache.noteKeyUse(probation[0].signing.first).has_value());
+        EXPECT_FALSE(cache.noteKeyUse(probation[1].signing.first).has_value());
     }
 
     // Order now: p2.., p0, p1. The next new probation key evicts p2, not p1.
@@ -854,14 +886,14 @@ TEST_F(ManifestCacheTiers, displaced_key_returns_live_after_validation)
     for (auto const& v : vs)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
     Validator const newcomer;
     ASSERT_EQ(admitValidated(newcomer), ManifestDisposition::AcceptedProbation);
     ASSERT_FALSE(cached(vs[0].masterPublic));
 
     // The live tier goes stale; vs[0]'s validation arrives before its manifest.
-    clock_.advance(kLivenessWindow);
+    clock.advance(kLivenessWindow);
     EXPECT_EQ(admitValidated(vs[0]), ManifestDisposition::Accepted);
     EXPECT_EQ(tierOf(vs[0].masterPublic), UntrustedTier::Live);
 }
@@ -874,15 +906,15 @@ TEST_F(ManifestCacheTiers, probation_full_refuses_unvalidated_new_key)
     for (auto const& v : probation)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
-    auto const seq = cache_.sequence();
+    auto const seq = cache.sequence();
 
     Validator const flood;
     EXPECT_EQ(
-        cache_.applyManifest(flood.manifest(0), kCapped), ManifestDisposition::UntrustedCapacity);
+        cache.applyManifest(flood.manifest(0), kCapped), ManifestDisposition::UntrustedCapacity);
     EXPECT_FALSE(cached(flood.masterPublic));
-    EXPECT_EQ(cache_.sequence(), seq);
+    EXPECT_EQ(cache.sequence(), seq);
     for (auto const& v : probation)
         EXPECT_TRUE(cached(v.masterPublic));
     EXPECT_EQ(size(), kProbation);
@@ -895,11 +927,11 @@ TEST_F(ManifestCacheTiers, probation_not_full_admits_unvalidated_new_key)
     for (auto const& v : probation)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
 
     Validator const v;
-    EXPECT_EQ(cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+    EXPECT_EQ(cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     EXPECT_EQ(size(), kProbation);
 }
 
@@ -911,20 +943,19 @@ TEST_F(ManifestCacheTiers, probation_full_refuses_unknown_revocation)
     for (auto const& v : probation)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
 
     Validator const unknown;
     EXPECT_EQ(
-        cache_.applyManifest(unknown.revocation(), kCapped),
-        ManifestDisposition::UntrustedCapacity);
+        cache.applyManifest(unknown.revocation(), kCapped), ManifestDisposition::UntrustedCapacity);
     EXPECT_FALSE(cached(unknown.masterPublic));
     EXPECT_EQ(size(), kProbation);
 
     EXPECT_EQ(
-        cache_.applyManifest(probation[0].revocation(), kCapped),
+        cache.applyManifest(probation[0].revocation(), kCapped),
         ManifestDisposition::AcceptedProbation);
-    EXPECT_TRUE(cache_.revoked(probation[0].masterPublic));
+    EXPECT_TRUE(cache.revoked(probation[0].masterPublic));
 }
 
 // The admission check reads the signing key before the signature is
@@ -936,15 +967,15 @@ TEST_F(ManifestCacheTiers, probation_full_forged_signing_key_fails_verification)
     for (auto const& v : probation)
     {
         ASSERT_EQ(
-            cache_.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
+            cache.applyManifest(v.manifest(0), kCapped), ManifestDisposition::AcceptedProbation);
     }
 
     Validator const honest;
-    EXPECT_FALSE(cache_.noteKeyUse(honest.signing.first).has_value());
+    EXPECT_FALSE(cache.noteKeyUse(honest.signing.first).has_value());
 
     Validator forger;
     forger.signing.first = honest.signing.first;  // claims the honest signing key
-    EXPECT_EQ(cache_.applyManifest(forger.manifest(0), kCapped), ManifestDisposition::Invalid);
+    EXPECT_EQ(cache.applyManifest(forger.manifest(0), kCapped), ManifestDisposition::Invalid);
     EXPECT_FALSE(cached(forger.masterPublic));
     EXPECT_EQ(size(), kProbation);
 }
@@ -956,9 +987,9 @@ TEST_F(ManifestCacheTiers, for_each_manifest_reports_tiers)
     Validator const listed;
     Validator const probation;
     Validator const live;
-    ASSERT_EQ(cache_.applyManifest(listed.manifest(0), kUncapped), ManifestDisposition::Accepted);
+    ASSERT_EQ(cache.applyManifest(listed.manifest(0), kUncapped), ManifestDisposition::Accepted);
     ASSERT_EQ(
-        cache_.applyManifest(probation.manifest(0), kCapped),
+        cache.applyManifest(probation.manifest(0), kCapped),
         ManifestDisposition::AcceptedProbation);
     promote(live);
 
@@ -968,7 +999,7 @@ TEST_F(ManifestCacheTiers, for_each_manifest_reports_tiers)
     EXPECT_EQ(size(), 3u);
 
     std::size_t reserved = 0;
-    cache_.forEachManifest(
+    cache.forEachManifest(
         [&reserved](std::size_t n) { reserved = n; },
         [](Manifest const&, std::optional<UntrustedTier>) {});
     EXPECT_EQ(reserved, 3u);
