@@ -265,7 +265,11 @@ canTransfer(
  * @param view   Ledger state to read from.
  * @param asset  The asset to check.
  * @param depth  Recursion depth; bounded at kMaxAssetCheckDepth.
- * @return tesSUCCESS if trading is allowed, tecNO_PERMISSION otherwise.
+ * @return tesSUCCESS if trading is allowed, tecOBJECT_NOT_FOUND if an MPT
+ *         issuance does not exist, tecNO_PERMISSION if lsfMPTCanTrade is not
+ *         set (or the underlying asset of a vault share cannot be traded),
+ *         tefINTERNAL if sfReferenceHolding points to a missing entry, or
+ *         tecINTERNAL if @p depth reaches kMaxAssetCheckDepth.
  */
 [[nodiscard]] TER
 canTrade(ReadView const& view, Asset const& asset, std::uint8_t depth = 0);
