@@ -47,6 +47,11 @@ enum class SizedItem : std::size_t {
 };
 
 /**
+ * The largest node size. Each SizedItem has one value for each node size.
+ */
+inline constexpr std::size_t kMaxNodeSize = 4;
+
+/**
  * Fee schedule for startup / standalone, and to vote for.
  * During voting ledgers, the FeeVote logic will try to move towards
  * these values when injecting fee-setting transactions.
