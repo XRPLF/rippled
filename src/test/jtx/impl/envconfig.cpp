@@ -31,6 +31,10 @@ setupConfigForUnitTests(Config& cfg)
     // The Beta API (currently v2) is always available to tests
     cfg.betaRpcApi = true;
 
+    // Stop the load manager from changing the local fee, so that a slow host cannot make a
+    // transaction fail with telINSUF_FEE_P.
+    cfg.localLoadFeeUpdatesEnabled = false;
+
     cfg.overwrite(Sections::kNodeDatabase, Keys::kType, "memory");
     cfg.overwrite(Sections::kNodeDatabase, Keys::kPath, "main");
     cfg.deprecatedClearSection(Sections::kImportNodeDatabase);
