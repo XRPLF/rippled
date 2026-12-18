@@ -7,7 +7,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
@@ -32,6 +32,35 @@
 #include <cstdint>
 
 namespace xrpl {
+
+namespace detail {
+
+/**
+ * Before fixCleanup3_2_0, EscrowCancel passes the escrow SLE as sleDest.
+ * Return the result that the reserve check gives for such an SLE, without
+ * adopting a non-AccountRoot SLE into an AccountRootEntry: the tx reserve
+ * sponsor's error if the escrow owner submitted the tx, else tefINTERNAL.
+ *
+ * @param ctx the apply view context for the escrow transaction.
+ * @param sleDest the non-AccountRoot SLE that was passed as the destination.
+ * @return the tx reserve sponsor's error code if the escrow owner submitted
+ *         the tx, else tefINTERNAL.
+ */
+inline TER
+escrowDestNotAccountResult(ApplyViewContext ctx, SLE::ConstRef sleDest)
+{
+    if (sleDest->getAccountID(sfAccount) == ctx.tx[sfAccount])
+    {
+        // Only the error is read, so the sponsor entry needs no journal.
+        if (auto const sponsor =
+                getTxReserveSponsor(ctx, beast::Journal{beast::Journal::getNullSink()});
+            !sponsor)
+            return sponsor.error();  // LCOV_EXCL_LINE
+    }
+    return tefINTERNAL;
+}
+
+}  // namespace detail
 
 /**
  * Validate that @p account may lock @p amount of a token for later delivery
@@ -69,7 +98,7 @@ escrowLockPreclaimHelper<Issue>(
         return tecNO_PERMISSION;
 
     // If the lsfAllowTrustLineLocking is not enabled, return tecNO_PERMISSION
-    auto const sleIssuer = view.read(keylet::account(issuer));
+    auto const sleIssuer = AccountRootEntryR(issuer, view);
     if (!sleIssuer)
         return tecNO_ISSUER;
     if (!sleIssuer->isFlag(lsfAllowTrustLineLocking))
@@ -362,17 +391,23 @@ escrowUnlockApplyHelper<Issue>(
     if (!ctx.view.exists(trustLineKey) && createAsset)
     {
         // Can the account cover the trust line's reserve?
-        auto const sponsorSle = getEffectiveTxReserveSponsor(ctx, sleDest);
+        if (sleDest->getType() != ltACCOUNT_ROOT)
+            return detail::escrowDestNotAccountResult(ctx, sleDest);
+        AccountRootEntryW destSle(receiver, ctx.view, journal);
+        XRPL_ASSERT(
+            destSle.rawSle() == sleDest,
+            "xrpl::escrowUnlockApplyHelper<Issue> : sleDest is the account root of the receiver");
+        auto sponsorSle = getEffectiveTxReserveSponsor(ctx, destSle);
         if (!sponsorSle)
             return sponsorSle.error();  // LCOV_EXCL_LINE
 
-        if (auto const ret = checkReserve(
+        auto& sponsor = *sponsorSle;
+
+        if (auto const ret = destSle.checkReserve(
                 ctx,
-                sleDest,
                 xrpBalance,
-                *sponsorSle,
+                sponsorPtr(sponsor),
                 {.ownerCountDelta = 1},
-                journal,
                 tecNO_LINE_INSUF_RESERVE);
             !isTesSuccess(ret))
         {
@@ -391,23 +426,23 @@ escrowUnlockApplyHelper<Issue>(
                 issuer,                              // source
                 receiver,                            // destination
                 trustLineKey.key,                    // ledger index
-                sleDest,                             // Account to add to
+                destSle,                             // Account to add to
                 false,                               // authorize account
-                !sleDest->isFlag(lsfDefaultRipple),  //
+                !destSle->isFlag(lsfDefaultRipple),  //
                 false,                               // freeze trust line
                 false,                               // deep freeze trust line
                 initialBalance,                      // zero initial balance
                 Issue(currency, receiver),           // limit of zero
                 0,                                   // quality in
                 0,                                   // quality out
-                *sponsorSle,                         // sponsor
+                sponsorPtr(sponsor),                 // sponsor
                 journal);                            // journal
             !isTesSuccess(ter))
         {
             return ter;  // LCOV_EXCL_LINE
         }
 
-        ctx.view.update(sleDest);
+        destSle.updateInView();
     }
 
     if (!ctx.view.exists(trustLineKey) && !receiverIssuer)
@@ -496,22 +531,32 @@ escrowUnlockApplyHelper<MPTIssue>(
     auto const mptKeylet = keylet::mptoken(issuanceKey.key, receiver);
     if (!ctx.view.exists(mptKeylet) && createAsset && !receiverIssuer)
     {
-        auto const sponsorSle = getEffectiveTxReserveSponsor(ctx, sleDest);
+        if (sleDest->getType() != ltACCOUNT_ROOT)
+            return detail::escrowDestNotAccountResult(ctx, sleDest);
+        AccountRootEntryW destSle(receiver, ctx.view, journal);
+        XRPL_ASSERT(
+            destSle.rawSle() == sleDest,
+            "xrpl::escrowUnlockApplyHelper<MPTIssue> : sleDest is the account root of the "
+            "receiver");
+        auto sponsorSle = getEffectiveTxReserveSponsor(ctx, destSle);
         if (!sponsorSle)
             return sponsorSle.error();  // LCOV_EXCL_LINE
 
-        if (auto const ret = checkReserve(
-                ctx, sleDest, xrpBalance, *sponsorSle, {.ownerCountDelta = 1}, journal);
+        auto& sponsor = *sponsorSle;
+
+        if (auto const ret =
+                destSle.checkReserve(ctx, xrpBalance, sponsorPtr(sponsor), {.ownerCountDelta = 1});
             !isTesSuccess(ret))
             return ret;
 
-        if (auto const ter = createMPToken(ctx.view, mptID, receiver, *sponsorSle, 0);
+        if (auto const ter = createMPToken(ctx.view, mptID, receiver, sponsorPtr(sponsor), 0);
             !isTesSuccess(ter))
         {
             return ter;  // LCOV_EXCL_LINE
         }
 
-        increaseOwnerCount(ctx.view, sleDest, *sponsorSle, 1, journal);
+        // Update the owner count of the receiver.
+        destSle.increaseOwnerCount(1, sponsorPtr(sponsor));
     }
 
     if (!ctx.view.exists(mptKeylet) && !receiverIssuer)

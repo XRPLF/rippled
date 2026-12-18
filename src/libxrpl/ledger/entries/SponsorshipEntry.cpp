@@ -115,7 +115,7 @@ SponsorshipEntry<ViewT>::removeFromLedger()
         // LCOV_EXCL_STOP
     }
 
-    decreaseOwnerCountForObject(view, sponsorAccSle.mutableRawSle(), this->mutableRawSle(), 1, j);
+    decreaseOwnerCountForObject(sponsorAccSle, this->mutableRawSle(), 1);
 
     // Return any prefunded fee amount to the sponsor before erasing the object.
     if (this->sleRef().isFieldPresent(sfFeeAmount))

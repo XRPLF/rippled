@@ -6,6 +6,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Rules.h>
 #include <xrpl/protocol/STArray.h>
@@ -14,7 +15,6 @@
 #include <xrpl/protocol/STVector256.h>
 #include <xrpl/protocol/TER.h>
 
-#include <memory>
 #include <set>
 #include <utility>
 
@@ -86,7 +86,7 @@ verifyValidDomain(ApplyView& view, AccountID const& account, UInt256 domainID, b
  * @param view Read-only ledger view.
  * @param src Source account.
  * @param dst Destination account.
- * @param sleDst Destination AccountRoot, if it exists.
+ * @param dstAccount Destination AccountRoot, which may not exist.
  * @param j Journal for diagnostics.
  * @return tesSUCCESS if the deposit is allowed, otherwise an authorization
  *         error.
@@ -97,7 +97,7 @@ checkDepositPreauth(
     ReadView const& view,
     AccountID const& src,
     AccountID const& dst,
-    std::shared_ptr<SLE const> const& sleDst,
+    AccountRootEntryR const& dstAccount,
     beast::Journal j);
 
 /**
@@ -112,14 +112,25 @@ checkDepositPreauth(
 TER
 cleanupExpiredCredentials(STTx const& tx, ApplyView& view, beast::Journal j);
 
-// Check expired credentials and for existing DepositPreauth ledger object
+/**
+ * @brief Remove expired credentials, then check whether src is authorized to deposit to dst.
+ *
+ * @param tx Transaction containing optional credential IDs.
+ * @param view Mutable ledger view.
+ * @param src Source account.
+ * @param dst Destination account.
+ * @param dstAccount Destination AccountRoot, which may not exist.
+ * @param j Journal for diagnostics.
+ * @return tesSUCCESS if the deposit is allowed, tecEXPIRED if an expired credential was removed,
+ *         otherwise an authorization or credential-deletion error.
+ */
 TER
 verifyDepositPreauth(
     STTx const& tx,
     ApplyView& view,
     AccountID const& src,
     AccountID const& dst,
-    SLE::ConstRef sleDst,
+    AccountRootEntryR const& dstAccount,
     beast::Journal j);
 
 }  // namespace xrpl

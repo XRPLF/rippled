@@ -3,6 +3,7 @@
 #include <xrpl/basics/Log.h>
 #include <xrpl/basics/Number.h>
 #include <xrpl/beast/utility/Zero.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -169,7 +170,7 @@ LoanBrokerDelete::doApply()
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
     }
 
-    auto const owner = view().peek(keylet::account(accountID_));
+    AccountRootEntryW owner(accountID_, view(), j_);
     if (!owner)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
@@ -181,7 +182,7 @@ LoanBrokerDelete::doApply()
     {
         // Decreases the owner count by two: one for the LoanBroker object, and one
         // for the pseudo-account.
-        decreaseOwnerCountForObject(view(), owner, broker, 2, j_);
+        decreaseOwnerCountForObject(owner, broker, 2);
     }
 
     {
@@ -207,7 +208,7 @@ LoanBrokerDelete::doApply()
     if (auto ter = removeEmptyHolding(ctx_.getApplyViewContext(), brokerPseudoID, vaultAsset, j_))
         return ter;
 
-    auto const brokerPseudoSLE = view().peek(keylet::account(brokerPseudoID));
+    auto brokerPseudoSLE = AccountRootEntryW(brokerPseudoID, view());
     if (!brokerPseudoSLE)
         return tefBAD_LEDGER;  // LCOV_EXCL_LINE
 
@@ -229,10 +230,10 @@ LoanBrokerDelete::doApply()
         return tecHAS_OBLIGATIONS;  // LCOV_EXCL_LINE
     }
 
-    view().erase(brokerPseudoSLE);
+    brokerPseudoSLE.eraseFromView();
 
     if (!fix350Enabled)
-        decreaseOwnerCountForObject(view(), owner, broker, 2, j_);
+        decreaseOwnerCountForObject(owner, broker, 2);
 
     view().erase(broker);
 

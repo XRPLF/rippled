@@ -10,6 +10,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/AMMHelpers.h>
 #include <xrpl/ledger/helpers/RippleStateHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
@@ -363,7 +364,7 @@ AMMEntry<ViewT>::deleteAccount()
     auto& view = this->applyView();
     auto const j = this->journal();
     auto const ammAccountID = this->sleRef().at(sfAccount);
-    auto const sleAMMRoot = view.peek(keylet::account(ammAccountID));
+    AccountRootEntryW sleAMMRoot(ammAccountID, view);
     if (!sleAMMRoot)
     {
         // LCOV_EXCL_START
@@ -401,7 +402,7 @@ AMMEntry<ViewT>::deleteAccount()
     }
 
     this->eraseFromView();
-    view.erase(sleAMMRoot);
+    sleAMMRoot.eraseFromView();
 
     return tesSUCCESS;
 }
