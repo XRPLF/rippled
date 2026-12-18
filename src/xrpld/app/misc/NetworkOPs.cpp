@@ -2963,6 +2963,9 @@ NetworkOPsImp::setMode(OperatingMode om, std::string_view context)
     if (prevMode == om)
         return;
 
+    // There is a tiny race condition here, but it doesn't affect anything vital. Ignore it.
+    accounting_.mode(om);
+
     // If the mode changed, and this function overrode the requested mode, then log the reason for
     // the change.
     std::string const internalReason = std::invoke([&] -> std::string {
@@ -2984,8 +2987,6 @@ NetworkOPsImp::setMode(OperatingMode om, std::string_view context)
     });
 
     auto const sink = om < prevMode ? journal_.warn() : journal_.info();
-
-    accounting_.mode(om);
 
     JLOG(sink) << "STATE->" << strOperatingMode(om, false) << " - " << context << internalReason;
     pubServer();
