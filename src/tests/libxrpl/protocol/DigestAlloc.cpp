@@ -2,10 +2,11 @@
 
 #include <gtest/gtest.h>
 #include <helpers/OpenSslAllocCounter.h>
+#include <openssl/err.h>
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
+#include <new>
 
 using namespace xrpl;
 
@@ -52,4 +53,35 @@ TEST(DigestAllocTest, a_plain_hasher_reuses_its_context)
     if (!test::allocCounterInstalled())
         GTEST_SKIP() << "OpenSSL allocations are counted only on Linux.";
     EXPECT_LT(allocationsOfManyHashes<Sha512HalfHasher>(), kHashes);
+}
+
+// A secure hasher never takes a context from the cache, so its constructor always calls
+// EVP_MD_CTX_new. A plain hasher may reuse a cached context and skip that call.
+TEST(DigestAllocTest, a_hasher_throws_bad_alloc_if_the_context_cannot_be_made)
+{
+    if (!test::allocCounterInstalled())
+        GTEST_SKIP() << "OpenSSL allocations are failed only on Linux.";
+    {
+        test::ScopedAllocFailure const fail(0);
+        EXPECT_THROW(Sha512HalfHasherS{}, std::bad_alloc);
+    }
+    EXPECT_EQ(ERR_peek_error(), 0u);
+    EXPECT_EQ(sha512HalfS(1), sha512Half(1));
+}
+
+// EVP_MD_CTX_new makes the first allocation. The second allocation is the context of the
+// algorithm in EVP_DigestInit_ex2.
+TEST(DigestAllocTest, a_hasher_throws_bad_alloc_if_the_algorithm_context_cannot_be_made)
+{
+    if (!test::allocCounterInstalled())
+        GTEST_SKIP() << "OpenSSL allocations are failed only on Linux.";
+    // Make the error state of this thread, so that raising the allocation error cannot allocate.
+    ERR_raise(ERR_LIB_USER, 1);
+    ERR_clear_error();
+    {
+        test::ScopedAllocFailure const fail(1);
+        EXPECT_THROW(Sha512HalfHasherS{}, std::bad_alloc);
+    }
+    EXPECT_EQ(ERR_peek_error(), 0u);
+    EXPECT_EQ(sha512HalfS(1), sha512Half(1));
 }

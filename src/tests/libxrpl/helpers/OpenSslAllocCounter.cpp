@@ -1,6 +1,6 @@
 #include <helpers/OpenSslAllocCounter.h>
 
-#include <openssl/crypto.h>
+#include <openssl/crypto.h>  // IWYU pragma: keep
 
 #include <atomic>
 #include <cstddef>
@@ -12,8 +12,31 @@ namespace test {
 namespace {
 
 std::atomic<std::uint64_t> gAllocations{0};
+std::atomic<std::uint64_t> gSkip{0};
+std::atomic<std::uint64_t> gFail{0};
 
-#if defined(__linux__)
+#ifdef __linux__
+/**
+ * @brief Count down the allocations to skip, then the allocations to fail.
+ *
+ * @return True if this allocation must fail.
+ */
+bool
+shouldFail()
+{
+    for (auto skip = gSkip.load(); skip > 0;)
+    {
+        if (gSkip.compare_exchange_weak(skip, skip - 1))
+            return false;
+    }
+    for (auto fail = gFail.load(); fail > 0;)
+    {
+        if (gFail.compare_exchange_weak(fail, fail - 1))
+            return true;
+    }
+    return false;
+}
+
 /**
  * @brief Allocate memory for OpenSSL and count the call.
  *
@@ -24,6 +47,8 @@ void*
 countingMalloc(std::size_t size, char const*, int)
 {
     ++gAllocations;
+    if (shouldFail())
+        return nullptr;
     // NOLINTNEXTLINE(cppcoreguidelines-no-malloc): OpenSSL needs malloc-compatible memory.
     return std::malloc(size);
 }
@@ -39,6 +64,8 @@ void*
 countingRealloc(void* ptr, std::size_t size, char const*, int)
 {
     ++gAllocations;
+    if (shouldFail())
+        return nullptr;
     // NOLINTNEXTLINE(cppcoreguidelines-no-malloc): OpenSSL needs malloc-compatible memory.
     return std::realloc(ptr, size);
 }
@@ -66,7 +93,7 @@ struct InstallAllocCounter
 
 // Priority 101 is the first one that programs may use, so this runs before the static
 // initializers of libxrpl, which hash and so allocate in OpenSSL.
-__attribute__((init_priority(101))) InstallAllocCounter const gInstallAllocCounter;
+__attribute__((init_priority(101))) InstallAllocCounter const kInstallAllocCounter;
 #endif
 
 }  // namespace
@@ -74,8 +101,8 @@ __attribute__((init_priority(101))) InstallAllocCounter const gInstallAllocCount
 bool
 allocCounterInstalled()
 {
-#if defined(__linux__)
-    return gInstallAllocCounter.installed;
+#ifdef __linux__
+    return kInstallAllocCounter.installed;
 #else
     return false;
 #endif
@@ -85,6 +112,18 @@ std::uint64_t
 allocCount()
 {
     return gAllocations.load();
+}
+
+ScopedAllocFailure::ScopedAllocFailure(std::uint64_t skip, std::uint64_t count)
+{
+    gSkip = skip;
+    gFail = count;
+}
+
+ScopedAllocFailure::~ScopedAllocFailure()
+{
+    gSkip = 0;
+    gFail = 0;
 }
 
 }  // namespace test
