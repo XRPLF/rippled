@@ -8,6 +8,7 @@
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/LedgerFormats.h>
+#include <xrpl/protocol/Rate.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
@@ -162,6 +163,24 @@ public:
     isGlobalFrozen() const
     {
         return this->exists() && this->sleRef().isFlag(lsfGlobalFreeze);
+    }
+
+    /**
+     * Returns this account's IOU transfer fee as Rate, or kParityRate if it
+     * sets none. Rate specifies the fee as fractions of 1 billion. For
+     * example, 1% transfer rate is represented as 1,010,000,000.
+     *
+     * @return This account's IOU transfer fee, or kParityRate if it sets none or if this entry
+     * does not exist.
+     */
+    [[nodiscard]] Rate
+    transferRate() const
+    {
+        if (!this->exists())
+            return kParityRate;
+        if (auto const rate = this->sleRef().at(~sfTransferRate))
+            return Rate{*rate};
+        return kParityRate;
     }
 
     /**

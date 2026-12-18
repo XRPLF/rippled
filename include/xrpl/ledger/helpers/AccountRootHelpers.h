@@ -187,11 +187,15 @@ adjustLoanBrokerOwnerCount(
     std::int32_t delta,
     beast::Journal j);
 
+// TODO: Port the callers to AccountRootEntry::transferRate() and remove this shim.
 /**
  * Returns IOU issuer transfer fee as Rate. Rate specifies
  * the fee as fractions of 1 billion. For example, 1% transfer rate
  * is represented as 1,010,000,000.
+ *
+ * @param view The ledger view to read from
  * @param issuer The IOU issuer
+ * @return The issuer's transfer fee, or kParityRate if the issuer sets none or does not exist.
  */
 [[nodiscard]] Rate
 transferRate(ReadView const& view, AccountID const& issuer);

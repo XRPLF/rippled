@@ -124,12 +124,7 @@ adjustOwnerCountImpl(
 Rate
 transferRate(ReadView const& view, AccountID const& issuer)
 {
-    auto const sle = AccountRootEntryR(issuer, view);
-
-    if (sle && sle->isFieldPresent(sfTransferRate))
-        return Rate{sle->getFieldU32(sfTransferRate)};
-
-    return kParityRate;
+    return AccountRootEntryR(issuer, view).transferRate();
 }
 
 void
