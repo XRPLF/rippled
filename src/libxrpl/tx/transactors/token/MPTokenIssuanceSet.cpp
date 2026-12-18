@@ -79,13 +79,17 @@ MPTokenIssuanceSet::preflight(PreflightContext const& ctx)
     if (holderID && accountID == holderID)
         return temMALFORMED;
 
+    // Universal flags such as tfFullyCanonicalSig change no issuance state, so
+    // they should not make a transaction look like it requests a change.
+    auto const changeFlags =
+        ctx.rules.enabled(fixCleanup3_6_0) ? (txFlags & tfUniversalMask) : txFlags;
+
     if ((ctx.rules.enabled(featureSingleAssetVault) || ctx.rules.enabled(featureDynamicMPT) ||
          ctx.rules.enabled(featureConfidentialTransfer)) &&
-        (txFlags & tfUniversalMask) == 0 && !hasDomain && !hasIssuerElGamalKey &&
-        !hasAuditorElGamalKey && !isMutate)
+        changeFlags == 0 && !hasDomain && !hasIssuerElGamalKey && !hasAuditorElGamalKey &&
+        !isMutate)
     {
-        // Universal flags such as tfFullyCanonicalSig change no issuance state,
-        // so ignore them when deciding whether the transaction is a no-op.
+        // Is this transaction actually changing anything ?
         return temMALFORMED;
     }
 

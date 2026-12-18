@@ -647,9 +647,19 @@ class MPToken_test : public beast::unit_test::Suite
                 mptAlice.set(
                     {.account = alice, .holder = bob, .flags = 0x00000000, .err = temMALFORMED});
 
-                // a universal flag such as tfFullyCanonicalSig changes nothing,
-                // so a transaction carrying only that flag is still a no-op
-                mptAlice.set({.account = alice, .flags = tfFullyCanonicalSig, .err = temMALFORMED});
+                // A universal flag such as tfFullyCanonicalSig changes nothing,
+                // so with fixCleanup3_6_0 a transaction carrying only that flag
+                // is rejected as a no-op.
+                auto const universalOnlyErr = [&]() -> TER {
+                    if (features[fixCleanup3_6_0])
+                        return temMALFORMED;
+                    if (features[featureSingleAssetVault] || features[featureDynamicMPT])
+                        return tesSUCCESS;
+                    return tecNO_PERMISSION;
+                }();
+
+                mptAlice.set(
+                    {.account = alice, .flags = tfFullyCanonicalSig, .err = universalOnlyErr});
 
                 if (!features[featurePermissionedDomains] || !features[featureSingleAssetVault])
                 {
@@ -8124,6 +8134,8 @@ public:
         testSetValidation(all - featureSingleAssetVault);
         testSetValidation(all - featureDynamicMPT);
         testSetValidation(all - featurePermissionedDomains);
+        testSetValidation(all - fixCleanup3_6_0);
+        testSetValidation(all - featureSingleAssetVault - featureDynamicMPT - fixCleanup3_6_0);
         testSetValidation(all);
 
         testSetEnabled(all - featureSingleAssetVault - fixCleanup3_4_0);
