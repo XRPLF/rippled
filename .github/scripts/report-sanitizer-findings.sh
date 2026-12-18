@@ -20,7 +20,9 @@ fi
 # Reduce each line to "<sanitizer>: <kind>", without addresses, numbers and process ids.
 kinds="$(sed -E '
     /: runtime error: /{
-        s/^.*: runtime error: ([^:]*).*$/\1/
+        s/^.*: runtime error: //
+        # The kind ends at ": ". A type name can have "::".
+        s/: .*$//
         s/0x[0-9a-f]+|-?[0-9]+/N/g
         s/^/UndefinedBehaviorSanitizer: /
         # The rules below are for the other sanitizers.
