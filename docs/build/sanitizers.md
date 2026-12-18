@@ -197,6 +197,14 @@ instruments the Conan dependencies. The build compiles OpenSSL and ed25519 witho
 assembly, because MSan cannot see the memory that this assembly writes. It compiles
 Boost.Filesystem without `statx`, because MSan does not intercept that call.
 
+> [!IMPORTANT]
+> The tests take approximately three hours with MSan. Thus the
+> `debian-clang-release-amd64-msan` CI config lists only the `schedule`, `tag`
+> and `workflow_dispatch` events, as the TSan config does, and the
+> `ubuntu-clang-debug-amd64-msan` config runs in the Weekly workflow and on a
+> manual run of the Trigger workflow. MSan does not run on a pull request or in
+> the merge queue.
+
 For the C++ standard library, the profile compiles with `msan-clang` and `msan-clang++`. These are
 `clang` and `clang++` with a libc++ that is built with MSan. The Nix dev shell `clang-msan` and the
 CI images have them (see [nix.md](./nix.md#choosing-a-different-compiler)). Install the
