@@ -53,8 +53,8 @@ race:ServerHandler
 race:crtstuff.c
 race:pipe
 
-# Lock order inversions that the tests report. Each entry names the function
-# that takes the second lock of the pair, and each needs a fix in the code.
+# Lock order inversions that the tests report. Each entry names a function in
+# the stack of the second lock of the pair, and each needs a fix in the code.
 
 # ManifestCache::mutex_ and ValidatorList::mutex_. save() calls a function of
 # ValidatorList with its lock held, and ValidatorList calls ManifestCache with
@@ -68,7 +68,8 @@ deadlock:xrpl::LedgerDeltaAcquire::tryBuild
 
 # The master mutex and RCLConsensus::mutex_. The ledger_accept command holds
 # the master mutex for acceptLedger(), which takes the other one. Env::close()
-# of the tests does not, so doAccept() then takes the master mutex second.
+# with a consensus delay does not, so doAccept() then takes the master mutex
+# second.
 deadlock:xrpl::NetworkOPsImp::acceptLedger
 
 # The lock_ of a PropertyStream::Source and the lock_ of its parent. ~Source()

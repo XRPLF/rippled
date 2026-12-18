@@ -106,6 +106,8 @@ The options that are compiled into a binary decide what a finding that is not su
 | UndefinedBehaviorSanitizer | `halt_on_error=true` | stops with status 1  |
 | ThreadSanitizer            | `halt_on_error=true` | stops with status 66 |
 
+In a Clang build that also has ThreadSanitizer, an UndefinedBehaviorSanitizer finding gives status 66.
+
 LeakSanitizer reports a leak when the process exits, and the AddressSanitizer option then makes
 the exit status 1.
 

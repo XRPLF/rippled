@@ -9,6 +9,8 @@ set -euo pipefail
 # shellcheck source=.github/scripts/sanitizer-report-pattern.sh
 source "$(dirname "${BASH_SOURCE[0]}")/sanitizer-report-pattern.sh"
 
+: "${1:?usage: $0 <log>...}"
+
 reports="$(cat "$@" 2>/dev/null | grep -E "${pattern}" | grep -v "${not_a_report}" || true)"
 if [[ -z "${reports}" ]]; then
     echo 'No sanitizer findings.'
@@ -21,6 +23,8 @@ kinds="$(sed -E '
         s/^.*: runtime error: ([^:]*).*$/\1/
         s/0x[0-9a-f]+|-?[0-9]+/N/g
         s/^/UndefinedBehaviorSanitizer: /
+        # The rules below are for the other sanitizers.
+        b
     }
     s/^.*(ERROR|WARNING): ([A-Za-z]+Sanitizer: )/\2/
     s/ \(pid=[0-9]+\)$//
