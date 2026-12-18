@@ -23,6 +23,15 @@ on:
 permissions:
   pull-requests: write
 
+# The limits. Keep them in step with CONTRIBUTING.md.
+env:
+  # A contributor with this many merged PRs or more has no limits.
+  MERGED_PRS_TO_GRADUATE: 5
+  # A new contributor's PR must change fewer lines than this (additions plus deletions).
+  MAX_CHANGED_LINES: 100
+  # A new contributor may have this many PRs open at a time.
+  MAX_OPEN_PRS: 3
+
 jobs:
   check:
     if: >-
@@ -40,10 +49,9 @@ jobs:
           ENFORCE: ${{ vars.NEW_CONTRIBUTOR_POLICY_ENFORCE }}
         with:
           script: |
-            // Keep these in step with CONTRIBUTING.md.
-            const MERGED_PRS_TO_GRADUATE = 5;
-            const MAX_CHANGED_LINES = 100; // A new contributor stays under this.
-            const MAX_OPEN_PRS = 3;
+            const MERGED_PRS_TO_GRADUATE = Number(process.env.MERGED_PRS_TO_GRADUATE);
+            const MAX_CHANGED_LINES = Number(process.env.MAX_CHANGED_LINES);
+            const MAX_OPEN_PRS = Number(process.env.MAX_OPEN_PRS);
 
             const {owner, repo} = context.repo;
             const pr = context.payload.pull_request;
