@@ -411,7 +411,7 @@ issueIOU(
     AccountID const& account,
     STAmount const& amount,
     Issue const& issue,
-    SLE::Ref sponsorSle,
+    AccountRootEntryW* sponsor,
     beast::Journal j)
 {
     XRPL_ASSERT(
@@ -482,11 +482,6 @@ issueIOU(
 
     bool const noRipple = !receiverAccount->isFlag(lsfDefaultRipple);
 
-    // TODO: Pass the sponsor entry down from the callers.
-    std::optional<AccountRootEntryW> sponsor;
-    if (sponsorSle)
-        sponsor.emplace(sponsorSle->getAccountID(sfAccount), view, j);
-
     return trustCreate(
         view,
         bSenderHigh,
@@ -502,7 +497,7 @@ issueIOU(
         limit,
         0,
         0,
-        sponsorPtr(sponsor),
+        sponsor,
         j);
 }
 

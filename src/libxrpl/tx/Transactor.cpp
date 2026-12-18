@@ -645,11 +645,11 @@ Transactor::checkFee(PreclaimContext const& ctx, XRPAmount baseFee)
         if (feePayer.type == FeePayerType::SponsorCoSigned)
         {
             auto const sponsorReserve = payer.reserve();
-            maxSpendable = payer->at(sfBalance).xrp() - sponsorReserve;
+            maxSpendable = payer->getFieldAmount(sfBalance).xrp() - sponsorReserve;
         }
         else
         {
-            maxSpendable = payer->at(feePayer.balanceField).xrp();
+            maxSpendable = payer->getFieldAmount(feePayer.balanceField).xrp();
         }
     }
 
