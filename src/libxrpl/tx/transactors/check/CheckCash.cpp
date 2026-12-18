@@ -537,7 +537,7 @@ CheckCash::doApply()
                                 return tecINSUFFICIENT_RESERVE;
 
                             if (auto const err = checkCreateMPT(
-                                    psb, mptID, accountID_, rawSleOrNull(*sponsorSle), 0, j_);
+                                    psb, mptID, accountID_, sponsorPtr(*sponsorSle), 0, j_);
                                 !isTesSuccess(err))
                             {
                                 return err;
