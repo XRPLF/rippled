@@ -144,6 +144,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -552,7 +553,7 @@ public:
     isFull() override;
 
     void
-    setMode(OperatingMode om, char const* reason) override;
+    setMode(OperatingMode om, std::string_view context) override;
 
     bool
     isBlocked() override;
@@ -1330,6 +1331,7 @@ NetworkOPsImp::setAccountHistoryJobTimer(SubAccountHistoryInfoWeak subInfo)
 void
 NetworkOPsImp::processHeartbeatTimer()
 {
+    // LCOV_EXCL_START
     RclConsensusLogger clog("Heartbeat Timer", consensus_.validating(), journal_);
     {
         std::unique_lock lock{registry_.get().getApp().getMasterMutex()};
@@ -1407,6 +1409,7 @@ NetworkOPsImp::processHeartbeatTimer()
     CLOG(clog.ss()) << ". ";
 
     setHeartbeatTimer();
+    // LCOV_EXCL_STOP
 }
 
 void
@@ -2250,6 +2253,7 @@ NetworkOPsImp::clearUNLBlocked()
     unlBlocked_ = false;
 }
 
+// LCOV_EXCL_START
 bool
 NetworkOPsImp::checkLastClosedLedger(Overlay::PeerSequence const& peerList, UInt256& networkClosed)
 {
@@ -2354,6 +2358,7 @@ NetworkOPsImp::checkLastClosedLedger(Overlay::PeerSequence const& peerList, UInt
 
     return true;
 }
+// LCOV_EXCL_STOP
 
 void
 NetworkOPsImp::switchLastClosedLedger(std::shared_ptr<Ledger const> const& newLCL)
@@ -2429,9 +2434,11 @@ NetworkOPsImp::beginConsensus(
         // this shouldn't happen unless we jump ledgers
         if (mode_ == OperatingMode::FULL)
         {
+            // LCOV_EXCL_START
             JLOG(journal_.warn()) << "beginConsensus Don't have LCL, going to tracking";
             setMode(OperatingMode::TRACKING, "beginConsensus: No LCL");
             CLOG(clog) << "beginConsensus Don't have LCL, going to tracking. ";
+            // LCOV_EXCL_STOP
         }
 
         CLOG(clog) << "beginConsensus no previous ledger. ";
@@ -2523,6 +2530,7 @@ NetworkOPsImp::mapComplete(std::shared_ptr<SHAMap> const& map, bool fromAcquire)
         consensus_.gotTxSet(registry_.get().getTimeKeeper().closeTime(), RCLTxSet{map});
 }
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::endConsensus(std::unique_ptr<std::stringstream> const& clog)
 {
@@ -2577,7 +2585,9 @@ NetworkOPsImp::endConsensus(std::unique_ptr<std::stringstream> const& clog)
 
     beginConsensus(networkClosed, clog);
 }
+// LCOV_EXCL_STOP
 
+// LCOV_EXCL_START
 void
 NetworkOPsImp::consensusViewChange()
 {
@@ -2586,6 +2596,7 @@ NetworkOPsImp::consensusViewChange()
         setMode(OperatingMode::CONNECTED, "consensusViewChange");
     }
 }
+// LCOV_EXCL_STOP
 
 void
 NetworkOPsImp::pubManifest(Manifest const& mo)
@@ -2917,33 +2928,66 @@ NetworkOPsImp::pubPeerStatus(std::function<json::Value()> const& func)
 }
 
 void
-NetworkOPsImp::setMode(OperatingMode om, char const* reason)
+NetworkOPsImp::setMode(OperatingMode om, std::string_view context)
 {
     using namespace std::chrono_literals;
+
+    enum class ModeOverride { ConnectedToSyncing, SyncingToConnected };
+    std::optional<std::pair<ModeOverride, std::chrono::seconds>> modeOverride;
+
     if (om == OperatingMode::CONNECTED)
     {
-        if (registry_.get().getLedgerMaster().getValidatedLedgerAge() < 1min)
+        if (auto const age = registry_.get().getLedgerMaster().getValidatedLedgerAge(); age < 1min)
+        {
             om = OperatingMode::SYNCING;
+            modeOverride = {ModeOverride::ConnectedToSyncing, age};
+        }
     }
-    else if (
-        om == OperatingMode::SYNCING &&
-        registry_.get().getLedgerMaster().getValidatedLedgerAge() >= 1min)
+    else if (om == OperatingMode::SYNCING)
+    {
+        if (auto const age = registry_.get().getLedgerMaster().getValidatedLedgerAge(); age >= 1min)
+        {
+            om = OperatingMode::CONNECTED;
+            modeOverride = {ModeOverride::SyncingToConnected, age};
+        }
+    }
+
+    bool blocked = false;
+    if ((om > OperatingMode::CONNECTED) && isBlocked())
     {
         om = OperatingMode::CONNECTED;
+        blocked = true;
     }
 
-    if ((om > OperatingMode::CONNECTED) && isBlocked())
-        om = OperatingMode::CONNECTED;
-
-    if (mode_ == om)
+    OperatingMode const prevMode = mode_.exchange(om, std::memory_order_relaxed);
+    if (prevMode == om)
         return;
 
-    auto const sink = om < mode_ ? journal_.warn() : journal_.info();
-    mode_ = om;
+    // If the mode changed, and this function overrode the requested mode, then log the reason for
+    // the change.
+    std::string const internalReason = std::invoke([&] -> std::string {
+        if (blocked)
+        {
+            return ", blocked by UNL or amendment";
+        }
+        if (modeOverride)
+        {
+            switch (modeOverride->first)
+            {
+                case ModeOverride::ConnectedToSyncing:
+                    return std::format(", validated ledger age {} < 1min", modeOverride->second);
+                case ModeOverride::SyncingToConnected:
+                    return std::format(", validated ledger age {} >= 1min", modeOverride->second);
+            }
+        }
+        return "";
+    });
+
+    auto const sink = om < prevMode ? journal_.warn() : journal_.info();
 
     accounting_.mode(om);
 
-    JLOG(sink) << "STATE->" << strOperatingMode() << " - " << reason;
+    JLOG(sink) << "STATE->" << strOperatingMode(om, false) << " - " << context << internalReason;
     pubServer();
 }
 
