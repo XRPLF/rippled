@@ -5,7 +5,7 @@
 #
 # <path> is a file or a directory. macOS: nothing may reference the store, so
 # point it at whole trees. Linux: the toolchain always writes the store into
-# PT_INTERP and RUNPATH, so only at what cmake/PatchNixBinary.cmake retargets.
+# PT_INTERP and RUNPATH, so only at what cmake/shared/PatchNixBinary.cmake retargets.
 #
 # Only Mach-O / ELF is inspected. Static archives hold store paths in debug info
 # alone; the scripts in a Conan cache are all git hook samples and autotools
@@ -101,7 +101,7 @@ Fixes, in order of preference:
   - A Conan package built before this check existed: drop it
     (`conan remove '<name>/*'`) and rebuild.
   - A binary that should have been retargeted to the system loader: check that
-    cmake/PatchNixBinary.cmake ran for it.
+    cmake/shared/PatchNixBinary.cmake ran for it.
   - Link the macOS system library instead of the Nix one - see
     libresolvSystemStub in nix/darwin.nix.
   - No system library exists (libstdc++): link it statically.
