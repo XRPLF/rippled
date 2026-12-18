@@ -216,7 +216,7 @@ removeSignersFromLedger(
 
     auto const viewJ = registry.getJournal("View");
     AccountRootEntryW accountSle(accountKeylet, view, viewJ);
-    decreaseOwnerCountForObject(view, accountSle, signers, removeFromOwnerCount, viewJ);
+    decreaseOwnerCountForObject(accountSle, signers, removeFromOwnerCount);
 
     view.erase(signers);
 

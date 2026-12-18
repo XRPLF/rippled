@@ -134,8 +134,7 @@ isFrozen(
 {
     if (isXRP(currency))
         return false;
-    auto const sleIssuer = AccountRootEntryR(issuer, view);
-    if (sleIssuer && sleIssuer->isFlag(lsfGlobalFreeze))
+    if (AccountRootEntryR(issuer, view).isGlobalFrozen())
         return true;
     if (issuer != account)
     {
@@ -391,7 +390,7 @@ updateTrustLine(
         // Clear the reserve of the sender, possibly delete the line!
         auto currentSponsor = getLedgerEntryReserveSponsor(
             view, state, j, bSenderHigh ? sfHighSponsor : sfLowSponsor);
-        decreaseOwnerCount(view, sle, sponsorPtr(currentSponsor), 1, j);
+        sle.decreaseOwnerCount(1, sponsorPtr(currentSponsor));
 
         // Clear reserve flag.
         state->clearFlag(senderReserveFlag);
@@ -772,7 +771,7 @@ removeEmptyHolding(
         auto currentLowSponsor =
             getLedgerEntryReserveSponsor(ctx.view, line, journal, sfLowSponsor);
 
-        decreaseOwnerCount(ctx.view, sleLowAccount, sponsorPtr(currentLowSponsor), 1, journal);
+        sleLowAccount.decreaseOwnerCount(1, sponsorPtr(currentLowSponsor));
         // It's not really necessary to clear the reserve flag, since the line
         // is about to be deleted, but this will make the metadata reflect an
         // accurate state at the time of deletion.
@@ -791,7 +790,7 @@ removeEmptyHolding(
         auto currentHighSponsor =
             getLedgerEntryReserveSponsor(ctx.view, line, journal, sfHighSponsor);
 
-        decreaseOwnerCount(ctx.view, sleHighAccount, sponsorPtr(currentHighSponsor), 1, journal);
+        sleHighAccount.decreaseOwnerCount(1, sponsorPtr(currentHighSponsor));
         // It's not really necessary to clear the reserve flag, since the line
         // is about to be deleted, but this will make the metadata reflect an
         // accurate state at the time of deletion.
@@ -856,7 +855,7 @@ deleteAMMTrustLine(
     if (!sleState->isFlag(uFlags))
         return tecINTERNAL;  // LCOV_EXCL_LINE
 
-    decreaseOwnerCount(view, !ammLow ? sleLow : sleHigh, sponsorPtr(sponsorSle), 1, j);
+    (!ammLow ? sleLow : sleHigh).decreaseOwnerCount(1, sponsorPtr(sponsorSle));
 
     return tesSUCCESS;
 }

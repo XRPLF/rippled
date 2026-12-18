@@ -68,7 +68,7 @@ PermissionedDomainDelete::doApply()
     XRPL_ASSERT(
         ownerSle && ownerSle->getFieldU32(sfOwnerCount) > 0,
         "xrpl::PermissionedDomainDelete::doApply : nonzero owner count");
-    decreaseOwnerCountForObject(view(), ownerSle, slePd, 1, ctx_.journal);
+    decreaseOwnerCountForObject(ownerSle, slePd, 1);
     view().erase(slePd);
 
     return tesSUCCESS;

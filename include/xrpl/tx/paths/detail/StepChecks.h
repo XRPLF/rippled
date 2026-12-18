@@ -40,13 +40,8 @@ checkFreeze(
     XRPL_ASSERT(src != dst, "xrpl::checkFreeze : unequal input accounts");
 
     // check freeze
-    if (auto const sle = AccountRootEntryR(dst, view))
-    {
-        if (sle->isFlag(lsfGlobalFreeze))
-        {
-            return terNO_LINE;
-        }
-    }
+    if (AccountRootEntryR(dst, view).isGlobalFrozen())
+        return terNO_LINE;
 
     if (auto const sle = view.read(keylet::trustLine(src, dst, currency)))
     {

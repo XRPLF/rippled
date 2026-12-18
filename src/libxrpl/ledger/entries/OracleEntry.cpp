@@ -59,7 +59,7 @@ OracleEntry<ViewT>::removeFromLedger()
     }
 
     std::uint32_t const count = reserveCount();
-    decreaseOwnerCountForObject(view, sleOwner, this->mutableRawSle(), count, this->journal());
+    decreaseOwnerCountForObject(sleOwner, this->mutableRawSle(), count);
     this->eraseFromView();
 
     return tesSUCCESS;

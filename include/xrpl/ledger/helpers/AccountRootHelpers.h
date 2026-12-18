@@ -9,11 +9,9 @@
 #include <xrpl/protocol/Rate.h>
 #include <xrpl/protocol/SField.h>
 #include <xrpl/protocol/STLedgerEntry.h>
-#include <xrpl/protocol/TER.h>
 #include <xrpl/protocol/XRPAmount.h>
 
 #include <cstdint>
-#include <expected>
 #include <optional>
 #include <vector>
 
@@ -21,12 +19,16 @@ namespace xrpl {
 
 /**
  * Check if the issuer has the global freeze flag set.
+ *
+ * @param view The ledger view to read from
  * @param issuer The account to check
- * @return true if the account has global freeze set
+ * @return true if the account has global freeze set. false if it does not, if the account does
+ * not exist, or if issuer is XRP.
  */
 [[nodiscard]] bool
 isGlobalFrozen(ReadView const& view, AccountID const& issuer);
 
+// TODO: Port the callers to AccountRootEntry::xrpLiquid() and remove this shim.
 /**
  * Calculate liquid XRP balance for an account.
  *
@@ -43,8 +45,11 @@ isGlobalFrozen(ReadView const& view, AccountID const& issuer);
  * @param j Journal for logging
  * @return The liquid XRP amount available to the account
  */
-[[nodiscard]] XRPAmount
-xrpLiquid(ReadView const& view, AccountID const& id, std::int32_t ownerCountAdj, beast::Journal j);
+[[nodiscard]] inline XRPAmount
+xrpLiquid(ReadView const& view, AccountID const& id, std::int32_t ownerCountAdj, beast::Journal j)
+{
+    return AccountRootEntryR(id, view, j).xrpLiquid(ownerCountAdj);
+}
 
 namespace detail {
 
@@ -122,53 +127,6 @@ accountReserve(
 }
 
 /**
- * Decrease owner-count fields when the caller supplies the sponsor.
- *
- * This helper does not delete a ledger object. It updates reserve accounting
- * after the caller has removed an owner-counted reserve, or for special
- * owner-count changes whose sponsor cannot be derived from an object's
- * sfSponsor field.
- *
- * @param view The apply view for making changes
- * @param accountSle The account's ledger entry
- * @param sponsorSle The sponsor's ledger entry, or nullptr if unsponsored
- * @param count Amount to remove from the owner count
- * @param j Journal for logging
- */
-void
-decreaseOwnerCount(
-    ApplyView& view,
-    AccountRootEntryW& accountSle,
-    AccountRootEntryW* sponsorSle,
-    std::uint32_t count,
-    beast::Journal j);
-
-/**
- * Convenience overload that accepts AccountID instead of SLE references.
- *
- * @param view The apply view for making changes
- * @param account The account ID
- * @param sponsor The optional sponsor account ID
- * @param count Amount to remove from the owner count
- * @param j Journal for logging
- */
-inline void
-decreaseOwnerCount(
-    ApplyView& view,
-    AccountID const& account,
-    std::optional<AccountID> const& sponsor,
-    std::uint32_t count,
-    beast::Journal j)
-{
-    AccountRootEntryW accountSle(account, view, j);
-    std::optional<AccountRootEntryW> sponsorSle;
-    // A sponsor account that does not exist counts as no sponsor.
-    if (sponsor && AccountRootEntryW(*sponsor, view).exists())
-        sponsorSle.emplace(*sponsor, view);
-    decreaseOwnerCount(view, accountSle, sponsorSle ? &*sponsorSle : nullptr, count, j);
-}
-
-/**
  * Decrease owner-count fields for an existing ledger object.
  *
  * This helper derives the reserve sponsor from objectSle's sfSponsor field,
@@ -176,19 +134,15 @@ decreaseOwnerCount(
  * when removing an existing object whose reserve sponsor is stored on that
  * object.
  *
- * @param view The apply view for making changes
- * @param accountSle The account's ledger entry
+ * The sponsor entry logs to the journal of accountSle.
+ *
+ * @param accountSle The account's ledger entry. The sponsor lookup and the owner-count update use
+ * its view.
  * @param objectSle The object's ledger entry
  * @param count Amount to remove from the owner count
- * @param j Journal for logging
  */
 void
-decreaseOwnerCountForObject(
-    ApplyView& view,
-    AccountRootEntryW& accountSle,
-    SLE::Ref objectSle,
-    std::uint32_t count,
-    beast::Journal j);
+decreaseOwnerCountForObject(AccountRootEntryW& accountSle, SLE::Ref objectSle, std::uint32_t count);
 
 /**
  * Convenience overload that accepts AccountID instead of account SLE reference.
@@ -208,7 +162,7 @@ decreaseOwnerCountForObject(
     beast::Journal j)
 {
     AccountRootEntryW accountSle(account, view, j);
-    decreaseOwnerCountForObject(view, accountSle, objectSle, count, j);
+    decreaseOwnerCountForObject(accountSle, objectSle, count);
 }
 
 /**
@@ -233,11 +187,15 @@ adjustLoanBrokerOwnerCount(
     std::int32_t delta,
     beast::Journal j);
 
+// TODO: Port the callers to AccountRootEntry::transferRate() and remove this shim.
 /**
  * Returns IOU issuer transfer fee as Rate. Rate specifies
  * the fee as fractions of 1 billion. For example, 1% transfer rate
  * is represented as 1,010,000,000.
+ *
+ * @param view The ledger view to read from
  * @param issuer The IOU issuer
+ * @return The issuer's transfer fee, or kParityRate if the issuer sets none or does not exist.
  */
 [[nodiscard]] Rate
 transferRate(ReadView const& view, AccountID const& issuer);
@@ -266,7 +224,7 @@ getPseudoAccountFields();
  * (i.e. carries at least one field flagged with SField::kSmdPseudoAccount).
  *
  * Takes an SLE, not an entry, for code that has no view-bound entry, such as the invariant checks
- * that visit entries. isPseudoAccount(AccountRootEntryR) uses it.
+ * that visit entries. AccountRootEntry::isPseudoAccount() uses it.
  *
  * @param sleAcct The SLE to check
  * @return False if sleAcct is not a pseudo-account, not a ltACCOUNT_ROOT, or a null pointer
@@ -275,42 +233,16 @@ getPseudoAccountFields();
 isPseudoAccountSle(SLE::ConstRef sleAcct);
 
 /**
- * Returns true if and only if sleAcct is a pseudo-account of any kind
- * (i.e. carries at least one field flagged with SField::kSmdPseudoAccount).
- *
- * @param sleAcct The account entry to check
- * @return False if the entry is not a pseudo-account, not a ltACCOUNT_ROOT, or does not exist
- */
-[[nodiscard]] bool
-isPseudoAccount(AccountRootEntryR const& sleAcct);
-
-/**
  * Convenience overload that reads the account from the view.
+ *
+ * @param view The ledger view to read from
+ * @param accountId The account ID to check
+ * @return true if and only if the account exists and is a pseudo-account of any kind
  */
 [[nodiscard]] inline bool
 isPseudoAccount(ReadView const& view, AccountID const& accountId)
 {
-    return isPseudoAccount(AccountRootEntryR(accountId, view));
+    return AccountRootEntryR(accountId, view).isPseudoAccount();
 }
-
-/**
- * Create pseudo-account, storing pseudoOwnerKey into ownerField.
- *
- * The list of valid ownerField is maintained in AccountRootHelpers.cpp and
- * the caller to this function must perform necessary amendment check(s)
- * before using a field. The amendment check is **not** performed in
- * createPseudoAccount.
- */
-[[nodiscard]] std::expected<SLE::Pointer, TER>
-createPseudoAccount(ApplyView& view, UInt256 const& pseudoOwnerKey, SField const& ownerField);
-
-/**
- * Checks the destination and tag.
- *
- * - Checks that the SLE is not null.
- * - If the SLE requires a destination tag, checks that there is a tag.
- */
-[[nodiscard]] TER
-checkDestinationAndTag(AccountRootEntryR const& toSle, bool hasDestinationTag);
 
 }  // namespace xrpl
