@@ -1201,7 +1201,14 @@ private:
         env(credentials::deleteCred(broker, broker, issuer, credType));
         env.close();
 
-        // Create a loan, this should fail for tecNO_AUTH
+        // The broker owner still holds an MPToken but is no longer authorized,
+        // so the loan fails even without an origination fee.
+        auto const sleBroker = env.le(keylet::loanBroker(brokerInfo.brokerID));
+        if (!BEAST_EXPECT(sleBroker))
+            return;
+        auto const loanKeylet =
+            keylet::loan(brokerInfo.brokerID, SeqProxy::rawSequence(sleBroker->at(sfLoanSequence)));
+
         env(set(borrower, brokerInfo.brokerID, 10'000),
             Sig(sfCounterpartySignature, broker),
             kLoanServiceFee(mpt(100).value()),
@@ -1209,6 +1216,8 @@ private:
             Fee(XRP(100)),
             Ter(tecNO_AUTH));
         env.close();
+
+        BEAST_EXPECT(!env.le(loanKeylet));
     }
 
     // LoanSet checks the freeze state of the broker pseudo-account and of the broker owner. A deep
