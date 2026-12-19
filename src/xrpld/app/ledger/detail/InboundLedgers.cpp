@@ -102,7 +102,25 @@ public:
                     inbound = std::make_shared<InboundLedger>(
                         app_, hash, seq, reason, std::ref(clock_), peerSetBuilder_->build());
                     ledgers_.emplace(hash, inbound);
-                    inbound->init(sl);
+                    try
+                    {
+                        inbound->init(sl);
+                    }
+                    catch (...)
+                    {
+                        // The acquisition has no peers and no timer, so nothing would ever finish
+                        // it. It is dropped, and the next acquire of this hash starts again. A read
+                        // error of the local store says nothing about the ledger, so the hash is
+                        // not recorded as a failure.
+                        if (!sl.owns_lock())
+                            sl.lock();
+                        if (auto const stuck = ledgers_.find(hash);
+                            stuck != ledgers_.end() && stuck->second == inbound)
+                        {
+                            ledgers_.erase(stuck);
+                        }
+                        throw;
+                    }
                     ++counter_;
                 }
             }

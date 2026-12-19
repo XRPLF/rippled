@@ -32,10 +32,22 @@ public:
 
     virtual ~InboundLedgers() = default;
 
-    // Callers should use this if they possibly need an authoritative
-    // response immediately.
+    /**
+     * @brief Get a ledger, and start to acquire it if it is not tracked yet.
+     *
+     * Callers should use this if they possibly need an authoritative response immediately.
+     *
+     * @note An exception from the first local read of a new acquisition, such as a read error of
+     * the node store, leaves this function. The acquisition is then not tracked, so the next call
+     * for the hash starts again.
+     *
+     * @param hash The hash of the ledger.
+     * @param seq The sequence of the ledger, or 0 if it is not known.
+     * @param reason Why the ledger is wanted.
+     * @return The ledger if it is complete, otherwise nullptr.
+     */
     virtual std::shared_ptr<Ledger const>
-    acquire(UInt256 const& hash, std::uint32_t seq, InboundLedger::Reason) = 0;
+    acquire(UInt256 const& hash, std::uint32_t seq, InboundLedger::Reason reason) = 0;
 
     // Callers should use this if they are known to be executing on the Job
     // Queue. TODO review whether all callers of acquire() can use this
