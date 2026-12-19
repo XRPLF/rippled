@@ -90,7 +90,8 @@ echo "The server stopped with status ${status}."
 
 # 'xrpld --sanitizer' causes one finding in a function of ${source_file}. The
 # report must name the function, the file and a line, which needs the debug
-# symbols and a symbolizer. A suppression that names either must hide the finding.
+# symbols and, for a Clang build, a symbolizer. A suppression that names either
+# must hide the finding.
 source_file=src/xrpld/app/main/SanitizerSelfTest.cpp
 show_stack=()
 case "${sanitizer}" in

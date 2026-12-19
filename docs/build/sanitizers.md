@@ -178,11 +178,12 @@ TSAN_OPTIONS=suppressions=/tmp/test.supp ./xrpld --sanitizer
   `UBSAN_OPTIONS=halt_on_error=false`.
 
 A sanitizer names a function or a file, and applies a suppression that names one, only with the
-debug info of the binary and a symbolizer on `PATH`. Without them, a frame of a report reads
+debug info of the binary. A GCC build reads the debug info in the process. A Clang build also
+needs a symbolizer on `PATH`. Without one of these, a frame of a report reads
 `<null> <null> (xrpld+0x820bb0d)`.
 
-- Every sanitizer uses `llvm-symbolizer`, but not under a versioned name such as
-  `llvm-symbolizer-19`.
+- Every sanitizer of a Clang build uses `llvm-symbolizer`, but not under a versioned name such
+  as `llvm-symbolizer-19`.
 - `addr2line` is the alternative. ThreadSanitizer uses it by default, AddressSanitizer and
   LeakSanitizer only with `allow_addr2line=1` in `ASAN_OPTIONS`. The `addr2line` of binutils 2.38
   and older cannot read the line tables that clang writes.
