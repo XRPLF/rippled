@@ -7,6 +7,7 @@
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/PaymentSandbox.h>
 #include <xrpl/ledger/View.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/entries/CheckEntry.h>
 #include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/MPTokenHelpers.h>
@@ -35,7 +36,6 @@
 #include <xrpl/tx/paths/detail/Steps.h>
 
 #include <algorithm>
-#include <memory>
 #include <optional>
 
 namespace xrpl {
@@ -113,8 +113,8 @@ CheckCash::preclaim(PreclaimContext const& ctx)
         // LCOV_EXCL_STOP
     }
     {
-        auto const sleSrc = ctx.view.read(keylet::account(srcId));
-        auto const sleDst = ctx.view.read(keylet::account(dstId));
+        auto const sleSrc = AccountRootEntryR(srcId, ctx.view);
+        AccountRootEntryR const sleDst(dstId, ctx.view);
         if (!sleSrc || !sleDst)
         {
             // If the check exists this should never occur.
@@ -206,7 +206,7 @@ CheckCash::preclaim(PreclaimContext const& ctx)
                     auto const sleTrustLine =
                         ctx.view.read(keylet::trustLine(dstId, issuerId, currency));
 
-                    auto const sleIssuer = ctx.view.read(keylet::account(issuerId));
+                    auto const sleIssuer = AccountRootEntryR(issuerId, ctx.view);
                     if (!sleIssuer)
                     {
                         JLOG(ctx.j.debug()) << "Can't receive IOUs from "
@@ -258,7 +258,7 @@ CheckCash::preclaim(PreclaimContext const& ctx)
                     return tesSUCCESS;
                 },
                 [&](MPTIssue const& issue) -> TER {
-                    auto const sleIssuer = ctx.view.read(keylet::account(issuerId));
+                    auto const sleIssuer = AccountRootEntryR(issuerId, ctx.view);
                     if (!sleIssuer)
                     {
                         JLOG(ctx.j.debug()) << "Can't receive MPTs from "
@@ -319,7 +319,7 @@ CheckCash::doApply()
         // LCOV_EXCL_STOP
     }
 
-    auto const sponsorCheckSle = getLedgerEntryReserveSponsor(psb, sleCheck.rawSle());
+    auto const sponsorCheckSle = getLedgerEntryReserveSponsor(psb, sleCheck.rawSle(), j_);
 
     // Preclaim already checked that source has at least the requested
     // funds.
@@ -412,29 +412,27 @@ CheckCash::doApply()
             };
 
             auto applyViewContext = ApplyViewContext({.view = psb, .tx = ctx_.tx});
-            auto const sponsorSle = getTxReserveSponsor(applyViewContext);
+            auto sponsorSle = getTxReserveSponsor(applyViewContext, j_);
             if (!sponsorSle)
                 return sponsorSle.error();  // LCOV_EXCL_LINE
 
             // Check reserve. Return destination account SLE if enough reserve,
             // otherwise return nullptr.
-            auto checkDstReserve = [&] -> SLE::Pointer {
-                auto sleDst = psb.peek(keylet::account(accountID_));
+            auto checkDstReserve = [&] -> std::optional<AccountRootEntryW> {
+                AccountRootEntryW sleDst(accountID_, psb, j_);
 
                 // Can the account cover the trust line's or MPT reserve?
-                if (auto const ret = checkReserve(
+                if (auto const ret = sleDst.checkReserve(
                         applyViewContext,
-                        sleDst,
                         preFeeBalance_,
-                        *sponsorSle,
-                        {.ownerCountDelta = 1},
-                        j_);
+                        sponsorPtr(*sponsorSle),
+                        {.ownerCountDelta = 1});
                     !isTesSuccess(ret))
                 {
                     JLOG(j_.trace()) << "Trust line does not exist. "
                                         "Insufficient reserve to create line.";
 
-                    return nullptr;
+                    return std::nullopt;
                 }
                 return sleDst;
             };
@@ -469,8 +467,8 @@ CheckCash::doApply()
                         //     a. this (destination) account and
                         //     b. issuing account (not sending account).
 
-                        auto const sleDst = checkDstReserve();
-                        if (sleDst == nullptr)
+                        auto sleDst = checkDstReserve();
+                        if (!sleDst)
                             return tecNO_LINE_INSUF_RESERVE;
 
                         Currency const& currency = issue.currency;
@@ -478,28 +476,28 @@ CheckCash::doApply()
                         initialBalance.get<Issue>().account = noAccount();
 
                         if (TER const ter = trustCreate(
-                                psb,                                // payment sandbox
-                                destLow,                            // is dest low?
-                                deliverIssuer,                      // source
-                                accountID_,                         // destination
-                                trustLineKey->key,                  // ledger index
-                                sleDst,                             // Account to add to
-                                false,                              // authorize account
-                                !sleDst->isFlag(lsfDefaultRipple),  //
-                                false,                              // freeze trust line
-                                false,                              // deep freeze trust line
-                                initialBalance,                     // zero initial balance
-                                Issue(currency, accountID_),        // limit of zero
-                                0,                                  // quality in
-                                0,                                  // quality out
-                                *sponsorSle,                        // sponsor
-                                viewJ);                             // journal
+                                psb,                                   // payment sandbox
+                                destLow,                               // is dest low?
+                                deliverIssuer,                         // source
+                                accountID_,                            // destination
+                                trustLineKey->key,                     // ledger index
+                                *sleDst,                               // Account to add to
+                                false,                                 // authorize account
+                                !(*sleDst)->isFlag(lsfDefaultRipple),  //
+                                false,                                 // freeze trust line
+                                false,                                 // deep freeze trust line
+                                initialBalance,                        // zero initial balance
+                                Issue(currency, accountID_),           // limit of zero
+                                0,                                     // quality in
+                                0,                                     // quality out
+                                sponsorPtr(*sponsorSle),               // sponsor
+                                viewJ);                                // journal
                             !isTesSuccess(ter))
                         {
                             return ter;
                         }
 
-                        psb.update(sleDst);
+                        sleDst->updateInView();
 
                         // Note that we _don't_ need to be careful about
                         // destroying the trust line if the check cashing
@@ -535,12 +533,11 @@ CheckCash::doApply()
                         auto const mptokenKey = keylet::mptoken(mptID, accountID_);
                         if (!psb.exists(mptokenKey))
                         {
-                            auto const sleDst = checkDstReserve();
-                            if (sleDst == nullptr)
+                            if (!checkDstReserve())
                                 return tecINSUFFICIENT_RESERVE;
 
-                            if (auto const err =
-                                    checkCreateMPT(psb, mptID, accountID_, *sponsorSle, 0, j_);
+                            if (auto const err = checkCreateMPT(
+                                    psb, mptID, accountID_, sponsorPtr(*sponsorSle), 0, j_);
                                 !isTesSuccess(err))
                             {
                                 return err;

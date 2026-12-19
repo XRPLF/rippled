@@ -4,7 +4,8 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
+#include <xrpl/ledger/entries/PayChannelEntry.h>
 #include <xrpl/ledger/helpers/PaymentChannelHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
@@ -43,20 +44,17 @@ PaymentChannelFund::preflight(PreflightContext const& ctx)
 TER
 PaymentChannelFund::doApply()
 {
-    Keylet const k(ltPAYCHAN, ctx_.tx[sfChannel]);
-    auto const slep = ctx_.view().peek(k);
-    if (!slep)
+    PayChannelEntryW payChan(
+        Keylet(ltPAYCHAN, ctx_.tx[sfChannel]), ctx_.view(), ctx_.registry.get().getJournal("View"));
+    if (!payChan)
         return tecNO_ENTRY;
 
-    AccountID const src = (*slep)[sfAccount];
+    AccountID const src = (*payChan)[sfAccount];
     auto const txAccount = ctx_.tx[sfAccount];
-    auto const curExpiration = (*slep)[~sfExpiration];
+    auto const curExpiration = (*payChan)[~sfExpiration];
 
-    if (isChannelExpired(ctx_.view(), (*slep)[~sfCancelAfter]) ||
-        isChannelExpired(ctx_.view(), curExpiration))
-    {
-        return closeChannel(slep, ctx_.view(), k.key, ctx_.registry.get().getJournal("View"));
-    }
+    if (payChan.isExpired())
+        return payChan.removeFromLedger();
 
     if (src != txAccount)
     {
@@ -69,7 +67,7 @@ PaymentChannelFund::doApply()
         auto minExpiration = saturatingAdd(
             ctx_.view().rules(),
             ctx_.view().header().parentCloseTime.time_since_epoch().count(),
-            (*slep)[sfSettleDelay]);
+            (*payChan)[sfSettleDelay]);
         if (curExpiration && *curExpiration < minExpiration)
             minExpiration = *curExpiration;
 
@@ -78,11 +76,11 @@ PaymentChannelFund::doApply()
             return ctx_.view().rules().enabled(fixCleanup3_2_0) ? TER{tecNO_PERMISSION}
                                                                 : TER{temBAD_EXPIRATION};
         }
-        (*slep)[~sfExpiration] = *newExpiration;
-        ctx_.view().update(slep);
+        (*payChan)[~sfExpiration] = *newExpiration;
+        payChan.updateInView();
     }
 
-    auto const sle = ctx_.view().peek(keylet::account(txAccount));
+    AccountRootEntryW sle(txAccount, ctx_.view(), j_);
     if (!sle)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -90,7 +88,7 @@ PaymentChannelFund::doApply()
         // Check reserve and funds availability
         STAmount const balance = (*sle)[sfBalance];
         // NOLINTNEXTLINE(readability-trailing-comma) fix-it drops comma after `{}`
-        if (auto const ret = checkReserve(ctx_.getApplyViewContext(), sle, balance.xrp(), {}, j_);
+        if (auto const ret = sle.checkReserve(ctx_.getApplyViewContext(), balance.xrp(), {});
             !isTesSuccess(ret))
             return ret;
 
@@ -100,21 +98,22 @@ PaymentChannelFund::doApply()
         // when a sponsor is present and would ignore the source's post-lock
         // balance entirely. Funding an existing channel adds no owned object,
         // so there is no owner-count delta.
-        if (balance < accountReserve(ctx_.view(), sle, j_) + ctx_.tx[sfAmount])
+        if (balance < sle.reserve() + ctx_.tx[sfAmount])
             return tecUNFUNDED;
     }
 
     // do not allow adding funds if dst does not exist
-    if (AccountID const dst = (*slep)[sfDestination]; !ctx_.view().read(keylet::account(dst)))
+    if (AccountID const dst = (*payChan)[sfDestination];
+        !AccountRootEntryR::exists(ctx_.view(), keylet::account(dst)))
     {
         return tecNO_DST;
     }
 
-    (*slep)[sfAmount] = (*slep)[sfAmount] + ctx_.tx[sfAmount];
-    ctx_.view().update(slep);
+    (*payChan)[sfAmount] = (*payChan)[sfAmount] + ctx_.tx[sfAmount];
+    payChan.updateInView();
 
     (*sle)[sfBalance] = (*sle)[sfBalance] - ctx_.tx[sfAmount];
-    ctx_.view().update(sle);
+    sle.updateInView();
 
     return tesSUCCESS;
 }

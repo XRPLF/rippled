@@ -5,7 +5,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/Feature.h>
@@ -123,20 +123,20 @@ MPTokenIssuanceCreate::create(
     beast::Journal journal,
     MPTCreateArgs const& args)
 {
-    auto const acct = ctx.view.peek(keylet::account(args.account));
+    AccountRootEntryW acct(args.account, ctx.view, journal);
     if (!acct)
         return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
 
     // A reserve sponsor only covers tx.Account's own objects.
-    auto const sponsorExp = getEffectiveTxReserveSponsor(ctx, acct);
+    auto sponsorExp = getEffectiveTxReserveSponsor(ctx, acct);
     if (!sponsorExp)
         return std::unexpected(sponsorExp.error());  // LCOV_EXCL_LINE
-    auto const sponsorSle = *sponsorExp;
+    auto& sponsorSle = *sponsorExp;
 
     if (args.priorBalance)
     {
-        if (auto const ret = checkReserve(
-                ctx, acct, *args.priorBalance, sponsorSle, {.ownerCountDelta = 1}, journal);
+        if (auto const ret = acct.checkReserve(
+                ctx, *args.priorBalance, sponsorPtr(sponsorSle), {.ownerCountDelta = 1});
             !isTesSuccess(ret))
             return std::unexpected(ret);
     }
@@ -193,13 +193,14 @@ MPTokenIssuanceCreate::create(
             (*mptIssuance)[sfReferenceHolding] = *args.referenceHolding;
         }
 
-        addSponsorToLedgerEntry(mptIssuance, sponsorSle);
+        if (sponsorSle)
+            addSponsorToLedgerEntry(mptIssuance, sponsorSle->rawSle());
 
         ctx.view.insert(mptIssuance);
     }
 
     // Update owner count.
-    increaseOwnerCount(ctx.view, acct, sponsorSle, 1, journal);
+    acct.increaseOwnerCount(1, sponsorPtr(sponsorSle));
 
     return mptId;
 }
