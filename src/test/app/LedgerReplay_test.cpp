@@ -1425,6 +1425,43 @@ struct LedgerReplayer_test : public beast::unit_test::Suite
             finalHash, totalReplay, TaskStatus::NotDone, TaskStatus::Completed, deltaStatuses));
     }
 
+    void
+    testDeltaInitThrowsInCallback()
+    {
+        testcase("delta init throws in a skip list callback");
+        int const totalReplay = 3;
+        NetworkOfTwo net(
+            *this,
+            {.initLedgers = totalReplay + 1},
+            PeerSetBehavior::DropAll,
+            InboundLedgersBehavior::DropAll,
+            PeerFeature::LedgerReplayEnabled);
+
+        auto const l = net.server.ledgerMaster.getClosedLedger();
+        UInt256 const finalHash = l->header().hash;
+        net.client.replayer.replay(InboundLedger::Reason::GENERIC, finalHash, totalReplay);
+        auto const skipList = net.client.findSkipListAcquire(finalHash);
+        if (!BEAST_EXPECT(skipList))
+            return;
+        auto const item = l->stateMap().peekItem(keylet::skip().key);
+        if (!BEAST_EXPECT(item))
+            return;
+
+        // The skip list arrives after replay() returned, and the first delta cannot start.
+        net.client.throwForDeltas = true;
+        BEAST_EXPECT(throws([&] { skipList->processData(l->seq(), item); }));
+
+        // The task is alive and holds the failed delta, but the replayer does not offer that
+        // delta to other tasks.
+        BEAST_EXPECT(net.client.countDeltas() == 0);
+        BEAST_EXPECT(net.client.checkStatus(
+            finalHash,
+            totalReplay,
+            TaskStatus::NotDone,
+            TaskStatus::Completed,
+            {TaskStatus::Failed}));
+    }
+
     template <class F>
     static bool
     throws(F&& f)
@@ -1624,6 +1661,7 @@ struct LedgerReplayer_test : public beast::unit_test::Suite
         testInitThrows(false);
         testInitThrows(true);
         testSkipListCallbackThrows();
+        testDeltaInitThrowsInCallback();
         testSkipListBadReply();
         testLedgerDeltaBadReply();
         testLedgerReplayOverlap();

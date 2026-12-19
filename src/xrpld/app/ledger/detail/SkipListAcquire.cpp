@@ -218,8 +218,8 @@ SkipListAcquire::onSkipListAcquired(
     std::uint32_t ledgerSeq,
     ScopedLockType& sl)
 {
-    complete_ = true;
     data_ = std::make_shared<SkipListData>(ledgerSeq, skipList);
+    complete_ = true;
     JLOG(journal_.debug()) << "Skip list acquired " << hash_;
     notify(sl);
 }

@@ -117,7 +117,7 @@ private:
     retrieveSkipList(std::shared_ptr<Ledger const> const& ledger, ScopedLockType& sl);
 
     /**
-     * Process the skip list
+     * @brief Store the skip list data, mark the acquire as complete, and call the callbacks.
      * @param skipList  skip list
      * @param ledgerSeq  sequence number of the ledger that has the skip list
      * @param sl  lock. this function must be called with the lock
