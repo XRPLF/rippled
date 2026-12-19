@@ -1,5 +1,6 @@
 #include <test/app/AcquireTestHelpers.h>
 #include <test/app/ThrowingNodeStore.h>
+#include <test/jtx/CheckMessageLogs.h>
 #include <test/jtx/Env.h>
 
 #include <xrpl/beast/unit_test/suite.h>
@@ -7,6 +8,9 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/Protocol.h>
 #include <xrpl/protocol/jss.h>
+
+#include <functional>
+#include <memory>
 
 namespace xrpl::test {
 
@@ -54,14 +58,36 @@ struct LedgerCleaner_test : public beast::unit_test::Suite
         return waitFor([&env] { return report(env)[jss::status] == "idle"; });
     }
 
-    void
-    testPassThatThrows()
+    /**
+     * @brief Run one pass, and wait for it to end.
+     *
+     * @param env The environment to run in.
+     * @param seq The ledger to clean.
+     * @param stopped Set to false before the pass starts. The log manager of the environment sets
+     * it to true when the pass is abandoned by an exception handler.
+     * @return Whether the cleaner went idle in time.
+     */
+    bool
+    cleanAndWait(jtx::Env& env, LedgerIndex seq, bool& stopped)
     {
-        testcase("A pass that throws leaves the cleaner usable");
+        // The cleaner thread is idle here, so it does not write the flag.
+        stopped = false;
+        clean(env, seq);
+        return waitForIdle(env);
+    }
+
+    void
+    testPassThatThrows(char const* name, std::function<void(ThrowingNodeStore&)> const& arm)
+    {
+        testcase(name);
 
         // Declared before the Env, which reads through it until the Env is gone.
         ThrowingNodeStore store;
-        jtx::Env env{*this, store.makeConfig()};
+        bool stopped = false;
+        jtx::Env env{
+            *this,
+            store.makeConfig(),
+            std::make_unique<CheckMessageLogs>("Ledger cleaner pass stopped by", &stopped)};
 
         env.close();
         env.close();
@@ -71,27 +97,28 @@ struct LedgerCleaner_test : public beast::unit_test::Suite
         // The node database cached what the closes stored. Emptied, so that the pass reads the
         // ledger header from the backend, and that read throws.
         env.app().getNodeStore().sweep();
-        store.arm(true);
-        clean(env, target);
-        BEAST_EXPECT(waitForIdle(env));
+        arm(store);
+        BEAST_EXPECT(cleanAndWait(env, target, stopped));
         store.arm(false);
 
         auto const thrown = store.thrown();
         BEAST_EXPECT(thrown > 0);
 
-        // A pass that was abandoned reports no range.
+        // The exception handler abandoned the pass, which reports no range.
+        BEAST_EXPECT(stopped);
         auto const abandoned = report(env);
         BEAST_EXPECT(!abandoned.isMember(jss::min_ledger));
         BEAST_EXPECT(!abandoned.isMember(jss::max_ledger));
 
         // The thread is still there: a pass over another ledger runs to its end. A pass that
-        // cannot clean its ledger tries again without limit, so idle means the ledger was cleaned.
-        clean(env, target - 1);
-        BEAST_EXPECT(waitForIdle(env));
+        // cannot clean its ledger tries again without limit. The pass is not abandoned either, so
+        // idle with no log of a stopped pass means the ledger was cleaned.
+        BEAST_EXPECT(cleanAndWait(env, target - 1, stopped));
+        BEAST_EXPECT(!stopped);
 
         // The ledger whose read threw can be cleaned as well, now that the store can be read.
-        clean(env, target);
-        BEAST_EXPECT(waitForIdle(env));
+        BEAST_EXPECT(cleanAndWait(env, target, stopped));
+        BEAST_EXPECT(!stopped);
 
         BEAST_EXPECT(store.thrown() == thrown);
     }
@@ -99,7 +126,11 @@ struct LedgerCleaner_test : public beast::unit_test::Suite
     void
     run() override
     {
-        testPassThatThrows();
+        testPassThatThrows(
+            "A pass that throws leaves the cleaner usable", [](auto& store) { store.arm(true); });
+        testPassThatThrows(
+            "A pass that throws a non-exception leaves the cleaner usable",
+            [](auto& store) { store.armNotAnException(); });
     }
 };
 

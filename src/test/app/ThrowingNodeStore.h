@@ -128,7 +128,18 @@ public:
     void
     arm(bool armed)
     {
-        armed_ = armed;
+        failure_ = armed ? Failure::StdException : Failure::None;
+    }
+
+    /**
+     * @brief Make every read throw a value that does not derive from std::exception.
+     *
+     * Call arm(false) to make the reads work again.
+     */
+    void
+    armNotAnException()
+    {
+        failure_ = Failure::Other;
     }
 
     /**
@@ -188,9 +199,16 @@ private:
         node_store::Status
         fetch(UInt256 const& hash, std::shared_ptr<NodeObject>* pObject) override
         {
-            if (factory_.armed_)
+            auto const failure = factory_.failure_.load();
+            if (failure != Failure::None)
             {
                 ++factory_.thrown_;
+                if (failure == Failure::Other)
+                {
+                    // The type is not a std::exception on purpose, to reach a catch-all handler.
+                    // NOLINTNEXTLINE(bugprone-std-exception-baseclass, hicpp-exception-baseclass)
+                    throw NotAnException{};
+                }
                 Throw<std::runtime_error>("ThrowingNodeStore: the read failed");
             }
             return inner_->fetch(hash, pObject);
@@ -248,7 +266,16 @@ private:
         std::unique_ptr<node_store::Backend> inner_;
     };
 
-    std::atomic<bool> armed_{false};
+    /**
+     * @brief A type that a read throws and that does not derive from std::exception.
+     */
+    struct NotAnException
+    {
+    };
+
+    enum class Failure { None, StdException, Other };
+
+    std::atomic<Failure> failure_{Failure::None};
     std::atomic<std::size_t> thrown_{0};
 };
 
