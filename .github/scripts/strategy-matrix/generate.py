@@ -36,8 +36,7 @@ _BASE_CMAKE_ARGS = [
 
 VALIDATOR_KEYS_ARG = "-Dvalidator_keys=ON"
 
-# The package format that the configs of each packaged distro build, each with
-# its own install-test job in reusable-package.yml.
+# The package format that the configs of each packaged distro build.
 PACKAGE_TYPES = {"debian": "deb", "rhel": "rpm"}
 
 # The package name a variant suffixes, as build_pkg.py's BASE_NAME spells it:
@@ -92,6 +91,7 @@ class Event(StrEnum):
     TAG = "tag"
     # The events that a workflow passes in place of its GitHub event.
     WEEKLY = "weekly"
+    TAG_SANITIZERS = "tag_sanitizers"
 
 
 class RefType(StrEnum):
@@ -108,6 +108,9 @@ GITHUB_EVENTS = (
     Event.SCHEDULE,
     Event.WORKFLOW_DISPATCH,
 )
+
+# The events that a workflow can pass in place of its GitHub event.
+PASSED_EVENTS = (Event.WEEKLY, Event.TAG_SANITIZERS)
 
 # The labels that select a pull request's matrix event.
 READY_TO_MERGE_LABEL = "Ready to merge"
@@ -159,6 +162,11 @@ def _check_disabled(disabled: object) -> None:
 # Every config lists in 'events' the matrix events that build it, drawn from
 # Event. No event implies another. Every config lists 'workflow_dispatch' and
 # either 'schedule' or 'weekly', so each config has one scheduled run.
+#
+# A tag builds in two chains of jobs. 'tag' is the release chain and lists no
+# config with a sanitizer. 'tag_sanitizers' is the chain of the packaged
+# sanitizer configs, which no job of the release chain waits for. No config
+# lists both.
 #
 # Configs may also opt into 'benchmark' to smoke-run the benchmarks, or carry a
 # 'package' map to be packaged as well. Either applies to every entry a config
@@ -229,10 +237,15 @@ class LinuxConfig:
 
 @dataclasses.dataclass
 class LinuxImages:
-    """The 'image' map of linux.json, with '{distro}' standing for the distro."""
+    """The 'image' map of linux.json. In the build image and the package image,
+    '{distro}' stands for the distro.
+    """
 
     build: str  # The nix image that the configs build in.
     package: str  # The image that packages them.
+    # The images that the packages of each format are installed in. They cover the
+    # oldest and the newest release of every distro family that the format targets.
+    install: dict[str, list[str]] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for image in (self.build, self.package):
@@ -406,9 +419,10 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
 def publishes(cfg: LinuxConfig, event: Event) -> bool:
     """Tell whether 'event' can publish the package of a packaged config.
 
-    A push and a tag can publish each package that they build. The nightly run
-    builds every package, but can publish only those that no push builds, so
-    that it does not publish a package again that a push published already.
+    A push and the two chains of a tag can publish each package that they
+    build. The nightly run builds every package, but can publish only those
+    that no push builds, so that it does not publish a package again that a
+    push published already.
     For every other event the publish job is a dry run.
 
     The calling workflow decides if the run publishes at all.
@@ -419,7 +433,7 @@ def publishes(cfg: LinuxConfig, event: Event) -> bool:
     """
     if event == Event.SCHEDULE:
         return Event.PUSH not in cfg.events
-    return event in (Event.PUSH, Event.TAG)
+    return event in (Event.PUSH, Event.TAG, Event.TAG_SANITIZERS)
 
 
 def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntry]:
@@ -483,31 +497,34 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
     return entries
 
 
-def packages_by_type(entries: list[PackagingEntry]) -> dict[str, list[dict[str, str]]]:
-    """The name, the sanitizer and the build artifact of each package in
-    'entries', keyed by format.
+def install_matrix(
+    linux: LinuxFile, entries: list[PackagingEntry]
+) -> list[dict[str, object]]:
+    """The install tests of the packages in 'entries': each package in every
+    image of its format.
 
-    Derived from the packaging matrix rather than listed again, so the packages
-    the install-test jobs look for are the packages that were built.
-
+    @param linux The content of linux.json.
     @param entries The packaging matrix.
-    @return Per format, one map per package, sorted by package name.
+    @return One map per install test, with the format, the package (its name,
+            its sanitizer and its build artifact) and the image.
     """
-    return {
-        package_type: sorted(
-            (
-                {
-                    "package_name": e.package_name,
-                    "sanitizer": e.sanitizer,
-                    "xrpld_artifact_name": e.xrpld_artifact_name,
-                }
-                for e in entries
-                if e.package_type == package_type
-            ),
-            key=lambda package: package["package_name"],
-        )
-        for package_type in PACKAGE_TYPES.values()
-    }
+    for e in entries:
+        assert linux.image.install.get(
+            e.package_type
+        ), f"'image.install' lists no image for the {e.package_type} format."
+    return [
+        {
+            "package_type": e.package_type,
+            "package": {
+                "package_name": e.package_name,
+                "sanitizer": e.sanitizer,
+                "xrpld_artifact_name": e.xrpld_artifact_name,
+            },
+            "image": image,
+        }
+        for e in sorted(entries, key=lambda e: (e.package_type, e.package_name))
+        for image in linux.image.install[e.package_type]
+    ]
 
 
 def expand_platform_matrix(pf: PlatformFile, event: Event) -> list[MatrixEntry]:
@@ -587,7 +604,7 @@ if __name__ == "__main__":
         help="The GitHub event that triggered the run (github.event_name), or "
         "the event that the calling workflow passes in its place.",
         type=Event,
-        choices=(*GITHUB_EVENTS, Event.WEEKLY),
+        choices=(*GITHUB_EVENTS, *PASSED_EVENTS),
         required=True,
     )
     parser.add_argument(
@@ -610,11 +627,9 @@ if __name__ == "__main__":
 
     entries: list[MatrixEntry] | list[PackagingEntry]
     if args.packaging:
-        entries = expand_linux_packaging(LinuxFile.load(config_file(LINUX)), event)
-        # One list per format, so each install-test job installs the packages its
-        # own format produced.
-        for package_type, packages in packages_by_type(entries).items():
-            print(f"{package_type}_packages={json.dumps(packages)}")
+        linux = LinuxFile.load(config_file(LINUX))
+        entries = expand_linux_packaging(linux, event)
+        print(f"install={json.dumps({'include': install_matrix(linux, entries)})}")
         # An unlabeled pull request packages nothing, and GitHub Actions fails a
         # job whose strategy matrix has no entries, so the package job reads this
         # count and skips on zero.

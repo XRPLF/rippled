@@ -1,7 +1,26 @@
 {
   "image": {
     "build": "ghcr.io/xrplf/xrpld/nix-{distro}:sha-753c659",
-    "package": "ghcr.io/xrplf/xrpld/packaging-{distro}:sha-d3a71b2"
+    "package": "ghcr.io/xrplf/xrpld/packaging-{distro}:sha-d3a71b2",
+    "install": {
+      "deb": [
+        "debian:11",
+        "debian:12",
+        "debian:13",
+        "ubuntu:20.04",
+        "ubuntu:22.04",
+        "ubuntu:24.04",
+        "ubuntu:26.04"
+      ],
+      "rpm": [
+        "almalinux:9",
+        "almalinux:10",
+        "rockylinux/rockylinux:9",
+        "rockylinux/rockylinux:10",
+        "registry.access.redhat.com/ubi9/ubi",
+        "registry.access.redhat.com/ubi10/ubi"
+      ]
+    }
   },
   "configs": {
     "ubuntu": [
@@ -168,7 +187,7 @@
         }
       },
       {
-        "compiler": ["gcc", "clang"],
+        "compiler": ["gcc"],
         "build_type": ["Release"],
         "arch": ["amd64"],
         "events": [
@@ -176,7 +195,21 @@
           "merge_group",
           "push",
           "schedule",
-          "tag",
+          "workflow_dispatch"
+        ],
+        "sanitizers": ["address", "undefinedbehavior"],
+        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON"
+      },
+      {
+        "compiler": ["clang"],
+        "build_type": ["Release"],
+        "arch": ["amd64"],
+        "events": [
+          "ready_to_merge",
+          "merge_group",
+          "push",
+          "schedule",
+          "tag_sanitizers",
           "workflow_dispatch"
         ],
         "sanitizers": ["address", "undefinedbehavior"],
@@ -187,7 +220,7 @@
         "compiler": ["clang"],
         "build_type": ["Release"],
         "arch": ["amd64"],
-        "events": ["schedule", "tag", "workflow_dispatch"],
+        "events": ["schedule", "tag_sanitizers", "workflow_dispatch"],
         "sanitizers": ["thread"],
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
         "package": {}

@@ -87,8 +87,6 @@ in `linux.json` (all Release builds with asserts on):
 | Package                     | Compiler | Sanitizer | Published |
 | --------------------------- | -------- | --------- | --------- |
 | `xrpld-assert`              | gcc      | none      | yes       |
-| `xrpld-gcc-release-asan`    | gcc      | ASan      | yes       |
-| `xrpld-gcc-release-ubsan`   | gcc      | UBSan     | yes       |
 | `xrpld-clang-release-asan`  | clang    | ASan      | yes       |
 | `xrpld-clang-release-ubsan` | clang    | UBSan     | yes       |
 | `xrpld-clang-release-tsan`  | clang    | TSan      | yes       |
@@ -97,9 +95,13 @@ The variants are built on every event that builds the plain DEB package, and
 published with it, except the TSan package. That one, the slowest CI job by
 far, is built only on a tag and on the Trigger workflow's weekday schedule,
 which both publish it, and on a manual run of that workflow, which does not.
+A tag builds and publishes the sanitizer variants in a chain of their own, see
+[Publishing packages](#publishing-packages).
 
 A sanitizer variant names the compiler, the build type and the sanitizer of its
 build, because a different compiler or build type reports different findings.
+CI packages one build of each sanitizer, with clang. It also builds and tests
+the ASan and UBSan configs with gcc, without a package.
 There is no call for variants on RHEL-based distributions, and `build_pkg.py`
 refuses a sanitizer variant as an RPM, because `xrpld.spec` strips the binary
 and does not require a symbolizer.
@@ -143,9 +145,8 @@ production package.
 Adding a variant is the flavour in `VARIANTS` in `build_pkg.py`, which is the
 list `--variant` accepts, plus a config in `linux.json` with the CMake arguments
 and a `package` map, which names the variant unless the config has a sanitizer,
-for one format or for both: `generate.py --packaging` emits the package names
-per format, and the `test-install-deb` and `test-install-rpm` jobs install what
-their own format produced.
+for one format or for both: `generate.py --packaging` emits an install matrix,
+and the `test-install` job installs each package in the images of its format.
 
 Operators switch between the flavours as described in
 [`docs/install.md`](../docs/install.md#optional-the-assert-enabled-build).
@@ -161,14 +162,19 @@ Caller workflows (`on-pr.yml`, `on-tag.yml`, `on-trigger.yml`) call
    signing in its packaging image, and uploading `<config>-pkg` alongside
    `<config>-pkg-debug` for the much larger debug symbols, which a sanitizer
    package does not have.
-2. `test-install-deb` and `test-install-rpm` call
+2. `test-install` calls
    [`reusable-package-test-install.yml`](../.github/workflows/reusable-package-test-install.yml)
-   with their format's package names and distro images, installing each package
-   in the container of every distro that format targets and running the binaries
-   there, so one that cannot be installed never reaches Nexus.
+   with the install matrix, installing each package in the container of every
+   distro that its format targets (the `install` images of `linux.json`) and
+   running the binaries there, so one that cannot be installed never reaches
+   Nexus.
 3. `publish` uploads both artifacts, or lists what it would upload.
 4. `docker` builds the [Docker images](#docker-images) from the tested DEB, and
-   pushes them when publishing.
+   pushes them when publishing. It runs only in a call that packages the plain
+   DEB.
+
+A caller can pass an `event` input, which selects the configs to package in
+place of the GitHub event of the run.
 
 The packaging script derives the package version from the downloaded binary's
 `xrpld --version` output; no CMake configure or build step is needed inside the
@@ -315,6 +321,31 @@ The packaging matrix says which packages the event of a run publishes
 (`publishes()` in `generate.py`), and the job is a dry run for the others. The
 nightly run publishes only what no push builds, which is the TSan package.
 
+A tag runs two chains of jobs in `on-tag.yml`, each with its own build and its
+own call of `reusable-package.yml`:
+
+- The release chain builds the configs that list the `tag` event. It publishes
+  `xrpld` and `xrpld-assert`, builds the Docker images and uploads the Conan
+  recipe. No config with a sanitizer lists that event.
+- The sanitizer chain builds the configs that list the `tag_sanitizers` event,
+  which `on-tag.yml` passes as the `event` input, and publishes the sanitizer
+  packages to the same channel. A packaged sanitizer config joins the chain
+  when it lists that event.
+
+No job of the release chain needs a job of the sanitizer chain, so a slow or
+failed sanitizer build cannot delay or stop a release. The first job of the
+sanitizer chain needs the `package` job of the release chain, so the chain takes
+no self-hosted runner that a release job waits for, and the sanitizer packages
+of a release appear later than the plain packages. A tag whose release fails
+builds no sanitizer config and publishes no sanitizer package. A failure in the
+sanitizer chain fails the run of the tag, although the release is published, and
+then no sanitizer package of that tag is published: one failed sanitizer build
+stops the packages of the whole chain. "Re-run failed jobs" then runs only the
+failed jobs and the jobs that need them, so it does not publish a release
+package again. `test_generate.py` checks that the two chains share no build
+artifact and no package name, and that together they publish each package that
+`develop` gets.
+
 Nexus owns the repository metadata; nothing here indexes anything. Worth knowing:
 
 - Each apt-hosted repository needs a distribution (ours use `any`) and a PGP
@@ -345,9 +376,10 @@ build their packages elsewhere.
 
 The `docker` job installs the tested `xrpld` DEB on `ubuntu:26.04` using
 [`images/xrpld/Dockerfile`](images/xrpld/Dockerfile), once per target, and
-checks that the server starts in each image. A tag's images are tagged with the
-tag name, a develop image as `develop`. With `publish: true` on a push or a
-tag, since the nightly run publishes no image:
+checks that the server starts in each image. The job runs only in a call that
+packages that DEB, so the sanitizer chain of a tag builds no image. A tag's
+images are tagged with the tag name, a develop image as `develop`. With
+`publish: true` on a push or a tag, since the nightly run publishes no image:
 
 - `xrpld` is pushed to `xrplf/xrpld` on Docker Hub using the `DOCKERHUB_TOKEN`
   secret, an organization access token for `xrplf`. Builds of a non-public
