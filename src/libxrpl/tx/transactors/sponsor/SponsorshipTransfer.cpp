@@ -7,8 +7,8 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/entries/SponsorshipEntry.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -21,17 +21,13 @@
 #include <bit>
 #include <cstdint>
 #include <limits>
-#include <memory>
+#include <optional>
 
 namespace xrpl {
 
 // Increment an uint32 sponsor count field and update the SLE.
 static TER
-incrementSponsorCount(
-    ApplyView& view,
-    SLE::Ref sle,
-    SF_UINT32 const& field,
-    std::uint32_t const delta)
+incrementSponsorCount(AccountRootEntryW& sle, SF_UINT32 const& field, std::uint32_t const delta)
 {
     auto const currentValue = sle->getFieldU32(field);
     if (std::numeric_limits<std::uint32_t>::max() - currentValue < delta)
@@ -43,17 +39,13 @@ incrementSponsorCount(
     }
 
     sle->at(field) = currentValue + delta;
-    view.update(sle);
+    sle.updateInView();
     return tesSUCCESS;
 }
 
 // Decrement an uint32 sponsor count field and update the SLE.
 static TER
-decrementSponsorCount(
-    ApplyView& view,
-    SLE::Ref sle,
-    SF_UINT32 const& field,
-    std::uint32_t const delta)
+decrementSponsorCount(AccountRootEntryW& sle, SF_UINT32 const& field, std::uint32_t const delta)
 {
     auto const currentValue = sle->getFieldU32(field);
     if (currentValue < delta)
@@ -65,7 +57,7 @@ decrementSponsorCount(
     }
 
     sle->at(field) = currentValue - delta;
-    view.update(sle);
+    sle.updateInView();
     return tesSUCCESS;
 }
 
@@ -203,14 +195,14 @@ TER
 SponsorshipTransfer::preclaim(PreclaimContext const& ctx)
 {
     auto const objectID = ctx.tx[~sfObjectID];
-    auto const newSponsorSleExpected = getTxReserveSponsor(ctx.view, ctx.tx);
+    auto const newSponsorSleExpected = getTxReserveSponsor(ctx.view, ctx.tx, ctx.j);
     if (!newSponsorSleExpected)
         return newSponsorSleExpected.error();  // LCOV_EXCL_LINE
     auto const newSponsorSle = *newSponsorSleExpected;
 
     auto const account = ctx.tx[sfAccount];
     auto const sponseeID = ctx.tx[~sfSponsee].value_or(account);
-    auto const sponseeSle = ctx.view.read(keylet::account(sponseeID));
+    AccountRootEntryR const sponseeSle(sponseeID, ctx.view);
     if (!sponseeSle)
     {
         // If it is ending sponsorship, sfSponsee is user input, return terNO_ACCOUNT if it does not
@@ -226,7 +218,7 @@ SponsorshipTransfer::preclaim(PreclaimContext const& ctx)
     // Default setup with an account sponsorship transfer. If it is an object transfer, they will be
     // overridden to the object SLE and its type-specific sponsor field:
     // sfHighSponsor/sfLowSponsor for a RippleState, sfSponsor for other object types.
-    SLE::ConstPointer targetSle = sponseeSle;
+    SLE::ConstPointer targetSle = sponseeSle.rawSle();
     auto const* sponsorField = &sfSponsor;
 
     if (objectID.has_value())
@@ -291,7 +283,7 @@ SponsorshipTransfer::doApply()
     auto const objectID = ctx_.tx[~sfObjectID];
 
     auto const sponseeID = ctx_.tx[~sfSponsee].value_or(accountID_);
-    auto const sponseeSle = view().peek(keylet::account(sponseeID));
+    AccountRootEntryW sponseeSle(sponseeID, view(), ctx_.journal);
     if (!sponseeSle)
         return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -315,7 +307,7 @@ SponsorshipTransfer::doApply()
         if (!isLedgerEntryOwner(view(), *objectSle, sponseeID))
             return tefINTERNAL;  // LCOV_EXCL_LINE
 
-        auto const ownerSle = view().peek(keylet::account(sponseeID));
+        AccountRootEntryW ownerSle(sponseeID, view(), ctx_.journal);
         if (!ownerSle)
             return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -333,27 +325,25 @@ SponsorshipTransfer::doApply()
             if (!newSponsor)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
             auto const newSponsorID = *newSponsor;
-            auto const newSponsorSle = view().peek(keylet::account(newSponsorID));
+            AccountRootEntryW newSponsorSle(newSponsorID, view(), ctx_.journal);
             if (!newSponsorSle)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
             // Check if new sponsor has sufficient balance
             // NOLINTNEXTLINE(readability-suspicious-call-argument)
-            if (auto const ter = checkReserve(
+            if (auto const ter = sponseeSle.checkReserve(
                     ctx_.getApplyViewContext(),
-                    sponseeSle,
                     sponseeSle->getFieldAmount(sfBalance).xrp(),
-                    newSponsorSle,
-                    {.ownerCountDelta = ownerCountDelta},
-                    ctx_.journal);
+                    &newSponsorSle,
+                    {.ownerCountDelta = ownerCountDelta});
                 !isTesSuccess(ter))
                 return ter;
 
             if (isCreate)
             {
                 // Update owner's sponsored count
-                if (auto const ter = incrementSponsorCount(
-                        view(), ownerSle, sfSponsoredOwnerCount, ownerCountDelta);
+                if (auto const ter =
+                        incrementSponsorCount(ownerSle, sfSponsoredOwnerCount, ownerCountDelta);
                     !isTesSuccess(ter))
                     return ter;  // LCOV_EXCL_LINE
             }
@@ -362,20 +352,20 @@ SponsorshipTransfer::doApply()
                 auto const oldSponsorID = objectSle->getAccountID(sponsorField);
                 if (!oldSponsorID)
                     return tefINTERNAL;  // LCOV_EXCL_LINE
-                auto const oldSponsorSle = view().peek(keylet::account(oldSponsorID));
+                AccountRootEntryW oldSponsorSle(oldSponsorID, view(), ctx_.journal);
                 if (!oldSponsorSle)
                     return tefINTERNAL;  // LCOV_EXCL_LINE
 
                 // Decrement old sponsor's sponsoring count
                 if (auto const ter = decrementSponsorCount(
-                        view(), oldSponsorSle, sfSponsoringOwnerCount, ownerCountDelta);
+                        oldSponsorSle, sfSponsoringOwnerCount, ownerCountDelta);
                     !isTesSuccess(ter))
                     return ter;  // LCOV_EXCL_LINE
             }
 
             // Increment new sponsor's sponsoring count
-            if (auto const ter = incrementSponsorCount(
-                    view(), newSponsorSle, sfSponsoringOwnerCount, ownerCountDelta);
+            if (auto const ter =
+                    incrementSponsorCount(newSponsorSle, sfSponsoringOwnerCount, ownerCountDelta);
                 !isTesSuccess(ter))
                 return ter;  // LCOV_EXCL_LINE
 
@@ -398,7 +388,7 @@ SponsorshipTransfer::doApply()
             auto const oldSponsorID = objectSle->getAccountID(sponsorField);
             if (!oldSponsorID)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
-            auto const oldSponsorSle = view().peek(keylet::account(oldSponsorID));
+            AccountRootEntryW oldSponsorSle(oldSponsorID, view(), ctx_.journal);
             if (!oldSponsorSle)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
@@ -410,26 +400,24 @@ SponsorshipTransfer::doApply()
             // steps in (Reassign), or the object/account is deleted.
             if (view().rules().enabled(fixCleanup3_4_0))
             {
-                if (auto const ter = checkReserve(
+                if (auto const ter = sponseeSle.checkReserve(
                         ctx_.getApplyViewContext(),
-                        sponseeSle,
-                        balanceBeforeFee(sponseeSle),
-                        SLE::Pointer(),
-                        {.ownerCountDelta = ownerCountDelta},
-                        ctx_.journal);
+                        balanceBeforeFee(sponseeSle.rawSle()),
+                        nullptr,
+                        {.ownerCountDelta = ownerCountDelta});
                     !isTesSuccess(ter))
                     return ter;
             }
 
             // Decrement sponsored count
-            if (auto const ter = decrementSponsorCount(
-                    view(), sponseeSle, sfSponsoredOwnerCount, ownerCountDelta);
+            if (auto const ter =
+                    decrementSponsorCount(sponseeSle, sfSponsoredOwnerCount, ownerCountDelta);
                 !isTesSuccess(ter))
                 return ter;  // LCOV_EXCL_LINE
 
             // Decrement old sponsoring count
-            if (auto const ter = decrementSponsorCount(
-                    view(), oldSponsorSle, sfSponsoringOwnerCount, ownerCountDelta);
+            if (auto const ter =
+                    decrementSponsorCount(oldSponsorSle, sfSponsoringOwnerCount, ownerCountDelta);
                 !isTesSuccess(ter))
                 return ter;  // LCOV_EXCL_LINE
 
@@ -452,17 +440,15 @@ SponsorshipTransfer::doApply()
             if (!newSponsor)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
             auto const newSponsorID = *newSponsor;
-            auto const newSponsorSle = view().peek(keylet::account(newSponsorID));
+            AccountRootEntryW newSponsorSle(newSponsorID, view(), ctx_.journal);
             if (!newSponsorSle)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
-            if (auto const ter = checkReserve(
+            if (auto const ter = sponseeSle.checkReserve(
                     ctx_.getApplyViewContext(),
-                    sponseeSle,
                     sponseeSle->getFieldAmount(sfBalance).xrp(),
-                    newSponsorSle,
-                    {.accountCountDelta = 1},
-                    ctx_.journal);
+                    &newSponsorSle,
+                    {.accountCountDelta = 1});
                 !isTesSuccess(ter))
                 return ter;
 
@@ -471,26 +457,25 @@ SponsorshipTransfer::doApply()
                 auto const oldSponsorID = sponseeSle->getAccountID(sfSponsor);
                 if (!oldSponsorID)
                     return tefINTERNAL;  // LCOV_EXCL_LINE
-                auto const oldSponsorSle = view().peek(keylet::account(oldSponsorID));
+                AccountRootEntryW oldSponsorSle(oldSponsorID, view(), ctx_.journal);
                 if (!oldSponsorSle)
                     return tefINTERNAL;  // LCOV_EXCL_LINE
 
                 // Decrement old sponsoring count
                 if (auto const ter =
-                        decrementSponsorCount(view(), oldSponsorSle, sfSponsoringAccountCount, 1);
+                        decrementSponsorCount(oldSponsorSle, sfSponsoringAccountCount, 1);
                     !isTesSuccess(ter))
                     return ter;  // LCOV_EXCL_LINE
             }
 
             // Increment new sponsoring count
-            if (auto const ter =
-                    incrementSponsorCount(view(), newSponsorSle, sfSponsoringAccountCount, 1);
+            if (auto const ter = incrementSponsorCount(newSponsorSle, sfSponsoringAccountCount, 1);
                 !isTesSuccess(ter))
                 return ter;  // LCOV_EXCL_LINE
 
             // Account is now sponsored by new sponsor
             sponseeSle->setAccountID(sfSponsor, newSponsorID);
-            view().update(sponseeSle);
+            sponseeSle.updateInView();
         }
         else if (ctx_.tx.isFlag(tfSponsorshipEnd))
         {
@@ -498,28 +483,25 @@ SponsorshipTransfer::doApply()
             auto const oldSponsorID = sponseeSle->getAccountID(sfSponsor);
             if (!oldSponsorID)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
-            auto const oldSponsorSle = view().peek(keylet::account(oldSponsorID));
+            AccountRootEntryW oldSponsorSle(oldSponsorID, view(), ctx_.journal);
             if (!oldSponsorSle)
                 return tefINTERNAL;  // LCOV_EXCL_LINE
 
             // The sponsee must be able to hold its own account reserve after
             // the sponsorship is removed.
-            if (auto const ter = checkReserve(
+            if (auto const ter = sponseeSle.checkReserve(
                     ctx_.getApplyViewContext(),
-                    sponseeSle,
-                    balanceBeforeFee(sponseeSle),
-                    SLE::Pointer(),
-                    {.accountCountDelta = 1},
-                    ctx_.journal);
+                    balanceBeforeFee(sponseeSle.rawSle()),
+                    nullptr,
+                    {.accountCountDelta = 1});
                 !isTesSuccess(ter))
                 return ter;
 
             sponseeSle->makeFieldAbsent(sfSponsor);
-            view().update(sponseeSle);
+            sponseeSle.updateInView();
 
             // Decrement account sponsoring count
-            if (auto const ter =
-                    decrementSponsorCount(view(), oldSponsorSle, sfSponsoringAccountCount, 1);
+            if (auto const ter = decrementSponsorCount(oldSponsorSle, sfSponsoringAccountCount, 1);
                 !isTesSuccess(ter))
                 return ter;  // LCOV_EXCL_LINE
         }
