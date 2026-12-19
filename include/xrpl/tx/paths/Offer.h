@@ -244,7 +244,7 @@ TER
 TOffer<TIn, TOut>::send(Args&&... args)
 {
     return accountSend(
-        std::forward<Args>(args)..., SLE::Pointer(), WaiveTransferFee::No, AllowMPTOverflow::Yes);
+        std::forward<Args>(args)..., nullptr, WaiveTransferFee::No, AllowMPTOverflow::Yes);
 }
 
 template <StepAmount TIn, StepAmount TOut>

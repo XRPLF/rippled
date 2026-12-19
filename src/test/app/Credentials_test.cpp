@@ -20,6 +20,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ApplyViewImpl.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ErrorCodes.h>
@@ -1140,10 +1141,10 @@ struct Credentials_test : public beast::unit_test::Suite
         ApplyViewImpl av(&*open, TapNone);
 
         // Erase the issuer's account to simulate ledger corruption
-        auto const sleIssuer = av.peek(keylet::account(issuer.id()));
+        auto sleIssuer = AccountRootEntryW(issuer.id(), av);
         if (!BEAST_EXPECT(sleIssuer))
             return;
-        av.erase(sleIssuer);
+        sleIssuer.eraseFromView();
         BEAST_EXPECT(!av.exists(keylet::account(issuer.id())));
 
         // Credential still exists before removeExpired
@@ -1154,7 +1155,8 @@ struct Credentials_test : public beast::unit_test::Suite
         credHashes.pushBack(credKeylet.key);
         beast::Journal const j{beast::Journal::getNullSink()};
 
-        auto const dpTer = xrpl::verifyDepositPreauth(*stx, av, subject, becky, {}, j);
+        auto const dpTer =
+            xrpl::verifyDepositPreauth(*stx, av, subject, becky, AccountRootEntryR(becky, av), j);
         auto sleCredAfter = av.read(credKeylet);
         BEAST_EXPECT(sleCredAfter && sleCredAfter->isFlag(lsfAccepted));
 

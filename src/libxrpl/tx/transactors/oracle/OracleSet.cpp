@@ -1,10 +1,11 @@
 #include <xrpl/tx/transactors/oracle/OracleSet.h>
 
 #include <xrpl/basics/chrono.h>
+#include <xrpl/basics/safe_cast.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/entries/OracleEntry.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
 #include <xrpl/ledger/helpers/DirectoryHelpers.h>
 #include <xrpl/ledger/helpers/OracleHelpers.h>
 #include <xrpl/protocol/Feature.h>
@@ -27,6 +28,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -64,9 +66,15 @@ OracleSet::preflight(PreflightContext const& ctx)
 TER
 OracleSet::preclaim(PreclaimContext const& ctx)
 {
-    auto const sleSetter = ctx.view.read(keylet::account(ctx.tx.getAccountID(sfAccount)));
+    AccountRootEntryR const sleSetter(ctx.tx.getAccountID(sfAccount), ctx.view, ctx.j);
     if (!sleSetter)
-        return terNO_ACCOUNT;  // LCOV_EXCL_LINE
+    {
+        // checkSeqProxy runs before preclaim and returns terNO_ACCOUNT for a missing account.
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::OracleSet::preclaim : source account exists");
+        return terNO_ACCOUNT;
+        // LCOV_EXCL_STOP
+    }
 
     // lastUpdateTime must be within maxLastUpdateTimeDelta seconds
     // of the last closed ledger
@@ -171,8 +179,7 @@ OracleSet::preclaim(PreclaimContext const& ctx)
     if (pairs.size() > kMaxOracleDataSeries)
         return tecARRAY_TOO_LARGE;
 
-    auto const reserve =
-        accountReserve(ctx.view, sleSetter, ctx.j, {.ownerCountDelta = adjustReserve});
+    auto const reserve = sleSetter.reserve({.ownerCountDelta = adjustReserve});
     auto const& balance = sleSetter->getFieldAmount(sfBalance);
 
     if (balance < reserve)
@@ -186,22 +193,25 @@ adjustOracleOwnerCount(ApplyContext& ctx, int count)
 {
     XRPL_ASSERT(std::abs(count) <= 2, "xrpl::adjustOracleOwnerCount : abs(counter) <= 2");
 
-    if (auto const sleAccount = ctx.view().peek(keylet::account(ctx.tx[sfAccount])))
+    AccountRootEntryW sleAccount(ctx.tx[sfAccount], ctx.view(), ctx.journal);
+    if (!sleAccount)
     {
-        if (count > 0)
-        {
-            increaseOwnerCount(
-                ctx.view(), sleAccount, {}, static_cast<std::uint32_t>(count), ctx.journal);
-        }
-        else if (count < 0)
-        {
-            decreaseOwnerCount(
-                ctx.view(), sleAccount, {}, static_cast<std::uint32_t>(-count), ctx.journal);
-        }
-        return true;
+        // The source account pays the fee and consumes the sequence before doApply.
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::adjustOracleOwnerCount : source account exists");
+        return false;
+        // LCOV_EXCL_STOP
     }
 
-    return false;  // LCOV_EXCL_LINE
+    if (count > 0)
+    {
+        sleAccount.increaseOwnerCount(unsafeCast<std::uint32_t>(count));
+    }
+    else if (count < 0)
+    {
+        sleAccount.decreaseOwnerCount(unsafeCast<std::uint32_t>(-count));
+    }
+    return true;
 }
 
 static void

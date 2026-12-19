@@ -1,5 +1,9 @@
 #include <xrpl/nodestore/Database.h>
 
+#include <tests/libxrpl/helpers/TestSink.h>
+#include <tests/libxrpl/helpers/ThrowingNodeStore.h>
+#include <tests/libxrpl/nodestore/TestBase.h>
+
 #include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/basics/FileUtilities.h>
 #include <xrpl/basics/base_uint.h>
@@ -16,9 +20,6 @@
 #include <xrpl/protocol/SystemParameters.h>
 
 #include <gtest/gtest.h>
-#include <helpers/TestSink.h>
-#include <helpers/ThrowingNodeStore.h>
-#include <nodestore/TestBase.h>
 
 #include <algorithm>
 #include <atomic>

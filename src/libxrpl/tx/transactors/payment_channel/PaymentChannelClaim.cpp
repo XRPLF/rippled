@@ -3,11 +3,12 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
+#include <xrpl/ledger/entries/PayChannelEntry.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/PaymentChannelHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
-#include <xrpl/protocol/Indexes.h>
 #include <xrpl/protocol/Keylet.h>
 #include <xrpl/protocol/LedgerFormats.h>
 #include <xrpl/protocol/PayChan.h>
@@ -107,9 +108,9 @@ PaymentChannelClaim::preclaim(PreclaimContext const& ctx)
     if (ctx.tx[~sfSignature] && ctx.view.rules().enabled(fixCleanup3_5_0))
     {
         Keylet const k(ltPAYCHAN, ctx.tx[sfChannel]);
-        if (auto const slep = ctx.view.read(k))
+        if (auto const payChan = ctx.view.read(k))
         {
-            auto const& storedKey = (*slep)[sfPublicKey];
+            auto const& storedKey = (*payChan)[sfPublicKey];
             if (isWeakEd25519Key(storedKey))
                 return tecNO_PERMISSION;
         }
@@ -132,29 +133,26 @@ PaymentChannelClaim::preclaim(PreclaimContext const& ctx)
 TER
 PaymentChannelClaim::doApply()
 {
-    Keylet const k(ltPAYCHAN, ctx_.tx[sfChannel]);
-    auto const slep = ctx_.view().peek(k);
-    if (!slep)
+    PayChannelEntryW payChan(
+        Keylet(ltPAYCHAN, ctx_.tx[sfChannel]), ctx_.view(), ctx_.registry.get().getJournal("View"));
+    if (!payChan)
         return tecNO_TARGET;
 
-    AccountID const src = (*slep)[sfAccount];
-    AccountID const dst = (*slep)[sfDestination];
+    AccountID const src = (*payChan)[sfAccount];
+    AccountID const dst = (*payChan)[sfDestination];
     AccountID const txAccount = ctx_.tx[sfAccount];
 
-    auto const curExpiration = (*slep)[~sfExpiration];
-    if (isChannelExpired(ctx_.view(), (*slep)[~sfCancelAfter]) ||
-        isChannelExpired(ctx_.view(), curExpiration))
-    {
-        return closeChannel(slep, ctx_.view(), k.key, ctx_.registry.get().getJournal("View"));
-    }
+    auto const curExpiration = (*payChan)[~sfExpiration];
+    if (payChan.isExpired())
+        return payChan.removeFromLedger();
 
     if (txAccount != src && txAccount != dst)
         return tecNO_PERMISSION;
 
     if (ctx_.tx[~sfBalance])
     {
-        auto const chanBalance = slep->getFieldAmount(sfBalance).xrp();
-        auto const chanFunds = slep->getFieldAmount(sfAmount).xrp();
+        auto const chanBalance = payChan->getFieldAmount(sfBalance).xrp();
+        auto const chanFunds = payChan->getFieldAmount(sfAmount).xrp();
         auto const reqBalance = ctx_.tx[sfBalance].xrp();
 
         if (txAccount == dst && !ctx_.tx[~sfSignature])
@@ -165,7 +163,7 @@ PaymentChannelClaim::doApply()
 
         if (ctx_.tx[~sfSignature])
         {
-            auto const& storedKey = (*slep)[sfPublicKey];
+            auto const& storedKey = (*payChan)[sfPublicKey];
             if (!publicKeyType(storedKey))
             {
                 // A non-key value stored in sfPublicKey should be impossible;
@@ -189,7 +187,7 @@ PaymentChannelClaim::doApply()
             return tecUNFUNDED_PAYMENT;
         }
 
-        auto const sled = ctx_.view().peek(keylet::account(dst));
+        auto sled = AccountRootEntryW(dst, ctx_.view());
         if (!sled)
             return tecNO_DST;
 
@@ -198,38 +196,38 @@ PaymentChannelClaim::doApply()
             !isTesSuccess(err))
             return err;
 
-        (*slep)[sfBalance] = ctx_.tx[sfBalance];
+        (*payChan)[sfBalance] = ctx_.tx[sfBalance];
         XRPAmount const reqDelta = reqBalance - chanBalance;
         XRPL_ASSERT(
             reqDelta >= beast::kZero, "xrpl::PaymentChannelClaim::doApply : minimum balance delta");
         (*sled)[sfBalance] = (*sled)[sfBalance] + reqDelta;
-        ctx_.view().update(sled);
-        ctx_.view().update(slep);
+        sled.updateInView();
+        payChan.updateInView();
     }
 
     if (ctx_.tx.isFlag(tfRenew))
     {
         if (src != txAccount)
             return tecNO_PERMISSION;
-        (*slep)[~sfExpiration] = std::nullopt;
-        ctx_.view().update(slep);
+        (*payChan)[~sfExpiration] = std::nullopt;
+        payChan.updateInView();
     }
 
     if (ctx_.tx.isFlag(tfClose))
     {
         // Channel will close immediately if dry or the receiver closes
-        if (dst == txAccount || (*slep)[sfBalance] == (*slep)[sfAmount])
-            return closeChannel(slep, ctx_.view(), k.key, ctx_.registry.get().getJournal("View"));
+        if (dst == txAccount || (*payChan)[sfBalance] == (*payChan)[sfAmount])
+            return payChan.removeFromLedger();
 
         auto const settleExpiration = saturatingAdd(
             ctx_.view().rules(),
             ctx_.view().header().parentCloseTime.time_since_epoch().count(),
-            (*slep)[sfSettleDelay]);
+            (*payChan)[sfSettleDelay]);
 
         if (!curExpiration || *curExpiration > settleExpiration)
         {
-            (*slep)[~sfExpiration] = settleExpiration;
-            ctx_.view().update(slep);
+            (*payChan)[~sfExpiration] = settleExpiration;
+            payChan.updateInView();
         }
     }
 

@@ -1,12 +1,11 @@
 #pragma once
 
 #include <test/jtx/envconfig.h>
+#include <tests/libxrpl/helpers/ThrowingNodeStore.h>
 
 #include <xrpld/core/Config.h>
 
 #include <xrpl/config/Constants.h>
-
-#include <tests/libxrpl/helpers/ThrowingNodeStore.h>
 
 #include <memory>
 
