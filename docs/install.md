@@ -161,7 +161,9 @@ A sanitizer build runs slower than `xrpld` and uses more memory.
 
 The binary of a sanitizer package keeps its debug symbols, and the package also installs the
 `llvm` package.
-The sanitizer needs both to name the functions and the source files in a report.
+The sanitizer needs the symbols to name the functions and the source files in a report.
+A Clang build also needs the `llvm-symbolizer` tool of the `llvm` package.
+A GCC build does not use that tool.
 To save disk space, install `llvm` first without the packages that it recommends:
 
 ```bash
