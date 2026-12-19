@@ -5,7 +5,7 @@ add_custom_target(xrpl.benchmarks)
 # One benchmark executable per module,
 # with sources in ${module}/ or ${module}.cpp.
 # `benchmark_main` supplies a `main()` that parses the standard Google Benchmark command line.
-foreach(module nodestore shamap)
+foreach(module nodestore protocol shamap)
     set(target xrpl.bench.${module})
     file(
         GLOB_RECURSE sources

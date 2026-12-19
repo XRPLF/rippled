@@ -42,12 +42,6 @@ set_source_files_properties(
     protocol/BuildInfo.cpp
     PROPERTIES COMPILE_DEFINITIONS XRPLD_VERSION="${XRPLD_VERSION}"
 )
-# Keep digest.cpp out of the unity sources. Another file in the same unity
-# source could include OpenSSL before its OPENSSL_SUPPRESS_DEPRECATED define.
-set_source_files_properties(
-    protocol/digest.cpp
-    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
-)
 
 # Level 05
 xrpl_add_module(xrpl protocol_autogen)
