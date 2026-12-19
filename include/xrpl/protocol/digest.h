@@ -69,8 +69,12 @@ struct Ripemd160Hasher
 private:
     static constexpr std::size_t kBlockSize = 64;
 
-    // The chaining value, which starts as the initial value of the algorithm.
-    std::array<std::uint32_t, 5> words_{0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    // The initial value of the algorithm.
+    static constexpr auto kInitialWords =
+        std::to_array<std::uint32_t>({0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0});
+
+    // The chaining value.
+    std::array<std::uint32_t, kInitialWords.size()> words_ = kInitialWords;
 
     // The bytes of the current block that are not processed yet.
     std::array<unsigned char, kBlockSize> buffer_{};

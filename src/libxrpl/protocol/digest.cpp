@@ -36,6 +36,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <new>
 #include <string>
 #include <utility>
@@ -569,7 +570,7 @@ drainOpenSslErrors()
 [[noreturn]] void
 failWithOpenSslErrors(std::string const& what, OpenSslErrors const& errors = drainOpenSslErrors())
 {
-    logicError(what + (errors.text.empty() ? "" : ": " + errors.text));
+    logicError(errors.text.empty() ? what : std::format("{}: {}", what, errors.text));
 }
 
 /**
@@ -592,9 +593,10 @@ fetchDigest(char const* name)
         if (errors.outOfMemory)
             throw std::bad_alloc();
         failWithOpenSslErrors(
-            std::string("Cannot fetch the OpenSSL digest ") + name +
-                ". The OpenSSL configuration (OPENSSL_CONF) or the OpenSSL providers may be the "
-                "cause",
+            std::format(
+                "Cannot fetch the OpenSSL digest {}. The OpenSSL configuration (OPENSSL_CONF) "
+                "or the OpenSSL providers may be the cause",
+                name),
             errors);
     }
     // LCOV_EXCL_STOP
