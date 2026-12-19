@@ -46,7 +46,7 @@ namespace openssl::detail {
  *   keys) that gets relayed to the server anyways over these RPCs.
  *
  * @note If you increase the number of bits you need to generate new
- *       default DH parameters and update defaultDH  accordingly.
+ *       default DH parameters and update kDefaultDh accordingly.
  */
 constexpr std::size_t kDefaultRsaKeyBits = 2048;
 
@@ -61,7 +61,7 @@ constexpr std::size_t kDefaultRsaKeyBits = 2048;
  * via the config file at this time.
  *
  * @note If you increase the number of bits you need to update
- *       defaultRSAKeyBits accordingly.
+ *       kDefaultRsaKeyBits accordingly.
  */
 static constexpr char kDefaultDh[] =
     "-----BEGIN DH PARAMETERS-----\n"
