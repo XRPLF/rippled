@@ -83,14 +83,16 @@ class LoadManager_test : public beast::unit_test::Suite
         manager.stop();
         BEAST_EXPECT(!env.app().getJobQueue().isOverloaded());
 
-        feeTrack.raiseLocalFee();
-        feeTrack.raiseLocalFee();
+        // Raise the fee far enough that one tick cannot make it normal again.
+        for (auto i = 0uz; i < 3uz; ++i)
+            feeTrack.raiseLocalFee();
         auto const raisedFee = feeTrack.getLocalFee();
         BEAST_EXPECT(raisedFee > LoadFeeTrack::getLoadBase());
 
         // Each tick lowers the fee, until it is normal.
         manager.tick();
         BEAST_EXPECT(feeTrack.getLocalFee() < raisedFee);
+        BEAST_EXPECT(feeTrack.isLoadedLocal());
         manager.tick();
         BEAST_EXPECT(!feeTrack.isLoadedLocal());
     }
@@ -108,20 +110,20 @@ class LoadManager_test : public beast::unit_test::Suite
         auto& manager = env.app().getLoadManager();
 
         manager.stop();
+        BEAST_EXPECT(!jobQueue.isOverloaded());
 
-        // The ticks do not raise the fee while the job queue is overloaded.
-        for (auto i = 0uz; i < 3uz; ++i)
-        {
-            overload(jobQueue);
-            manager.tick();
-        }
-        BEAST_EXPECT(!feeTrack.isLoadedLocal());
-
-        // The ticks do not lower a raised fee.
         feeTrack.raiseLocalFee();
         feeTrack.raiseLocalFee();
         auto const raisedFee = feeTrack.getLocalFee();
         BEAST_EXPECT(raisedFee > LoadFeeTrack::getLoadBase());
+
+        // A tick does not lower the raised fee while the job queue is not overloaded.
+        manager.tick();
+        BEAST_EXPECT(feeTrack.getLocalFee() == raisedFee);
+
+        // A tick does not raise the fee more while the job queue is overloaded.
+        overload(jobQueue);
+        BEAST_EXPECT(jobQueue.isOverloaded());
         manager.tick();
         BEAST_EXPECT(feeTrack.getLocalFee() == raisedFee);
     }
