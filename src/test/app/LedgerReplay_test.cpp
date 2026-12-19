@@ -28,6 +28,7 @@
 
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/base_uint.h>
+#include <xrpl/basics/contract.h>
 #include <xrpl/beast/net/IPAddress.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
@@ -61,6 +62,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -138,12 +140,13 @@ struct LedgerReplay_test : public beast::unit_test::Suite
 enum class InboundLedgersBehavior {
     Good,
     DropAll,
+    Throw,
 };
 
 /**
  * Simulate a network InboundLedgers.
  * Depending on the configured InboundLedgersBehavior,
- * it either provides the ledger or not
+ * it either provides the ledger or not, or throws like a failed local read.
  */
 class MagicInboundLedgers : public InboundLedgers
 {
@@ -160,6 +163,8 @@ public:
     std::shared_ptr<Ledger const>
     acquire(UInt256 const& hash, std::uint32_t seq, InboundLedger::Reason) override
     {
+        if (bhvr == InboundLedgersBehavior::Throw)
+            Throw<std::runtime_error>("simulated local read failure");
         if (bhvr == InboundLedgersBehavior::DropAll)
             return {};
         if (auto l = ledgerSource.getLedgerByHash(hash); l)
@@ -301,6 +306,7 @@ enum class PeerSetBehavior {
  * It connects the ledger replay client side and server side message handlers.
  * Depending on the configured PeerSetBehavior,
  * it may drop or repeat some of the messages.
+ * When told to, addPeers() throws, as a failed local read would.
  */
 struct TestPeerSet : public PeerSet
 {
@@ -308,11 +314,13 @@ struct TestPeerSet : public PeerSet
         LedgerReplayMsgHandler& me,
         LedgerReplayMsgHandler& other,
         PeerSetBehavior bhvr,
-        bool enableLedgerReplay)
+        bool enableLedgerReplay,
+        bool throwOnAddPeers = false)
         : local(me)
         , remote(other)
         , dummyPeer(std::make_shared<TestPeer>(enableLedgerReplay))
         , behavior(bhvr)
+        , throwOnAddPeers(throwOnAddPeers)
     {
     }
 
@@ -323,6 +331,8 @@ struct TestPeerSet : public PeerSet
         Candidates candidates,
         std::function<void(std::shared_ptr<Peer> const&)> onPeerAdded) override
     {
+        if (throwOnAddPeers)
+            Throw<std::runtime_error>("simulated local read failure");
         hasItem(dummyPeer);
         onPeerAdded(dummyPeer);
     }
@@ -384,6 +394,7 @@ struct TestPeerSet : public PeerSet
     LedgerReplayMsgHandler& remote;
     std::shared_ptr<TestPeer> dummyPeer;
     PeerSetBehavior behavior;
+    bool throwOnAddPeers;
     std::atomic<int> sendCount{0};
 };
 
@@ -397,18 +408,23 @@ public:
         LedgerReplayMsgHandler& me,
         LedgerReplayMsgHandler& other,
         PeerSetBehavior bhvr,
-        PeerFeature peerFeature)
+        PeerFeature peerFeature,
+        std::atomic<bool> const& throwForDeltas)
         : local_(me)
         , remote_(other)
         , behavior_(bhvr)
         , enableLedgerReplay_(peerFeature == PeerFeature::LedgerReplayEnabled)
+        , throwForDeltas_(throwForDeltas)
     {
     }
 
     std::unique_ptr<PeerSet>
     build() override
     {
-        return std::make_unique<TestPeerSet>(local_, remote_, behavior_, enableLedgerReplay_);
+        // The first set belongs to the skip list. The sets after it throw when told to.
+        bool const throwOnAddPeers = built_++ > 0 && throwForDeltas_;
+        return std::make_unique<TestPeerSet>(
+            local_, remote_, behavior_, enableLedgerReplay_, throwOnAddPeers);
     }
 
 private:
@@ -416,6 +432,8 @@ private:
     LedgerReplayMsgHandler& remote_;
     PeerSetBehavior behavior_;
     bool enableLedgerReplay_;
+    std::atomic<bool> const& throwForDeltas_;
+    std::atomic<int> built_{0};
 };
 
 /**
@@ -556,7 +574,8 @@ public:
                   clientMsgHandler,
                   serverMsgHandler,
                   behavior,
-                  peerFeature))
+                  peerFeature,
+                  throwForDeltas))
     {
     }
 
@@ -766,6 +785,8 @@ public:
     Application& app;
     LedgerMaster& ledgerMaster;
     MagicInboundLedgers inboundLedgers;
+    // Makes the peer sets of the delta acquisitions throw from addPeers().
+    std::atomic<bool> throwForDeltas{false};
     LedgerReplayMsgHandler serverMsgHandler;
     LedgerReplayMsgHandler clientMsgHandler;
     LedgerReplayer replayer;
@@ -1316,6 +1337,146 @@ struct LedgerReplayer_test : public beast::unit_test::Suite
         BEAST_EXPECT(net.client.countsAsExpected(0, 0, 0));
     }
 
+    /**
+     * Give the client the finish ledger only, so that the skip list is local and the start ledger
+     * is not. Return the finish ledger hash.
+     */
+    static UInt256
+    feedFinishLedger(NetworkOfTwo& net)
+    {
+        auto const l = net.server.ledgerMaster.getClosedLedger();
+        net.client.ledgerMaster.storeLedger(l);
+        return l->header().hash;
+    }
+
+    void
+    testInitThrows(bool inDeltas)
+    {
+        testcase(inDeltas ? "delta init throws" : "task init throws");
+        int const totalReplay = 3;
+        NetworkOfTwo net(
+            *this,
+            {.initLedgers = totalReplay + 1},
+            PeerSetBehavior::Good,
+            inDeltas ? InboundLedgersBehavior::Good : InboundLedgersBehavior::Throw,
+            PeerFeature::LedgerReplayEnabled);
+        UInt256 const finalHash = feedFinishLedger(net);
+        net.client.throwForDeltas = inDeltas;
+
+        // The failed init leaves nothing behind.
+        BEAST_EXPECT(throws(
+            [&] { net.client.replayer.replay(InboundLedger::Reason::GENERIC, finalHash, 3); }));
+        net.client.replayer.sweep();
+        BEAST_EXPECT(net.client.countsAsExpected(0, 0, 0));
+
+        // The same range replays once the fault is gone.
+        net.client.throwForDeltas = false;
+        net.client.inboundLedgers.bhvr = InboundLedgersBehavior::Good;
+        net.client.replayer.replay(InboundLedger::Reason::GENERIC, finalHash, totalReplay);
+        BEAST_EXPECT(net.client.waitForLedgers(finalHash, totalReplay));
+        BEAST_EXPECT(net.client.waitForDone());
+    }
+
+    void
+    testSkipListCallbackThrows()
+    {
+        testcase("SkipListAcquire callback throws");
+        int const totalReplay = 3;
+        NetworkOfTwo net(
+            *this,
+            {.initLedgers = totalReplay + 1},
+            PeerSetBehavior::DropAll,
+            InboundLedgersBehavior::DropAll,
+            PeerFeature::LedgerReplayEnabled);
+
+        auto const l = net.server.ledgerMaster.getClosedLedger();
+        UInt256 const finalHash = l->header().hash;
+        net.client.replayer.replay(InboundLedger::Reason::GENERIC, finalHash, totalReplay);
+        auto const skipList = net.client.findSkipListAcquire(finalHash);
+        if (!BEAST_EXPECT(skipList))
+            return;
+
+        skipList->addDataCallback(
+            [](bool, UInt256 const&) { Throw<std::runtime_error>("simulated callback failure"); });
+        auto const item = l->stateMap().peekItem(keylet::skip().key);
+        if (!BEAST_EXPECT(item))
+            return;
+
+        // The callback exception reaches the caller as it is.
+        std::string what;
+        try
+        {
+            skipList->processData(l->seq(), item);
+        }
+        catch (std::runtime_error const& e)
+        {
+            what = e.what();
+        }
+        catch (std::exception const& e)
+        {
+            what = std::string("other: ") + e.what();
+        }
+        BEAST_EXPECTS(what == "simulated callback failure", what);
+
+        // The skip list holds the data that arrived and did not fail.
+        BEAST_EXPECT(skipList->getData() != nullptr);
+        std::vector<TaskStatus> const deltaStatuses(totalReplay - 1, TaskStatus::NotDone);
+        BEAST_EXPECT(net.client.checkStatus(
+            finalHash, totalReplay, TaskStatus::NotDone, TaskStatus::Completed, deltaStatuses));
+    }
+
+    void
+    testDeltaInitThrowsInCallback()
+    {
+        testcase("delta init throws in a skip list callback");
+        int const totalReplay = 3;
+        NetworkOfTwo net(
+            *this,
+            {.initLedgers = totalReplay + 1},
+            PeerSetBehavior::DropAll,
+            InboundLedgersBehavior::DropAll,
+            PeerFeature::LedgerReplayEnabled);
+
+        auto const l = net.server.ledgerMaster.getClosedLedger();
+        UInt256 const finalHash = l->header().hash;
+        net.client.replayer.replay(InboundLedger::Reason::GENERIC, finalHash, totalReplay);
+        auto const skipList = net.client.findSkipListAcquire(finalHash);
+        if (!BEAST_EXPECT(skipList))
+            return;
+        auto const item = l->stateMap().peekItem(keylet::skip().key);
+        if (!BEAST_EXPECT(item))
+            return;
+
+        // The skip list arrives after replay() returned, and the first delta cannot start.
+        net.client.throwForDeltas = true;
+        BEAST_EXPECT(throws([&] { skipList->processData(l->seq(), item); }));
+
+        // The task is alive and holds the failed delta, but the replayer does not offer that
+        // delta to other tasks.
+        BEAST_EXPECT(net.client.countDeltas() == 0);
+        BEAST_EXPECT(net.client.checkStatus(
+            finalHash,
+            totalReplay,
+            TaskStatus::NotDone,
+            TaskStatus::Completed,
+            {TaskStatus::Failed}));
+    }
+
+    template <class F>
+    static bool
+    throws(F&& f)
+    {
+        try
+        {
+            f();
+        }
+        catch (std::exception const&)
+        {
+            return true;
+        }
+        return false;
+    }
+
     void
     testStop()
     {
@@ -1497,6 +1658,10 @@ struct LedgerReplayer_test : public beast::unit_test::Suite
         testPeerSetBehavior(PeerSetBehavior::DropAlternate);
         testPeerSetBehavior(PeerSetBehavior::Repeat);
         testStop();
+        testInitThrows(false);
+        testInitThrows(true);
+        testSkipListCallbackThrows();
+        testDeltaInitThrowsInCallback();
         testSkipListBadReply();
         testLedgerDeltaBadReply();
         testLedgerReplayOverlap();

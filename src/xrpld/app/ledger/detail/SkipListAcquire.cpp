@@ -147,17 +147,26 @@ SkipListAcquire::processData(
         return;
 
     JLOG(journal_.trace()) << "got data for " << hash_;
+    std::vector<UInt256> hashes;
     try
     {
         if (auto const sle = std::make_shared<SLE>(SerialIter{item->slice()}, item->key()); sle)
         {
-            if (auto const& skipList = sle->getFieldV256(sfHashes).value(); !skipList.empty())
-                onSkipListAcquired(skipList, ledgerSeq, sl);
-            return;
+            hashes = sle->getFieldV256(sfHashes).value();
+            if (hashes.empty())
+                return;
         }
     }
     catch (...)  // NOLINT(bugprone-empty-catch)
     {
+    }
+
+    // The callbacks run outside the try block, so that an exception of a callback is not taken for
+    // bad data.
+    if (!hashes.empty())
+    {
+        onSkipListAcquired(hashes, ledgerSeq, sl);
+        return;
     }
 
     failed_ = true;
@@ -209,8 +218,8 @@ SkipListAcquire::onSkipListAcquired(
     std::uint32_t ledgerSeq,
     ScopedLockType& sl)
 {
-    complete_ = true;
     data_ = std::make_shared<SkipListData>(ledgerSeq, skipList);
+    complete_ = true;
     JLOG(journal_.debug()) << "Skip list acquired " << hash_;
     notify(sl);
 }

@@ -72,10 +72,12 @@ public:
     init(int numPeers);
 
     /**
-     * Process the data extracted from a peer's reply
+     * @brief Process the data extracted from a peer's reply.
+     *
      * @param ledgerSeq  sequence number of the ledger that has the skip list
      * @param item  holder of the skip list
      * @note ledgerSeq and item must have been verified against the ledger hash
+     * @note An exception of a data callback is passed on to the caller.
      */
     void
     processData(std::uint32_t ledgerSeq, boost::intrusive_ptr<SHAMapItem const> const& item);
@@ -115,7 +117,7 @@ private:
     retrieveSkipList(std::shared_ptr<Ledger const> const& ledger, ScopedLockType& sl);
 
     /**
-     * Process the skip list
+     * @brief Store the skip list data, mark the acquire as complete, and call the callbacks.
      * @param skipList  skip list
      * @param ledgerSeq  sequence number of the ledger that has the skip list
      * @param sl  lock. this function must be called with the lock

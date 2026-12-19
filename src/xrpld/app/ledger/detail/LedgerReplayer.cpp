@@ -99,10 +99,31 @@ LedgerReplayer::replay(
         tasks_.push_back(task);
     }
 
-    if (newSkipList)
-        skipList->init(1);
-    // task init after skipList init, could save a timeout
-    task->init();
+    try
+    {
+        if (newSkipList)
+            skipList->init(1);
+        // task init after skipList init, could save a timeout
+        task->init();
+    }
+    catch (...)
+    {
+        // The task has no timer, so nothing would ever finish it, and it would block this range
+        // and use a task slot until the replayer stops. The caller handles the exception.
+        if (newSkipList)
+            skipList->cancel();
+        std::scoped_lock const lock(mtx_);
+        std::erase(tasks_, task);
+        if (newSkipList)
+        {
+            if (auto const i = skipLists_.find(task->getTaskParameter().finishHash);
+                i != skipLists_.end() && i->second.lock() == skipList)
+            {
+                skipLists_.erase(i);
+            }
+        }
+        throw;
+    }
 }
 
 void
@@ -157,7 +178,25 @@ LedgerReplayer::createDeltas(std::shared_ptr<LedgerReplayTask> task)
 
             task->addDelta(delta);
             if (newDelta)
-                delta->init(1);
+            {
+                try
+                {
+                    delta->init(1);
+                }
+                catch (...)
+                {
+                    // The delta has no timer and no peers, so it would never finish. A task
+                    // that joins it later would wait for it until that task times out.
+                    delta->cancel();
+                    std::scoped_lock const lock(mtx_);
+                    if (auto const j = deltas_.find(*skipListItem);
+                        j != deltas_.end() && j->second.lock() == delta)
+                    {
+                        deltas_.erase(j);
+                    }
+                    throw;
+                }
+            }
         }
     }
 }
