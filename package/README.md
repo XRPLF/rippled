@@ -87,8 +87,6 @@ in `linux.json` (all Release builds with asserts on):
 | Package                     | Compiler | Sanitizer | Published |
 | --------------------------- | -------- | --------- | --------- |
 | `xrpld-assert`              | gcc      | none      | yes       |
-| `xrpld-gcc-release-asan`    | gcc      | ASan      | yes       |
-| `xrpld-gcc-release-ubsan`   | gcc      | UBSan     | yes       |
 | `xrpld-clang-release-asan`  | clang    | ASan      | yes       |
 | `xrpld-clang-release-ubsan` | clang    | UBSan     | yes       |
 | `xrpld-clang-release-tsan`  | clang    | TSan      | yes       |
@@ -102,6 +100,8 @@ A tag builds and publishes the sanitizer variants in a chain of their own, see
 
 A sanitizer variant names the compiler, the build type and the sanitizer of its
 build, because a different compiler or build type reports different findings.
+CI packages one build of each sanitizer, with clang. It also builds and tests
+the ASan and UBSan configs with gcc, without a package.
 There is no call for variants on RHEL-based distributions, and `build_pkg.py`
 refuses a sanitizer variant as an RPM, because `xrpld.spec` strips the binary
 and does not require a symbolizer.
@@ -335,16 +335,18 @@ own call of `reusable-package.yml`:
   when it lists that event.
 
 No job of the release chain needs a job of the sanitizer chain, so a slow or
-failed sanitizer build cannot delay or stop a release. The sanitizer packages
-of a release appear later than the plain packages. The `package` job of the
-sanitizer chain needs the release chain, so a tag whose release fails publishes
-no sanitizer package. A failure in the sanitizer chain fails the run of the
-tag, although the release is published, and then no sanitizer package of that
-tag is published: one failed sanitizer build stops the packages of the whole
-chain. "Re-run failed jobs" then runs only the failed jobs and the jobs that
-need them, so it does not publish a release package again.
-`test_generate.py` checks that the two chains share no build artifact and no
-package name, and that together they publish each package that `develop` gets.
+failed sanitizer build cannot delay or stop a release. The first job of the
+sanitizer chain needs the `package` job of the release chain, so the chain takes
+no self-hosted runner that a release job waits for, and the sanitizer packages
+of a release appear later than the plain packages. A tag whose release fails
+builds no sanitizer config and publishes no sanitizer package. A failure in the
+sanitizer chain fails the run of the tag, although the release is published, and
+then no sanitizer package of that tag is published: one failed sanitizer build
+stops the packages of the whole chain. "Re-run failed jobs" then runs only the
+failed jobs and the jobs that need them, so it does not publish a release
+package again. `test_generate.py` checks that the two chains share no build
+artifact and no package name, and that together they publish each package that
+`develop` gets.
 
 Nexus owns the repository metadata; nothing here indexes anything. Worth knowing:
 

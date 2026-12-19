@@ -143,13 +143,13 @@ Install `xrpld` the same way to switch back.
 
 For diagnosing a problem on a non-production server, there are also DEB packages
 built in Release mode, with assertions enabled and one sanitizer each.
-The name of a package starts with `xrpld-gcc-release` or `xrpld-clang-release`, for its compiler:
+The name of a package starts with `xrpld-clang-release`, for its compiler and build type:
 
-| Suffix   | Compiler   | Sanitizer                  | Reports                           |
-| -------- | ---------- | -------------------------- | --------------------------------- |
-| `-asan`  | gcc, clang | AddressSanitizer           | memory errors and leaks           |
-| `-ubsan` | gcc, clang | UndefinedBehaviorSanitizer | undefined behavior                |
-| `-tsan`  | clang      | ThreadSanitizer            | data races, lock order inversions |
+| Suffix   | Sanitizer                  | Reports                           |
+| -------- | -------------------------- | --------------------------------- |
+| `-asan`  | AddressSanitizer           | memory errors and leaks           |
+| `-ubsan` | UndefinedBehaviorSanitizer | undefined behavior                |
+| `-tsan`  | ThreadSanitizer            | data races, lock order inversions |
 
 Each installs the same files as `xrpld` and replaces it, in the same way as `xrpld-assert`:
 
@@ -165,8 +165,7 @@ A sanitizer build runs slower than `xrpld` and uses more memory.
 The binary of a sanitizer package keeps its debug symbols, and the package also installs the
 `llvm` package.
 The sanitizer needs the symbols to name the functions and the source files in a report.
-A Clang build also needs the `llvm-symbolizer` tool of the `llvm` package.
-A GCC build does not use that tool.
+It also needs the `llvm-symbolizer` tool of the `llvm` package.
 To save disk space, install `llvm` first without the packages that it recommends:
 
 ```bash

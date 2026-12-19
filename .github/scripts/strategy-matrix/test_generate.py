@@ -105,6 +105,16 @@ def tag_jobs() -> dict[str, str]:
     return dict(zip(parts[1::2], parts[2::2]))
 
 
+def tag_needs(text: str) -> set[str]:
+    """Read the jobs that a job of on-tag.yml needs.
+
+    @param text The text of the job.
+    @return The names in the 'needs' of the job.
+    """
+    needs = re.findall(r"^    needs: (.*)$", text, re.MULTILINE)
+    return set(re.findall(r"[a-z-]+", " ".join(needs)))
+
+
 def linux_config(**overrides: Any) -> g.LinuxConfig:
     fields: dict[str, Any] = {
         "compiler": ["gcc"],
@@ -486,6 +496,39 @@ def test_scheduled_events_build_and_package_every_sanitizer() -> None:
                 )
 
 
+def test_each_sanitizer_package_is_built_with_clang_one_per_sanitizer() -> None:
+    # A sanitizer package is for diagnosis, and a second compiler would double
+    # the builds, the install tests and the published size of each sanitizer.
+    for event in EVENTS:
+        entries = [e for e in packaged(event) if e.sanitizer]
+        for entry in entries:
+            assert entry.package_variant.startswith("clang-"), (event, entry)
+        sanitizers = [e.sanitizer for e in entries]
+        assert len(sanitizers) == len(set(sanitizers)), (event, sanitizers)
+
+
+def test_gcc_builds_each_packaged_sanitizer_config_outside_a_tag() -> None:
+    # The GCC build of a packaged sanitizer config has no package, so no tag
+    # chain builds it. Every other event still builds and tests it.
+    packages = [e for e in packaged(g.Event.SCHEDULE) if e.sanitizer]
+    assert packages
+    for entry in packages:
+        clang = entry.xrpld_artifact_name.removeprefix("xrpld-")
+        gcc = clang.replace("-clang-", "-gcc-")
+        assert gcc != clang, entry
+        if entry.sanitizer == g._SANITIZER_SUFFIX["thread"]:
+            # GCC builds ThreadSanitizer only in an Ubuntu config of the weekly run.
+            continue
+        for event in EVENTS:
+            if event in TAG_EVENTS:
+                assert gcc not in build_names(event), (event, gcc)
+            else:
+                assert (gcc in build_names(event)) == (clang in build_names(event)), (
+                    event,
+                    gcc,
+                )
+
+
 def test_weekly_builds_linux_only_and_packages_nothing() -> None:
     # The weekly workflow has a Linux build job and no package job.
     for pf in PLATFORMS:
@@ -569,8 +612,37 @@ def test_tag_release_jobs_need_no_job_of_the_sanitizer_chain() -> None:
             continue
         # A job of the release chain generates its matrix for the tag itself.
         assert "event:" not in text, name
-        needs = " ".join(re.findall(r"^    needs: (.*)$", text, re.MULTILINE))
-        assert not [job for job in chain if job in needs], name
+        assert not chain & tag_needs(text), name
+
+
+def test_tag_sanitizer_chain_starts_after_the_release_packages() -> None:
+    # The 'package' job is the last job of the release chain that takes a
+    # self-hosted runner. A sanitizer job that starts before its end can take a
+    # runner that a release job waits for.
+    jobs = tag_jobs()
+
+    def waits_for(name: str) -> set[str]:
+        direct = tag_needs(jobs[name])
+        return direct.union(*(waits_for(job) for job in direct))
+
+    chain = [name for name, text in jobs.items() if "event: tag_sanitizers" in text]
+    assert chain
+    for name in chain:
+        assert "package" in waits_for(name), name
+
+
+def test_only_the_sanitizer_chain_of_a_tag_builds_with_ccache() -> None:
+    # A release binary must come from a compilation, not from the cache. A
+    # sanitizer package is for diagnosis, so its build can use the cache.
+    used = {
+        name: re.findall(r"^      ccache_enabled: (.*)$", text, re.MULTILINE)
+        for name, text in tag_jobs().items()
+        if "reusable-build-test.yml" in text
+    }
+    assert used == {
+        "build-test": ["false"],
+        "build-test-sanitizers": ["${{ github.repository_owner == 'XRPLF' }}"],
+    }, used
 
 
 def test_packaging_consumes_what_the_same_event_builds() -> None:

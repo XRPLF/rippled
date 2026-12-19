@@ -9,8 +9,9 @@
 #
 # The sanitizer chain builds and tests the sanitizer binaries, and builds and
 # publishes their packages. No job of the release chain needs one of its jobs,
-# so a sanitizer build cannot delay or stop a release. Its packages need the
-# release chain, so a tag whose release fails publishes no sanitizer package.
+# so a sanitizer build cannot stop a release. Its first job needs the 'package'
+# job of the release chain, so it takes no runner that a release job waits for,
+# and a tag whose release fails builds and publishes no sanitizer package.
 #
 # A chain publishes nothing unless its build passes, which is also where CMake
 # rejects a tag that is not a valid version, e.g. 3.2.01.
@@ -68,9 +69,12 @@ jobs:
 
   build-test-sanitizers:
     if: ${{ github.repository_owner == 'XRPLF' }}
+    needs: package
     uses: ./.github/workflows/reusable-build-test.yml
     with:
-      ccache_enabled: false
+      # The sanitizer packages are for diagnosis and are not release binaries,
+      # so this chain accepts the ccache risk that on-trigger.yml names.
+      ccache_enabled: ${{ github.repository_owner == 'XRPLF' }}
       os: linux
       event: tag_sanitizers
     secrets:
@@ -78,7 +82,7 @@ jobs:
 
   package-sanitizers:
     if: ${{ github.repository_owner == 'XRPLF' }}
-    needs: [build-test-sanitizers, package]
+    needs: build-test-sanitizers
     uses: ./.github/workflows/reusable-package.yml
     with:
       publish: true
