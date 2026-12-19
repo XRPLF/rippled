@@ -12,9 +12,11 @@
 #include <xrpl/nodestore/Database.h>
 #include <xrpl/nodestore/DummyScheduler.h>
 #include <xrpl/nodestore/Manager.h>
+#include <xrpl/protocol/Serializer.h>
 #include <xrpl/protocol/digest.h>
 #include <xrpl/shamap/Family.h>
 #include <xrpl/shamap/FullBelowCache.h>
+#include <xrpl/shamap/SHAMapInnerNode.h>
 #include <xrpl/shamap/SHAMapItem.h>
 #include <xrpl/shamap/SHAMapMissingNode.h>
 #include <xrpl/shamap/SHAMapTreeNode.h>
@@ -267,6 +269,25 @@ BENCHMARK(bmInsertDelete)
     ->Name("BM_SHAMap_InsertDelete")
     ->Arg(100'000)
     ->Unit(benchmark::kMillisecond);
+
+void
+bmInnerNodeUpdateHash(benchmark::State& state)
+{
+    // The node has a child on each of the first `state.range(0)` branches.
+    auto const count = static_cast<std::size_t>(state.range(0));
+    Serializer s;
+    for (auto i = 0uz; i < SHAMapInnerNode::kBranchFactor; ++i)
+        s.addBitString(i < count ? sha512Half(static_cast<std::uint64_t>(i)) : UInt256{});
+    s.add8(kWireTypeInner);
+    auto const node = SHAMapTreeNode::makeFromWire(s.slice());
+    for (auto const _ : state)
+    {
+        node->updateHash();
+        auto hash = node->getHash();
+        benchmark::DoNotOptimize(hash);
+    }
+}
+BENCHMARK(bmInnerNodeUpdateHash)->Name("BM_SHAMap_InnerNodeUpdateHash")->Arg(1)->Arg(16);
 
 }  // namespace
 }  // namespace xrpl

@@ -167,6 +167,13 @@ public:
     void
     setFullBelowGen(std::uint32_t gen);
 
+    /**
+     * @brief Recalculate the hash of this node from the hashes of its branches.
+     *
+     * The hash is the SHA-512 half of the inner node prefix and the hash of each of the 16
+     * branches in branch order, where an empty branch has the zero hash. A node without children
+     * gets the zero hash.
+     */
     void
     updateHash() override;
 
