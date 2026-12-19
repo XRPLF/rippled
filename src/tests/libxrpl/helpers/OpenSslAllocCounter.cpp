@@ -106,7 +106,9 @@ struct InstallAllocCounter
 };
 
 // Priority 101 is the first one that programs may use, so this runs before the static
-// initializers of libxrpl, which hash and so allocate in OpenSSL.
+// initializers of a static libxrpl, which hash and so allocate in OpenSSL. The initializers
+// of a shared libxrpl run before all initializers of the test binary, so the installation
+// fails in that build.
 __attribute__((init_priority(101))) InstallAllocCounter const kInstallAllocCounter;
 #endif
 

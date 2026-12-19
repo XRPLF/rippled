@@ -9,7 +9,9 @@ namespace test {
  *
  * OpenSSL accepts new allocation functions only before its first allocation, and static
  * initializers of libxrpl already hash. So the counter is installed by a static initializer that
- * runs before all others. That is possible only on Linux (GCC and Clang `init_priority`).
+ * runs before all others. That is possible only on Linux (GCC and Clang `init_priority`), and
+ * only if libxrpl is linked statically. The initializers of a shared libxrpl run before all
+ * initializers of the test binary.
  *
  * @return True if the counter is installed.
  */

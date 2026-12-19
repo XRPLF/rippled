@@ -17,22 +17,23 @@ namespace {
 /**
  * @brief The tests that count OpenSSL allocations or make them fail.
  *
- * On Linux, the tests fail if the counter is not installed. Other platforms have no counter, so
- * the tests skip there.
+ * On Linux with a static libxrpl, the tests fail if the counter is not installed. Other platforms
+ * and a build with a shared libxrpl have no counter, so the tests skip there.
  */
 class DigestAllocTest : public ::testing::Test
 {
 protected:
     /**
-     * @brief Check that the counter is installed, or skip the test on a platform without one.
+     * @brief Check that the counter is installed, or skip the test in a build without one.
      */
     void
     SetUp() override
     {
-#ifdef __linux__
+#if defined(__linux__) && !defined(XRPL_TESTS_SHARED_LIBXRPL)
         ASSERT_TRUE(test::allocCounterInstalled());
 #else
-        GTEST_SKIP() << "OpenSSL allocations are counted and failed only on Linux.";
+        GTEST_SKIP() << "OpenSSL allocations are counted and failed only on Linux with a static "
+                        "libxrpl.";
 #endif
     }
 };

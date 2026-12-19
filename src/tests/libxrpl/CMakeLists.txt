@@ -109,4 +109,14 @@ if(rust)
     target_link_libraries(xrpl.tests.basics PRIVATE rs_hello_world_cxxbridge)
 endif()
 
+# A shared libxrpl hashes in its static initializers,
+# before xrpl_tests can install the OpenSSL allocation counter,
+# so the tests that need the counter skip.
+if(BUILD_SHARED_LIBS)
+    target_compile_definitions(
+        xrpl.tests.protocol
+        PRIVATE XRPL_TESTS_SHARED_LIBXRPL
+    )
+endif()
+
 gtest_discover_tests(xrpl_tests DISCOVERY_TIMEOUT 60)
