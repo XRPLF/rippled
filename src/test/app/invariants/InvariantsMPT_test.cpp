@@ -1617,6 +1617,43 @@ class InvariantsMPT_test : public InvariantsBase
             {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
             precloseConfidential);
 
+        // A paired COA/OutstandingAmount increase satisfies the conservation
+        // identity, so only the no-increase check catches it.
+        Precheck const increaseCoaAndOutstanding =
+            [&mptID](Account const& a1, Account const& a2, ApplyContext& ac) {
+                auto const sleIssuance = ac.view().peek(keylet::mptokenIssuance(mptID));
+                if (!sleIssuance)
+                    return false;
+                sleIssuance->setFieldU64(
+                    sfConfidentialOutstandingAmount,
+                    sleIssuance->getFieldU64(sfConfidentialOutstandingAmount) + 10);
+                sleIssuance->setFieldU64(
+                    sfOutstandingAmount, sleIssuance->getFieldU64(sfOutstandingAmount) + 10);
+                ac.view().update(sleIssuance);
+                return true;
+            };
+        for (auto const txType : {ttCONFIDENTIAL_MPT_CONVERT, ttCONFIDENTIAL_MPT_CLAWBACK})
+        {
+            // Post-fixCleanup3_6_0: the paired increase is rejected.
+            doInvariantCheck(
+                makeEnv(all_),
+                {"Invariant failed: OutstandingAmount increased while COA changed"},
+                increaseCoaAndOutstanding,
+                XRPAmount{},
+                STTx{txType, [](STObject&) {}},
+                {tecINVARIANT_FAILED, tecINVARIANT_FAILED},
+                precloseConfidential);
+            // Pre-fixCleanup3_6_0: the paired increase is not rejected.
+            doInvariantCheck(
+                makeEnv(all_ - fixCleanup3_6_0),
+                {},
+                increaseCoaAndOutstanding,
+                XRPAmount{},
+                STTx{txType, [](STObject&) {}},
+                {tesSUCCESS, tesSUCCESS},
+                precloseConfidential);
+        }
+
         // Send/MergeInbox must not change OutstandingAmount (coaDelta == 0)
         doInvariantCheck(
             {

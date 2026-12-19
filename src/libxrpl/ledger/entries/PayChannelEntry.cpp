@@ -67,7 +67,7 @@ PayChannelEntry<ViewT>::removeFromLedger()
         "xrpl::PayChannelEntry::removeFromLedger : minimum channel amount");
     srcAccount->at(sfBalance) =
         srcAccount->at(sfBalance) + this->sleRef().at(sfAmount) - this->sleRef().at(sfBalance);
-    decreaseOwnerCountForObject(view, srcAccount.mutableRawSle(), this->mutableRawSle(), 1, j);
+    decreaseOwnerCountForObject(srcAccount, this->mutableRawSle(), 1);
     srcAccount.updateInView();
 
     // Remove the PayChan from the ledger.
