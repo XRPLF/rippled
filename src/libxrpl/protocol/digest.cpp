@@ -631,6 +631,7 @@ sha512Algorithm()
  * context. The glibc allocator gives each thread its own arena, so the contexts are apart. On
  * macOS, the contexts of threads that start together are 48 bytes apart in the allocator, and the
  * cache is slower than a new context for each hash when 8 or more threads hash at the same time.
+ * No other platform was measured, so the cache is on only on Linux.
  */
 #ifdef __linux__
 constexpr bool kCacheContexts = true;

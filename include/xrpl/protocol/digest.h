@@ -120,8 +120,9 @@ enum class SecureHashing : bool { No = false, Yes };
  *
  * On Linux, when a hasher ends, its context goes into a cache of the thread that destroys the
  * hasher, and the next hasher of that thread takes it. The cache holds one context. A hasher that
- * is not secure leaves its state in the cached context until the next hasher starts. A secure
- * hasher never caches its context, so OpenSSL clears the state when the hasher is destroyed.
+ * is not secure leaves its state, which includes bytes of the message, in the cached context until
+ * a later hasher of that thread overwrites it. A secure hasher never caches its context, so OpenSSL
+ * clears the state when the hasher is destroyed.
  *
  * @note If memory runs out while the hasher starts, the constructor throws std::bad_alloc. Any
  *       other OpenSSL failure stops the process with logicError, with the OpenSSL error text in
@@ -179,8 +180,12 @@ public:
  * moved but not copied. A moved-from hasher can only be destroyed or assigned to.
  *
  * On Linux, when a hasher ends, its context goes into a cache of the thread that destroys the
- * hasher, and the next hasher of that thread takes it. The cache holds one context. The state stays
- * in the cached context until the next hasher starts, so do not use this hasher for secret data.
+ * hasher, and the next hasher of that thread takes it. The cache holds one context. A finished
+ * hasher leaves the digest state in the cached context until the next hasher starts. It does not
+ * leave the bytes of the message, because OpenSSL erases them when the hasher finishes. So do not
+ * use this hasher for a secret message whose digest is also secret. The library uses it for the
+ * Base58 checksum of tokens, which include seeds. There, the state that stays is the double digest,
+ * and the first 4 bytes of that digest are the public checksum.
  *
  * @note If memory runs out while the hasher starts, the constructor throws std::bad_alloc. Any
  *       other OpenSSL failure stops the process with logicError, with the OpenSSL error text in
