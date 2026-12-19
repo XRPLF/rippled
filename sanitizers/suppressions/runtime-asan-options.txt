@@ -1,8 +1,7 @@
 detect_container_overflow=false
 detect_stack_use_after_return=false
 debug=true
-halt_on_error=false
+halt_on_error=true
 print_stats=true
 print_cmdline=true
 use_sigaltstack=0
-print_stacktrace=1

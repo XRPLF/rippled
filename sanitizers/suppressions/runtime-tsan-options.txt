@@ -1,3 +1,2 @@
-halt_on_error=false
-verbosity=1
+halt_on_error=true
 second_deadlock_stack=1

@@ -173,9 +173,11 @@ sudo apt -y install --no-install-recommends llvm
 sudo apt -y install xrpld-clang-release-asan
 ```
 
-The binary of a sanitizer package has the options and the suppressions that CI runs the tests with
-built in, so the service and a command from a shell both use them.
-With them, the UndefinedBehaviorSanitizer build stops at the first finding that is not suppressed.
+The binary of a sanitizer package has its options and suppressions built in, so the service and a
+command from a shell both use them.
+With them, each build stops at the first finding that is not suppressed.
+A memory leak is the exception: the AddressSanitizer build reports it when the process exits, and
+the exit status is then 1.
 
 The sanitizer writes its reports to the standard error of the process.
 For the service, that is the journal:
@@ -192,7 +194,9 @@ To change an option, set the environment variable of the sanitizer:
 `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` or `TSAN_OPTIONS`.
 An option in the variable replaces the one that is built in, and the other options stay.
 A `suppressions=<file>` option adds suppressions. A built-in suppression cannot be removed.
-This example lets the service of the UndefinedBehaviorSanitizer build continue after a finding:
+This example lets the service of the UndefinedBehaviorSanitizer build continue after a finding.
+For the AddressSanitizer build, set the same option in `ASAN_OPTIONS`, and for the
+ThreadSanitizer build in `TSAN_OPTIONS`:
 
 ```bash
 sudo install -d -m 0755 /etc/systemd/system/xrpld.service.d

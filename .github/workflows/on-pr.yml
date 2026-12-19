@@ -86,6 +86,9 @@ jobs:
             .github/actions/set-compiler-env/**
             .github/actions/setup-conan/**
             .github/actions/setup-nix-env/**
+            .github/scripts/limit-sanitizer-reports.sh
+            .github/scripts/report-sanitizer-findings.sh
+            .github/scripts/sanitizer-report-pattern.sh
             .github/scripts/strategy-matrix/**
             .github/scripts/verify-instrumentation.sh
             .github/workflows/reusable-build-test-config.yml

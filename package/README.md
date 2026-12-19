@@ -111,7 +111,9 @@ its tests with compiled in (see `cmake/shared/Sanitizers.cmake`), so an installe
 package needs no extra files or environment. Its install test fails on any
 sanitizer report from `xrpld --version`, and then runs
 [`test_sanitizer_install.sh`](test_sanitizer_install.sh), which starts the
-server and runs the self-test `xrpld --sanitizer`.
+server and runs the self-test `xrpld --sanitizer`. Each sanitizer build stops
+at a finding, so a finding of the server or of the client fails that test, and
+so does a self-test that does not stop.
 
 A sanitizer package keeps the debug symbols in its binaries
 (`DEB_BUILD_OPTIONS=nostrip`), so it has no `-dbgsym` package, and it depends

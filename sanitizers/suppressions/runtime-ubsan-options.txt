@@ -1,1 +1,2 @@
 halt_on_error=true
+print_stacktrace=1
