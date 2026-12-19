@@ -8,12 +8,39 @@
 #include <array>
 #include <cstdint>
 #include <new>
+#include <thread>
 
 using namespace xrpl;
 
 namespace {
 
+/**
+ * @brief The tests that count OpenSSL allocations or make them fail.
+ *
+ * On Linux, the tests fail if the counter is not installed. Other platforms have no counter, so
+ * the tests skip there.
+ */
+class DigestAllocTest : public ::testing::Test
+{
+protected:
+    /**
+     * @brief Check that the counter is installed, or skip the test on a platform without one.
+     */
+    void
+    SetUp() override
+    {
+#ifdef __linux__
+        ASSERT_TRUE(test::allocCounterInstalled());
+#else
+        GTEST_SKIP() << "OpenSSL allocations are counted and failed only on Linux.";
+#endif
+    }
+};
+
 constexpr auto kHashes = 100uz;
+
+// The number of OpenSSL allocations of a hasher that does not take a cached context.
+constexpr auto kNewContextAllocations = 2uz;
 
 /**
  * @brief Count the OpenSSL allocations of many hashes after a warm-up hash.
@@ -41,27 +68,23 @@ allocationsOfManyHashes()
 }  // namespace
 
 // A secure hasher never takes the context of the cache, so each of its hashes allocates.
-TEST(DigestAllocTest, a_secure_hasher_allocates_for_each_hash)
+TEST_F(DigestAllocTest, a_secure_hasher_allocates_for_each_hash)
 {
-    if (!test::allocCounterInstalled())
-        GTEST_SKIP() << "OpenSSL allocations are counted only on Linux.";
     EXPECT_GE(allocationsOfManyHashes<Sha512HalfHasherS>(), kHashes);
 }
 
 // A plain hasher reuses the context of the cache, so it allocates less than a secure hasher.
-TEST(DigestAllocTest, a_plain_hasher_reuses_its_context)
+TEST_F(DigestAllocTest, a_plain_hasher_reuses_its_context)
 {
-    if (!test::allocCounterInstalled())
-        GTEST_SKIP() << "OpenSSL allocations are counted only on Linux.";
     EXPECT_LT(allocationsOfManyHashes<Sha512HalfHasher>(), kHashes);
 }
 
 // A secure hasher never takes a context from the cache, so its constructor always calls
 // EVP_MD_CTX_new. A plain hasher may reuse a cached context and skip that call.
-TEST(DigestAllocTest, a_hasher_throws_bad_alloc_if_the_context_cannot_be_made)
+TEST_F(DigestAllocTest, a_hasher_throws_bad_alloc_if_the_context_cannot_be_made)
 {
-    if (!test::allocCounterInstalled())
-        GTEST_SKIP() << "OpenSSL allocations are failed only on Linux.";
+    // Fetch the algorithm, so that the first allocation of the hasher is its context.
+    static_cast<void>(sha512HalfS(0));
     {
         test::ScopedAllocFailure const fail(0);
         EXPECT_THROW(Sha512HalfHasherS{}, std::bad_alloc);
@@ -72,17 +95,35 @@ TEST(DigestAllocTest, a_hasher_throws_bad_alloc_if_the_context_cannot_be_made)
 
 // EVP_MD_CTX_new makes the first allocation. The second allocation is the context of the
 // algorithm in EVP_DigestInit_ex2.
-TEST(DigestAllocTest, a_hasher_throws_bad_alloc_if_the_algorithm_context_cannot_be_made)
+TEST_F(DigestAllocTest, a_hasher_throws_bad_alloc_if_the_algorithm_context_cannot_be_made)
 {
-    if (!test::allocCounterInstalled())
-        GTEST_SKIP() << "OpenSSL allocations are failed only on Linux.";
-    // Make the error state of this thread, so that raising the allocation error cannot allocate.
-    ERR_raise(ERR_LIB_USER, 1);
-    ERR_clear_error();
+    // Fetch the algorithm, so that the first allocation of the hasher is its context.
+    static_cast<void>(sha512HalfS(0));
     {
         test::ScopedAllocFailure const fail(1);
         EXPECT_THROW(Sha512HalfHasherS{}, std::bad_alloc);
     }
     EXPECT_EQ(ERR_peek_error(), 0u);
     EXPECT_EQ(sha512HalfS(1), sha512Half(1));
+}
+
+// A plain hasher whose start fails gives its context to the cache. The next plain hasher of the
+// thread takes that context and must give the right digest.
+TEST_F(DigestAllocTest, a_plain_hasher_gives_the_right_digest_after_a_failed_start)
+{
+    // The cache of a new thread is empty, so the plain hasher calls EVP_MD_CTX_new.
+    std::thread worker([] {
+        // A secure hasher fetches the algorithm and leaves the cache empty.
+        auto const expected = sha512HalfS(1);
+        {
+            test::ScopedAllocFailure const fail(1);
+            EXPECT_THROW(Sha512Hasher{}, std::bad_alloc);
+        }
+        EXPECT_EQ(ERR_peek_error(), 0u);
+        auto const before = test::allocCount();
+        EXPECT_EQ(sha512Half(1), expected);
+        // A hasher with a new context allocates the context and the context of the algorithm.
+        EXPECT_LT(test::allocCount() - before, kNewContextAllocations);
+    });
+    worker.join();
 }

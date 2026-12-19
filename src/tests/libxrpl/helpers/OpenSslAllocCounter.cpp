@@ -40,12 +40,17 @@ shouldFail()
 /**
  * @brief Allocate memory for OpenSSL and count the call.
  *
+ * As the OpenSSL default does, a request for 0 bytes returns null without an allocation. Such a
+ * request is not counted and cannot fail.
+ *
  * @param size The number of bytes.
- * @return The memory.
+ * @return The memory, or null if size is 0 or the allocation fails.
  */
 void*
 countingMalloc(std::size_t size, char const*, int)
 {
+    if (size == 0)
+        return nullptr;
     ++gAllocations;
     if (shouldFail())
         return nullptr;
@@ -56,13 +61,22 @@ countingMalloc(std::size_t size, char const*, int)
 /**
  * @brief Resize memory for OpenSSL and count the call.
  *
- * @param ptr The memory to resize.
+ * As the OpenSSL default does, a new size of 0 bytes frees the memory and returns null. Such a
+ * request is not counted and cannot fail.
+ *
+ * @param ptr The memory to resize. May be null.
  * @param size The new number of bytes.
- * @return The memory.
+ * @return The memory, or null if size is 0 or the allocation fails.
  */
 void*
 countingRealloc(void* ptr, std::size_t size, char const*, int)
 {
+    if (size == 0)
+    {
+        // NOLINTNEXTLINE(cppcoreguidelines-no-malloc): OpenSSL needs malloc-compatible memory.
+        std::free(ptr);
+        return nullptr;
+    }
     ++gAllocations;
     if (shouldFail())
         return nullptr;
