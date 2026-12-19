@@ -10,6 +10,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/entries/AccountRootEntry.h>
+#include <xrpl/ledger/entries/DIDEntry.h>
 #include <xrpl/ledger/entries/DelegateEntry.h>
 #include <xrpl/ledger/entries/DepositPreauthEntry.h>
 #include <xrpl/ledger/entries/OracleEntry.h>
@@ -30,7 +31,6 @@
 #include <xrpl/protocol/XRPAmount.h>
 #include <xrpl/tx/Transactor.h>
 #include <xrpl/tx/transactors/account/SignerListSet.h>
-#include <xrpl/tx/transactors/did/DIDDelete.h>
 #include <xrpl/tx/transactors/payment/DepositPreauth.h>
 
 #include <cstdint>
@@ -140,16 +140,35 @@ removeNFTokenOfferFromLedger(
     return tesSUCCESS;
 }
 
+/**
+ * Deletes a DID as part of AccountDelete.
+ *
+ * @param view The view to modify.
+ * @param delIndex The key of the DID to delete.
+ * @param j The journal for logging.
+ *
+ * @return tesSUCCESS on success, tecNO_ENTRY if the DID does not exist, or an
+ *         error from DIDEntry::removeFromLedger.
+ */
 TER
 removeDIDFromLedger(
     ServiceRegistry&,
     ApplyView& view,
-    AccountID const& account,
+    AccountID const&,
     UInt256 const& delIndex,
-    SLE::Ref sleDel,
+    SLE::Ref,
     beast::Journal j)
 {
-    return DIDDelete::deleteSLE(view, sleDel, account, j);
+    DIDEntryW sleDID(Keylet(ltDID, delIndex), view, j);
+    if (!sleDID)
+    {
+        // LCOV_EXCL_START
+        UNREACHABLE("xrpl::removeDIDFromLedger : DID does not exist");
+        return tecNO_ENTRY;
+        // LCOV_EXCL_STOP
+    }
+
+    return sleDID.removeFromLedger();
 }
 
 TER
