@@ -98,8 +98,11 @@ struct LedgerCleaner_test : public beast::unit_test::Suite
         // ledger header from the backend, and that read throws.
         env.app().getNodeStore().sweep();
         arm(store);
-        BEAST_EXPECT(cleanAndWait(env, target, stopped));
+        auto const idle = cleanAndWait(env, target, stopped);
         store.arm(false);
+        // A cleaner that is not idle can still write the flag, so the test stops here.
+        if (!BEAST_EXPECT(idle))
+            return;
 
         auto const thrown = store.thrown();
         BEAST_EXPECT(thrown > 0);
@@ -113,11 +116,13 @@ struct LedgerCleaner_test : public beast::unit_test::Suite
         // The thread is still there: a pass over another ledger runs to its end. A pass that
         // cannot clean its ledger tries again without limit. The pass is not abandoned either, so
         // idle with no log of a stopped pass means the ledger was cleaned.
-        BEAST_EXPECT(cleanAndWait(env, target - 1, stopped));
+        if (!BEAST_EXPECT(cleanAndWait(env, target - 1, stopped)))
+            return;
         BEAST_EXPECT(!stopped);
 
         // The ledger whose read threw can be cleaned as well, now that the store can be read.
-        BEAST_EXPECT(cleanAndWait(env, target, stopped));
+        if (!BEAST_EXPECT(cleanAndWait(env, target, stopped)))
+            return;
         BEAST_EXPECT(!stopped);
 
         BEAST_EXPECT(store.thrown() == thrown);
