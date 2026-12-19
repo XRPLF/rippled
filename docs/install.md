@@ -149,6 +149,7 @@ The name of a package starts with `xrpld-clang-release`, for its compiler and bu
 | -------- | -------------------------- | --------------------------------- |
 | `-asan`  | AddressSanitizer           | memory errors and leaks           |
 | `-ubsan` | UndefinedBehaviorSanitizer | undefined behavior                |
+| `-msan`  | MemorySanitizer            | reads of uninitialized memory     |
 | `-tsan`  | ThreadSanitizer            | data races, lock order inversions |
 
 Each installs the same files as `xrpld` and replaces it, in the same way as `xrpld-assert`:
@@ -191,12 +192,13 @@ To see a report of the installed build, run `xrpld --sanitizer`, which causes on
 and then exits.
 
 To change an option, set the environment variable of the sanitizer:
-`ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` or `TSAN_OPTIONS`.
+`ASAN_OPTIONS`, `LSAN_OPTIONS`, `MSAN_OPTIONS`, `UBSAN_OPTIONS` or `TSAN_OPTIONS`.
 An option in the variable replaces the one that is built in, and the other options stay.
 A `suppressions=<file>` option adds suppressions. A built-in suppression cannot be removed.
+MemorySanitizer has no suppressions.
 This example lets the service of the UndefinedBehaviorSanitizer build continue after a finding.
-For the AddressSanitizer build, set the same option in `ASAN_OPTIONS`, and for the
-ThreadSanitizer build in `TSAN_OPTIONS`:
+For the AddressSanitizer, MemorySanitizer or ThreadSanitizer build, set the same option in
+`ASAN_OPTIONS`, `MSAN_OPTIONS` or `TSAN_OPTIONS`:
 
 ```bash
 sudo install -d -m 0755 /etc/systemd/system/xrpld.service.d
@@ -209,10 +211,10 @@ sudo systemctl restart xrpld.service
 ```
 
 > [!NOTE]
-> The ThreadSanitizer build starts itself again with address space layout randomization
-> disabled when the kernel's address layout does not suit it.
+> The ThreadSanitizer and MemorySanitizer builds start themselves again with address space layout
+> randomization disabled when the kernel's address layout does not suit them.
 > A sandbox that blocks the `personality()` system call, such as Docker's default seccomp profile,
-> stops it.
+> stops them.
 > Run such a container with `--security-opt seccomp=unconfined`.
 
 ## The xrpld service

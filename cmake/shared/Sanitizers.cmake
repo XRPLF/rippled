@@ -105,22 +105,36 @@ endif()
 if(SANITIZERS MATCHES "undefinedbehavior")
     list(APPEND hook_names ubsan)
 endif()
+if(SANITIZERS MATCHES "memory")
+    list(APPEND hook_names msan)
+endif()
 
 foreach(name IN LISTS hook_names)
     set(options_file "${suppressions_dir}/runtime-${name}-options.txt")
-    set(suppressions_file "${suppressions_dir}/${name}.supp")
     set_property(
         DIRECTORY
         APPEND
-        PROPERTY
-            CMAKE_CONFIGURE_DEPENDS "${options_file}" "${suppressions_file}"
+        PROPERTY CMAKE_CONFIGURE_DEPENDS "${options_file}"
     )
     file(STRINGS "${options_file}" options)
     if(name STREQUAL "asan" AND is_gcc)
         list(APPEND options "alloc_dealloc_mismatch=0")
     endif()
     list(JOIN options ":" options)
-    file(READ "${suppressions_file}" suppressions)
+    # The MSan runtime has no suppressions.
+    if(name STREQUAL "msan")
+        set(has_suppressions 0)
+        set(suppressions "")
+    else()
+        set(has_suppressions 1)
+        set(suppressions_file "${suppressions_dir}/${name}.supp")
+        set_property(
+            DIRECTORY
+            APPEND
+            PROPERTY CMAKE_CONFIGURE_DEPENDS "${suppressions_file}"
+        )
+        file(READ "${suppressions_file}" suppressions)
+    endif()
 
     set(hooks_file "${PROJECT_BINARY_DIR}/sanitizer_hooks_${name}.cpp")
     configure_file(

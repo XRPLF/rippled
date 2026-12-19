@@ -38,11 +38,12 @@ BASE_NAME = "xrpld"
 # A sanitizer variant names the compiler, the build type and the sanitizer of
 # its build, such as clang-release-asan. Only a Release build is packaged.
 # Each maps to the build metadata that its binary reports, as
-# cmake/Settings.cmake names it.
+# cmake/Settings.cmake names it. GCC has no MSan.
 SANITIZER_VARIANTS = {
     f"{compiler}-release-{sanitizer}": sanitizer.upper()
     for compiler in ("gcc", "clang")
-    for sanitizer in ("asan", "ubsan", "tsan")
+    for sanitizer in ("asan", "ubsan", "tsan", "msan")
+    if (compiler, sanitizer) != ("gcc", "msan")
 }
 
 # The flavours that can be built, '' being the plain xrpld package. A variant

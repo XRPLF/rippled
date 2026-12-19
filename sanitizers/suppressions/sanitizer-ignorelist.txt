@@ -11,3 +11,7 @@
 # See asan.supp comments for full explanation and planned fix.
 [address]
 src:*ErrorCodes.h
+
+[memory]
+# Boost.Context switches stacks in assembly.
+src:*/boost/context/*

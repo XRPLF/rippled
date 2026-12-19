@@ -7,8 +7,10 @@ extern "C" char const* __@name@_default_options()
     return R"sanitizer(@options@)sanitizer";
 }
 
+#if @has_suppressions@
 extern "C" char const* __@name@_default_suppressions();
 extern "C" char const* __@name@_default_suppressions()
 {
     return R"sanitizer(@suppressions@)sanitizer";
 }
+#endif

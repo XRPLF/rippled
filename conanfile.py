@@ -79,12 +79,14 @@ class Xrpl(ConanFile):
         # level as Configure arguments. OpenSSL 4 no longer has SSLv3. Level 2
         # is the OpenSSL 4 default, but it is set explicitly because level 3
         # rejects the 2048-bit RSA keys of the self-signed peer certificates.
-        "openssl/*:extra_build_opts": ",".join(  # noqa: FLY002
+        "openssl/*:extra_build_opts": ",".join(
             [
                 "no-dtls",
                 "no-tls1",
                 "no-tls1_1",
                 "-DOPENSSL_TLS_SECURITY_LEVEL=2",
+                # MemorySanitizer cannot see the memory that the assembly writes.
+                *(["no-asm"] if "memory" in os.getenv("SANITIZERS", "") else []),
             ]
         ),
         "rocksdb/*:use_rtti": True,

@@ -134,25 +134,25 @@ else()
         endif()
     endif()
 
-    # Conan turns `compiler.libcxx=libstdc++` into `-stdlib=libstdc++` in CMAKE_CXX_FLAGS,
+    # Conan turns `compiler.libcxx` into `-stdlib=libstdc++` or `-stdlib=libc++` in CMAKE_CXX_FLAGS,
     # which CMake passes to both compiling and linking.
     # The Nixpkgs Clang wrapper supplies the include paths the flag would select,
     # so it is unused when compiling, which -Werror turns into an error.
     # Linking still needs it to select the C++ runtime, so keep it for linking only.
-    if(
-        is_nix_compiler
-        AND is_linux
-        AND is_any_clang
-        AND CMAKE_CXX_FLAGS MATCHES "stdlib=libstdc"
+    string(
+        REGEX MATCH "-stdlib=(libstdc\\+\\+|libc\\+\\+)"
+        cxx_stdlib_flag
+        "${CMAKE_CXX_FLAGS}"
     )
+    if(is_nix_compiler AND is_linux AND is_any_clang AND cxx_stdlib_flag)
         string(
-            REPLACE "-stdlib=libstdc++"
+            REPLACE "${cxx_stdlib_flag}"
             ""
             CMAKE_CXX_FLAGS
             "${CMAKE_CXX_FLAGS}"
         )
         string(STRIP "${CMAKE_CXX_FLAGS}" CMAKE_CXX_FLAGS)
-        add_link_options($<$<LINK_LANGUAGE:CXX>:-stdlib=libstdc++>)
+        add_link_options($<$<LINK_LANGUAGE:CXX>:${cxx_stdlib_flag}>)
     endif()
 endif()
 
@@ -187,7 +187,7 @@ endif()
 target_enable_coverage(xrpl.options INTERFACE)
 
 # Define the SANITIZERS macro for BuildInfo.cpp,
-# plus one of XRPL_ASAN, XRPL_TSAN and XRPL_UBSAN per active sanitizer,
+# plus one XRPL_<NAME> macro per active sanitizer,
 # so that code can test for a specific one with #ifdef
 # instead of parsing the dot-joined SANITIZERS string.
 set(sanitizers_list)
@@ -199,6 +199,9 @@ if(SANITIZERS MATCHES "thread")
 endif()
 if(SANITIZERS MATCHES "undefinedbehavior")
     list(APPEND sanitizers_list "UBSAN")
+endif()
+if(SANITIZERS MATCHES "memory")
+    list(APPEND sanitizers_list "MSAN")
 endif()
 if(sanitizers_list)
     list(TRANSFORM sanitizers_list PREPEND "XRPL_" OUTPUT_VARIABLE defines)

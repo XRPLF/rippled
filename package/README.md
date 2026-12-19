@@ -89,12 +89,14 @@ in `linux.json` (all Release builds with asserts on):
 | `xrpld-assert`              | gcc      | none      | yes       |
 | `xrpld-clang-release-asan`  | clang    | ASan      | yes       |
 | `xrpld-clang-release-ubsan` | clang    | UBSan     | yes       |
+| `xrpld-clang-release-msan`  | clang    | MSan      | yes       |
 | `xrpld-clang-release-tsan`  | clang    | TSan      | yes       |
 
 The variants are built on every event that builds the plain DEB package, and
-published with it, except the TSan package. That one, the slowest CI job by
-far, is built only on a tag and on the Trigger workflow's weekday schedule,
-which both publish it, and on a manual run of that workflow, which does not.
+published with it, except the TSan and MSan packages. Their jobs are the
+slowest by far, so they are built only on a tag and on the Trigger workflow's
+weekday schedule, which both publish them, and on a manual run of that
+workflow, which does not.
 A tag builds and publishes the sanitizer variants in a chain of their own, see
 [Publishing packages](#publishing-packages).
 
@@ -121,11 +123,11 @@ on `llvm` (`@SANITIZER_DEPENDS@` of `debian/control.in`), see
 [the sanitizer documentation](../docs/build/sanitizers.md#self-test-of-a-sanitizer-build).
 
 `docs/build/sanitizers.md` describes what the binaries report and how to read
-it. A TSan binary re-executes itself with ASLR disabled when the kernel's address
-layout does not suit TSan, so a sandbox that blocks `personality()`, such as
-Docker's default seccomp profile, stops it with `FATAL: ThreadSanitizer:
-encountered an incompatible memory layout`. Run such a container with
-`--security-opt seccomp=unconfined`.
+it. A TSan or MSan binary re-executes itself with ASLR disabled when the kernel's
+address layout does not suit the sanitizer, so a sandbox that blocks `personality()`,
+such as Docker's default seccomp profile, stops it. A TSan binary then prints
+`FATAL: ThreadSanitizer: encountered an incompatible memory layout`. Run such a
+container with `--security-opt seccomp=unconfined`.
 
 A switch is a removal plus an installation rather than an upgrade, so unlike a
 version upgrade it stops the service: Debian's scriptlets start it again, while
@@ -287,7 +289,7 @@ The `release-info` action decides the channel from the event, and
 
 A variant is published to the same channel under its own name, so
 `xrpld-assert` never overwrites `xrpld`. The nightly run uploads no RPM, because
-it publishes only the TSan package, which exists as a DEB only.
+it publishes only the TSan and MSan packages, which exist as a DEB only.
 
 Only a tag picks a release channel. A final release, `X.Y.Z`, goes to `stable`
 even from a non-public codebase. Versions sort in row order, so moving to a
@@ -321,7 +323,8 @@ secrets already used for the Conan remote; `on-pr.yml` never publishes.
 
 The packaging matrix says which packages the event of a run publishes
 (`publishes()` in `generate.py`), and the job is a dry run for the others. The
-nightly run publishes only what no push builds, which is the TSan package.
+nightly run publishes only what no push builds, which is the TSan package and
+the MSan package.
 
 A tag runs two chains of jobs in `on-tag.yml`, each with its own build and its
 own call of `reusable-package.yml`:

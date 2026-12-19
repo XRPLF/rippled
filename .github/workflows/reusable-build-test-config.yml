@@ -123,6 +123,7 @@ jobs:
       ASAN_ENABLED: ${{ contains(inputs.sanitizers, 'address') }}
       TSAN_ENABLED: ${{ contains(inputs.sanitizers, 'thread') }}
       UBSAN_ENABLED: ${{ contains(inputs.sanitizers, 'undefinedbehavior') }}
+      MSAN_ENABLED: ${{ contains(inputs.sanitizers, 'memory') }}
       # The names of the test logs, which the test steps write to the workspace.
       VALIDATOR_KEYS_TESTS_LOG: validator-keys-tests.log
       XRPL_TESTS_LOG: xrpl-tests.log
@@ -289,6 +290,7 @@ jobs:
         working-directory: ${{ env.BUILD_DIR }}
         env:
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          MSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           TSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
@@ -332,15 +334,15 @@ jobs:
           if-no-files-found: error
 
       # A gcc build combining sanitizers links shared runtimes; see above.
-      - name: Check `libstdc++` is statically linked (Linux)
+      - name: Check the C++ library is statically linked (Linux)
         if: ${{ runner.os == 'Linux' && !(inputs.compiler == 'gcc' && contains(inputs.sanitizers, ',')) }}
         working-directory: ${{ env.BUILD_DIR }}
         run: |
           ldd ./xrpld
-          if [ "$(ldd ./xrpld | grep -E 'libstdc\+\+' | wc -l)" -eq 0 ]; then
-              echo 'libstdc++ is statically linked.'
+          if [ "$(ldd ./xrpld | grep -E 'libstdc\+\+|libc\+\+' | wc -l)" -eq 0 ]; then
+              echo 'The C++ library is statically linked.'
           else
-              echo 'libstdc++ is dynamically linked.'
+              echo 'The C++ library is dynamically linked.'
               exit 1
           fi
 
@@ -355,6 +357,7 @@ jobs:
         working-directory: ${{ runner.os == 'Windows' && format('{0}/{1}', env.BUILD_DIR, inputs.build_type) || env.BUILD_DIR }}
         env:
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          MSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           TSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
@@ -366,6 +369,7 @@ jobs:
         working-directory: ${{ runner.os == 'Windows' && format('{0}/{1}', env.BUILD_DIR, inputs.build_type) || env.BUILD_DIR }}
         env:
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          MSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           TSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
@@ -378,6 +382,7 @@ jobs:
         env:
           BUILD_NPROC: ${{ steps.nproc.outputs.nproc }}
           ASAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
+          MSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           TSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
           UBSAN_OPTIONS: ${{ env.SANITIZER_CONTINUE }}
         run: |
@@ -385,9 +390,9 @@ jobs:
           # Coverage builds are slower due to instrumentation; use fewer parallel jobs to avoid flakiness
           [ "$COVERAGE_ENABLED" = "true" ] && BUILD_NPROC=$((BUILD_NPROC - 2))
 
-          # Under TSan memory, not core count, is the ceiling: more than 4 jobs
+          # Under TSan and MSan memory, not core count, is the ceiling: more than 4 jobs
           # reach the OOM killer (exit 137) or lose contact with the runner.
-          [ "${TSAN_ENABLED}" = "true" ] && BUILD_NPROC=4
+          [ "${TSAN_ENABLED}" = "true" ] || [ "${MSAN_ENABLED}" = "true" ] && BUILD_NPROC=4
 
           # The resolver/preload workaround is only correct for the ASan build:
           # a regular build doesn't hit the __dn_expand interceptor bug, and must

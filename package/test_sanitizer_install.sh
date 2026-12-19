@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Test the installed package of a sanitizer build.
-# Usage: test_sanitizer_install.sh <asan|ubsan|tsan>
+# Usage: test_sanitizer_install.sh <asan|msan|tsan|ubsan>
 
 sanitizer="$1"
 work="$(mktemp -d)"
@@ -89,6 +89,7 @@ echo "The server stopped with status ${status}."
 source_file=src/xrpld/app/main/SanitizerSelfTest.cpp
 case "${sanitizer}" in
     asan) function=sanitizerSelfTestLeak type=leak variable=LSAN_OPTIONS ;;
+    msan) function=sanitizerSelfTestUninitialized ;;
     tsan) function=sanitizerSelfTestRace type=race variable=TSAN_OPTIONS ;;
     ubsan) function=sanitizerSelfTestOverflow type=signed-integer-overflow variable=UBSAN_OPTIONS ;;
     *)
@@ -97,7 +98,7 @@ case "${sanitizer}" in
         ;;
 esac
 
-# The pattern matches "#1 0x1 in f() /a.cpp:1" (ASan, UBSan) and
+# The pattern matches "#1 0x1 in f() /a.cpp:1" (ASan, MSan, UBSan) and
 # "#1 f() /a.cpp:1 (xrpld+0x1)" (TSan).
 frame="^ +#[0-9]+ .*${function}.* /[^ ]*${source_file}:[0-9]+"
 # 'xrpld --sanitizer' prints this line when the self-test returns.
@@ -121,6 +122,15 @@ fi
 # fails.
 if ((status == 0)) || { [[ "${sanitizer}" != asan ]] && grep -F "${returned}" "${work}/report.log" >/dev/null; }; then
     fail "The self-test did not stop at the finding (status ${status})." "${work}/report.log"
+fi
+
+if [[ "${sanitizer}" == msan ]]; then
+    # MSan has no suppressions, so no suppression run follows that fails if the
+    # self-test crashed.
+    if ! grep -q 'MemorySanitizer: use-of-uninitialized-value' "${work}/report.log"; then
+        fail "The report is not a use of an uninitialized value." "${work}/report.log"
+    fi
+    exit 0
 fi
 
 for template in "${function}" "${source_file}"; do

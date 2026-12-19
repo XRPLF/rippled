@@ -10,7 +10,7 @@
 # A crash is "==1==ERROR: <name>Sanitizer: SEGV on unknown address 0x1 ...".
 # shellcheck disable=SC2034  # The scripts that source this file use the variables.
 pattern='(ERROR|WARNING): [A-Za-z]+Sanitizer: |:[0-9]+:[0-9]+: runtime error: '
-# ThreadSanitizer prints this line when it starts the process again with a
-# fixed address space layout. It is not a finding.
+# ThreadSanitizer and MemorySanitizer print this line when they start the
+# process again with a fixed address space layout. It is not a finding.
 # shellcheck disable=SC2034
-not_a_report='ThreadSanitizer: memory layout is incompatible'
+not_a_report='Sanitizer: memory layout is incompatible'

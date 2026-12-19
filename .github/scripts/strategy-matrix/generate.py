@@ -48,6 +48,7 @@ _SANITIZER_SUFFIX: dict[str, str] = {
     "address": "asan",
     "undefinedbehavior": "ubsan",
     "thread": "tsan",
+    "memory": "msan",
 }
 
 

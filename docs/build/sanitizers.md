@@ -2,11 +2,13 @@
 
 # Sanitizer Configuration for Xrpld
 
-This document explains how to properly configure and run sanitizers (`AddressSanitizer`, `UndefinedBehaviorSanitizer`, `ThreadSanitizer`) with the xrpld project.
+This document explains how to properly configure and run sanitizers (`AddressSanitizer`,
+`UndefinedBehaviorSanitizer`, `ThreadSanitizer`, `MemorySanitizer`) with the xrpld project.
 Corresponding suppression files are located in the `sanitizers/suppressions` directory.
 
 > [!CAUTION]
 > Do not mix Address and Thread sanitizers - they are incompatible.
+> Memory sanitizer cannot be mixed with either of them, and it needs Clang on Linux.
 > Also, we don't yet support MSVC sanitizers, so this is only for Clang/GCC builds.
 > Sanitizer builds use the system allocator, so they cannot enable the
 > [`jemalloc`](../../BUILD.md#jemalloc) option.
@@ -22,6 +24,7 @@ Corresponding suppression files are located in the `sanitizers/suppressions` dir
     - [ThreadSanitizer (TSan)](#threadsanitizer-tsan)
     - [LeakSanitizer (LSan)](#leaksanitizer-lsan)
     - [UndefinedBehaviorSanitizer (UBSan)](#undefinedbehaviorsanitizer-ubsan)
+    - [MemorySanitizer (MSan)](#memorysanitizer-msan)
     - [Self-test of a sanitizer build](#self-test-of-a-sanitizer-build)
   - [Suppression Files](#suppression-files)
     - [`asan.supp`](#asansupp)
@@ -61,7 +64,7 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > so a system GCC needs the static runtime libraries installed.
    > Combining UBSan with ASan or TSan keeps the shared runtimes.
 
-4. Optionally, set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
+4. Optionally, set `ASAN_OPTIONS`, `LSAN_OPTIONS`, `MSAN_OPTIONS`, `UBSAN_OPTIONS` and `TSAN_OPTIONS` environment variables to configure sanitizer behavior when running executables. [More details below](#running-tests-with-sanitizers).
 
    > [!NOTE]
    > Every executable has the `runtime-*-options.txt` options and the `*.supp` suppressions of its sanitizers compiled in,
@@ -104,6 +107,7 @@ The options that are compiled into a binary decide what a finding that is not su
 | -------------------------- | -------------------- | -------------------- |
 | AddressSanitizer           | `halt_on_error=true` | stops with status 1  |
 | UndefinedBehaviorSanitizer | `halt_on_error=true` | stops with status 1  |
+| MemorySanitizer            | `halt_on_error=true` | stops with status 1  |
 | ThreadSanitizer            | `halt_on_error=true` | stops with status 66 |
 
 In a Clang build that also has ThreadSanitizer, an UndefinedBehaviorSanitizer finding gives status 66.
@@ -111,16 +115,18 @@ In a Clang build that also has ThreadSanitizer, an UndefinedBehaviorSanitizer fi
 LeakSanitizer reports a leak when the process exits, and the AddressSanitizer option then makes
 the exit status 1.
 
-To continue after a finding, set `halt_on_error=false` in `ASAN_OPTIONS`, `UBSAN_OPTIONS` or
-`TSAN_OPTIONS`.
-AddressSanitizer can continue because the build has `-fsanitize-recover=address`.
+To continue after a finding, set `halt_on_error=false` in `ASAN_OPTIONS`, `MSAN_OPTIONS`,
+`UBSAN_OPTIONS` or `TSAN_OPTIONS`.
+AddressSanitizer and MemorySanitizer can continue because the builds have
+`-fsanitize-recover=address` and `-fsanitize-recover=memory`.
 A process that continues exits with status 0 if nothing else fails, so read its output.
-A ThreadSanitizer process that continues exits with status 66 at its end.
+A ThreadSanitizer process that continues exits with status 66 at its end, and a MemorySanitizer
+process with status 1.
 After a first AddressSanitizer finding, memory can be damaged, so a later report or failure of the
 same process can be a consequence of the first one.
 
 CI continues. The test steps of `reusable-build-test-config.yml` set
-`halt_on_error=0:exitcode=0:abort_on_error=1` in the three variables. A test program then continues
+`halt_on_error=0:exitcode=0:abort_on_error=1` in the four variables. A test program then continues
 after a finding and exits with status 0, so that the later test steps run and one run shows the
 findings of all of them. A crash still fails its test step. A test step stops before report 101, so
 that a finding in common code does not give a very long run. After the tests,
@@ -164,8 +170,8 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 > though it does report races.
 
 > [!TIP]
-> The build defines `XRPL_ASAN`, `XRPL_TSAN` or `XRPL_UBSAN` per active
-> sanitizer (`address`, `thread` or `undefinedbehavior`). Test them with
+> The build defines `XRPL_ASAN`, `XRPL_TSAN`, `XRPL_UBSAN` or `XRPL_MSAN` per
+> active sanitizer (`address`, `thread`, `undefinedbehavior` or `memory`). Test them with
 > `#ifdef` inside a test body to skip a check that only applies under one
 > sanitizer, so every build still compiles the test.
 
@@ -183,16 +189,67 @@ More details [here](https://github.com/google/sanitizers/wiki/AddressSanitizerLe
 
 More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html).
 
+### MemorySanitizer (MSan)
+
+MSan reports a read of uninitialized memory. It treats memory that uninstrumented code wrote as
+uninitialized, so every library of the program must be instrumented. The `sanitizers` profile
+instruments the Conan dependencies. The build compiles OpenSSL and ed25519 without their
+assembly, because MSan cannot see the memory that this assembly writes. It compiles
+Boost.Filesystem without `statx`, because MSan does not intercept that call.
+
+> [!IMPORTANT]
+> The tests take approximately three hours with MSan. Thus the
+> `debian-clang-release-amd64-msan` CI config lists only the `schedule`,
+> `tag_sanitizers` and `workflow_dispatch` events, as the TSan config does, and the
+> `ubuntu-clang-debug-amd64-msan` config runs in the Weekly workflow and on a
+> manual run of the Trigger workflow. MSan does not run on a pull request or in
+> the merge queue.
+
+For the C++ standard library, the profile compiles with `msan-clang` and `msan-clang++`. These are
+`clang` and `clang++` with a libc++ that is built with MSan. The Nix dev shell `clang-msan` and the
+CI images have them (see [nix.md](./nix.md#choosing-a-different-compiler)). Install the
+dependencies in that shell:
+
+```bash
+nix develop .#clang-msan
+SANITIZERS=memory conan install .. --output-folder . \
+    --build missing --settings build_type=Debug --profile:all sanitizers
+```
+
+MSan has no runtime suppressions file. To skip instrumenting a file,
+add it under a `[memory]` section of [`sanitizer-ignorelist.txt`](#sanitizer-ignorelisttxt).
+
+The embedded tests use a lot of memory under MSan, because each test process records the origin of
+every uninitialized value. Use few jobs. CI uses 4.
+
+For the same reason, the compiled-in options keep 5 frames of the stack of each heap allocation
+(`malloc_context_size=5`), where the MSan default is 20. Only the "created by a heap allocation"
+part of a report is shorter. To get the full stack of that part, run the test again with
+`MSAN_OPTIONS=malloc_context_size=20`. No new build is necessary.
+
+```bash
+# Run tests
+./xrpld --unittest --unittest-jobs=4
+```
+
+More details [here](https://clang.llvm.org/docs/MemorySanitizer.html).
+
+> [!NOTE]
+> The `hello_world` Rust crate is not instrumented, so the C++ test that reads the string it
+> returns gives a report under MSan. Pass `-Drust=OFF`, as the MSan configs of CI do, until the
+> crates are built with MSan.
+
 ### Self-test of a sanitizer build
 
 The `xrpld` binary of a sanitizer build has the hidden option `--sanitizer`. With it, `xrpld`
 causes one finding for each sanitizer of the build, in this order, and then exits:
 
-| Sanitizer                  | Finding                                            | Function                    | Suppression               |
-| -------------------------- | -------------------------------------------------- | --------------------------- | ------------------------- |
-| ThreadSanitizer            | a data race                                        | `sanitizerSelfTestRace`     | `race`                    |
-| AddressSanitizer           | a memory leak, which LeakSanitizer reports at exit | `sanitizerSelfTestLeak`     | `leak`, in `LSAN_OPTIONS` |
-| UndefinedBehaviorSanitizer | a signed integer overflow                          | `sanitizerSelfTestOverflow` | `signed-integer-overflow` |
+| Sanitizer                  | Finding                                            | Function                         | Suppression               |
+| -------------------------- | -------------------------------------------------- | -------------------------------- | ------------------------- |
+| ThreadSanitizer            | a data race                                        | `sanitizerSelfTestRace`          | `race`                    |
+| AddressSanitizer           | a memory leak, which LeakSanitizer reports at exit | `sanitizerSelfTestLeak`          | `leak`, in `LSAN_OPTIONS` |
+| MemorySanitizer            | a read of an uninitialized value                   | `sanitizerSelfTestUninitialized` | none                      |
+| UndefinedBehaviorSanitizer | a signed integer overflow                          | `sanitizerSelfTestOverflow`      | `signed-integer-overflow` |
 
 `xrpld` then prints `The sanitizer self-test returned.`, unless a sanitizer stopped the process at
 its finding. The report of LeakSanitizer comes after this line.
@@ -210,6 +267,8 @@ TSAN_OPTIONS=suppressions=/tmp/test.supp ./xrpld --sanitizer
   `UBSAN_OPTIONS=halt_on_error=false`.
 - ThreadSanitizer stops the process at its finding. A build with `thread,undefinedbehavior`
   shows the overflow only with `TSAN_OPTIONS=halt_on_error=false`.
+- MemorySanitizer stops the process at its finding. A build with `memory,undefinedbehavior`
+  shows the overflow only with `MSAN_OPTIONS=halt_on_error=false`.
 
 A sanitizer names a function or a file, and applies a suppression that names one, only with the
 debug info of the binary. A GCC build reads the debug info in the process. A Clang build also

@@ -264,7 +264,7 @@ jobs:
       # Docker Hub is public, so it only gets builds whose packages are public:
       # those of a public codebase, and stable releases.
       # The Antithesis registry is private, so it gets every build.
-      # The nightly run has 'publish: true' for the TSan package only, so it
+      # The nightly run has 'publish: true' for the TSan and MSan packages only, so it
       # pushes no image.
       - name: Decide whether to push
         env:

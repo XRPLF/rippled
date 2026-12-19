@@ -106,6 +106,14 @@
         "events": ["weekly", "workflow_dispatch"],
         "sanitizers": ["thread"]
       },
+      {
+        "compiler": ["clang"],
+        "build_type": ["Debug"],
+        "arch": ["amd64"],
+        "events": ["weekly", "workflow_dispatch"],
+        "sanitizers": ["memory"],
+        "extra_cmake_args": "-Drust=OFF"
+      },
 
       {
         "compiler": ["clang"],
@@ -214,6 +222,15 @@
         ],
         "sanitizers": ["address", "undefinedbehavior"],
         "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON",
+        "package": {}
+      },
+      {
+        "compiler": ["clang"],
+        "build_type": ["Release"],
+        "arch": ["amd64"],
+        "events": ["schedule", "tag_sanitizers", "workflow_dispatch"],
+        "sanitizers": ["memory"],
+        "extra_cmake_args": "-Dvalidator_keys=ON -Dassert=ON -Drust=OFF",
         "package": {}
       },
       {
