@@ -579,84 +579,85 @@ public:
         return none;
     }
 
-    std::vector<std::pair<std::shared_ptr<Slot>, std::vector<Endpoint>>>
-    buildEndpointsForPeers()
+    /**
+     * Begin a round of endpoint broadcasts, if one is due.
+     *
+     * A round is due once every tuning::kSecondsPerMessage. When this returns
+     * `true` the caller should call buildEndpointsForPeer once for each of its
+     * active peers and send each peer the endpoints returned for it.
+     *
+     * @return `true` if a new round has begun, `false` if none is due yet.
+     */
+    [[nodiscard]] bool
+    beginBroadcast()
     {
-        std::vector<std::pair<std::shared_ptr<Slot>, std::vector<Endpoint>>> result;
-
         std::scoped_lock const _(lock);
 
-        ClockType::time_point const now = clock.now();
-        if (whenBroadcast <= now)
+        auto const now = clock.now();
+
+        if (now < whenBroadcast)
+            return false;
+
+        whenBroadcast = now + tuning::kSecondsPerMessage;
+
+        // Shuffled once per round, not once per peer: within a round, each
+        // endpoint handed out moves to the back of its hop list, so that
+        // successive peers are offered different endpoints first.
+        livecache.hops.shuffle();
+        return true;
+    }
+
+    /**
+     * Build the set of endpoints to send to one peer in the current round.
+     *
+     * @return The endpoints to send, which is empty if the slot is not active
+     *         or if there is nothing suitable to send to it.
+     */
+    [[nodiscard]] std::vector<Endpoint>
+    buildEndpointsForPeer(SlotImp::Ptr const& slot)
+    {
+        std::scoped_lock const _(lock);
+
+        if (slot->state() != Slot::State::Active)
+            return {};
+
+        SlotHandouts h(slot);
+
+        /* VFALCO NOTE
+            This is a temporary measure. Once we know our own IP
+            address, the correct solution is to put it into the Livecache
+            at hops 0, and go through the regular handout path. This way
+            we avoid handing our address out too frequently, which this code
+            suffers from.
+        */
+        // Add an entry for ourselves if:
+        // 1. We want incoming
+        // 2. We have slots
+        // 3. We haven't failed the firewalled test
+        //
+        if (config_.wantIncoming && counts_.inMax() > 0)
         {
-            std::vector<SlotHandouts> targets;
-
-            {
-                // build list of active slots
-                std::vector<SlotImp::Ptr> activeSlots;
-                activeSlots.reserve(slots.size());
-                std::ranges::for_each(slots, [&activeSlots](Slots::value_type const& value) {
-                    if (value.second->state() == Slot::State::Active)
-                        activeSlots.emplace_back(value.second);
-                });
-                std::shuffle(activeSlots.begin(), activeSlots.end(), defaultPrng());
-
-                // build target vector
-                targets.reserve(activeSlots.size());
-                std::ranges::for_each(activeSlots, [&targets](SlotImp::Ptr const& slot) {
-                    targets.emplace_back(slot);
-                });
-            }
-
-            /* VFALCO NOTE
-                This is a temporary measure. Once we know our own IP
-                address, the correct solution is to put it into the Livecache
-                at hops 0, and go through the regular handout path. This way
-                we avoid handing our address out too frequently, which this code
-                suffers from.
-            */
-            // Add an entry for ourselves if:
-            // 1. We want incoming
-            // 2. We have slots
-            // 3. We haven't failed the firewalled test
-            //
-            if (config_.wantIncoming && counts_.inMax() > 0)
-            {
-                Endpoint ep;
-                ep.hops = 0;
-                // we use the unspecified (0) address here because the value is
-                // irrelevant to recipients. When peers receive an endpoint
-                // with 0 hops, they use the socket remote_addr instead of the
-                // value in the message. Furthermore, since the address value
-                // is ignored, the type/version (ipv4 vs ipv6) doesn't matter
-                // either. ipv6 has a slightly more compact string
-                // representation of 0, so use that for self entries.
-                ep.address =
-                    beast::ip::Endpoint(beast::ip::AddressV6()).atPort(config_.listeningPort);
-                for (auto& t : targets)
-                    t.insert(ep);
-            }
-
-            // build sequence of endpoints by hops
-            livecache.hops.shuffle();
-            handout(targets.begin(), targets.end(), livecache.hops.begin(), livecache.hops.end());
-
-            // broadcast
-            for (auto const& t : targets)
-            {
-                SlotImp::Ptr const& slot = t.slot();
-                auto const& list = t.list();
-                beast::WrappedSink sink{journal.sink(), slot->prefix()};
-                beast::Journal const journal{sink};
-                JLOG(journal.trace()) << "Logic sending " << list.size()
-                                      << ((list.size() == 1) ? " endpoint" : " endpoints");
-                result.emplace_back(slot, list);
-            }
-
-            whenBroadcast = now + tuning::kSecondsPerMessage;
+            Endpoint ep;
+            ep.hops = 0;
+            // we use the unspecified (0) address here because the value is
+            // irrelevant to recipients. When peers receive an endpoint
+            // with 0 hops, they use the socket remote_addr instead of the
+            // value in the message. Furthermore, since the address value
+            // is ignored, the type/version (ipv4 vs ipv6) doesn't matter
+            // either. ipv6 has a slightly more compact string
+            // representation of 0, so use that for self entries.
+            ep.address = beast::ip::Endpoint(beast::ip::AddressV6()).atPort(config_.listeningPort);
+            h.insert(ep);
         }
 
-        return result;
+        handout(&h, (&h) + 1, livecache.hops.begin(), livecache.hops.end());
+
+        beast::WrappedSink sink{journal.sink(), slot->prefix()};
+        beast::Journal const journal{sink};
+        JLOG(journal.trace()) << "Logic sending " << h.list().size()
+                              << ((h.list().size() == 1) ? " endpoint" : " endpoints");
+
+        return std::move(h.list());
     }
 
     void

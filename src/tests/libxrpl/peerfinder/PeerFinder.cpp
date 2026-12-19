@@ -772,16 +772,23 @@ TEST_F(PeerFinderTest, builds_endpoint_messages_and_redirects_from_livecache)
     ASSERT_NE(slot, nullptr);
     EXPECT_EQ(result, Result::Success);
     ASSERT_TRUE(logic.onConnected(slot, endpoint("65.0.0.1:10001")));
+
+    // A slot that is not yet active is never sent endpoints.
+    EXPECT_TRUE(logic.buildEndpointsForPeer(slot).empty());
+
     PublicKey const publicKey(randomKeyPair(KeyType::Secp256k1).first);
     ASSERT_EQ(logic.activate(slot, publicKey, false), Result::Success);
 
-    auto const messages = logic.buildEndpointsForPeers();
-    ASSERT_EQ(messages.size(), 1u);
-    auto const& sent = messages.front().second;
+    ASSERT_TRUE(logic.beginBroadcast());
+    auto const sent = logic.buildEndpointsForPeer(slot);
     EXPECT_TRUE(std::ranges::any_of(sent, [](Endpoint const& ep) { return ep.hops == 0; }));
     EXPECT_TRUE(
         std::ranges::any_of(sent, [&live](Endpoint const& ep) { return ep.address == live; }));
-    EXPECT_TRUE(logic.buildEndpointsForPeers().empty());
+
+    // The next round is not due until kSecondsPerMessage has elapsed.
+    EXPECT_FALSE(logic.beginBroadcast());
+    clock.advance(tuning::kSecondsPerMessage);
+    EXPECT_TRUE(logic.beginBroadcast());
 
     auto const redirects = logic.redirect(slot);
     EXPECT_FALSE(redirects.empty());

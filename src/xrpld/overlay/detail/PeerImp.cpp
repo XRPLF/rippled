@@ -243,7 +243,6 @@ PeerImp::~PeerImp()
     overlay_.deletePeer(id_);
     overlay_.onPeerDeactivate(id_);
     overlay_.peerFinder().onClosed(slot_);
-    overlay_.remove(slot_);
 
     if (inCluster)
     {
@@ -513,6 +512,24 @@ PeerImp::reserveRelayedSendQueueBytes(std::size_t const bytes)
 {
     return reserveSendQueueBytesUnless(
         bytes, [](std::size_t const reserved) { return reserved >= tuning::kDropSendQueueBytes; });
+}
+
+void
+PeerImp::sendEndpoints(std::vector<peer_finder::Endpoint> const& endpoints)
+{
+    protocol::TMEndpoints tm;
+    tm.set_version(2);
+
+    for (auto const& ep : endpoints)
+    {
+        auto& tme2 = *tm.add_endpoints_v2();
+        tme2.set_endpoint(ep.address.toString());
+        tme2.set_hops(ep.hops);
+    }
+
+    // Only send it if not empty
+    if (!tm.endpoints_v2().empty())
+        send(std::make_shared<Message>(tm, protocol::mtENDPOINTS));
 }
 
 void
