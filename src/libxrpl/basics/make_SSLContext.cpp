@@ -20,6 +20,7 @@
 #include <openssl/x509v3.h>
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <ctime>
 #include <exception>
@@ -45,9 +46,9 @@ namespace openssl::detail {
  *   keys) that gets relayed to the server anyways over these RPCs.
  *
  * @note If you increase the number of bits you need to generate new
- *       default DH parameters and update defaultDH  accordingly.
+ *       default DH parameters and update kDefaultDh accordingly.
  */
-int gDefaultRsaKeyBits = 2048;
+constexpr std::size_t kDefaultRsaKeyBits = 2048;
 
 /**
  * The default DH parameters.
@@ -60,7 +61,7 @@ int gDefaultRsaKeyBits = 2048;
  * via the config file at this time.
  *
  * @note If you increase the number of bits you need to update
- *       defaultRSAKeyBits accordingly.
+ *       kDefaultRsaKeyBits accordingly.
  */
 static constexpr char kDefaultDh[] =
     "-----BEGIN DH PARAMETERS-----\n"
@@ -89,41 +90,24 @@ static constexpr char kDefaultDh[] =
  */
 std::string const kDefaultCipherList = "TLSv1.2:!CBC:!DSS:!PSK:!eNULL:!aNULL";
 
+/**
+ * Configure a TLS context with an ephemeral self-signed RSA certificate.
+ *
+ * The key and the certificate are generated once per process and shared by all contexts.
+ *
+ * @param context The TLS context to configure.
+ */
 static void
 initAnonymous(boost::asio::ssl::context& context)
 {
     using namespace openssl;
 
-    static auto kDefaultRsa = [] {
-        BIGNUM* bn = BN_new();
-        BN_set_word(bn, RSA_F4);
-
-        auto rsa = RSA_new();
-
-        if (!rsa)
-            logicError("RSA_new failed");
-
-        if (RSA_generate_key_ex(rsa, gDefaultRsaKeyBits, bn, nullptr) != 1)
-            logicError("RSA_generate_key_ex failure");
-
-        BN_clear_free(bn);
-
-        return rsa;
-    }();
-
+    // The key uses the default public exponent 65537 (RSA_F4).
     static auto kDefaultEphemeralPrivateKey = [] {
-        auto pkey = EVP_PKEY_new();
+        auto pkey = EVP_RSA_gen(kDefaultRsaKeyBits);
 
-        if (!pkey)
-            logicError("EVP_PKEY_new failed");
-
-        // We need to up the reference count of here, since we are retaining a
-        // copy of the key for (potential) reuse.
-        if (RSA_up_ref(kDefaultRsa) != 1)
-            logicError("EVP_PKEY_assign_RSA: incrementing reference count failed");
-
-        if (!EVP_PKEY_assign_RSA(pkey, kDefaultRsa))
-            logicError("EVP_PKEY_assign_RSA failed");
+        if (pkey == nullptr)
+            logicError("EVP_RSA_gen failed");
 
         return pkey;
     }();
@@ -149,11 +133,11 @@ initAnonymous(boost::asio::ssl::context& context)
 
         buf[ret] = 0;
 
-        if (ASN1_TIME_set_string_X509(X509_get_notBefore(x509), buf) != 1)
+        if (ASN1_TIME_set_string_X509(X509_getm_notBefore(x509), buf) != 1)
             logicError("Unable to set certificate validity date");
 
         // And make it valid for two years
-        X509_gmtime_adj(X509_get_notAfter(x509), 2 * 365 * 24 * 60 * 60);
+        X509_gmtime_adj(X509_getm_notAfter(x509), 2 * 365 * 24 * 60 * 60);
 
         // Set a serial number
         if (auto b = BN_new(); b != nullptr)
