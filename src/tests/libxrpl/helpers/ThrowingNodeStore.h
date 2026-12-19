@@ -225,7 +225,7 @@ private:
                 if (failure == Failure::Other)
                 {
                     // The type is not a std::exception on purpose, to reach a catch-all handler.
-                    // NOLINTNEXTLINE(bugprone-std-exception-baseclass, hicpp-exception-baseclass)
+                    // NOLINTNEXTLINE(bugprone-std-exception-baseclass)
                     throw NotAnException{};
                 }
                 Throw<std::runtime_error>("ThrowingBackendFactory: the read failed");
