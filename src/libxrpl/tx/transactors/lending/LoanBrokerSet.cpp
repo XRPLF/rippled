@@ -5,7 +5,7 @@
 #include <xrpl/beast/utility/Zero.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/View.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/LendingHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/ledger/helpers/VaultHelpers.h>
@@ -28,6 +28,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace xrpl {
@@ -308,7 +309,7 @@ LoanBrokerSet::doApply()
         auto const vaultAsset = sleVault->at(sfAsset);
         auto const sequence = tx.getSeqProxy();
 
-        auto const owner = view.peek(keylet::account(accountID_));
+        AccountRootEntryW owner(accountID_, view, j_);
         if (!owner)
         {
             // This should be impossible
@@ -326,11 +327,12 @@ LoanBrokerSet::doApply()
 
         // Increases the owner count by two: one for the LoanBroker object, and
         // one for the pseudo-account.
-        increaseOwnerCount(view, owner, {}, 2, j_);
-        if (preFeeBalance_ < accountReserve(view, owner, j_))
+        owner.increaseOwnerCount(2);
+        if (preFeeBalance_ < owner.reserve())
             return tecINSUFFICIENT_RESERVE;
 
-        auto maybePseudo = createPseudoAccount(view, broker->key(), sfLoanBrokerID);
+        auto maybePseudo =
+            AccountRootEntryW::createPseudoAccount(view, broker->key(), sfLoanBrokerID, j_);
         if (!maybePseudo)
             return maybePseudo.error();  // LCOV_EXCL_LINE
         auto const& pseudo = *maybePseudo;
