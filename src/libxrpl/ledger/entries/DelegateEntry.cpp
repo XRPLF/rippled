@@ -113,8 +113,7 @@ DelegateEntry<ViewT>::removeFromLedger()
         // LCOV_EXCL_STOP
     }
 
-    decreaseOwnerCountForObject(
-        this->applyView(), sleOwner.mutableRawSle(), this->mutableRawSle(), 1, this->journal());
+    decreaseOwnerCountForObject(sleOwner, this->mutableRawSle(), 1);
 
     this->eraseFromView();
 

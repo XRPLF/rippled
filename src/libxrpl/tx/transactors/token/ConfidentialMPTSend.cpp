@@ -5,6 +5,7 @@
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/CredentialHelpers.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/ConfidentialTransfer.h>
@@ -167,7 +168,7 @@ ConfidentialMPTSend::preclaim(PreclaimContext const& ctx)
 
     // Check if destination account exists
     auto const destination = ctx.tx[sfDestination];
-    auto const sleDst = ctx.view.read(keylet::account(destination));
+    auto const sleDst = AccountRootEntryR(destination, ctx.view);
     if (!sleDst)
         return tecNO_TARGET;
 
@@ -309,9 +310,8 @@ ConfidentialMPTSend::doApply()
     auto const sleDestinationMPToken = view().peek(keylet::mptoken(mptIssuanceID, destination));
     auto const sleIssuance = view().read(keylet::mptokenIssuance(mptIssuanceID));
 
-    auto const sleDestAcct = view().read(keylet::account(destination));
-
-    if (!sleSenderMPToken || !sleDestinationMPToken || !sleIssuance || !sleDestAcct)
+    if (!sleSenderMPToken || !sleDestinationMPToken || !sleIssuance ||
+        !AccountRootEntryR::exists(view(), keylet::account(destination)))
     {
         // LCOV_EXCL_START
         UNREACHABLE(
