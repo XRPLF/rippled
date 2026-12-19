@@ -340,6 +340,7 @@ class PackagingEntry:
     package_type: str  # A value of PACKAGE_TYPES; drives the format-specific steps.
     package_variant: str  # Passed to build_pkg.py --variant; empty for xrpld.
     package_name: str  # The name it builds under, which the artifact globs use.
+    sanitizer: str  # A value of _SANITIZER_SUFFIX; empty for a build without one.
     publish: bool  # If false, the publish job of this run is a dry run.
 
 
@@ -431,8 +432,8 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
     rpm-build) is taken from the distro's archive rather than from nixpkgs.
 
     Two entries of one package type must not build the same package name. The
-    install-test and publish jobs download every package into one directory,
-    so one package would silently replace the other.
+    docker job downloads every package into one directory, so one package
+    would silently replace the other.
 
     @param linux The parsed linux.json.
     @param event The event to generate the packaging matrix for.
@@ -466,6 +467,7 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
                     package_type=PACKAGE_TYPES[distro],
                     package_variant=variant,
                     package_name=f"{BASE_NAME}-{variant}" if variant else BASE_NAME,
+                    sanitizer=_SANITIZER_SUFFIX.get(sanitizer, ""),
                     publish=publishes(cfg, event),
                 )
                 key = (entry.package_type, entry.package_name)
@@ -479,15 +481,28 @@ def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntr
     return entries
 
 
-def package_names_by_type(entries: list[PackagingEntry]) -> dict[str, list[str]]:
-    """The names of the packages in 'entries', keyed by format.
+def packages_by_type(entries: list[PackagingEntry]) -> dict[str, list[dict[str, str]]]:
+    """The name, the sanitizer and the build artifact of each package in
+    'entries', keyed by format.
 
     Derived from the packaging matrix rather than listed again, so the packages
     the install-test jobs look for are the packages that were built.
+
+    @param entries The packaging matrix.
+    @return Per format, one map per package, sorted by package name.
     """
     return {
         package_type: sorted(
-            {e.package_name for e in entries if e.package_type == package_type}
+            (
+                {
+                    "package_name": e.package_name,
+                    "sanitizer": e.sanitizer,
+                    "xrpld_artifact_name": e.xrpld_artifact_name,
+                }
+                for e in entries
+                if e.package_type == package_type
+            ),
+            key=lambda package: package["package_name"],
         )
         for package_type in PACKAGE_TYPES.values()
     }
@@ -595,8 +610,8 @@ if __name__ == "__main__":
         entries = expand_linux_packaging(LinuxFile.load(config_file(LINUX)), event)
         # One list per format, so each install-test job installs the packages its
         # own format produced.
-        for package_type, names in package_names_by_type(entries).items():
-            print(f"{package_type}_package_names={json.dumps(names)}")
+        for package_type, packages in packages_by_type(entries).items():
+            print(f"{package_type}_packages={json.dumps(packages)}")
         # An unlabeled pull request packages nothing, and GitHub Actions fails a
         # job whose strategy matrix has no entries, so the package job reads this
         # count and skips on zero.

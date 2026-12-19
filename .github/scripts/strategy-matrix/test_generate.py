@@ -25,7 +25,13 @@ CONFIGS = [c for cfgs in LINUX.configs.values() for c in cfgs] + [
     c for pf in PLATFORMS for c in pf.configs
 ]
 PACKAGE_WORKFLOW = g.THIS_DIR.parents[1] / "workflows" / "reusable-package.yml"
-BUILD_PKG = g.THIS_DIR.parents[2] / "package" / "build_pkg.py"
+INSTALL_WORKFLOW = (
+    g.THIS_DIR.parents[1] / "workflows" / "reusable-package-test-install.yml"
+)
+SRC_DIR = g.THIS_DIR.parents[2]
+BUILD_PKG = SRC_DIR / "package" / "build_pkg.py"
+SUPPRESSIONS_DIR = SRC_DIR / "sanitizers" / "suppressions"
+INSTALL_TEST = SRC_DIR / "package" / "test_sanitizer_install.sh"
 
 
 def downloaded_by_name() -> set[str]:
@@ -221,12 +227,39 @@ def test_sanitizer_build_packages_as_its_own_variant() -> None:
         image=IMAGES,
         configs={"debian": [linux_config(package={}, **sanitized)]},
     )
-    assert [e.package_name for e in g.expand_linux_packaging(linux, g.Event.TAG)] == [
+    entries = g.expand_linux_packaging(linux, g.Event.TAG)
+    assert [e.package_name for e in entries] == [
         "xrpld-gcc-release-asan",
         "xrpld-gcc-release-tsan",
         "xrpld-clang-release-asan",
         "xrpld-clang-release-tsan",
     ]
+    # The install test reads the sanitizer of a package from this list.
+    assert g.packages_by_type(entries) == {
+        "deb": [
+            {
+                "package_name": "xrpld-clang-release-asan",
+                "sanitizer": "asan",
+                "xrpld_artifact_name": "xrpld-debian-clang-release-amd64-asan",
+            },
+            {
+                "package_name": "xrpld-clang-release-tsan",
+                "sanitizer": "tsan",
+                "xrpld_artifact_name": "xrpld-debian-clang-release-amd64-tsan",
+            },
+            {
+                "package_name": "xrpld-gcc-release-asan",
+                "sanitizer": "asan",
+                "xrpld_artifact_name": "xrpld-debian-gcc-release-amd64-asan",
+            },
+            {
+                "package_name": "xrpld-gcc-release-tsan",
+                "sanitizer": "tsan",
+                "xrpld_artifact_name": "xrpld-debian-gcc-release-amd64-tsan",
+            },
+        ],
+        "rpm": [],
+    }
 
 
 def test_package_names_are_unique_per_format() -> None:
@@ -251,6 +284,79 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
     for event in EVENTS:
         for entry in packaged(event):
             assert entry.package_variant in build_pkg.VARIANTS, (event, entry)
+            # build_pkg.py packages a sanitizer build only as a DEB.
+            assert not entry.sanitizer or entry.package_type == "deb", (event, entry)
+
+
+def test_install_test_finds_the_package_and_its_sanitizer() -> None:
+    # The install test downloads the artifact that the package job uploads.
+    assert (
+        "name: ${{ matrix.xrpld_artifact_name }}-pkg\n" in PACKAGE_WORKFLOW.read_text()
+    )
+    assert (
+        "name: ${{ matrix.package.xrpld_artifact_name }}-pkg\n"
+        in INSTALL_WORKFLOW.read_text()
+    )
+    sanitizer_variants = load_build_pkg().SANITIZER_VARIANTS
+    checked = set()
+    for event in EVENTS:
+        for entry in g.expand_linux_packaging(LINUX, event):
+            is_sanitizer_variant = entry.package_variant in sanitizer_variants
+            assert bool(entry.sanitizer) == is_sanitizer_variant, (event, entry)
+            checked.add(entry.sanitizer)
+    assert checked == {"", *(name.lower() for name in sanitizer_variants.values())}
+
+
+def suppression_matches(template: str, text: str) -> bool:
+    """Tell if a sanitizer applies a suppression template to a text.
+
+    The template matches a part of the text. A '*' stands for any characters,
+    a '^' at the start for the start of the text and a '$' at the end for its
+    end.
+
+    @param template The template of a suppression.
+    @param text The text that the sanitizer compares it with.
+    @return True if the template matches the text.
+    """
+    pattern = ".*".join(re.escape(part) for part in template.strip("^$").split("*"))
+    if template.startswith("^"):
+        pattern = "^" + pattern
+    if template.endswith("$"):
+        pattern += "$"
+    return re.search(pattern, text) is not None
+
+
+def test_no_suppression_hides_the_self_test_of_a_sanitizer_build() -> None:
+    install = INSTALL_TEST.read_text()
+    path = re.search(r"^source_file=(\S+)$", install, re.MULTILINE)
+    assert path
+    source = (SRC_DIR / path.group(1)).read_text()
+    functions = re.findall(r"\bfunction=(\w+)", install)
+    assert functions
+    for function in functions:
+        assert f"\n{function}()\n" in source, function
+    # A sanitizer sees the source file with its absolute path, and a function
+    # with its namespace.
+    names = [
+        path.group(1),
+        str(SRC_DIR / path.group(1)),
+        "runSanitizerSelfTest",
+        *functions,
+        "xrpl::runSanitizerSelfTest()",
+        *(f"xrpl::(anonymous namespace)::{function}()" for function in functions),
+    ]
+
+    for file in sorted(SUPPRESSIONS_DIR.glob("*.supp")):
+        for line in file.read_text().splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            template = line.partition(":")[2].strip()
+            for name in names:
+                assert not suppression_matches(template, name), (file.name, line)
+    ignorelist = (SUPPRESSIONS_DIR / "sanitizer-ignorelist.txt").read_text()
+    for template in re.findall(r"^\w+:(\S+)", ignorelist, re.MULTILINE):
+        for name in names:
+            assert not suppression_matches(f"^{template}$", name), template
 
 
 def test_disabled_config_is_built_by_no_event() -> None:

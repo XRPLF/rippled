@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cspell:words topdir
+# cspell:words nostrip topdir
 """Build an RPM or Debian package from the pre-built xrpld and validator-keys binaries.
 
 The build tool for the chosen format has to be on PATH, so this runs in the
@@ -48,6 +48,9 @@ SANITIZER_VARIANTS = {
 # The flavours that can be built, '' being the plain xrpld package. A variant
 # needs a config in linux.json to be built by CI. See package/README.md.
 VARIANTS = ("", "assert", *SANITIZER_VARIANTS)
+
+# The package that installs llvm-symbolizer under that name.
+SANITIZER_SYMBOLIZER = "llvm"
 
 # Files both packaging systems consume, staged under the same names.
 STAGED_FROM_BUILD = ("xrpld", "validator-keys", "validator-keys-LICENSE")
@@ -137,10 +140,19 @@ def package_version(reported: str, channel: str) -> str:
 def render(template: Path, dest: Path, values: dict[str, str]) -> None:
     """Write template to dest with its @TOKEN@ placeholders substituted.
 
-    A token left without a value fails the build rather than reaching dpkg.
+    A token left without a value fails the build rather than reaching dpkg. A
+    token with an empty value that is alone on its line leaves no line.
+
+    @param template The template file.
+    @param dest The file to write.
+    @param values The value of each token, by token name.
+    @return None.
     """
     text = template.read_text()
     for token, value in values.items():
+        # A blank line would end the stanza.
+        if not value:
+            text = re.sub(rf"^@{token}@\n", "", text, flags=re.MULTILINE)
         text = text.replace(f"@{token}@", value)
 
     missing = sorted(set(TOKEN.findall(text)))
@@ -189,6 +201,19 @@ def strip_sanitizers(reported: str, variant: str) -> str:
     if not built:
         return reported
     return f"{version}+{'.'.join(tokens)}" if tokens else version
+
+
+def deb_build_options(variant: str) -> str:
+    """The DEB_BUILD_OPTIONS that a variant is built with.
+
+    A sanitizer names the functions and the lines of a report from the symbols
+    of the binary, so its package keeps them in the binary and has no -dbgsym
+    package.
+
+    @param variant The variant of the package.
+    @return "nostrip" for a sanitizer variant, or nothing.
+    """
+    return "nostrip" if variant in SANITIZER_VARIANTS else ""
 
 
 def check_binaries(build_dir: Path) -> None:
@@ -287,15 +312,27 @@ def build_rpm(build_dir: Path, *, version: str, pkg_release: str, variant: str) 
 
 
 def stage_debian(dest: Path, name: str) -> None:
-    """Stage the debian directory for the package name being built."""
+    """Stage the debian directory for the package name being built.
+
+    @param dest The debian directory in the staging directory.
+    @param name The name of the package.
+    @return None.
+    """
     source = SRC_DIR / "package" / "debian"
     shutil.copytree(
         source, dest, ignore=shutil.ignore_patterns("*.in", *DEBIAN_PKG_FILES)
     )
 
+    is_sanitizer = name.removeprefix(f"{BASE_NAME}-") in SANITIZER_VARIANTS
     values = {
         "PKG": name,
         "VARIANT_FIELDS": "" if name == BASE_NAME else DEB_VARIANT_FIELDS,
+        # A sanitizer package requires a symbolizer, and its binaries keep
+        # their symbols, which lintian reports.
+        "SANITIZER_DEPENDS": f" {SANITIZER_SYMBOLIZER}," if is_sanitizer else "",
+        "SANITIZER_LINTIAN_OVERRIDES": (
+            f"{name}: unstripped-binary-or-object [usr/bin/*]" if is_sanitizer else ""
+        ),
     }
     render(source / "control.in", dest / "control", values)
     render(source / "lintian-overrides.in", dest / f"{name}.lintian-overrides", values)
@@ -382,6 +419,11 @@ def main() -> None:
         "packaging, or point --build-dir at the directory holding them."
     )
 
+    assert package_type == "deb" or variant not in SANITIZER_VARIANTS, (
+        f"the {variant} variant can only be packaged as a DEB: xrpld.spec "
+        "strips the binary and does not require a symbolizer."
+    )
+
     check_binaries(build_dir)
     reported = read_version(build_dir / "xrpld")
     # Only the package version drops the sanitizer's metadata: the changelog
@@ -391,6 +433,8 @@ def main() -> None:
 
     # rpmbuild and dpkg-buildpackage both honour this for file timestamps.
     os.environ["SOURCE_DATE_EPOCH"] = str(epoch)
+    if options := deb_build_options(variant):
+        os.environ["DEB_BUILD_OPTIONS"] = options
 
     # Remove both build trees, because a package left from an earlier build would
     # otherwise be picked up and published alongside this one.

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
+# cspell:words nostrip
 """
-Tests for build_pkg.py: the version a sanitizer package gets, the sanitizer
-names it removes against those that cmake/Settings.cmake defines, and
-the check that a variant names the sanitizer of the binary.
+Tests for build_pkg.py.
 
 Run directly (no test framework needed):
     ./package/test_build_pkg.py
@@ -12,6 +11,8 @@ or under pytest:
 
 import re
 import sys
+import tempfile
+from pathlib import Path
 
 import build_pkg as b
 
@@ -79,6 +80,36 @@ def test_variant_names_the_sanitizer_of_the_binary() -> None:
     for name in REPORTED.values():
         for variant in ("", "assert"):
             assert not accepted(f"3.5.0-b1+{name}", variant), (name, variant)
+
+
+def test_only_a_sanitizer_package_depends_on_a_symbolizer() -> None:
+    always = {"ca-certificates", "${shlibs:Depends}", "${misc:Depends}"}
+    for variant in b.VARIANTS:
+        name = b.package_name(variant)
+        with tempfile.TemporaryDirectory() as directory:
+            staged = Path(directory) / "debian"
+            b.stage_debian(staged, name)
+            control = (staged / "control").read_text()
+            overrides = (staged / f"{name}.lintian-overrides").read_text()
+
+        # A second blank line would end the binary stanza early.
+        assert control.count("\n\n") == 1, variant
+
+        depends = re.search(r"^Depends:\n((?: .*\n)+)", control, re.MULTILINE)
+        assert depends, variant
+        added = {entry.strip() for entry in depends.group(1).split(",")} - always
+        # The names are literal, so that a wrong name in build_pkg.py fails.
+        expected = {"llvm"} if variant in b.SANITIZER_VARIANTS else set()
+        assert added == expected, (variant, added)
+        # Its binaries keep their symbols, which lintian reports.
+        unstripped = f"{name}: unstripped-binary-or-object [usr/bin/*]\n"
+        assert (unstripped in overrides) == (variant in b.SANITIZER_VARIANTS), variant
+
+
+def test_only_a_sanitizer_package_keeps_its_symbols() -> None:
+    for variant in b.VARIANTS:
+        expected = "nostrip" if variant in b.SANITIZER_VARIANTS else ""
+        assert b.deb_build_options(variant) == expected, variant
 
 
 def main() -> int:

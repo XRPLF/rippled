@@ -1,4 +1,4 @@
-<!-- cspell:words conffiles seccomp -->
+<!-- cspell:words conffiles nostrip seccomp -->
 
 # Linux Packaging
 
@@ -44,8 +44,8 @@ names a flavour of the package (see
 [Package variants](#package-variants)), and CI passes it as `--variant`. A
 config with a sanitizer has no `variant`: the generator names it after the
 compiler, the build type and the sanitizer of the build. The generator fails
-when two configs build the same package name in one format, since the jobs
-that install and publish the packages download them all into one directory.
+when two configs build the same package name in one format, since the `docker`
+job downloads all the packages into one directory.
 
 | Package type | Image (`image.package` in `linux.json`)          | Tools required                                                 |
 | ------------ | ------------------------------------------------ | -------------------------------------------------------------- |
@@ -100,15 +100,21 @@ which both publish it, and on a manual run of that workflow, which does not.
 
 A sanitizer variant names the compiler, the build type and the sanitizer of its
 build, because a different compiler or build type reports different findings.
-There is no call for variants on RHEL-based distributions, but the RPM side
-works the same way if one is added.
+There is no call for variants on RHEL-based distributions, and `build_pkg.py`
+refuses a sanitizer variant as an RPM, because `xrpld.spec` strips the binary
+and does not require a symbolizer.
 
 A sanitizer binary has the runtime options and the suppressions that CI runs
 its tests with compiled in (see `cmake/shared/Sanitizers.cmake`), so an installed
 package needs no extra files or environment. Its install test fails on any
 sanitizer report from `xrpld --version`, and then runs
 [`test_sanitizer_install.sh`](test_sanitizer_install.sh), which starts the
-server.
+server and runs the self-test `xrpld --sanitizer`.
+
+A sanitizer package keeps the debug symbols in its binaries
+(`DEB_BUILD_OPTIONS=nostrip`), so it has no `-dbgsym` package, and it depends
+on `llvm` (`@SANITIZER_DEPENDS@` of `debian/control.in`), see
+[the sanitizer documentation](../docs/build/sanitizers.md#self-test-of-a-sanitizer-build).
 
 `docs/build/sanitizers.md` describes what the binaries report and how to read
 it. A TSan binary re-executes itself with ASLR disabled when the kernel's address
@@ -153,7 +159,8 @@ Caller workflows (`on-pr.yml`, `on-tag.yml`, `on-trigger.yml`) call
 
 1. `package` fans out one job per config carrying a `package` map, building and
    signing in its packaging image, and uploading `<config>-pkg` alongside
-   `<config>-pkg-debug` for the much larger debug symbols.
+   `<config>-pkg-debug` for the much larger debug symbols, which a sanitizer
+   package does not have.
 2. `test-install-deb` and `test-install-rpm` call
    [`reusable-package-test-install.yml`](../.github/workflows/reusable-package-test-install.yml)
    with their format's package names and distro images, installing each package
@@ -415,9 +422,11 @@ the flavours in `VARIANTS`; see [Package variants](#package-variants). The RPM
 path passes it to the spec as the `pkg_variant` macro, which suffixes `Name` and
 adds the `Conflicts`/`Provides` pair. Debian control files have no conditionals, so the DEB path renders
 `debian/control.in` and `debian/lintian-overrides.in` instead, substituting
-`@PKG@` with the package name and `@VARIANT_FIELDS@` with the
-`Conflicts`/`Replaces`/`Provides` block, empty for the plain package; a token
-with no value fails the build rather than reaching dpkg. The files debhelper
+`@PKG@` with the package name, `@VARIANT_FIELDS@` with the
+`Conflicts`/`Replaces`/`Provides` block, empty for the plain package, and
+`@SANITIZER_DEPENDS@` and `@SANITIZER_LINTIAN_OVERRIDES@` with the dependencies
+and the lintian override that only a sanitizer variant has;
+a token with no value fails the build rather than reaching dpkg. The files debhelper
 keys by package name (`docs`, `links`, and the units) are staged under that same
 name. The paths inside the package are unchanged either way, so `debian/rules`
 reads its package name from `dh_listpackages` and names the unit, sysusers,
@@ -482,7 +491,8 @@ service restart.
    because of `sysconf`, locking out distros the binaries run on. A check fails
    the build if either binary outgrows `LIBC_MIN`.
 
-7. Output: `debbuild/*.deb`, the binary package and the `-dbgsym` package.
+7. Output: `debbuild/*.deb`, the binary package and, except for a sanitizer
+   variant, the `-dbgsym` package.
    Debian gives dbgsym packages a `.deb` extension; only Ubuntu uses `.ddeb`.
 
 ## Post-build verification
@@ -497,7 +507,8 @@ rpm -qlp rpmbuild/RPMS/x86_64/*.rpm
 ```
 
 `lintian` still reports `embedded-library zlib`, `no-manual-page` and
-`initial-upload-closes-no-bugs`; only the `/usr/local` tags are overridden.
+`initial-upload-closes-no-bugs`; only the `/usr/local` tags are overridden,
+and `unstripped-binary-or-object` for a sanitizer variant.
 
 ## Reproducibility
 

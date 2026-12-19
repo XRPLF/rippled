@@ -21,6 +21,7 @@ Corresponding suppression files are located in the `sanitizers/suppressions` dir
     - [ThreadSanitizer (TSan)](#threadsanitizer-tsan)
     - [LeakSanitizer (LSan)](#leaksanitizer-lsan)
     - [UndefinedBehaviorSanitizer (UBSan)](#undefinedbehaviorsanitizer-ubsan)
+    - [Self-test of a sanitizer build](#self-test-of-a-sanitizer-build)
   - [Suppression Files](#suppression-files)
     - [`asan.supp`](#asansupp)
     - [`lsan.supp`](#lsansupp)
@@ -150,6 +151,42 @@ More details [here](https://github.com/google/sanitizers/wiki/AddressSanitizerLe
 ### UndefinedBehaviorSanitizer (UBSan)
 
 More details [here](https://clang.llvm.org/docs/undefinedbehaviorSanitizer.html).
+
+### Self-test of a sanitizer build
+
+The `xrpld` binary of a sanitizer build has the hidden option `--sanitizer`. With it, `xrpld`
+causes one finding for each sanitizer of the build, in this order, and then exits:
+
+| Sanitizer                  | Finding                                            | Function                    | Suppression               |
+| -------------------------- | -------------------------------------------------- | --------------------------- | ------------------------- |
+| ThreadSanitizer            | a data race                                        | `sanitizerSelfTestRace`     | `race`                    |
+| AddressSanitizer           | a memory leak, which LeakSanitizer reports at exit | `sanitizerSelfTestLeak`     | `leak`, in `LSAN_OPTIONS` |
+| UndefinedBehaviorSanitizer | a signed integer overflow                          | `sanitizerSelfTestOverflow` | `signed-integer-overflow` |
+
+Use it to see if a report names functions and source files, and if a suppression matches them:
+
+```bash
+./xrpld --sanitizer
+echo "race:sanitizerSelfTestRace" >/tmp/test.supp
+TSAN_OPTIONS=suppressions=/tmp/test.supp ./xrpld --sanitizer
+```
+
+- UndefinedBehaviorSanitizer prints the stack of a finding only with
+  `UBSAN_OPTIONS=print_stacktrace=1`.
+- UndefinedBehaviorSanitizer stops the process at its finding, and LeakSanitizer then reports
+  nothing. A build with `address,undefinedbehavior` shows the leak only with
+  `UBSAN_OPTIONS=halt_on_error=false`.
+
+A sanitizer names a function or a file, and applies a suppression that names one, only with the
+debug info of the binary. A GCC build reads the debug info in the process. A Clang build also
+needs a symbolizer on `PATH`. Without one of these, a frame of a report reads
+`<null> <null> (xrpld+0x820bb0d)`.
+
+- Every sanitizer of a Clang build uses `llvm-symbolizer`, but not under a versioned name such
+  as `llvm-symbolizer-19`.
+- `addr2line` is the alternative. ThreadSanitizer uses it by default, AddressSanitizer and
+  LeakSanitizer only with `allow_addr2line=1` in `ASAN_OPTIONS`. The `addr2line` of binutils 2.38
+  and older cannot read the line tables that clang writes.
 
 ## Suppression Files
 

@@ -16,6 +16,7 @@ Architecture: any
 # The default config fetches validator lists over verified HTTPS.
 Depends:
  ca-certificates,
+@SANITIZER_DEPENDS@
  ${shlibs:Depends},
  ${misc:Depends}
 Description: XRP Ledger daemon
