@@ -149,10 +149,10 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 
 > [!IMPORTANT]
 > The `debian-clang-release-amd64-tsan` CI config lists only the `schedule`,
-> `tag` and `workflow_dispatch` events, so TSan runs on the Trigger workflow's
-> weekday schedule, on a manual run of it and in a tag build, not on a pull
-> request or in the merge queue. A finding that is not suppressed fails the
-> job, see [above](#what-a-finding-does).
+> `tag_sanitizers` and `workflow_dispatch` events, so TSan runs on the Trigger
+> workflow's weekday schedule, on a manual run of it and in the sanitizer chain
+> of a tag, not on a pull request or in the merge queue. A finding that is not
+> suppressed fails the job, see [above](#what-a-finding-does).
 >
 > The other TSan configs run in the Weekly workflow and on a manual run of the
 > Trigger workflow.
