@@ -1,0 +1,26 @@
+# This workflow builds and tests the Linux configs that list the 'weekly' event.
+name: Weekly
+
+on:
+  # Run at 05:06 UTC on every Sunday.
+  schedule:
+    - cron: "6 5 * * 0"
+
+  # Run when manually triggered via the GitHub UI or API.
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    uses: ./.github/workflows/reusable-build-test.yml
+    with:
+      # A manual run on a release branch does not use ccache, as in the Trigger
+      # workflow.
+      ccache_enabled: ${{ github.repository_owner == 'XRPLF' && !startsWith(github.ref, 'refs/heads/release/') }}
+      os: linux
+      event: weekly
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
