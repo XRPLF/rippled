@@ -313,6 +313,62 @@ class LedgerMaster_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testValidatedRangeTip(FeatureBitset features)
+    {
+        testcase("Validated range excludes a cleared tip");
+
+        using namespace test::jtx;
+
+        Env env{*this};
+        for (int i = 0; i < 5; ++i)
+            env.close();
+
+        auto& lm = env.app().getLedgerMaster();
+
+        std::uint32_t minVal = 0;
+        std::uint32_t maxVal = 0;
+        if (!BEAST_EXPECT(lm.getFullValidatedRange(minVal, maxVal)))
+            return;
+        auto const tip = maxVal;
+        auto const first = minVal;
+        if (!BEAST_EXPECT(tip >= first + 3))
+            return;
+        BEAST_EXPECT(lm.haveLedger(tip));
+
+        // Clearing a ledger below the tip leaves the range ending at the tip.
+        lm.clearLedger(tip - 2);
+        BEAST_EXPECT(lm.getFullValidatedRange(minVal, maxVal));
+        BEAST_EXPECT(minVal == tip - 1);
+        BEAST_EXPECT(maxVal == tip);
+
+        // Clearing the tip moves the end of the range to the newest complete ledger.
+        lm.clearLedger(tip);
+        BEAST_EXPECT(lm.getFullValidatedRange(minVal, maxVal));
+        BEAST_EXPECT(minVal == tip - 1);
+        BEAST_EXPECT(maxVal == tip - 1);
+        BEAST_EXPECT(lm.getValidatedRange(minVal, maxVal));
+        BEAST_EXPECT(maxVal < tip);
+
+        // Clearing the ledger below the tip as well moves the end of the range
+        // below the earlier gap.
+        lm.clearLedger(tip - 1);
+        BEAST_EXPECT(lm.getFullValidatedRange(minVal, maxVal));
+        BEAST_EXPECT(minVal == first);
+        BEAST_EXPECT(maxVal == tip - 3);
+
+        // With no complete ledger left at or below the tip, there is no range.
+        for (auto seq = first; seq <= tip - 3; ++seq)
+            lm.clearLedger(seq);
+        BEAST_EXPECT(!lm.getFullValidatedRange(minVal, maxVal));
+        // A call that finds no range leaves both values unchanged.
+        BEAST_EXPECT(minVal == first);
+        BEAST_EXPECT(maxVal == tip - 3);
+        BEAST_EXPECT(!lm.getValidatedRange(minVal, maxVal));
+        BEAST_EXPECT(minVal == first);
+        BEAST_EXPECT(maxVal == tip - 3);
+    }
+
 public:
     void
     run() override
@@ -327,6 +383,7 @@ public:
     {
         testTxnIdFromIndex(features);
         testCompleteLedgerRange(features);
+        testValidatedRangeTip(features);
     }
 };
 

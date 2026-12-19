@@ -78,6 +78,7 @@
 #include <mutex>
 #include <optional>
 #include <ostream>
+#include <ranges>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -593,27 +594,27 @@ LedgerMaster::getFullValidatedRange(std::uint32_t& minVal, std::uint32_t& maxVal
 {
     // Validated ledger is likely not stored in the DB yet so we use the
     // published ledger which is.
-    maxVal = pubLedgerSeq_.load();
+    auto const pubSeq = pubLedgerSeq_.load();
 
-    if (maxVal == 0u)
+    if (pubSeq == 0u)
         return false;
 
-    std::optional<std::uint32_t> maybeMin;
     {
         std::scoped_lock const sl(completeLock_);
-        maybeMin = prevMissing(completeLedgers_, maxVal);
+        // The range is the last complete interval that starts at or below the published ledger,
+        // cut at the published ledger.
+        for (auto const& interval : std::views::reverse(completeLedgers_))
+        {
+            if (interval.first() <= pubSeq)
+            {
+                minVal = interval.first();
+                maxVal = std::min<std::uint32_t>(interval.last(), pubSeq);
+                return true;
+            }
+        }
     }
 
-    if (maybeMin == std::nullopt)
-    {
-        minVal = maxVal;
-    }
-    else
-    {
-        minVal = 1 + *maybeMin;
-    }
-
-    return true;
+    return false;
 }
 
 // Returns Ledgers we have all the nodes for and are indexed
@@ -1016,6 +1017,11 @@ LedgerMaster::checkAccept(std::shared_ptr<Ledger const> const& ledger)
     setValidLedger(ledger);
     if (!pubLedger_)
     {
+        // A save that fails removes the sequence, so the insert must come first.
+        {
+            std::scoped_lock const cl(completeLock_);
+            completeLedgers_.insert(ledger->header().seq);
+        }
         pendSaveValidated(app_, ledger, true, true);
         setPubLedger(ledger);
         app_.getOrderBookDB().setup(ledger);

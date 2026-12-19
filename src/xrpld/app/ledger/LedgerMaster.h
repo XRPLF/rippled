@@ -515,21 +515,26 @@ public:
      *
      * @param minVal Set to the lowest usable sequence, or 0 if none remains.
      * Unchanged when the call returns false.
-     * @param maxVal Set to the highest usable sequence, or 0 if none remains or
-     * the call returns false.
-     * @return false when nothing has been published yet.
+     * @param maxVal Set to the highest usable sequence, or 0 if none remains.
+     * Unchanged when the call returns false.
+     * @return false when getFullValidatedRange() returns false.
      */
     bool
     getValidatedRange(std::uint32_t& minVal, std::uint32_t& maxVal);
 
     /**
-     * Returns Ledgers we have all the nodes for: the contiguous resident range
-     * ending at the published ledger. The published ledger itself is assumed
-     * present, not checked.
+     * @brief Get the range of validated ledgers that we have all the nodes for.
      *
-     * @param minVal Set to the lowest sequence of that range.
-     * @param maxVal Set to the published sequence.
-     * @return false when nothing has been published yet.
+     * The range is the contiguous resident range that ends at the published
+     * ledger, or at the newest resident ledger below it when the published
+     * ledger was cleared.
+     *
+     * @param minVal Set to the lowest sequence of that range. Unchanged when the
+     *        call returns false.
+     * @param maxVal Set to the highest sequence of that range. Unchanged when the
+     *        call returns false.
+     * @return False when nothing has been published yet, or when no resident
+     *         ledger exists at or below the published ledger.
      */
     bool
     getFullValidatedRange(std::uint32_t& minVal, std::uint32_t& maxVal);
