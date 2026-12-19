@@ -158,11 +158,16 @@ Each installs the same files as `xrpld` and replaces it, in the same way as `xrp
 sudo apt -y install xrpld-clang-release-asan # APT removes xrpld itself
 ```
 
+A release publishes these packages after `xrpld`, so a new version of them appears later, and a
+failed sanitizer build can leave a version without them.
+
 A sanitizer build runs slower than `xrpld` and uses more memory.
 
 The binary of a sanitizer package keeps its debug symbols, and the package also installs the
 `llvm` package.
-The sanitizer needs both to name the functions and the source files in a report.
+The sanitizer needs the symbols to name the functions and the source files in a report.
+A Clang build also needs the `llvm-symbolizer` tool of the `llvm` package.
+A GCC build does not use that tool.
 To save disk space, install `llvm` first without the packages that it recommends:
 
 ```bash
@@ -173,6 +178,8 @@ sudo apt -y install xrpld-clang-release-asan
 The binary of a sanitizer package has its options and suppressions built in, so the service and a
 command from a shell both use them.
 With them, each build stops at the first finding that is not suppressed.
+A memory leak is the exception: the AddressSanitizer build reports it when the process exits, and
+the exit status is then 1.
 
 The sanitizer writes its reports to the standard error of the process.
 For the service, that is the journal:

@@ -131,7 +131,8 @@ after a finding and exits with status 0, so that the later test steps run and on
 findings of all of them. A crash still fails its test step. A test step stops before report 101, so
 that a finding in common code does not give a very long run. After the tests,
 `.github/scripts/report-sanitizer-findings.sh` counts the reports in the test logs by kind, and
-fails the job if there is one.
+fails the job if there is one. The job uploads the test logs as the `sanitizer-logs-<config>`
+artifact, which has the complete reports.
 
 ### AddressSanitizer (ASAN)
 
@@ -154,11 +155,10 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 
 > [!IMPORTANT]
 > The `debian-clang-release-amd64-tsan` CI config lists only the `schedule`,
-> `tag` and `workflow_dispatch` events, so TSan runs on the Trigger workflow's
-> weekday schedule, on a manual run of it and in a tag build, not on a pull
-> request or in the merge queue. A finding that is not suppressed fails the
-> job, see [above](#what-a-finding-does). The job uploads the test logs as the
-> `tsan-logs-<config>` artifact, which has the complete reports.
+> `tag_sanitizers` and `workflow_dispatch` events, so TSan runs on the Trigger
+> workflow's weekday schedule, on a manual run of it and in the sanitizer chain
+> of a tag, not on a pull request or in the merge queue. A finding that is not
+> suppressed fails the job, see [above](#what-a-finding-does).
 >
 > The other TSan configs run in the Weekly workflow and on a manual run of the
 > Trigger workflow.
@@ -199,8 +199,8 @@ Boost.Filesystem without `statx`, because MSan does not intercept that call.
 
 > [!IMPORTANT]
 > The tests take approximately three hours with MSan. Thus the
-> `debian-clang-release-amd64-msan` CI config lists only the `schedule`, `tag`
-> and `workflow_dispatch` events, as the TSan config does, and the
+> `debian-clang-release-amd64-msan` CI config lists only the `schedule`,
+> `tag_sanitizers` and `workflow_dispatch` events, as the TSan config does, and the
 > `ubuntu-clang-debug-amd64-msan` config runs in the Weekly workflow and on a
 > manual run of the Trigger workflow. MSan does not run on a pull request or in
 > the merge queue.
@@ -246,6 +246,9 @@ causes one finding for each sanitizer of the build, in this order, and then exit
 | MemorySanitizer            | a read of an uninitialized value                   | `sanitizerSelfTestUninitialized` | none                      |
 | UndefinedBehaviorSanitizer | a signed integer overflow                          | `sanitizerSelfTestOverflow`      | `signed-integer-overflow` |
 
+`xrpld` then prints `The sanitizer self-test returned.`, unless a sanitizer stopped the process at
+its finding. The report of LeakSanitizer comes after this line.
+
 Use it to see if a report names functions and source files, and if a suppression matches them:
 
 ```bash
@@ -254,8 +257,6 @@ echo "race:sanitizerSelfTestRace" >/tmp/test.supp
 TSAN_OPTIONS=suppressions=/tmp/test.supp ./xrpld --sanitizer
 ```
 
-- UndefinedBehaviorSanitizer prints the stack of a finding only with
-  `UBSAN_OPTIONS=print_stacktrace=1`.
 - UndefinedBehaviorSanitizer stops the process at its finding, and LeakSanitizer then reports
   nothing. A build with `address,undefinedbehavior` shows the leak only with
   `UBSAN_OPTIONS=halt_on_error=false`.
@@ -265,11 +266,12 @@ TSAN_OPTIONS=suppressions=/tmp/test.supp ./xrpld --sanitizer
   shows the overflow only with `MSAN_OPTIONS=halt_on_error=false`.
 
 A sanitizer names a function or a file, and applies a suppression that names one, only with the
-debug info of the binary and a symbolizer on `PATH`. Without them, a frame of a report reads
+debug info of the binary. A GCC build reads the debug info in the process. A Clang build also
+needs a symbolizer on `PATH`. Without one of these, a frame of a report reads
 `<null> <null> (xrpld+0x820bb0d)`.
 
-- Every sanitizer uses `llvm-symbolizer`, but not under a versioned name such as
-  `llvm-symbolizer-19`.
+- Every sanitizer of a Clang build uses `llvm-symbolizer`, but not under a versioned name such
+  as `llvm-symbolizer-19`.
 - `addr2line` is the alternative. ThreadSanitizer uses it by default, AddressSanitizer and
   LeakSanitizer only with `allow_addr2line=1` in `ASAN_OPTIONS`. The `addr2line` of binutils 2.38
   and older cannot read the line tables that clang writes.

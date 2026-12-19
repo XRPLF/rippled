@@ -419,13 +419,13 @@ jobs:
         if: ${{ !cancelled() && env.SANITIZERS_ENABLED == 'true' }}
         run: .github/scripts/report-sanitizer-findings.sh "${VALIDATOR_KEYS_TESTS_LOG}" "${XRPL_TESTS_LOG}" "${XRPLD_TESTS_LOG}" "${EMBEDDED_TESTS_LOG}"
 
-      # A ThreadSanitizer report is long, and a new suppression is checked
+      # The report step prints only counts, and a new suppression is checked
       # against the complete reports.
-      - name: Upload the ThreadSanitizer logs
-        if: ${{ !cancelled() && !inputs.build_only && env.TSAN_ENABLED == 'true' }}
+      - name: Upload the sanitizer logs
+        if: ${{ !cancelled() && !inputs.build_only && env.SANITIZERS_ENABLED == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: tsan-logs-${{ inputs.config_name }}
+          name: sanitizer-logs-${{ inputs.config_name }}
           path: |
             ${{ env.VALIDATOR_KEYS_TESTS_LOG }}
             ${{ env.XRPL_TESTS_LOG }}

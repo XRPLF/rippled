@@ -11,7 +11,8 @@
 #     publishes the package
 #   - 'docker' builds an Ubuntu image from the tested DEB, and one with the
 #     voidstar binary for Antithesis, pushing them to Docker Hub and to the
-#     Antithesis registry only on a push or a tag with 'publish: true'
+#     Antithesis registry only on a push or a tag with 'publish: true'; it
+#     runs only in a call that packages the plain DEB
 #
 # Only linux/amd64 is supported; the runner is hardcoded in the jobs below.
 name: Package
@@ -29,6 +30,10 @@ on:
         required: false
         type: string
         default: https://packages-upload.xrplf.org
+      event:
+        description: "The event to generate the packaging matrix for, in place of the GitHub event of the run."
+        required: false
+        type: string
 
     secrets:
       remote_username:
@@ -81,7 +86,7 @@ jobs:
         id: generate
         working-directory: .github/scripts/strategy-matrix
         env:
-          EVENT: ${{ github.event_name }}
+          EVENT: ${{ inputs.event || github.event_name }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           REF_TYPE: ${{ github.ref_type }}
         run: ./generate.py --packaging --event="${EVENT}" --labels="${LABELS}" --ref-type="${REF_TYPE}" >>"${GITHUB_OUTPUT}"
@@ -232,7 +237,9 @@ jobs:
               ${DRY_RUN_OPTION}
 
   docker:
-    needs: test-install
+    needs: [generate-matrix, test-install]
+    # The images are built from the plain DEB.
+    if: ${{ contains(fromJson(needs.generate-matrix.outputs.matrix).include.*.package_name, 'xrpld') }}
     strategy:
       fail-fast: false
       matrix:

@@ -92,6 +92,7 @@ class Event(StrEnum):
     TAG = "tag"
     # The events that a workflow passes in place of its GitHub event.
     WEEKLY = "weekly"
+    TAG_SANITIZERS = "tag_sanitizers"
 
 
 class RefType(StrEnum):
@@ -108,6 +109,9 @@ GITHUB_EVENTS = (
     Event.SCHEDULE,
     Event.WORKFLOW_DISPATCH,
 )
+
+# The events that a workflow can pass in place of its GitHub event.
+PASSED_EVENTS = (Event.WEEKLY, Event.TAG_SANITIZERS)
 
 # The labels that select a pull request's matrix event.
 READY_TO_MERGE_LABEL = "Ready to merge"
@@ -159,6 +163,11 @@ def _check_disabled(disabled: object) -> None:
 # Every config lists in 'events' the matrix events that build it, drawn from
 # Event. No event implies another. Every config lists 'workflow_dispatch' and
 # either 'schedule' or 'weekly', so each config has one scheduled run.
+#
+# A tag builds in two chains of jobs. 'tag' is the release chain and lists no
+# config with a sanitizer. 'tag_sanitizers' is the chain of the packaged
+# sanitizer configs, which no job of the release chain waits for. No config
+# lists both.
 #
 # Configs may also opt into 'benchmark' to smoke-run the benchmarks, or carry a
 # 'package' map to be packaged as well. Either applies to every entry a config
@@ -411,9 +420,10 @@ def expand_linux_matrix(linux: LinuxFile, event: Event) -> list[MatrixEntry]:
 def publishes(cfg: LinuxConfig, event: Event) -> bool:
     """Tell whether 'event' can publish the package of a packaged config.
 
-    A push and a tag can publish each package that they build. The nightly run
-    builds every package, but can publish only those that no push builds, so
-    that it does not publish a package again that a push published already.
+    A push and the two chains of a tag can publish each package that they
+    build. The nightly run builds every package, but can publish only those
+    that no push builds, so that it does not publish a package again that a
+    push published already.
     For every other event the publish job is a dry run.
 
     The calling workflow decides if the run publishes at all.
@@ -424,7 +434,7 @@ def publishes(cfg: LinuxConfig, event: Event) -> bool:
     """
     if event == Event.SCHEDULE:
         return Event.PUSH not in cfg.events
-    return event in (Event.PUSH, Event.TAG)
+    return event in (Event.PUSH, Event.TAG, Event.TAG_SANITIZERS)
 
 
 def expand_linux_packaging(linux: LinuxFile, event: Event) -> list[PackagingEntry]:
@@ -595,7 +605,7 @@ if __name__ == "__main__":
         help="The GitHub event that triggered the run (github.event_name), or "
         "the event that the calling workflow passes in its place.",
         type=Event,
-        choices=(*GITHUB_EVENTS, Event.WEEKLY),
+        choices=(*GITHUB_EVENTS, *PASSED_EVENTS),
         required=True,
     )
     parser.add_argument(
