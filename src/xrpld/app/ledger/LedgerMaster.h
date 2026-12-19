@@ -515,9 +515,9 @@ public:
      *
      * @param minVal Set to the lowest usable sequence, or 0 if none remains.
      * Unchanged when the call returns false.
-     * @param maxVal Set to the highest usable sequence, or 0 if none remains or
-     * the call returns false.
-     * @return false when nothing has been published yet.
+     * @param maxVal Set to the highest usable sequence, or 0 if none remains.
+     * Unchanged when the call returns false.
+     * @return false when getFullValidatedRange() returns false.
      */
     bool
     getValidatedRange(std::uint32_t& minVal, std::uint32_t& maxVal);
@@ -529,8 +529,10 @@ public:
      * ledger, or at the newest resident ledger below it when the published
      * ledger was cleared.
      *
-     * @param minVal Set to the lowest sequence of that range.
-     * @param maxVal Set to the highest sequence of that range.
+     * @param minVal Set to the lowest sequence of that range. Unchanged when the
+     *        call returns false.
+     * @param maxVal Set to the highest sequence of that range. Unchanged when the
+     *        call returns false.
      * @return False when nothing has been published yet, or when no resident
      *         ledger exists at or below the published ledger.
      */

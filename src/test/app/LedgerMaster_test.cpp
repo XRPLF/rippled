@@ -332,7 +332,8 @@ class LedgerMaster_test : public beast::unit_test::Suite
             return;
         auto const tip = maxVal;
         auto const first = minVal;
-        BEAST_EXPECT(tip >= first + 3);
+        if (!BEAST_EXPECT(tip >= first + 3))
+            return;
         BEAST_EXPECT(lm.haveLedger(tip));
 
         // Clearing a ledger below the tip leaves the range ending at the tip.
@@ -360,6 +361,12 @@ class LedgerMaster_test : public beast::unit_test::Suite
         for (auto seq = first; seq <= tip - 3; ++seq)
             lm.clearLedger(seq);
         BEAST_EXPECT(!lm.getFullValidatedRange(minVal, maxVal));
+        // A call that finds no range leaves both values unchanged.
+        BEAST_EXPECT(minVal == first);
+        BEAST_EXPECT(maxVal == tip - 3);
+        BEAST_EXPECT(!lm.getValidatedRange(minVal, maxVal));
+        BEAST_EXPECT(minVal == first);
+        BEAST_EXPECT(maxVal == tip - 3);
     }
 
 public:

@@ -594,9 +594,9 @@ LedgerMaster::getFullValidatedRange(std::uint32_t& minVal, std::uint32_t& maxVal
 {
     // Validated ledger is likely not stored in the DB yet so we use the
     // published ledger which is.
-    maxVal = pubLedgerSeq_.load();
+    auto const pubSeq = pubLedgerSeq_.load();
 
-    if (maxVal == 0u)
+    if (pubSeq == 0u)
         return false;
 
     {
@@ -605,10 +605,10 @@ LedgerMaster::getFullValidatedRange(std::uint32_t& minVal, std::uint32_t& maxVal
         // cut at the published ledger.
         for (auto const& interval : std::views::reverse(completeLedgers_))
         {
-            if (interval.first() <= maxVal)
+            if (interval.first() <= pubSeq)
             {
                 minVal = interval.first();
-                maxVal = std::min<std::uint32_t>(interval.last(), maxVal);
+                maxVal = std::min<std::uint32_t>(interval.last(), pubSeq);
                 return true;
             }
         }
@@ -1017,12 +1017,12 @@ LedgerMaster::checkAccept(std::shared_ptr<Ledger const> const& ledger)
     setValidLedger(ledger);
     if (!pubLedger_)
     {
-        pendSaveValidated(app_, ledger, true, true);
-        // A save that throws leaves the ledger out, as the throw skips this insert.
+        // A save that fails removes the sequence, so the insert must come first.
         {
             std::scoped_lock const cl(completeLock_);
             completeLedgers_.insert(ledger->header().seq);
         }
+        pendSaveValidated(app_, ledger, true, true);
         setPubLedger(ledger);
         app_.getOrderBookDB().setup(ledger);
     }
@@ -1301,11 +1301,6 @@ LedgerMaster::findNewLedgersToPublish(std::unique_lock<std::recursive_mutex>& sl
 
         auto const valLedger = validLedger_.get();
         ret.push_back(valLedger);
-        // The published ledger is always in the complete set.
-        {
-            std::scoped_lock const cl(completeLock_);
-            completeLedgers_.insert(valLedger->header().seq);
-        }
         setPubLedger(valLedger);
         app_.getOrderBookDB().setup(valLedger);
 
