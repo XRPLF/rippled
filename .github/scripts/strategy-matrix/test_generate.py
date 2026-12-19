@@ -10,6 +10,7 @@ or under pytest:
 
 import dataclasses
 import importlib.util
+import itertools
 import re
 import sys
 from types import ModuleType
@@ -383,8 +384,10 @@ def test_no_suppression_hides_the_self_test_of_a_sanitizer_build() -> None:
 
 
 def test_disabled_config_is_built_by_no_event() -> None:
-    disabled = linux_config(events=list(g.Event), disabled="a reason")
-    linux = g.LinuxFile(image=IMAGES, configs={"ubuntu": [disabled]})
+    disabled = linux_config(
+        events=list(g.Event), disabled="a reason", package={}, **WITH_VALIDATOR_KEYS
+    )
+    linux = g.LinuxFile(image=IMAGES, configs={"debian": [disabled]})
     platform = g.PlatformFile(
         platform="macos/arm64",
         runner=[],
@@ -393,6 +396,8 @@ def test_disabled_config_is_built_by_no_event() -> None:
     platform.configs[0].disabled = "a reason"
     for event in g.Event:
         assert not g.expand_linux_matrix(linux, event), event
+        # A package job has no artifact to download without the build job.
+        assert not g.expand_linux_packaging(linux, event), event
         assert not g.expand_platform_matrix(platform, event), event
 
 
@@ -431,6 +436,29 @@ def test_dispatch_and_one_schedule_build_every_config() -> None:
         assert g.Event.WORKFLOW_DISPATCH in cfg.events, cfg
         scheduled = {g.Event.SCHEDULE, g.Event.WEEKLY} & set(cfg.events)
         assert len(scheduled) == 1, cfg
+
+
+def test_scheduled_events_build_and_package_every_sanitizer() -> None:
+    entries = [
+        e
+        for event in (g.Event.SCHEDULE, g.Event.WEEKLY)
+        for e in g.expand_linux_matrix(LINUX, event)
+    ]
+    built = {(e.compiler, e.build_type, e.sanitizers) for e in entries}
+    compilers = {e.compiler for e in entries}
+    build_types = {e.build_type for e in entries}
+    packages = {e.sanitizer for e in packaged(g.Event.SCHEDULE)}
+    variants = load_build_pkg().SANITIZER_VARIANTS
+    for sanitizer, suffix in g._SANITIZER_SUFFIX.items():
+        assert suffix in packages, sanitizer
+        for compiler, build_type in itertools.product(compilers, build_types):
+            # build_pkg.py has a variant for each compiler that has the sanitizer.
+            if g.sanitizer_variant(compiler, "Release", sanitizer) in variants:
+                assert (compiler, build_type, sanitizer) in built, (
+                    compiler,
+                    build_type,
+                    sanitizer,
+                )
 
 
 def test_weekly_builds_linux_only_and_packages_nothing() -> None:
