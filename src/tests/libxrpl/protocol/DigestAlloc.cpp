@@ -80,6 +80,12 @@ TEST_F(DigestAllocTest, a_plain_hasher_reuses_its_context)
     EXPECT_LT(allocationsOfManyHashes<Sha512HalfHasher>(), kHashes);
 }
 
+// A SHA-256 hasher reuses the context of its own cache.
+TEST_F(DigestAllocTest, a_sha256_hasher_reuses_its_context)
+{
+    EXPECT_LT(allocationsOfManyHashes<Sha256Hasher>(), kHashes);
+}
+
 // A secure hasher never takes a context from the cache, so its constructor always calls
 // EVP_MD_CTX_new. A plain hasher may reuse a cached context and skip that call.
 TEST_F(DigestAllocTest, a_hasher_throws_bad_alloc_if_the_context_cannot_be_made)
