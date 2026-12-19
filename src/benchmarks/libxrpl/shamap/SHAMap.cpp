@@ -274,10 +274,10 @@ void
 bmInnerNodeUpdateHash(benchmark::State& state)
 {
     // The node has a child on each of the first `state.range(0)` branches.
-    auto const count = static_cast<std::uint64_t>(state.range(0));
+    auto const count = static_cast<std::size_t>(state.range(0));
     Serializer s;
-    for (std::uint64_t i = 0; i < SHAMapInnerNode::kBranchFactor; ++i)
-        s.addBitString(i < count ? sha512Half(i) : UInt256{});
+    for (auto i = 0uz; i < SHAMapInnerNode::kBranchFactor; ++i)
+        s.addBitString(i < count ? sha512Half(static_cast<std::uint64_t>(i)) : UInt256{});
     s.add8(kWireTypeInner);
     auto const node = SHAMapTreeNode::makeFromWire(s.slice());
     for (auto const _ : state)

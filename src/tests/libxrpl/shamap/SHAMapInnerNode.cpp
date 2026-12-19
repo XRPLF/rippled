@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <tuple>
 #include <vector>
 
 namespace xrpl::tests {
@@ -58,44 +59,59 @@ expectedHash(std::vector<InnerChild> const& children)
 
     Blob message{'M', 'I', 'N', 0};
     for (auto const& hash : hashes)
-        message.insert(message.end(), hash.begin(), hash.end());
+        message.append_range(hash);
 
     return SHAMapHash{sha512Half(makeSlice(message))};
 }
 
+/**
+ * @brief The wire form that a test node is built in.
+ */
+enum class WireForm { Full, Compressed };
+
+/**
+ * @brief The branches of an inner node that have a child, and the wire form of the node.
+ */
+using InnerNodeCase = std::tuple<std::vector<unsigned int>, WireForm>;
+
 }  // namespace
 
-TEST(SHAMapInnerNodeTest, hash_matches_protocol_definition)
+class SHAMapInnerNodeHashTest : public testing::TestWithParam<InnerNodeCase>
 {
-    // The cases cover a node without children, one child at each end and in the
-    // middle, sparse nodes, a node one child short of full, and a full node.
-    std::vector<std::vector<unsigned int>> const cases = {
-        {},
-        {0},
-        {7},
-        {15},
-        {0, 15},
-        {1, 4, 9},
-        {0, 2, 3, 5, 6, 8, 10, 11, 12, 13, 14},
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14},
-        {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-    };
+};
 
-    for (auto const& branches : cases)
-    {
-        auto const children = makeChildren(branches);
-        auto const expected = expectedHash(children);
+TEST_P(SHAMapInnerNodeHashTest, hash_matches_protocol_definition)
+{
+    auto const& [branches, form] = GetParam();
+    auto const children = makeChildren(branches);
+    auto const expected = expectedHash(children);
 
-        for (auto const& node : {makeFullInnerNode(children), makeCompressedInnerNode(children)})
-        {
-            ASSERT_TRUE(node) << branches.size() << " children";
-            EXPECT_EQ(node->getHash(), expected) << branches.size() << " children";
+    auto const node =
+        form == WireForm::Full ? makeFullInnerNode(children) : makeCompressedInnerNode(children);
+    ASSERT_TRUE(node);
+    EXPECT_EQ(node->getHash(), expected);
 
-            // A second computation gives the same hash.
-            node->updateHash();
-            EXPECT_EQ(node->getHash(), expected) << branches.size() << " children";
-        }
-    }
+    // A second computation gives the same hash.
+    node->updateHash();
+    EXPECT_EQ(node->getHash(), expected);
 }
+
+// The cases cover a node without children, one child at each end and in the
+// middle, sparse nodes, a node one child short of full, and a full node.
+INSTANTIATE_TEST_SUITE_P(
+    BranchLayouts,
+    SHAMapInnerNodeHashTest,
+    testing::Combine(
+        testing::Values(
+            std::vector<unsigned int>{},
+            std::vector<unsigned int>{0},
+            std::vector<unsigned int>{7},
+            std::vector<unsigned int>{15},
+            std::vector<unsigned int>{0, 15},
+            std::vector<unsigned int>{1, 4, 9},
+            std::vector<unsigned int>{0, 2, 3, 5, 6, 8, 10, 11, 12, 13, 14},
+            std::vector<unsigned int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14},
+            std::vector<unsigned int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}),
+        testing::Values(WireForm::Full, WireForm::Compressed)));
 
 }  // namespace xrpl::tests
