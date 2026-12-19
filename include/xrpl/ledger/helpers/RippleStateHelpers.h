@@ -4,6 +4,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/IOUAmount.h>
@@ -140,6 +141,26 @@ checkDeepFrozen(ReadView const& view, AccountID const& account, Issue const& iss
  * Create a trust line
  *
  * This can set an initial balance.
+ *
+ * @param view The apply view to create the trust line in
+ * @param bSrcHigh True if the source account is the high account of the line
+ * @param uSrcAccountID The source account
+ * @param uDstAccountID The destination account
+ * @param uIndex The key of the new RippleState entry
+ * @param account The entry of the account being set. Its owner count increases by one. It must
+ * be over view.
+ * @param bAuth True to authorize the account
+ * @param bNoRipple True if others cannot ripple through the line
+ * @param bFreeze True if funds cannot leave
+ * @param bDeepFreeze True if the account can neither receive nor send funds
+ * @param saBalance The balance of the account being set. The issuer should be noAccount().
+ * @param saLimit The limit for the account being set. The issuer should be the account being set.
+ * @param uQualityIn The incoming quality, 0 for the default
+ * @param uQualityOut The outgoing quality, 0 for the default
+ * @param sponsor The entry of the reserve sponsor, or nullptr if the line is not sponsored
+ * @param j Journal for logging
+ * @return tesSUCCESS on success, tecDIR_FULL if an owner directory is full, tecNO_TARGET if the
+ * other account of the line does not exist
  */
 [[nodiscard]] TER
 trustCreate(
@@ -147,19 +168,19 @@ trustCreate(
     bool const bSrcHigh,
     AccountID const& uSrcAccountID,
     AccountID const& uDstAccountID,
-    UInt256 const& uIndex,      // --> ripple state entry
-    SLE::Ref sleAccount,        // --> the account being set.
-    bool const bAuth,           // --> authorize account.
-    bool const bNoRipple,       // --> others cannot ripple through
-    bool const bFreeze,         // --> funds cannot leave
-    bool bDeepFreeze,           // --> can neither receive nor send funds
-    STAmount const& saBalance,  // --> balance of account being set.
-                                // Issuer should be noAccount()
-    STAmount const& saLimit,    // --> limit for account being set.
-                                // Issuer should be the account being set.
+    UInt256 const& uIndex,       // --> ripple state entry
+    AccountRootEntryW& account,  // --> the account being set.
+    bool const bAuth,            // --> authorize account.
+    bool const bNoRipple,        // --> others cannot ripple through
+    bool const bFreeze,          // --> funds cannot leave
+    bool bDeepFreeze,            // --> can neither receive nor send funds
+    STAmount const& saBalance,   // --> balance of account being set.
+                                 // Issuer should be noAccount()
+    STAmount const& saLimit,     // --> limit for account being set.
+                                 // Issuer should be the account being set.
     std::uint32_t uQualityIn,
     std::uint32_t uQualityOut,
-    SLE::Ref sponsorSle,
+    AccountRootEntryW* sponsor,
     beast::Journal j);
 
 /**
@@ -191,7 +212,7 @@ issueIOU(
     AccountID const& account,
     STAmount const& amount,
     Issue const& issue,
-    SLE::Ref sponsorSle,
+    AccountRootEntryW* sponsor,
     beast::Journal j);
 
 [[nodiscard]] TER
