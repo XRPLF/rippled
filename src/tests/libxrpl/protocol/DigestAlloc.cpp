@@ -20,9 +20,8 @@ namespace {
  * On Linux with a static libxrpl, the tests fail if the counter is not installed. Other platforms
  * and a build with a shared libxrpl have no counter, so the tests skip there.
  */
-class DigestAllocTest : public ::testing::Test
+struct DigestAllocTest : ::testing::Test
 {
-protected:
     /**
      * @brief Check that the counter is installed, or skip the test in a build without one.
      */
