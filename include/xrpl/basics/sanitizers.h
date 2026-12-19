@@ -18,7 +18,7 @@
  behavior. This macro can be used to disable the check for a function whose arithmetic wraps by
  design, such as the compression function of a hash. GCC has no such check.
 */
-#if defined(__clang__)
+#ifdef __clang__
 #define XRPL_NO_SANITIZE_UNSIGNED_OVERFLOW __attribute__((no_sanitize("unsigned-integer-overflow")))
 #else
 #define XRPL_NO_SANITIZE_UNSIGNED_OVERFLOW
