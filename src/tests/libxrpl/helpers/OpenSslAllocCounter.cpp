@@ -1,4 +1,4 @@
-#include <helpers/OpenSslAllocCounter.h>
+#include <tests/libxrpl/helpers/OpenSslAllocCounter.h>
 
 #include <openssl/crypto.h>  // IWYU pragma: keep
 

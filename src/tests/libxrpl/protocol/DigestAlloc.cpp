@@ -1,7 +1,8 @@
+#include <tests/libxrpl/helpers/OpenSslAllocCounter.h>
+
 #include <xrpl/protocol/digest.h>
 
 #include <gtest/gtest.h>
-#include <helpers/OpenSslAllocCounter.h>
 #include <openssl/err.h>
 
 #include <array>

@@ -41,8 +41,9 @@ struct DigestVector
 /**
  * @brief Return the test vectors.
  *
- * The vectors are from FIPS 180-2 Appendix C and D (SHA-256, SHA-512), and the RIPEMD-160 page
- * of Bosselaers.
+ * The messages are the example messages of FIPS 180-2 (Appendix B for SHA-256, Appendix C for
+ * SHA-512) and of the RIPEMD-160 page of Bosselaers. These documents do not give a digest for each
+ * pair of message and algorithm. All digests agree with a second implementation.
  *
  * @return The test vectors.
  */
@@ -117,6 +118,20 @@ messageOf(DigestVector const& v)
 }
 
 /**
+ * @brief Finish a hasher and return its digest as text.
+ *
+ * @tparam Hasher The hasher type.
+ * @param h The hasher. It is finished afterwards.
+ * @return The digest in lowercase hex.
+ */
+template <class Hasher>
+std::string
+hexDigest(Hasher& h)
+{
+    return boost::algorithm::to_lower_copy(strHex(static_cast<Hasher::ResultType>(h)));
+}
+
+/**
  * @brief Hash a message in pieces.
  *
  * @tparam Hasher The hasher type.
@@ -136,7 +151,7 @@ hashInPieces(std::vector<std::uint8_t> const& m, std::vector<std::size_t> const&
         pos = cut;
     }
     h(m.data() + pos, m.size() - pos);
-    return boost::algorithm::to_lower_copy(strHex(static_cast<Hasher::ResultType>(h)));
+    return hexDigest(h);
 }
 
 /**
@@ -331,10 +346,7 @@ TYPED_TEST(DigestTest, move_continues_the_message)
         original(m.data(), cut);
         TypeParam constructed = std::move(original);
         constructed(m.data() + cut, m.size() - cut);
-        ASSERT_EQ(
-            boost::algorithm::to_lower_copy(
-                strHex(static_cast<TypeParam::ResultType>(constructed))),
-            expected);
+        ASSERT_EQ(hexDigest(constructed), expected);
 
         // The target of the assignment has its own message, which the assignment replaces.
         TypeParam source;
@@ -343,9 +355,7 @@ TYPED_TEST(DigestTest, move_continues_the_message)
         assigned(m.data(), m.size());
         assigned = std::move(source);
         assigned(m.data() + cut, m.size() - cut);
-        ASSERT_EQ(
-            boost::algorithm::to_lower_copy(strHex(static_cast<TypeParam::ResultType>(assigned))),
-            expected);
+        ASSERT_EQ(hexDigest(assigned), expected);
     }
 }
 
@@ -368,10 +378,9 @@ TEST(DigestCopyTest, ripemd160_copy_continues_the_message)
         Ripemd160Hasher copy = original;
         original(m.data() + cut, m.size() - cut);
         copy(m.data() + cut, m.size() - cut);
-        auto const a = static_cast<Ripemd160Hasher::ResultType>(original);
-        auto const b = static_cast<Ripemd160Hasher::ResultType>(copy);
-        ASSERT_EQ(a, b);
-        ASSERT_EQ(boost::algorithm::to_lower_copy(strHex(a)), referenceDigest("RIPEMD160", m));
+        auto const digest = hexDigest(original);
+        ASSERT_EQ(digest, hexDigest(copy));
+        ASSERT_EQ(digest, referenceDigest(HasherInfo<Ripemd160Hasher>::kName, m));
     }
 }
 
@@ -386,9 +395,7 @@ TEST(DigestComposedTest, ripesha_is_ripemd160_of_sha256)
     s(m.data(), m.size());
     auto const sha = static_cast<Sha256Hasher::ResultType>(s);
     std::vector<std::uint8_t> const inner(sha.begin(), sha.end());
-    EXPECT_EQ(
-        boost::algorithm::to_lower_copy(strHex(static_cast<RipeshaHasher::ResultType>(h))),
-        referenceDigest("RIPEMD160", inner));
+    EXPECT_EQ(hexDigest(h), referenceDigest(HasherInfo<Ripemd160Hasher>::kName, inner));
 }
 
 TEST(DigestComposedTest, sha512_half_is_the_first_half_of_sha512)
@@ -398,9 +405,8 @@ TEST(DigestComposedTest, sha512_half_is_the_first_half_of_sha512)
     auto const m = randomBytes(rng, 516);
     Sha512HalfHasher h;
     h(m.data(), m.size());
-    auto const half = static_cast<Sha512HalfHasher::ResultType>(h);
-    auto const full = referenceDigest("SHA512", m);
-    EXPECT_EQ(boost::algorithm::to_lower_copy(strHex(half)), full.substr(0, 64));
+    auto const full = referenceDigest(HasherInfo<Sha512Hasher>::kName, m);
+    EXPECT_EQ(hexDigest(h), full.substr(0, 64));
 }
 
 TEST(DigestComposedTest, secure_sha512_half_matches_sha512_half)

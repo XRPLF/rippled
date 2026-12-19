@@ -805,19 +805,22 @@ ValidConfidentialMPToken::finalize(
             return false;
         }
 
-        // We only enforce this when Confidential Outstanding Amount changes (Convert, ConvertBack,
-        // ConfidentialClawback). This avoids falsely failing on Escrow or AMM operations that lock
-        // public tokens outside of ltMPTOKEN. Convert / ConvertBack:
-        // - COA and MPTAmount must have opposite deltas, which cancel each other out to zero.
-        // - OA remains unchanged.
-        // - Therefore, the net delta on both sides of the equation is zero.
-        //
-        // Clawback:
-        // - MPTAmount remains unchanged.
-        // - COA and OA must have identical deltas (mirrored on each side).
-        // - The equation remains balanced as both sides have equal offsets.
+        // These checks only apply to transactions that change COA (ConfidentialMPTConvert,
+        // ConfidentialMPTConvertBack, ConfidentialMPTClawback).
         if (checks.coaDelta != 0)
         {
+            // No transaction that changes COA mints tokens, so OutstandingAmount must not
+            // increase.
+            if (view.rules().enabled(fixCleanup3_6_0) && checks.outstandingDelta > 0)
+            {
+                JLOG(j.fatal()) << "Invariant failed: OutstandingAmount increased "
+                                   "while COA changed for MPT "
+                                << to_string(id);
+                return false;
+            }
+
+            // The change in MPTAmount plus the change in COA must equal the change in
+            // OutstandingAmount.
             if (checks.mptAmountDelta + checks.coaDelta != checks.outstandingDelta)
             {
                 JLOG(j.fatal()) << "Invariant failed: Token conservation "
@@ -907,7 +910,7 @@ ValidMPTTransfer::visitEntry(
     // no trace of its pseudo-account status in the post-transaction view
     // isAuthorized() sees at finalize() time.
     if (before && before->getType() == ltACCOUNT_ROOT)
-        pseudoAccountsBefore_[before->at(sfAccount)] = isPseudoAccount(before);
+        pseudoAccountsBefore_[before->at(sfAccount)] = isPseudoAccountSle(before);
 }
 
 bool

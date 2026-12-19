@@ -61,13 +61,22 @@ using EvpMdCtxPtr = std::unique_ptr<EVP_MD_CTX, EvpMdCtxDeleter>;
 /**
  * @brief RIPEMD-160 digest.
  *
- * The state is a fixed-size buffer inside the object, so the hasher needs no heap and a copy
- * continues the same message.
+ * The state is inside the object, so the hasher needs no heap and a copy continues the same
+ * message.
  */
 struct Ripemd160Hasher
 {
 private:
-    alignas(std::uint64_t) unsigned char ctx_[96]{};
+    static constexpr std::size_t kBlockSize = 64;
+
+    // The chaining value, which starts as the initial value of the algorithm.
+    std::array<std::uint32_t, 5> words_{0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+
+    // The bytes of the current block that are not processed yet.
+    std::array<unsigned char, kBlockSize> buffer_{};
+
+    // The number of bytes appended so far. Messages stay below 2^61 bytes.
+    std::uint64_t length_ = 0;
 
 public:
     static constexpr auto kEndian = boost::endian::order::native;
@@ -77,7 +86,7 @@ public:
     /**
      * @brief Start a new message.
      */
-    Ripemd160Hasher();
+    Ripemd160Hasher() = default;
 
     /**
      * @brief Append bytes to the message.
