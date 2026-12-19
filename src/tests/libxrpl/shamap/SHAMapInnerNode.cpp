@@ -76,7 +76,7 @@ using InnerNodeCase = std::tuple<std::vector<unsigned int>, WireForm>;
 
 }  // namespace
 
-class SHAMapInnerNodeHashTest : public testing::TestWithParam<InnerNodeCase>
+struct SHAMapInnerNodeHashTest : testing::TestWithParam<InnerNodeCase>
 {
 };
 
