@@ -157,6 +157,9 @@ Each installs the same files as `xrpld` and replaces it, in the same way as `xrp
 sudo apt -y install xrpld-clang-release-asan # APT removes xrpld itself
 ```
 
+A release publishes these packages after `xrpld`, so a new version of them appears later, and a
+failed sanitizer build can leave a version without them.
+
 A sanitizer build runs slower than `xrpld` and uses more memory.
 
 The binary of a sanitizer package keeps its debug symbols, and the package also installs the

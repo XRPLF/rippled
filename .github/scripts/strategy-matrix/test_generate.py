@@ -22,10 +22,13 @@ LINUX = g.LinuxFile.load(g.config_file(g.LINUX))
 PLATFORMS = [g.PlatformFile.load(g.config_file(p)) for p in (g.MACOS, g.WINDOWS)]
 EVENTS = tuple(g.Event)
 MERGE_EVENTS = (g.Event.READY_TO_MERGE, g.Event.MERGE_GROUP, g.Event.PUSH)
+# The release chain and the sanitizer chain of a tag, which are in one run.
+TAG_EVENTS = (g.Event.TAG, g.Event.TAG_SANITIZERS)
 CONFIGS = [c for cfgs in LINUX.configs.values() for c in cfgs] + [
     c for pf in PLATFORMS for c in pf.configs
 ]
 PACKAGE_WORKFLOW = g.THIS_DIR.parents[1] / "workflows" / "reusable-package.yml"
+TAG_WORKFLOW = g.THIS_DIR.parents[1] / "workflows" / "on-tag.yml"
 INSTALL_WORKFLOW = (
     g.THIS_DIR.parents[1] / "workflows" / "reusable-package-test-install.yml"
 )
@@ -78,6 +81,28 @@ def published(event: g.Event) -> set[str]:
     @return The names of the packages.
     """
     return {e.package_name for e in packaged(event) if e.publish}
+
+
+def packages_plain_deb(event: g.Event) -> bool:
+    """Tell if an event packages the plain DEB, which the Docker job needs.
+
+    @param event The event.
+    @return True if the packaging matrix of the event has the plain DEB.
+    """
+    return any(
+        e.package_type == "deb" and e.package_name == g.BASE_NAME
+        for e in packaged(event)
+    )
+
+
+def tag_jobs() -> dict[str, str]:
+    """Read the jobs of on-tag.yml.
+
+    @return The text of each job, by the name of the job.
+    """
+    jobs = TAG_WORKFLOW.read_text().partition("\njobs:\n")[2]
+    parts = re.split(r"^  ([a-z-]+):\n", jobs, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2]))
 
 
 def linux_config(**overrides: Any) -> g.LinuxConfig:
@@ -494,15 +519,58 @@ def test_each_package_is_published_by_a_push_or_by_the_nightly_run() -> None:
     assert published(g.Event.SCHEDULE) == names(g.Event.SCHEDULE) - names(g.Event.PUSH)
     for event in EVENTS:
         assert names(event) <= names(g.Event.SCHEDULE), event
-        if event not in (g.Event.PUSH, g.Event.TAG, g.Event.SCHEDULE):
+        if event not in (g.Event.PUSH, g.Event.SCHEDULE, *TAG_EVENTS):
             assert not published(event), event
 
 
-def test_tag_builds_only_what_it_publishes() -> None:
-    artifacts = {
-        e.xrpld_artifact_name.removeprefix("xrpld-") for e in packaged(g.Event.TAG)
-    }
-    assert set(build_names(g.Event.TAG)) == artifacts | downloaded_by_name()
+def test_tag_chains_build_only_what_they_publish() -> None:
+    def artifacts(event: g.Event) -> set[str]:
+        return {e.xrpld_artifact_name.removeprefix("xrpld-") for e in packaged(event)}
+
+    release, sanitizers = TAG_EVENTS
+    assert set(build_names(release)) == artifacts(release) | downloaded_by_name()
+    assert set(build_names(sanitizers)) == artifacts(sanitizers)
+
+
+def test_tag_release_chain_has_no_sanitizer() -> None:
+    # A sanitizer build is slow and can fail, and the release packages wait for
+    # each build of their chain.
+    matrix = g.expand_linux_matrix(LINUX, g.Event.TAG)
+    assert matrix
+    assert not [e.config_name for e in matrix if e.sanitizers]
+    assert not [e.package_name for e in packaged(g.Event.TAG) if e.sanitizer]
+
+
+def test_tag_sanitizer_chain_has_only_sanitizer_packages() -> None:
+    entries = packaged(g.Event.TAG_SANITIZERS)
+    assert entries
+    assert all(e.sanitizer for e in entries)
+
+
+def test_tag_chains_share_no_build_and_no_package() -> None:
+    # The two chains are in one run and share its artifacts. A config in both
+    # would upload one artifact two times, and a package in both would be
+    # published two times.
+    release, sanitizers = TAG_EVENTS
+    assert not set(build_names(release)) & set(build_names(sanitizers))
+    names = [
+        {(e.package_type, e.package_name) for e in packaged(event)}
+        for event in TAG_EVENTS
+    ]
+    assert not names[0] & names[1]
+
+
+def test_tag_release_jobs_need_no_job_of_the_sanitizer_chain() -> None:
+    jobs = tag_jobs()
+    chain = {name for name, text in jobs.items() if "event: tag_sanitizers" in text}
+    assert len(chain) == 2, chain
+    for name, text in jobs.items():
+        if name in chain:
+            continue
+        # A job of the release chain generates its matrix for the tag itself.
+        assert "event:" not in text, name
+        needs = " ".join(re.findall(r"^    needs: (.*)$", text, re.MULTILINE))
+        assert not [job for job in chain if job in needs], name
 
 
 def test_packaging_consumes_what_the_same_event_builds() -> None:
@@ -517,35 +585,40 @@ def test_packaging_consumes_what_the_same_event_builds() -> None:
             assert entry.package_type in g.PACKAGE_TYPES.values()
 
 
-def test_packaging_events_build_what_the_workflow_downloads() -> None:
-    # The packaging workflow runs on every event that packages something, and
-    # its Docker job downloads these artifacts whether or not their config is
-    # disabled, so disabling one of them needs a workflow change as well.
+def test_docker_job_runs_for_the_plain_deb_and_finds_its_downloads() -> None:
+    # The Docker job copies only the plain xrpld deb into its image context, so
+    # it runs only in a call whose matrix has a package with that name. It
+    # downloads the artifacts below whether or not their config is disabled, so
+    # disabling one of them needs a workflow change as well.
+    condition = (
+        "if: ${{ contains(fromJson(needs.generate-matrix.outputs.matrix)"
+        f".include.*.package_name, '{g.BASE_NAME}') }}}}\n"
+    )
+    assert condition in PACKAGE_WORKFLOW.read_text()
     for event in EVENTS:
-        if packaged(event):
+        if any(e.package_name == g.BASE_NAME for e in packaged(event)):
+            assert packages_plain_deb(event), event
             assert downloaded_by_name() <= set(build_names(event)), event
 
 
 def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
-    # The Docker job has no condition and copies only the plain xrpld deb into
-    # its image context, so every event that packages anything packages it.
-    # Such an event also packages every format, so that no format can drop out
-    # of a release without a failure here.
+    # Every event that packages anything packages the plain deb and every
+    # format, so that no format can drop out of a release without a failure
+    # here. The sanitizer chain of a tag is the exception: the release chain of
+    # the same run has those packages.
     for event in EVENTS:
         entries = packaged(event)
-        if not entries:
+        if not entries or event == g.Event.TAG_SANITIZERS:
             continue
-        assert any(
-            e.package_type == "deb" and not e.package_variant for e in entries
-        ), event
+        assert packages_plain_deb(event), event
         for package_type in g.PACKAGE_TYPES.values():
             assert any(e.package_type == package_type for e in entries), event
 
 
-def test_tag_publishes_what_develop_publishes() -> None:
+def test_tag_chains_publish_what_develop_publishes() -> None:
     develop = published(g.Event.PUSH) | published(g.Event.SCHEDULE)
     assert develop
-    assert published(g.Event.TAG) == develop
+    assert published(g.Event.TAG) | published(g.Event.TAG_SANITIZERS) == develop
 
 
 def main() -> int:
