@@ -471,16 +471,10 @@ TYPED_TEST(DigestCacheTest, nested_hashers_are_independent)
             middle(b.data(), b.size());
             TypeParam inner;
             inner(c.data(), c.size());
-            EXPECT_EQ(
-                boost::algorithm::to_lower_copy(strHex(static_cast<TypeParam::ResultType>(inner))),
-                referenceDigest(HasherInfo<TypeParam>::kName, c));
-            EXPECT_EQ(
-                boost::algorithm::to_lower_copy(strHex(static_cast<TypeParam::ResultType>(middle))),
-                referenceDigest(HasherInfo<TypeParam>::kName, b));
+            EXPECT_EQ(hexDigest(inner), referenceDigest(HasherInfo<TypeParam>::kName, c));
+            EXPECT_EQ(hexDigest(middle), referenceDigest(HasherInfo<TypeParam>::kName, b));
         }
-        EXPECT_EQ(
-            boost::algorithm::to_lower_copy(strHex(static_cast<TypeParam::ResultType>(outer))),
-            referenceDigest(HasherInfo<TypeParam>::kName, a));
+        EXPECT_EQ(hexDigest(outer), referenceDigest(HasherInfo<TypeParam>::kName, a));
     }
 }
 
@@ -498,10 +492,7 @@ TYPED_TEST(DigestCacheTest, a_hasher_can_end_in_another_thread)
         (*hasher)(m.data(), 10);
         std::thread worker([&] {
             (*hasher)(m.data() + 10, m.size() - 10);
-            EXPECT_EQ(
-                boost::algorithm::to_lower_copy(
-                    strHex(static_cast<TypeParam::ResultType>(*hasher))),
-                expected);
+            EXPECT_EQ(hexDigest(*hasher), expected);
             hasher.reset();
             EXPECT_EQ(hashWhole<TypeParam>(m), expected);
         });
@@ -554,8 +545,7 @@ TYPED_TEST(DigestCacheTest, concurrent_threads)
                 if (hashWhole<TypeParam>(other) !=
                     referenceDigest(HasherInfo<TypeParam>::kName, other))
                     ++failures;
-                if (boost::algorithm::to_lower_copy(
-                        strHex(static_cast<TypeParam::ResultType>(h))) != expected)
+                if (hexDigest(h) != expected)
                     ++failures;
             }
         });
@@ -565,7 +555,8 @@ TYPED_TEST(DigestCacheTest, concurrent_threads)
     EXPECT_EQ(failures.load(), 0);
 }
 
-// A hasher that is moved from or to must not give a context to the cache twice.
+// Hashers that are moved from and to give the right digest. A moved-from hasher has no context,
+// so the part of this test that can fail is the pair of hashers that live at the same time.
 TYPED_TEST(DigestCacheTest, moved_hashers_give_back_one_context)
 {
     // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
@@ -581,18 +572,14 @@ TYPED_TEST(DigestCacheTest, moved_hashers_give_back_one_context)
             TypeParam c;
             c = std::move(b);
             c(m.data() + 30, m.size() - 30);
-            EXPECT_EQ(
-                boost::algorithm::to_lower_copy(strHex(static_cast<TypeParam::ResultType>(c))),
-                expected);
+            EXPECT_EQ(hexDigest(c), expected);
         }
         // Two hashers that live at the same time must not share a context after the moves.
         TypeParam x;
         TypeParam y;
         x(m.data(), m.size());
         y(m.data(), 1);
-        EXPECT_EQ(
-            boost::algorithm::to_lower_copy(strHex(static_cast<TypeParam::ResultType>(x))),
-            expected);
+        EXPECT_EQ(hexDigest(x), expected);
     }
 }
 
@@ -625,7 +612,7 @@ TEST(DigestCacheTest, hashing_while_the_thread_exits)
     // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
     std::mt19937_64 rng(16);
     auto const m = randomBytes(rng, 40);
-    auto const expected = referenceDigest("SHA256", m);
+    auto const expected = referenceDigest(HasherInfo<Sha256Hasher>::kName, m);
     std::atomic<int> failures{0};
     std::thread worker([&] {
         // The object is created before the first hasher, so the cache closes first.
@@ -643,13 +630,15 @@ TEST(DigestCacheTest, hashing_while_the_thread_exits)
 }
 
 // A secure hasher gives the same digest as the plain one, also when a plain hasher ran before it
-// and left a context in the cache, and the secure hasher does not use that context.
+// and left a context in the cache. This test checks only the digests.
+// DigestAllocTest.a_secure_hasher_allocates_for_each_hash checks that a secure hasher does not use
+// the cache.
 TEST(DigestCacheTest, secure_hasher_after_plain_hasher)
 {
     // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
     std::mt19937_64 rng(17);
     auto const m = randomBytes(rng, 300);
-    auto const expected = referenceDigest("SHA512", m).substr(0, 64);
+    auto const expected = referenceDigest(HasherInfo<Sha512Hasher>::kName, m).substr(0, 64);
     for (auto round = 0uz; round < 3; ++round)
     {
         {
@@ -658,11 +647,8 @@ TEST(DigestCacheTest, secure_hasher_after_plain_hasher)
         }
         Sha512HalfHasherS secure;
         secure(m.data(), m.size());
-        EXPECT_EQ(
-            boost::algorithm::to_lower_copy(
-                strHex(static_cast<Sha512HalfHasherS::ResultType>(secure))),
-            expected);
-        // The plain hasher that follows takes the cached context, not the one of the secure hasher.
-        EXPECT_EQ(hashWhole<Sha512Hasher>(m), referenceDigest("SHA512", m));
+        EXPECT_EQ(hexDigest(secure), expected);
+        // A plain hasher that follows the secure hasher also gives the right digest.
+        EXPECT_EQ(hashWhole<Sha512Hasher>(m), referenceDigest(HasherInfo<Sha512Hasher>::kName, m));
     }
 }
