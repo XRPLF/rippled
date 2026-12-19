@@ -283,7 +283,8 @@ bmInnerNodeUpdateHash(benchmark::State& state)
     for (auto const _ : state)
     {
         node->updateHash();
-        benchmark::DoNotOptimize(node->getHash());
+        auto hash = node->getHash();
+        benchmark::DoNotOptimize(hash);
     }
 }
 BENCHMARK(bmInnerNodeUpdateHash)->Name("BM_SHAMap_InnerNodeUpdateHash")->Arg(1)->Arg(16);
