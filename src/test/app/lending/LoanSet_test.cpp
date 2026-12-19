@@ -982,6 +982,98 @@ private:
             BEAST_EXPECT(static_cast<bool>(env.le(loanKeylet)) == fixLending12Enabled);
             BEAST_EXPECT(!env.le(lenderLine));
         }
+
+        // IOU, the issuer requires authorization. Without a trust line the
+        // broker owner is not checked on a zero-fee loan. A trust line the
+        // issuer has not authorized rejects every loan.
+        {
+            Env env(*this, features);
+            env.fund(XRP(1'000'000), issuer, lender, borrower);
+            env(fset(issuer, asfDefaultRipple));
+            env(fset(issuer, asfRequireAuth));
+            env.close();
+
+            PrettyAsset const asset = issuer[iouCurrency_];
+            env(trust(lender, asset(10'000'000)));
+            env(trust(borrower, asset(10'000'000)));
+            env.close();
+            env(trust(issuer, asset(0), lender, tfSetfAuth));
+            env(trust(issuer, asset(0), borrower, tfSetfAuth));
+            env.close();
+            env(pay(issuer, lender, asset(10'000'000)));
+            env.close();
+
+            auto const broker = createVaultAndBroker(env, asset, lender);
+
+            // Pay out and close the broker owner's authorized trust line.
+            auto const lenderLine = keylet::trustLine(lender, asset.raw().get<Issue>());
+            if (!BEAST_EXPECT(env.le(lenderLine)))
+                return;
+            env(pay(lender, issuer, asset(env.balance(lender, asset.raw()).number())));
+            env.close();
+            env(trust(lender, asset(0)));
+            env.close();
+            BEAST_EXPECT(!env.le(lenderLine));
+
+            // No trust line. A loan with a fee creates an unauthorized line
+            // for the owner, which requireAuth rejects.
+            auto loanKeylet = nextLoanKeylet(env, broker);
+            env(set(borrower, broker.brokerID, asset(1'000).value()),
+                kLoanOriginationFee(asset(1).value()),
+                kCounterparty(lender),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 5),
+                Ter{tecNO_AUTH});
+            env.close();
+            BEAST_EXPECT(!env.le(loanKeylet));
+            BEAST_EXPECT(!env.le(lenderLine));
+
+            env(set(borrower, broker.brokerID, asset(1'000).value()),
+                kCounterparty(lender),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 5),
+                Ter{fixLending12Enabled ? TER{tesSUCCESS} : TER{tecNO_LINE}});
+            env.close();
+            BEAST_EXPECT(static_cast<bool>(env.le(loanKeylet)) == fixLending12Enabled);
+            BEAST_EXPECT(!env.le(lenderLine));
+
+            // The broker owner opens a trust line the issuer has not
+            // authorized. Every loan fails.
+            env(trust(lender, asset(10'000'000)));
+            env.close();
+            auto const sleLine = env.le(lenderLine);
+            if (!BEAST_EXPECT(sleLine))
+                return;
+            BEAST_EXPECT(!sleLine->isFlag(lender.id() > issuer.id() ? lsfLowAuth : lsfHighAuth));
+
+            loanKeylet = nextLoanKeylet(env, broker);
+            env(set(borrower, broker.brokerID, asset(1'000).value()),
+                kLoanOriginationFee(asset(1).value()),
+                kCounterparty(lender),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 5),
+                Ter{tecNO_AUTH});
+            env.close();
+
+            env(set(borrower, broker.brokerID, asset(1'000).value()),
+                kCounterparty(lender),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 5),
+                Ter{tecNO_AUTH});
+            env.close();
+            BEAST_EXPECT(!env.le(loanKeylet));
+
+            // Once the issuer authorizes the line, a loan with a fee succeeds.
+            env(trust(issuer, asset(0), lender, tfSetfAuth));
+            env.close();
+            env(set(borrower, broker.brokerID, asset(1'000).value()),
+                kLoanOriginationFee(asset(1).value()),
+                kCounterparty(lender),
+                Sig(sfCounterpartySignature, lender),
+                Fee(env.current()->fees().base * 5));
+            env.close();
+            BEAST_EXPECT(env.le(loanKeylet));
+        }
     }
 
     // LoanSet in a closed-ended vault — phase gating and maturity bound.
