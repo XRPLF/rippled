@@ -9,6 +9,7 @@
 #include <cmath>
 #include <concepts>
 #include <cstdint>
+#include <optional>
 #include <ostream>
 #include <utility>
 
@@ -366,6 +367,28 @@ Quality::ceilOutStrict(TAmounts<In, Out> const& amount, Out const& limit, bool r
         const = &Quality::ceilOutStrict;
 
     return ceilTAmountsHelper(amount, limit, amount.out, kCeilOutFnPtr, roundUp);
+}
+
+/**
+ * The quality of the amounts, or nullopt when their rate is too large to
+ * represent.
+ *
+ * The Quality constructor turns that case into the best quality, so a caller
+ * that compares qualities uses this function to tell it apart.
+ *
+ * @tparam In  The type of the input amount.
+ * @tparam Out  The type of the output amount.
+ * @param amount  The input and output amounts of an offer.
+ * @return The quality of `amount`, or nullopt when `amount.in` divided by
+ *     `amount.out` is too large to represent.
+ */
+template <class In, class Out>
+std::optional<Quality>
+tryQuality(TAmounts<In, Out> const& amount)
+{
+    if (auto const rate = tryGetRate(toSTAmount(amount.out), toSTAmount(amount.in)))
+        return Quality{*rate};
+    return std::nullopt;
 }
 
 /**
