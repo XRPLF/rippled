@@ -521,6 +521,9 @@ def test_gcc_builds_each_packaged_sanitizer_config_outside_a_tag() -> None:
         if entry.sanitizer == g._SANITIZER_SUFFIX["thread"]:
             # GCC builds ThreadSanitizer only in an Ubuntu config of the weekly run.
             continue
+        if entry.sanitizer == g._SANITIZER_SUFFIX["memory"]:
+            # GCC has no MemorySanitizer.
+            continue
         for event in EVENTS:
             if event in TAG_EVENTS:
                 assert gcc not in build_names(event), (event, gcc)
