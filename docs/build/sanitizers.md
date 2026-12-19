@@ -222,6 +222,11 @@ add it under a `[memory]` section of [`sanitizer-ignorelist.txt`](#sanitizer-ign
 The embedded tests use a lot of memory under MSan, because each test process records the origin of
 every uninitialized value. Use few jobs. CI uses 4.
 
+For the same reason, the compiled-in options keep 5 frames of the stack of each heap allocation
+(`malloc_context_size=5`), where the MSan default is 20. Only the "created by a heap allocation"
+part of a report is shorter. To get the full stack of that part, run the test again with
+`MSAN_OPTIONS=malloc_context_size=20`. No new build is necessary.
+
 ```bash
 # Run tests
 ./xrpld --unittest --unittest-jobs=4
