@@ -16,6 +16,10 @@
 #include <xrpl/shamap/detail/TaggedPointer.h>
 #include <xrpl/shamap/detail/TaggedPointer.ipp>
 
+#include <boost/endian/conversion.hpp>
+
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +28,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 namespace xrpl {
@@ -197,11 +202,16 @@ SHAMapInnerNode::updateHash()
     UInt256 nh;
     if (isBranch_ != 0)
     {
-        Sha512HalfHasher h;
-        using beast::hash_append;
-        hash_append(h, HashPrefix::InnerNode);
-        iterChildren([&](SHAMapHash const& hh) { hash_append(h, hh); });
-        nh = static_cast<Sha512HalfHasher::ResultType>(h);
+        // The message is the prefix in big-endian byte order, then the hash of
+        // each branch. One buffer gives the hasher the message in one update.
+        static constexpr std::size_t kPrefixBytes = sizeof(std::underlying_type_t<HashPrefix>);
+        std::array<std::uint8_t, kPrefixBytes + (kBranchFactor * UInt256::kBytes)> message{};
+        boost::endian::store_big_u32(message.data(), std::to_underlying(HashPrefix::InnerNode));
+        auto out = message.begin() + kPrefixBytes;
+        iterChildren([&](SHAMapHash const& hh) {
+            out = std::copy(hh.asUInt256().begin(), hh.asUInt256().end(), out);
+        });
+        nh = sha512Half(makeSlice(message));
     }
     hash_ = SHAMapHash{nh};
 }
