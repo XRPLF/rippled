@@ -145,15 +145,21 @@ DatabaseRotatingImp::fetchNodeObject(
     FetchReport& fetchReport,
     bool duplicate)
 {
+    // The error status of a backend read of this fetch, or Ok when each read answered.
+    Status readStatus = Status::Ok;
+
     auto const fetch = [&](std::shared_ptr<Backend> const& backend) {
         Status status = Status::Ok;
         std::shared_ptr<NodeObject> nodeObject;
         try
         {
             status = backend->fetch(hash, &nodeObject);
+            if (isReadError(status))
+                readStatus = status;
         }
         catch (std::exception const& e)
         {
+            noteReadFailure(hash);
             JLOG(j_.fatal()) << "Exception, " << e.what();
             rethrow();
         }
@@ -209,6 +215,10 @@ DatabaseRotatingImp::fetchNodeObject(
             }
         }
     }
+
+    // The two backend reads count as one result. A backend that cannot be read makes the fetch a
+    // failure, also when the other backend answers or holds the record.
+    noteReadResult(hash, readStatus);
 
     if (nodeObject)
         fetchReport.wasFound = true;

@@ -9,14 +9,17 @@
 #include <xrpl/nodestore/Backend.h>
 #include <xrpl/nodestore/NodeObject.h>
 #include <xrpl/nodestore/Scheduler.h>
+#include <xrpl/nodestore/Types.h>
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -215,6 +218,26 @@ public:
     isStopping() const;
 
     /**
+     * @brief The number of different records that must fail to read, with no fetch that reads the
+     * backend without an error in between, before readsHealthy() reports a failure. A single record
+     * that does not decode fails on every read, and a peer can ask for it as often as it likes, so
+     * one record never counts more than once. A store that is broken fails the reads of many
+     * different records.
+     */
+    static constexpr std::size_t kMaxFailedReadKeys = 16;
+
+    /**
+     * @brief Check whether the backend reads still work.
+     *
+     * @note This can be called concurrently.
+     * @return false when the fetches of at least kMaxFailedReadKeys different records failed in a
+     *         backend read and no fetch has read the backend without an error since. Otherwise
+     *         true.
+     */
+    [[nodiscard]] bool
+    readsHealthy() const;
+
+    /**
      * @return The earliest ledger sequence allowed
      */
     [[nodiscard]] std::uint32_t
@@ -256,6 +279,49 @@ protected:
     void
     importInternal(Backend& dstBackend, Database& srcDB);
 
+    /**
+     * @brief Record that a backend read failed.
+     *
+     * A derived class calls this before it rethrows the exception of a read. noteReadResult()
+     * calls it for a fetch that got an error status.
+     *
+     * @param hash The key of the record that failed to read.
+     */
+    void
+    noteReadFailure(UInt256 const& hash);
+
+    /**
+     * @brief Record the result of a fetch whose backend reads returned without an exception,
+     * whether or not it found the record. A derived class calls this one time for each such
+     * fetch, but not for a fetch that its cache answers, because that fetch does not show that the
+     * backend works.
+     *
+     * A status that shows an I/O error counts as a failure, see isReadError(). A derived class
+     * that reads more than one backend for a fetch passes the error status of a read that failed,
+     * if there is one. A read of one backend that works then cannot hide that another backend
+     * cannot be read.
+     *
+     * @param hash The key of the record that was read.
+     * @param status The status of the fetch: the status that the backend read returned, or the
+     *        error status of one of the backend reads.
+     */
+    void
+    noteReadResult(UInt256 const& hash, Status status);
+
+    /**
+     * @brief Check whether the status of a backend read shows that the store cannot be read.
+     *
+     * Ok and NotFound are answers. DataCorrupt is one bad record, which a peer can ask for again
+     * and again, so it is not an error of the store. Unknown has no producer and does not name a
+     * cause, so it does not count. BackendError and every custom code (a RocksDB status such as an
+     * I/O error) count, because the backend did not answer.
+     *
+     * @param status The status that the backend read returned.
+     * @return true when the status counts as a failed read.
+     */
+    [[nodiscard]] static bool
+    isReadError(Status status);
+
     void
     updateFetchMetrics(uint64_t fetches, uint64_t hits, uint64_t duration)
     {
@@ -280,6 +346,14 @@ private:
         std::vector<
             std::pair<std::uint32_t, std::function<void(std::shared_ptr<NodeObject> const&)>>>>
         read_;
+
+    // The keys of the records whose fetch failed since the last fetch that read the backend
+    // without an error.
+    // The set stops growing at kMaxFailedReadKeys. failedReadCount_ mirrors its size, so that
+    // noteReadResult() takes no lock while nothing has failed.
+    mutable std::mutex failedReadLock_;
+    std::set<UInt256> failedReadKeys_;
+    std::atomic<std::size_t> failedReadCount_{0};
 
     std::atomic<bool> readStopping_ = false;
     std::atomic<int> readThreads_ = 0;

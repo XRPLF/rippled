@@ -286,6 +286,44 @@ Database::fetchNodeObject(
     return nodeObject;
 }
 
+bool
+Database::readsHealthy() const
+{
+    return failedReadCount_.load(std::memory_order_relaxed) < kMaxFailedReadKeys;
+}
+
+void
+Database::noteReadFailure(UInt256 const& hash)
+{
+    std::scoped_lock const lock(failedReadLock_);
+    if (failedReadKeys_.size() < kMaxFailedReadKeys)
+        failedReadKeys_.insert(hash);
+    failedReadCount_.store(failedReadKeys_.size(), std::memory_order_relaxed);
+}
+
+bool
+Database::isReadError(Status status)
+{
+    return status == Status::BackendError || status >= Status::CustomCode;
+}
+
+void
+Database::noteReadResult(UInt256 const& hash, Status status)
+{
+    if (isReadError(status))
+    {
+        noteReadFailure(hash);
+        return;
+    }
+
+    if (failedReadCount_.load(std::memory_order_relaxed) == 0)
+        return;
+
+    std::scoped_lock const lock(failedReadLock_);
+    failedReadKeys_.clear();
+    failedReadCount_.store(0, std::memory_order_relaxed);
+}
+
 void
 Database::getCountsJson(json::Value& obj)
 {

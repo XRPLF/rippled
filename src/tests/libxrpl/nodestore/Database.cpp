@@ -1,18 +1,22 @@
 #include <xrpl/nodestore/Database.h>
 
 #include <tests/libxrpl/helpers/TestSink.h>
+#include <tests/libxrpl/helpers/ThrowingNodeStore.h>
 #include <tests/libxrpl/nodestore/TestBase.h>
 
 #include <xrpl/basics/ByteUtilities.h>
 #include <xrpl/basics/FileUtilities.h>
+#include <xrpl/basics/base_uint.h>
 #include <xrpl/basics/scope.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/xor_shift_engine.h>
 #include <xrpl/config/BasicConfig.h>
+#include <xrpl/nodestore/Backend.h>
 #include <xrpl/nodestore/DummyScheduler.h>
 #include <xrpl/nodestore/Manager.h>
 #include <xrpl/nodestore/NodeObject.h>
 #include <xrpl/nodestore/Types.h>
+#include <xrpl/nodestore/detail/DatabaseRotatingImp.h>
 #include <xrpl/protocol/SystemParameters.h>
 
 #include <gtest/gtest.h>
@@ -20,6 +24,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -225,6 +231,276 @@ waitFor(
 }
 
 }  // namespace
+
+namespace {
+
+// Reads one record and reports whether the read threw.
+bool
+readThrows(Database& db, UInt256 const& key)
+{
+    try
+    {
+        db.fetchNodeObject(key);
+    }
+    catch (std::exception const&)
+    {
+        return true;
+    }
+    return false;
+}
+
+// A status that shows an I/O error, as RocksDB returns it.
+constexpr auto kIoError = static_cast<Status>(static_cast<int>(Status::CustomCode) + 5);
+
+}  // namespace
+
+// Shared setup for the tests of the read health: a database over a backend whose reads throw.
+struct NodeStoreReadHealthTest : public ::testing::Test
+{
+    NodeStoreReadHealthTest()
+    {
+        nodeParams.set("type", factory.getName());
+        nodeParams.set("path", "read_health");
+        beast::XorShiftEngine rng(kSeedValue);
+        // The records are never stored, so every read reaches the backend.
+        keys = createPredictableBatch(4 * Database::kMaxFailedReadKeys, rng());
+        db = Manager::instance().makeDatabase(megabytes(4), scheduler, 1, nodeParams, journal);
+    }
+
+    // Fail the reads of the first count different records.
+    void
+    failReads(std::size_t count)
+    {
+        factory.arm(true);
+        for (auto i = 0uz; i < count; ++i)
+            EXPECT_TRUE(readThrows(*db, keys[i]->getHash()));
+        factory.arm(false);
+    }
+
+    test::ThrowingBackendFactory factory;
+    DummyScheduler scheduler;
+    beast::Journal const journal{TestSink::instance()};
+    Section nodeParams;
+    Batch keys;
+    std::unique_ptr<Database> db;
+};
+
+TEST_F(NodeStoreReadHealthTest, healthy_at_start)
+{
+    EXPECT_TRUE(db->readsHealthy());
+}
+
+// Reads of different records that throw, with no read that works in between, make the reads
+// unhealthy exactly at the limit.
+TEST_F(NodeStoreReadHealthTest, unhealthy_after_failures_of_different_records)
+{
+    failReads(Database::kMaxFailedReadKeys - 1);
+    EXPECT_TRUE(db->readsHealthy());
+
+    factory.arm(true);
+    EXPECT_TRUE(readThrows(*db, keys[Database::kMaxFailedReadKeys - 1]->getHash()));
+    EXPECT_FALSE(db->readsHealthy());
+}
+
+// A read that returns, even for a record that is not there, resets the count.
+TEST_F(NodeStoreReadHealthTest, a_read_that_returns_resets_the_count)
+{
+    failReads(Database::kMaxFailedReadKeys - 1);
+
+    EXPECT_FALSE(readThrows(*db, keys[Database::kMaxFailedReadKeys]->getHash()));
+    EXPECT_TRUE(db->readsHealthy());
+
+    // The same limit applies again after the reset.
+    failReads(Database::kMaxFailedReadKeys - 1);
+    EXPECT_TRUE(db->readsHealthy());
+}
+
+// One bad record fails on every read. However often it is read, it counts once, so a peer that
+// asks for it cannot make the reads unhealthy.
+TEST_F(NodeStoreReadHealthTest, one_bad_record_never_makes_the_reads_unhealthy)
+{
+    auto const bad = keys[0]->getHash();
+    factory.markBad(bad);
+
+    for (auto i = 0uz; i < 10 * Database::kMaxFailedReadKeys; ++i)
+        EXPECT_TRUE(readThrows(*db, bad));
+
+    EXPECT_TRUE(db->readsHealthy());
+}
+
+// Reads of different records that return an I/O status, as RocksDB does, make the reads
+// unhealthy without an exception.
+TEST_F(NodeStoreReadHealthTest, io_status_of_different_records_makes_the_reads_unhealthy)
+{
+    factory.armStatus(kIoError);
+    for (auto i = 0uz; i < Database::kMaxFailedReadKeys - 1; ++i)
+        EXPECT_FALSE(readThrows(*db, keys[i]->getHash()));
+    EXPECT_TRUE(db->readsHealthy());
+
+    EXPECT_FALSE(readThrows(*db, keys[Database::kMaxFailedReadKeys - 1]->getHash()));
+    EXPECT_FALSE(db->readsHealthy());
+
+    factory.arm(false);
+    EXPECT_FALSE(readThrows(*db, keys[Database::kMaxFailedReadKeys]->getHash()));
+    EXPECT_TRUE(db->readsHealthy());
+}
+
+// The same holds for the backend error status.
+TEST_F(NodeStoreReadHealthTest, backend_error_status_makes_the_reads_unhealthy)
+{
+    factory.armStatus(Status::BackendError);
+    for (auto i = 0uz; i < Database::kMaxFailedReadKeys; ++i)
+        EXPECT_FALSE(readThrows(*db, keys[i]->getHash()));
+    EXPECT_FALSE(db->readsHealthy());
+}
+
+// A record that does not decode (DataCorrupt) is not an error of the store, and a peer can ask for
+// it as often as it likes, so any number of such reads leave the reads healthy.
+TEST_F(NodeStoreReadHealthTest, data_corrupt_status_never_makes_the_reads_unhealthy)
+{
+    factory.armStatus(Status::DataCorrupt);
+    for (auto const& key : keys)
+        EXPECT_FALSE(readThrows(*db, key->getHash()));
+    EXPECT_TRUE(db->readsHealthy());
+}
+
+// Bad records are below the limit while the store still reads other records.
+TEST_F(NodeStoreReadHealthTest, bad_records_among_good_reads_stay_healthy)
+{
+    for (auto i = 0uz; i < Database::kMaxFailedReadKeys; ++i)
+        factory.markBad(keys[i]->getHash());
+
+    for (auto round = 0uz; round < 3; ++round)
+    {
+        for (auto i = 0uz; i < Database::kMaxFailedReadKeys; ++i)
+            EXPECT_TRUE(readThrows(*db, keys[i]->getHash()));
+        EXPECT_FALSE(readThrows(*db, keys[Database::kMaxFailedReadKeys + round]->getHash()));
+    }
+
+    EXPECT_TRUE(db->readsHealthy());
+}
+
+// Shared setup for the tests of the read health of a rotating store: a database over two backends,
+// of which the test chooses the one whose reads fail.
+struct NodeStoreRotatingReadHealthTest : public ::testing::Test
+{
+    NodeStoreRotatingReadHealthTest()
+    {
+        beast::XorShiftEngine rng(kSeedValue);
+        keys = createPredictableBatch(4 * Database::kMaxFailedReadKeys, rng());
+    }
+
+    // Create an open backend. The path holds the name of the test, because the memory backends
+    // of one path share their records.
+    std::shared_ptr<Backend>
+    makeBackend(std::string const& type, std::string const& role)
+    {
+        Section params;
+        params.set("type", type);
+        params.set(
+            "path",
+            std::string{"rotating_read_health_"} +
+                ::testing::UnitTest::GetInstance()->current_test_info()->name() + "_" + role);
+        std::shared_ptr<Backend> backend =
+            Manager::instance().makeBackend(params, megabytes(4), scheduler, journal);
+        backend->open();
+        return backend;
+    }
+
+    // Create the rotating database over a writable and an archive backend of the given types.
+    void
+    makeDatabase(std::string const& writableType, std::string const& archiveType)
+    {
+        archive = makeBackend(archiveType, "archive");
+        db = std::make_unique<DatabaseRotatingImp>(
+            scheduler, 1, makeBackend(writableType, "writable"), archive, Section{}, journal);
+    }
+
+    // Fetch count different records, starting at the record first. Each fetch must throw or
+    // return, as the caller expects.
+    void
+    fetchRecords(std::size_t first, std::size_t count, bool expectThrow)
+    {
+        for (auto i = first; i < first + count; ++i)
+            EXPECT_EQ(readThrows(*db, keys[i]->getHash()), expectThrow);
+    }
+
+    // Fetch different records while a backend fails. The reads must become unhealthy exactly at
+    // the limit.
+    void
+    expectUnhealthyAtLimit(bool expectThrow)
+    {
+        fetchRecords(0, Database::kMaxFailedReadKeys - 1, expectThrow);
+        EXPECT_TRUE(db->readsHealthy());
+
+        fetchRecords(Database::kMaxFailedReadKeys - 1, 1, expectThrow);
+        EXPECT_FALSE(db->readsHealthy());
+    }
+
+    test::ThrowingBackendFactory factory;
+    // The types of the backends of the tests: one that always works and one whose reads can fail.
+    std::string const working = "memory";
+    std::string const failing = factory.getName();
+    DummyScheduler scheduler;
+    beast::Journal const journal{TestSink::instance()};
+    Batch keys;
+    std::shared_ptr<Backend> archive;
+    std::unique_ptr<Database> db;
+};
+
+// The writable backend answers "not found" for each record. That answer does not hide that the
+// archive backend throws.
+TEST_F(NodeStoreRotatingReadHealthTest, archive_that_throws_makes_the_reads_unhealthy)
+{
+    makeDatabase(working, failing);
+    factory.arm(true);
+    expectUnhealthyAtLimit(true);
+}
+
+// The same holds for an archive backend that returns an I/O status.
+TEST_F(NodeStoreRotatingReadHealthTest, archive_that_returns_io_status_makes_the_reads_unhealthy)
+{
+    makeDatabase(working, failing);
+    factory.armStatus(kIoError);
+    expectUnhealthyAtLimit(false);
+}
+
+// The archive backend answers "not found" after each failed read of the writable backend. That
+// answer does not hide that the writable backend cannot be read.
+TEST_F(NodeStoreRotatingReadHealthTest, writable_that_returns_io_status_makes_the_reads_unhealthy)
+{
+    makeDatabase(failing, working);
+    factory.armStatus(kIoError);
+    expectUnhealthyAtLimit(false);
+}
+
+// A writable backend that cannot be read makes the reads unhealthy also while the archive backend
+// still holds the records.
+TEST_F(NodeStoreRotatingReadHealthTest, record_found_in_archive_does_not_hide_a_failed_writable)
+{
+    makeDatabase(failing, working);
+    storeBatch(*archive, keys);
+    factory.armStatus(kIoError);
+
+    EXPECT_NE(db->fetchNodeObject(keys[0]->getHash()), nullptr);
+    expectUnhealthyAtLimit(false);
+}
+
+// A fetch that reads both backends without an error resets the count.
+TEST_F(NodeStoreRotatingReadHealthTest, a_fetch_without_an_error_resets_the_count)
+{
+    makeDatabase(working, failing);
+    factory.arm(true);
+    fetchRecords(0, Database::kMaxFailedReadKeys - 1, true);
+
+    factory.arm(false);
+    fetchRecords(Database::kMaxFailedReadKeys, 1, false);
+    EXPECT_TRUE(db->readsHealthy());
+
+    // The same limit applies again after the reset.
+    factory.arm(true);
+    expectUnhealthyAtLimit(true);
+}
 
 // Every read posted to the database completes exactly once, including reads still queued when
 // stop() closes the queue and reads posted after it.
