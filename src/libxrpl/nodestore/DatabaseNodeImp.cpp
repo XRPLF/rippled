@@ -75,9 +75,11 @@ DatabaseNodeImp::fetchNodeObject(
         try
         {
             status = backend_->fetch(hash, &nodeObject);
+            noteReadResult(hash, status);
         }
         catch (std::exception const& e)
         {
+            noteReadFailure(hash);
             JLOG(j_.fatal()) << "fetchNodeObject " << hash
                              << ": Exception fetching from backend: " << e.what();
             rethrow();

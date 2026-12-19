@@ -151,9 +151,11 @@ DatabaseRotatingImp::fetchNodeObject(
         try
         {
             status = backend->fetch(hash, &nodeObject);
+            noteReadResult(hash, status);
         }
         catch (std::exception const& e)
         {
+            noteReadFailure(hash);
             JLOG(j_.fatal()) << "Exception, " << e.what();
             rethrow();
         }

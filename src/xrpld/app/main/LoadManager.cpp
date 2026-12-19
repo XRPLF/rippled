@@ -12,6 +12,7 @@
 #include <xrpl/core/Job.h>
 #include <xrpl/core/JobQueue.h>
 #include <xrpl/json/to_string.h>  // IWYU pragma: keep
+#include <xrpl/nodestore/Database.h>
 #include <xrpl/server/LoadFeeTrack.h>
 #include <xrpl/server/NetworkOPs.h>
 
@@ -19,6 +20,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 namespace xrpl {
@@ -106,6 +108,10 @@ LoadManager::run()
     auto nextTick = ClockType::now();
     bool const localLoadFeeUpdatesEnabled = app_.config().localLoadFeeUpdatesEnabled;
 
+    // How long the node store reads must stay unhealthy, tick after tick, before the server stops.
+    static constexpr auto kReadFailureStopDelay = 10s;
+    std::optional<ClockType::time_point> unhealthySince;
+
     while (true)
     {
         // After a late wakeup, wait a full interval from now rather than
@@ -162,6 +168,26 @@ LoadManager::run()
                                        << timeSpentStalled.count() << "s";
                 JLOG(journal_.fatal()) << "JobQueue: " << app_.getJobQueue().getJson(0);
                 logicError("Fatal server stall detected");
+            }
+        }
+
+        // A node store whose reads keep failing cannot build, validate or serve ledgers. Stop
+        // with a clear reason, instead of at an arbitrary later point. A short burst of I/O
+        // errors fills the failure set at once, so the reads must stay unhealthy at every tick for
+        // kReadFailureStopDelay. A healthy tick restarts the count.
+        if (app_.getNodeStore().readsHealthy())
+        {
+            unhealthySince.reset();
+        }
+        else if (!app_.isStopping())
+        {
+            auto const now = ClockType::now();
+            if (!unhealthySince)
+                unhealthySince = now;
+            if (now - *unhealthySince >= kReadFailureStopDelay)
+            {
+                JLOG(journal_.fatal()) << "The node store reads keep failing. Stopping the server.";
+                app_.signalStop("The node store reads keep failing");
             }
         }
 
