@@ -22,6 +22,7 @@
 #include <xrpl/protocol/digest.h>
 
 #include <xrpl/basics/contract.h>
+#include <xrpl/basics/sanitizers.h>
 #include <xrpl/beast/utility/instrumentation.h>
 
 #include <boost/endian/conversion.hpp>
@@ -71,8 +72,9 @@ loadLittle32(unsigned char const* p) noexcept
  * @param x The message word.
  * @param k The round constant.
  * @param r The rotation of this step.
+ * @note The additions wrap modulo 2^32 by definition of the algorithm.
  */
-inline void
+XRPL_NO_SANITIZE_UNSIGNED_OVERFLOW inline void
 ripemdStep(
     std::uint32_t& a,
     std::uint32_t& c,
@@ -268,8 +270,9 @@ right5(
  *
  * @param s The 5 state words, updated in place.
  * @param block The block.
+ * @note The additions to the state words wrap modulo 2^32 by definition of the algorithm.
  */
-void
+XRPL_NO_SANITIZE_UNSIGNED_OVERFLOW void
 ripemd160Transform(std::uint32_t* s, unsigned char const* block) noexcept
 {
     std::array<std::uint32_t, 16> w{};
