@@ -8,6 +8,7 @@ or under pytest:
     pytest .github/scripts/strategy-matrix/test_generate.py
 """
 
+import dataclasses
 import importlib.util
 import re
 import sys
@@ -52,6 +53,24 @@ def build_names(event: g.Event) -> list[str]:
     for pf in PLATFORMS:
         entries += g.expand_platform_matrix(pf, event)
     return [e.config_name for e in entries]
+
+
+def packaged(event: g.Event) -> list[g.PackagingEntry]:
+    """Generate the packaging matrix of linux.json for an event.
+
+    @param event The event.
+    @return The entries of the matrix.
+    """
+    return g.expand_linux_packaging(LINUX, event)
+
+
+def published(event: g.Event) -> set[str]:
+    """Name the packages of linux.json that an event can publish.
+
+    @param event The event.
+    @return The names of the packages.
+    """
+    return {e.package_name for e in packaged(event) if e.publish}
 
 
 def linux_config(**overrides: Any) -> g.LinuxConfig:
@@ -230,7 +249,7 @@ def test_build_pkg_accepts_every_generated_variant() -> None:
         for sanitizer in g._SANITIZER_SUFFIX
     } == set(build_pkg.SANITIZER_VARIANTS)
     for event in EVENTS:
-        for entry in g.expand_linux_packaging(LINUX, event):
+        for entry in packaged(event):
             assert entry.package_variant in build_pkg.VARIANTS, (event, entry)
 
 
@@ -291,23 +310,39 @@ def test_pull_request_builds_part_of_what_the_merge_events_build() -> None:
 
 
 def test_merge_events_build_the_same_matrix() -> None:
+    def packages(event: g.Event) -> list[g.PackagingEntry]:
+        # Of the merge events, only a push publishes, so the comparison ignores
+        # that field.
+        return [dataclasses.replace(e, publish=False) for e in packaged(event)]
+
     for event in MERGE_EVENTS:
         assert set(build_names(event)) == set(build_names(g.Event.MERGE_GROUP)), event
-        assert g.expand_linux_packaging(LINUX, event) == g.expand_linux_packaging(
-            LINUX, g.Event.MERGE_GROUP
-        ), event
+        assert packages(event) == packages(g.Event.MERGE_GROUP), event
+
+
+def test_each_package_is_published_by_a_push_or_by_the_nightly_run() -> None:
+    def names(event: g.Event) -> set[str]:
+        return {e.package_name for e in packaged(event)}
+
+    assert published(g.Event.PUSH) == names(g.Event.PUSH)
+    assert published(g.Event.SCHEDULE) == names(g.Event.SCHEDULE) - names(g.Event.PUSH)
+    for event in EVENTS:
+        assert names(event) <= names(g.Event.SCHEDULE), event
+        if event not in (g.Event.PUSH, g.Event.TAG, g.Event.SCHEDULE):
+            assert not published(event), event
 
 
 def test_tag_builds_only_what_it_publishes() -> None:
-    entries = g.expand_linux_packaging(LINUX, g.Event.TAG)
-    packaged = {e.xrpld_artifact_name.removeprefix("xrpld-") for e in entries}
-    assert set(build_names(g.Event.TAG)) == packaged | downloaded_by_name()
+    artifacts = {
+        e.xrpld_artifact_name.removeprefix("xrpld-") for e in packaged(g.Event.TAG)
+    }
+    assert set(build_names(g.Event.TAG)) == artifacts | downloaded_by_name()
 
 
 def test_packaging_consumes_what_the_same_event_builds() -> None:
     for event in EVENTS:
         built = set(build_names(event))
-        for entry in g.expand_linux_packaging(LINUX, event):
+        for entry in packaged(event):
             assert entry.xrpld_artifact_name.removeprefix("xrpld-") in built, event
             assert (
                 entry.validator_keys_artifact_name.removeprefix("validator-keys-")
@@ -321,7 +356,7 @@ def test_packaging_events_build_what_the_workflow_downloads() -> None:
     # its Docker job downloads these artifacts whether or not their config is
     # disabled, so disabling one of them needs a workflow change as well.
     for event in EVENTS:
-        if g.expand_linux_packaging(LINUX, event):
+        if packaged(event):
             assert downloaded_by_name() <= set(build_names(event)), event
 
 
@@ -331,7 +366,7 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
     # event that packages anything packages the plain deb and at least one
     # package of every format.
     for event in EVENTS:
-        entries = g.expand_linux_packaging(LINUX, event)
+        entries = packaged(event)
         if not entries:
             continue
         assert any(
@@ -341,11 +376,10 @@ def test_packaging_events_build_a_plain_deb_and_every_format() -> None:
             assert any(e.package_type == package_type for e in entries), event
 
 
-def test_tag_packages_what_push_publishes() -> None:
-    tag = {e.package_name for e in g.expand_linux_packaging(LINUX, g.Event.TAG)}
-    push = {e.package_name for e in g.expand_linux_packaging(LINUX, g.Event.PUSH)}
-    assert tag
-    assert tag == push
+def test_tag_publishes_what_develop_publishes() -> None:
+    develop = published(g.Event.PUSH) | published(g.Event.SCHEDULE)
+    assert develop
+    assert published(g.Event.TAG) == develop
 
 
 def main() -> int:

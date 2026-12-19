@@ -67,9 +67,9 @@ Follow the same instructions as mentioned in [BUILD.md](../../BUILD.md) but with
    > so it runs with them without these variables. A variable overrides a compiled-in option.
 
    > [!WARNING]
-   > Stock GCC before 17 does not call `__ubsan_default_suppressions()`, so its UBSan builds lose the compiled-in suppressions
+   > Stock GCC before 17 and Apple Clang 21 do not call `__ubsan_default_suppressions()`, so their UBSan builds lose the compiled-in suppressions
    > while still halting on a report. The Nix `.#gcc` toolchain is patched to call it (see [nix.md](./nix.md#choosing-a-different-compiler));
-   > with any other GCC, set `UBSAN_OPTIONS=suppressions=sanitizers/suppressions/ubsan.supp`.
+   > with any other GCC or with Apple Clang, set `UBSAN_OPTIONS=suppressions=sanitizers/suppressions/ubsan.supp`.
 
 ---
 
@@ -114,10 +114,10 @@ The binary has those options compiled in.
 More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCppManual).
 
 > [!IMPORTANT]
-> The `debian-clang-release-amd64-tsan` CI config lists only the `schedule`
-> and `workflow_dispatch` events, so TSan runs on the Trigger workflow's weekday
-> schedule and on a manual run of it, not on a pull request, in the merge queue
-> or in a tag build. A finding cannot fail the job yet:
+> The `debian-clang-release-amd64-tsan` CI config lists only the `schedule`,
+> `tag` and `workflow_dispatch` events, so TSan runs on the Trigger workflow's
+> weekday schedule, on a manual run of it and in a tag build, not on a pull
+> request or in the merge queue. A finding cannot fail the job yet:
 > `halt_on_error=false` continues past it, and the workflow adds `exitcode=0`
 > to `TSAN_OPTIONS`. The job counts the findings into a warning annotation and
 > uploads the test logs as the `tsan-logs-<config>` artifact. A crash under TSan
@@ -227,8 +227,6 @@ If you see undefined symbols like `___tsan_atomic_load` when building with ASAN:
 rm -rf .build
 # Then follow the build instructions above
 ```
-
-Then review the log files: `asan.log.*`, `ubsan.log.*`, `tsan.log.*`
 
 ## References
 

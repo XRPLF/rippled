@@ -43,9 +43,13 @@ jobs:
       # TSan re-executes itself with ASLR disabled when the kernel's address
       # layout does not suit it, which Docker's default seccomp profile blocks.
       options: ${{ endsWith(matrix.package_name, '-tsan') && '--security-opt seccomp=unconfined' || '' }}
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     steps:
+      # The test script needs the checkout, which deletes a download.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       # Every package lands in one directory; the step below picks its own,
       # which keeps this independent of the artifact names.
       - name: Download package artifacts
@@ -133,6 +137,12 @@ jobs:
               exit 1
           fi
           exit "${status}"
+
+      - name: Test a sanitizer package
+        if: ${{ endsWith(matrix.package_name, '-asan') || endsWith(matrix.package_name, '-ubsan') || endsWith(matrix.package_name, '-tsan') }}
+        env:
+          PACKAGE_NAME: ${{ matrix.package_name }}
+        run: ./package/test_sanitizer_install.sh "${PACKAGE_NAME##*-}"
 
       - name: Run validator-keys
         run: validator-keys --version
