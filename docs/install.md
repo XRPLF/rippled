@@ -172,6 +172,8 @@ sudo apt -y install xrpld-clang-release-asan
 The binary of a sanitizer package has its options and suppressions built in, so the service and a
 command from a shell both use them.
 With them, each build stops at the first finding that is not suppressed.
+A memory leak is the exception: the AddressSanitizer build reports it when the process exits, and
+the exit status is then 1.
 
 The sanitizer writes its reports to the standard error of the process.
 For the service, that is the journal:

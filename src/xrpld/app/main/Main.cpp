@@ -540,6 +540,8 @@ run(int argc, char* const* argv)
     if (vm.contains("sanitizer"))
     {
         runSanitizerSelfTest();
+        // The line shows that no finding stopped the process.
+        std::cout << "The sanitizer self-test returned." << std::endl;
         return 0;
     }
 #endif  // SANITIZERS

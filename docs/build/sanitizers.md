@@ -125,7 +125,8 @@ after a finding and exits with status 0, so that the later test steps run and on
 findings of all of them. A crash still fails its test step. A test step stops before report 101, so
 that a finding in common code does not give a very long run. After the tests,
 `.github/scripts/report-sanitizer-findings.sh` counts the reports in the test logs by kind, and
-fails the job if there is one.
+fails the job if there is one. The job uploads the test logs as the `sanitizer-logs-<config>`
+artifact, which has the complete reports.
 
 ### AddressSanitizer (ASAN)
 
@@ -151,8 +152,7 @@ More details [here](https://github.com/google/sanitizers/wiki/ThreadSanitizerCpp
 > `tag` and `workflow_dispatch` events, so TSan runs on the Trigger workflow's
 > weekday schedule, on a manual run of it and in a tag build, not on a pull
 > request or in the merge queue. A finding that is not suppressed fails the
-> job, see [above](#what-a-finding-does). The job uploads the test logs as the
-> `tsan-logs-<config>` artifact, which has the complete reports.
+> job, see [above](#what-a-finding-does).
 >
 > The other TSan configs run in the Weekly workflow and on a manual run of the
 > Trigger workflow.
@@ -194,6 +194,9 @@ causes one finding for each sanitizer of the build, in this order, and then exit
 | AddressSanitizer           | a memory leak, which LeakSanitizer reports at exit | `sanitizerSelfTestLeak`     | `leak`, in `LSAN_OPTIONS` |
 | UndefinedBehaviorSanitizer | a signed integer overflow                          | `sanitizerSelfTestOverflow` | `signed-integer-overflow` |
 
+`xrpld` then prints `The sanitizer self-test returned.`, unless a sanitizer stopped the process at
+its finding. The report of LeakSanitizer comes after this line.
+
 Use it to see if a report names functions and source files, and if a suppression matches them:
 
 ```bash
@@ -202,8 +205,6 @@ echo "race:sanitizerSelfTestRace" >/tmp/test.supp
 TSAN_OPTIONS=suppressions=/tmp/test.supp ./xrpld --sanitizer
 ```
 
-- UndefinedBehaviorSanitizer prints the stack of a finding only with
-  `UBSAN_OPTIONS=print_stacktrace=1`.
 - UndefinedBehaviorSanitizer stops the process at its finding, and LeakSanitizer then reports
   nothing. A build with `address,undefinedbehavior` shows the leak only with
   `UBSAN_OPTIONS=halt_on_error=false`.

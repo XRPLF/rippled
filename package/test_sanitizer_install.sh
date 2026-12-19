@@ -86,15 +86,10 @@ echo "The server stopped with status ${status}."
 # report must name the function, the file and a line, which needs the debug
 # symbols and a symbolizer. A suppression that names either must hide the finding.
 source_file=src/xrpld/app/main/SanitizerSelfTest.cpp
-show_stack=()
 case "${sanitizer}" in
     asan) function=sanitizerSelfTestLeak type=leak variable=LSAN_OPTIONS ;;
     tsan) function=sanitizerSelfTestRace type=race variable=TSAN_OPTIONS ;;
-    ubsan)
-        function=sanitizerSelfTestOverflow type=signed-integer-overflow variable=UBSAN_OPTIONS
-        # UBSan only prints the stack of a finding with this option.
-        show_stack=(UBSAN_OPTIONS=print_stacktrace=1)
-        ;;
+    ubsan) function=sanitizerSelfTestOverflow type=signed-integer-overflow variable=UBSAN_OPTIONS ;;
     *)
         echo "The sanitizer ${sanitizer} has no self-test here." >&2
         exit 1
@@ -104,10 +99,13 @@ esac
 # The pattern matches "#1 0x1 in f() /a.cpp:1" (ASan, UBSan) and
 # "#1 f() /a.cpp:1 (xrpld+0x1)" (TSan).
 frame="^ +#[0-9]+ .*${function}.* /[^ ]*${source_file}:[0-9]+"
+# 'xrpld --sanitizer' prints this line when the self-test returns.
+returned='The sanitizer self-test returned.'
 # TSan can miss the race, so retry twice.
 found=false
 for attempt in 1 2 3; do
-    env "${show_stack[@]}" xrpld --sanitizer >"${work}/report.log" 2>&1 || true
+    status=0
+    xrpld --sanitizer >"${work}/report.log" 2>&1 || status=$?
     if grep -E "${frame}" "${work}/report.log"; then
         found=true
         break
@@ -117,6 +115,12 @@ done
 if [[ "${found}" == false ]]; then
     fail "The report does not name ${function} with ${source_file}." "${work}/report.log"
 fi
+# A build stops at its finding, so the self-test fails and does not return.
+# LeakSanitizer reports at the exit, so the self-test of ASan returns and then
+# fails.
+if ((status == 0)) || { [[ "${sanitizer}" != asan ]] && grep -F "${returned}" "${work}/report.log" >/dev/null; }; then
+    fail "The self-test did not stop at the finding (status ${status})." "${work}/report.log"
+fi
 
 for template in "${function}" "${source_file}"; do
     echo "${type}:${template}" >"${work}/test.supp"
@@ -124,6 +128,10 @@ for template in "${function}" "${source_file}"; do
     env "${variable}=suppressions=${work}/test.supp" xrpld --sanitizer >"${work}/suppressed.log" 2>&1 || status=$?
     if ((status != 0)) || grep -E "${report}" "${work}/suppressed.log"; then
         fail "The suppression ${type}:${template} did not match (status ${status})." "${work}/suppressed.log"
+    fi
+    # This proves that the line exists, so its absence above shows a stop.
+    if ! grep -F "${returned}" "${work}/suppressed.log" >/dev/null; then
+        fail "The line '${returned}' is not in the output of the self-test." "${work}/suppressed.log"
     fi
     echo "The suppression ${type}:${template} matched."
 done
