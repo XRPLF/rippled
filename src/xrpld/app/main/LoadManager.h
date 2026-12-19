@@ -40,8 +40,9 @@ class Application;
  * A caller must stop it before the job queue and the other services its
  * thread calls. Application does so at shutdown.
  *
- * The stall checks read time from the clock passed to makeLoadManager(). The
- * thread itself sleeps on the real steady clock, one tick interval at a time.
+ * The stall checks and the check of the node store reads read time from the
+ * clock passed to makeLoadManager(). The thread itself sleeps on the real
+ * steady clock, one tick interval at a time.
  * A test can pass a TestStopwatch and a short tick interval, so a stall shows
  * up without waiting for it in real time.
  */

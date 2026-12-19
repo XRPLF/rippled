@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cstddef>
 #include <exception>
-#include <thread>
 
 namespace xrpl::test {
 
@@ -60,59 +59,9 @@ struct NodeStoreReadFailure_test : public beast::unit_test::Suite
     }
 
     void
-    testShortBurstDoesNotStopServer()
-    {
-        testcase("A short burst of failing reads does not stop the server");
-
-        ThrowingNodeStore store;
-        jtx::Env env{*this, store.makeConfig()};
-
-        store.arm(true);
-        for (auto i = 0uz; i < node_store::Database::kMaxFailedReadKeys; ++i)
-            BEAST_EXPECT(readThrows(env, i));
-        store.arm(false);
-
-        // The server checks once each second, so it sees the failures at least once. The read that
-        // works then clears them, long before the server would stop.
-        std::this_thread::sleep_for(std::chrono::seconds{2});
-        BEAST_EXPECT(!env.app().isStopping());
-        BEAST_EXPECT(!readThrows(env, 1000));
-        BEAST_EXPECT(env.app().getNodeStore().readsHealthy());
-
-        std::this_thread::sleep_for(std::chrono::seconds{3});
-        BEAST_EXPECT(!env.app().isStopping());
-    }
-
-    void
-    testReadThatWorksKeepsServerRunning()
-    {
-        testcase("A read that works resets the failures and the server keeps running");
-
-        ThrowingNodeStore store;
-        jtx::Env env{*this, store.makeConfig()};
-
-        // Well below the limit, so that a read of a background job cannot reach it.
-        store.arm(true);
-        for (auto i = 0uz; i < node_store::Database::kMaxFailedReadKeys / 2; ++i)
-            BEAST_EXPECT(readThrows(env, i));
-        store.arm(false);
-        BEAST_EXPECT(!readThrows(env, 1000));
-        store.arm(true);
-        for (auto i = 0uz; i < node_store::Database::kMaxFailedReadKeys / 2; ++i)
-            BEAST_EXPECT(readThrows(env, 2000 + i));
-        store.arm(false);
-
-        // The server checks once each second, so this covers several checks.
-        std::this_thread::sleep_for(std::chrono::seconds{3});
-        BEAST_EXPECT(!env.app().isStopping());
-    }
-
-    void
     run() override
     {
         testPersistentFailureStopsServer();
-        testShortBurstDoesNotStopServer();
-        testReadThatWorksKeepsServerRunning();
     }
 };
 

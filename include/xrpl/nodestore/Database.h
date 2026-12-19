@@ -218,11 +218,11 @@ public:
     isStopping() const;
 
     /**
-     * @brief The number of different records that must fail to read, with no backend read that
-     * works in between, before readsHealthy() reports a failure. A single record that does not
-     * decode fails on every read, and a peer can ask for it as often as it likes, so one record
-     * never counts more than once. A store that is broken fails the reads of many different
-     * records.
+     * @brief The number of different records that must fail to read, with no fetch that reads the
+     * backend without an error in between, before readsHealthy() reports a failure. A single record
+     * that does not decode fails on every read, and a peer can ask for it as often as it likes, so
+     * one record never counts more than once. A store that is broken fails the reads of many
+     * different records.
      */
     static constexpr std::size_t kMaxFailedReadKeys = 16;
 
@@ -230,8 +230,9 @@ public:
      * @brief Check whether the backend reads still work.
      *
      * @note This can be called concurrently.
-     * @return false when the backend reads of at least kMaxFailedReadKeys different records failed
-     *         and no backend read has worked since. Otherwise true.
+     * @return false when the fetches of at least kMaxFailedReadKeys different records failed in a
+     *         backend read and no fetch has read the backend without an error since. Otherwise
+     *         true.
      */
     [[nodiscard]] bool
     readsHealthy() const;
@@ -282,7 +283,7 @@ protected:
      * @brief Record that a backend read failed.
      *
      * A derived class calls this before it rethrows the exception of a read. noteReadResult()
-     * calls it for a read that returned an error status.
+     * calls it for a fetch that got an error status.
      *
      * @param hash The key of the record that failed to read.
      */
@@ -290,15 +291,19 @@ protected:
     noteReadFailure(UInt256 const& hash);
 
     /**
-     * @brief Record that a backend read returned without an exception, whether or not it found the
-     * record. A derived class calls this after each such read, but not for a read that its cache
-     * answers, because that read does not show that the backend works.
+     * @brief Record the result of a fetch whose backend reads returned without an exception,
+     * whether or not it found the record. A derived class calls this one time for each such
+     * fetch, but not for a fetch that its cache answers, because that fetch does not show that the
+     * backend works.
      *
-     * A read that returned a status that shows an I/O error counts as a failure, see
-     * isReadError().
+     * A status that shows an I/O error counts as a failure, see isReadError(). A derived class
+     * that reads more than one backend for a fetch passes the error status of a read that failed,
+     * if there is one. A read of one backend that works then cannot hide that another backend
+     * cannot be read.
      *
      * @param hash The key of the record that was read.
-     * @param status The status that the backend read returned.
+     * @param status The status of the fetch: the status that the backend read returned, or the
+     *        error status of one of the backend reads.
      */
     void
     noteReadResult(UInt256 const& hash, Status status);
@@ -342,7 +347,8 @@ private:
             std::pair<std::uint32_t, std::function<void(std::shared_ptr<NodeObject> const&)>>>>
         read_;
 
-    // The keys of the records whose backend read failed since the last backend read that worked.
+    // The keys of the records whose fetch failed since the last fetch that read the backend
+    // without an error.
     // The set stops growing at kMaxFailedReadKeys. failedReadCount_ mirrors its size, so that
     // noteReadResult() takes no lock while nothing has failed.
     mutable std::mutex failedReadLock_;

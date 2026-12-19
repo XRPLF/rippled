@@ -110,7 +110,7 @@ LoadManager::run()
 
     // How long the node store reads must stay unhealthy, tick after tick, before the server stops.
     static constexpr auto kReadFailureStopDelay = 10s;
-    std::optional<ClockType::time_point> unhealthySince;
+    std::optional<Stopwatch::TimePoint> unhealthySince;
 
     while (true)
     {
@@ -181,7 +181,7 @@ LoadManager::run()
         }
         else if (!app_.isStopping())
         {
-            auto const now = ClockType::now();
+            auto const now = clock_.now();
             if (!unhealthySince)
                 unhealthySince = now;
             if (now - *unhealthySince >= kReadFailureStopDelay)
