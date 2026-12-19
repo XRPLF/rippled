@@ -1,9 +1,10 @@
 #include <xrpl/ledger/helpers/SponsorHelpers.h>
 
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/ReadView.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/EscrowHelpers.h>
 #include <xrpl/ledger/helpers/OracleHelpers.h>
 #include <xrpl/ledger/helpers/ProposalHelpers.h>
@@ -77,8 +78,8 @@ getTxReserveSponsorID(STTx const& tx)
     return {};
 }
 
-std::expected<SLE::Pointer, TER>
-getTxReserveSponsor(ApplyViewContext ctx)
+std::expected<std::optional<AccountRootEntryW>, TER>
+getTxReserveSponsor(ApplyViewContext ctx, beast::Journal j)
 {
     auto const sponsorID = getTxReserveSponsorID(ctx.tx);
     if (sponsorID)
@@ -86,18 +87,18 @@ getTxReserveSponsor(ApplyViewContext ctx)
         XRPL_ASSERT(
             ctx.view.rules().enabled(featureSponsor),
             "xrpl::getTxReserveSponsor : sponsor exists + Sponsor enabled");
-        auto sle = ctx.view.peek(keylet::account(*sponsorID));
+        auto sle = AccountRootEntryW(*sponsorID, ctx.view, j);
 
         // already checked in Transactor::checkSponsor
-        if (!sle)
+        if (!sle.exists())
             return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
         return sle;
     }
-    return SLE::Pointer();
+    return std::nullopt;
 }
 
-std::expected<SLE::ConstPointer, TER>
-getTxReserveSponsor(ReadView const& view, STTx const& tx)
+std::expected<std::optional<AccountRootEntryR>, TER>
+getTxReserveSponsor(ReadView const& view, STTx const& tx, beast::Journal j)
 {
     auto const sponsorID = getTxReserveSponsorID(tx);
     if (sponsorID)
@@ -105,18 +106,18 @@ getTxReserveSponsor(ReadView const& view, STTx const& tx)
         XRPL_ASSERT(
             view.rules().enabled(featureSponsor),
             "xrpl::getTxReserveSponsor(ReadView) : sponsor exists + Sponsor enabled");
-        auto sle = view.read(keylet::account(*sponsorID));
+        auto sle = AccountRootEntryR(*sponsorID, view, j);
 
         // already checked in Transactor::checkSponsor
-        if (!sle)
+        if (!sle.exists())
             return std::unexpected(tecINTERNAL);  // LCOV_EXCL_LINE
         return sle;
     }
-    return SLE::Pointer();
+    return std::nullopt;
 }
 
-std::expected<SLE::Pointer, TER>
-getEffectiveTxReserveSponsor(ApplyViewContext ctx, SLE::ConstRef accountSle)
+std::expected<std::optional<AccountRootEntryW>, TER>
+getEffectiveTxReserveSponsor(ApplyViewContext ctx, AccountRootEntryR const& accountSle)
 {
     // A reserve sponsor only covers tx.Account's own objects.
     if (ctx.view.rules().enabled(fixCleanup3_2_0))
@@ -133,9 +134,9 @@ getEffectiveTxReserveSponsor(ApplyViewContext ctx, SLE::ConstRef accountSle)
             "xrpl::getEffectiveTxReserveSponsor : accountSle exists and is account or escrow type");
     }
 
-    if (isPseudoAccount(accountSle) || accountSle->getAccountID(sfAccount) != ctx.tx[sfAccount])
-        return SLE::Pointer();
-    return getTxReserveSponsor(ctx);
+    if (accountSle.isPseudoAccount() || accountSle->getAccountID(sfAccount) != ctx.tx[sfAccount])
+        return std::nullopt;
+    return getTxReserveSponsor(ctx, accountSle.journal());
 }
 
 std::optional<AccountID>
@@ -152,8 +153,12 @@ getLedgerEntryReserveSponsorID(SLE::ConstRef sle, SF_ACCOUNT const& field)
     return {};
 }
 
-SLE::Pointer
-getLedgerEntryReserveSponsor(ApplyView& view, SLE::ConstRef sle, SF_ACCOUNT const& field)
+std::optional<AccountRootEntryW>
+getLedgerEntryReserveSponsor(
+    ApplyView& view,
+    SLE::ConstRef sle,
+    beast::Journal j,
+    SF_ACCOUNT const& field)
 {
     auto const sponsorID = getLedgerEntryReserveSponsorID(sle, field);
     if (sponsorID)
@@ -161,9 +166,13 @@ getLedgerEntryReserveSponsor(ApplyView& view, SLE::ConstRef sle, SF_ACCOUNT cons
         XRPL_ASSERT(
             view.rules().enabled(featureSponsor),
             "xrpl::getLedgerEntryReserveSponsor : sponsor exists + Sponsor enabled");
-        return view.peek(keylet::account(*sponsorID));
+        AccountRootEntryW sponsor(*sponsorID, view, j);
+        // A sponsor account that does not exist counts as no sponsor.
+        if (!sponsor.exists())
+            return std::nullopt;
+        return sponsor;
     }
-    return {};
+    return std::nullopt;
 }
 
 void
@@ -186,16 +195,17 @@ addSponsorToLedgerEntry(SLE::Ref sle, SLE::ConstRef sponsorSle, SF_ACCOUNT const
 void
 addSponsorToLedgerEntry(ApplyViewContext ctx, SLE::Ref sle, SF_ACCOUNT const& field)
 {
-    // getTxReserveSponsor yields a null pointer when the tx is not
-    // reserve-sponsored, so addSponsorToLedgerEntry becomes a no-op then. The
-    // error case (tecINTERNAL) is an already-checked invariant; skip stamping.
-    auto const sponsorSle = getTxReserveSponsor(ctx);
+    // getTxReserveSponsor yields nullopt when the tx is not reserve-sponsored,
+    // so addSponsorToLedgerEntry becomes a no-op then. The error case
+    // (tecINTERNAL) is an already-checked invariant; skip stamping.
+    // Only the sponsor's account ID is read, so the entry needs no journal.
+    auto const sponsorSle = getTxReserveSponsor(ctx, beast::Journal{beast::Journal::getNullSink()});
     if (sponsorSle && *sponsorSle)
     {
         XRPL_ASSERT(
             ctx.view.rules().enabled(featureSponsor),
             "xrpl::addSponsorToLedgerEntry(ApplyViewContext) : sponsor exists + Sponsor enabled");
-        addSponsorToLedgerEntry(sle, *sponsorSle, field);
+        addSponsorToLedgerEntry(sle, rawSleOrNull(*sponsorSle), field);
     }
 }
 

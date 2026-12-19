@@ -249,6 +249,22 @@ public:
     }
 
     /**
+     * Returns true if a ledger entry exists, without building an entry.
+     *
+     * Use this for a pure existence check. An entry built over an ApplyView
+     * peeks the SLE, which copies it into the view on the first touch.
+     *
+     * @param view The view to look in
+     * @param key The keylet of the entry
+     * @return True if the entry exists in the view
+     */
+    [[nodiscard]] static bool
+    exists(ReadView const& view, Keylet const& key)
+    {
+        return view.exists(key);
+    }
+
+    /**
      * Explicit conversion to bool for convenient existence checking
      */
     explicit

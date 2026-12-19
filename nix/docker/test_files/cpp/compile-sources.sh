@@ -23,11 +23,12 @@ function compile() {
 
     echo "=== Compiling ${name} with ${compiler} ==="
     # Always statically link libstdc++ so the test binary does not depend on
-    # the host's libstdc++.so.6 version.
+    # the host's libstdc++.so.6 version. Link with mold, as xrpld does.
     local compile_cmd=(
         "${compiler}" -std=c++23 -O1 -g
         -pthread
         -static-libstdc++
+        -fuse-ld=mold
         "${extra_flags[@]}"
         "${src}" -o "${binary}"
     )
@@ -69,6 +70,13 @@ for compiler in g++ clang++ msan-clang++; do
         compile "${compiler}" "${name}" "${flags[@]}"
     done
 done
+
+# b2 builds Boost with a target that has no vendor.
+arch="$(uname -m)"
+target="${arch/aarch64/arm64}-pc-linux"
+echo "=== Linking with msan-clang++ and --target=${target} ==="
+msan-clang++ --target="${target}" -std=c++23 -pthread -fsanitize=memory -fPIC -pie -fuse-ld=mold \
+    "${src_dir}/regular.cpp" -o "$(mktemp)"
 
 echo "=== All binaries compiled ==="
 

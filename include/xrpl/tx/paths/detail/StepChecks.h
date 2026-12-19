@@ -6,6 +6,7 @@
 #include <xrpl/ledger/ReadView.h>
 #include <xrpl/ledger/View.h>
 #include <xrpl/ledger/entries/AMMEntry.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
 #include <xrpl/protocol/Indexes.h>
@@ -39,13 +40,8 @@ checkFreeze(
     XRPL_ASSERT(src != dst, "xrpl::checkFreeze : unequal input accounts");
 
     // check freeze
-    if (auto const sle = view.read(keylet::account(dst)))
-    {
-        if (sle->isFlag(lsfGlobalFreeze))
-        {
-            return terNO_LINE;
-        }
-    }
+    if (AccountRootEntryR(dst, view).isGlobalFrozen())
+        return terNO_LINE;
 
     if (auto const sle = view.read(keylet::trustLine(src, dst, currency)))
     {
@@ -63,7 +59,7 @@ checkFreeze(
 
     if (view.rules().enabled(fixFrozenLPTokenTransfer))
     {
-        if (auto const sleDst = view.read(keylet::account(dst));
+        if (auto const sleDst = AccountRootEntryR(dst, view);
             sleDst && sleDst->isFieldPresent(sfAMMID))
         {
             AMMEntryR const ammEntry(sleDst->at(sfAMMID), view);
