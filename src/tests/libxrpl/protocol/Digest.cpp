@@ -10,11 +10,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -420,4 +422,233 @@ TEST(DigestComposedTest, secure_sha512_half_matches_sha512_half)
         static_cast<Sha512HalfHasherS::ResultType>(secure),
         static_cast<Sha512HalfHasher::ResultType>(h));
     EXPECT_EQ(sha512HalfS(m), sha512Half(m));
+}
+
+//------------------------------------------------------------------------------
+// Reuse of the per-thread context.
+
+template <class Hasher>
+struct DigestCacheTest : ::testing::Test
+{
+};
+
+using CachedHasherTypes = ::testing::Types<Sha256Hasher, Sha512Hasher>;
+TYPED_TEST_SUITE(DigestCacheTest, CachedHasherTypes);
+
+// A hasher that ends without a digest leaves a partial block in its context. The next hasher of
+// the thread must not see it.
+TYPED_TEST(DigestCacheTest, an_abandoned_hasher_does_not_change_the_next_digest)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
+    std::mt19937_64 rng(11);
+    auto const secret = randomBytes(rng, 517);
+    auto const m = randomBytes(rng, 33);
+    auto const expected = referenceDigest(HasherInfo<TypeParam>::kName, m);
+    for (auto round = 0uz; round < 3; ++round)
+    {
+        {
+            TypeParam abandoned;
+            abandoned(secret.data(), secret.size());
+        }
+        EXPECT_EQ(hashWhole<TypeParam>(m), expected);
+    }
+}
+
+// Hashers that live at the same time need their own contexts.
+TYPED_TEST(DigestCacheTest, nested_hashers_are_independent)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
+    std::mt19937_64 rng(12);
+    auto const a = randomBytes(rng, 200);
+    auto const b = randomBytes(rng, 71);
+    auto const c = randomBytes(rng, 5);
+    for (auto round = 0uz; round < 3; ++round)
+    {
+        TypeParam outer;
+        outer(a.data(), a.size());
+        {
+            TypeParam middle;
+            middle(b.data(), b.size());
+            TypeParam inner;
+            inner(c.data(), c.size());
+            EXPECT_EQ(hexDigest(inner), referenceDigest(HasherInfo<TypeParam>::kName, c));
+            EXPECT_EQ(hexDigest(middle), referenceDigest(HasherInfo<TypeParam>::kName, b));
+        }
+        EXPECT_EQ(hexDigest(outer), referenceDigest(HasherInfo<TypeParam>::kName, a));
+    }
+}
+
+// A hasher that is created in one thread and destroyed in another gives its context to the cache
+// of the second thread.
+TYPED_TEST(DigestCacheTest, a_hasher_can_end_in_another_thread)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
+    std::mt19937_64 rng(13);
+    auto const m = randomBytes(rng, 100);
+    auto const expected = referenceDigest(HasherInfo<TypeParam>::kName, m);
+    for (auto round = 0uz; round < 3; ++round)
+    {
+        auto hasher = std::make_unique<TypeParam>();
+        (*hasher)(m.data(), 10);
+        std::thread worker([&] {
+            (*hasher)(m.data() + 10, m.size() - 10);
+            EXPECT_EQ(hexDigest(*hasher), expected);
+            hasher.reset();
+            EXPECT_EQ(hashWhole<TypeParam>(m), expected);
+        });
+        worker.join();
+        EXPECT_EQ(hashWhole<TypeParam>(m), expected);
+    }
+}
+
+// A thread that ends frees its cached context (a leak checker reports it otherwise).
+TYPED_TEST(DigestCacheTest, many_short_threads)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
+    std::mt19937_64 rng(14);
+    auto const m = randomBytes(rng, 64);
+    auto const expected = referenceDigest(HasherInfo<TypeParam>::kName, m);
+    std::atomic<int> failures{0};
+    for (auto round = 0uz; round < 50; ++round)
+    {
+        std::thread worker([&] {
+            for (auto i = 0uz; i < 20; ++i)
+            {
+                if (hashWhole<TypeParam>(m) != expected)
+                    ++failures;
+            }
+        });
+        worker.join();
+    }
+    EXPECT_EQ(failures.load(), 0);
+}
+
+// Threads that run at the same time, with different messages, with nesting.
+TYPED_TEST(DigestCacheTest, concurrent_threads)
+{
+    constexpr auto kThreads = 8uz;
+    std::atomic<int> failures{0};
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (auto t = 0uz; t < kThreads; ++t)
+    {
+        workers.emplace_back([&failures, t] {
+            // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
+            std::mt19937_64 rng(100 + t);
+            for (auto i = 0uz; i < 200; ++i)
+            {
+                auto const m = randomBytes(rng, rng() % 700);
+                auto const other = randomBytes(rng, rng() % 100);
+                auto const expected = referenceDigest(HasherInfo<TypeParam>::kName, m);
+                TypeParam h;
+                h(m.data(), m.size());
+                if (hashWhole<TypeParam>(other) !=
+                    referenceDigest(HasherInfo<TypeParam>::kName, other))
+                    ++failures;
+                if (hexDigest(h) != expected)
+                    ++failures;
+            }
+        });
+    }
+    for (auto& worker : workers)
+        worker.join();
+    EXPECT_EQ(failures.load(), 0);
+}
+
+// Hashers that are moved from and to give the right digest. A moved-from hasher has no context,
+// so the part of this test that can fail is the pair of hashers that live at the same time.
+TYPED_TEST(DigestCacheTest, moved_hashers_give_back_one_context)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
+    std::mt19937_64 rng(15);
+    auto const m = randomBytes(rng, 90);
+    auto const expected = referenceDigest(HasherInfo<TypeParam>::kName, m);
+    for (auto round = 0uz; round < 3; ++round)
+    {
+        {
+            TypeParam a;
+            a(m.data(), 30);
+            TypeParam b(std::move(a));
+            TypeParam c;
+            c = std::move(b);
+            c(m.data() + 30, m.size() - 30);
+            EXPECT_EQ(hexDigest(c), expected);
+        }
+        // Two hashers that live at the same time must not share a context after the moves.
+        TypeParam x;
+        TypeParam y;
+        x(m.data(), m.size());
+        y(m.data(), 1);
+        EXPECT_EQ(hexDigest(x), expected);
+    }
+}
+
+namespace {
+
+/**
+ * @brief A thread-local object that hashes when the thread ends.
+ */
+struct HashAtThreadExit
+{
+    std::vector<std::uint8_t> const* message;
+    std::string const* expected;
+    std::atomic<int>* failures;
+
+    /**
+     * @brief Hash the message. The caches of the thread may already be closed.
+     */
+    ~HashAtThreadExit()
+    {
+        if (hashWhole<Sha256Hasher>(*message) != *expected)
+            ++*failures;
+    }
+};
+
+}  // namespace
+
+// A hasher that ends after the cache of its thread closed frees its context.
+TEST(DigestCacheTest, hashing_while_the_thread_exits)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
+    std::mt19937_64 rng(16);
+    auto const m = randomBytes(rng, 40);
+    auto const expected = referenceDigest(HasherInfo<Sha256Hasher>::kName, m);
+    std::atomic<int> failures{0};
+    std::thread worker([&] {
+        // The object is created before the first hasher, so the cache closes first.
+        thread_local HashAtThreadExit const kExitHasher{
+            .message = &m,
+            .expected = &expected,
+            .failures = &failures,
+        };
+        static_cast<void>(&kExitHasher);
+        if (hashWhole<Sha256Hasher>(m) != expected)
+            ++failures;
+    });
+    worker.join();
+    EXPECT_EQ(failures.load(), 0);
+}
+
+// A secure hasher gives the same digest as the plain one, also when a plain hasher ran before it
+// and left a context in the cache. This test checks only the digests.
+// DigestAllocTest.a_secure_hasher_allocates_for_each_hash checks that a secure hasher does not use
+// the cache.
+TEST(DigestCacheTest, secure_hasher_after_plain_hasher)
+{
+    // NOLINTNEXTLINE(bugprone-random-generator-seed): fixed seed for reproducible test
+    std::mt19937_64 rng(17);
+    auto const m = randomBytes(rng, 300);
+    auto const expected = referenceDigest(HasherInfo<Sha512Hasher>::kName, m).substr(0, 64);
+    for (auto round = 0uz; round < 3; ++round)
+    {
+        {
+            Sha512Hasher plain;
+            plain(m.data(), 17);
+        }
+        Sha512HalfHasherS secure;
+        secure(m.data(), m.size());
+        EXPECT_EQ(hexDigest(secure), expected);
+        // A plain hasher that follows the secure hasher also gives the right digest.
+        EXPECT_EQ(hashWhole<Sha512Hasher>(m), referenceDigest(HasherInfo<Sha512Hasher>::kName, m));
+    }
 }

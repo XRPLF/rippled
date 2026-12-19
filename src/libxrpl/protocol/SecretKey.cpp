@@ -86,7 +86,7 @@ deriveDeterministicRootKey(Seed const& seed)
     {
         copyUInt32(buf.data() + 16, seq);
 
-        auto const ret = sha512Half(buf);
+        auto const ret = sha512HalfS(buf);
 
         if (secp256k1_ec_seckey_verify(secp256k1Context(), ret.data()) == 1)
         {

@@ -39,6 +39,7 @@
 #include <format>
 #include <new>
 #include <string>
+#include <utility>
 
 namespace xrpl {
 
@@ -629,17 +630,106 @@ sha512Algorithm()
 }
 
 /**
+ * @brief True if hashers give their contexts to a per-thread cache.
+ *
+ * The contexts of two threads must not share a cache line, because each hash writes to its
+ * context. The glibc allocator gives each thread its own arena, so the contexts are apart. On
+ * macOS, the contexts of threads that start together are 48 bytes apart in the allocator, and the
+ * cache is slower than a new context for each hash when 8 or more threads hash at the same time.
+ * No other platform was measured, so the cache is on only on Linux.
+ */
+#ifdef __linux__
+constexpr bool kCacheContexts = true;
+#else
+constexpr bool kCacheContexts = false;
+#endif
+
+/**
+ * @brief The cached context of one algorithm for the current thread.
+ *
+ * The type is trivially destructible, so it stays usable while the thread exits. The guard frees
+ * the context at thread exit and closes the cache. A hasher that ends later (for example, in the
+ * destructor of another thread-local object) frees its context.
+ */
+struct CtxCache
+{
+    EVP_MD_CTX* slot{nullptr};
+    bool closed{false};
+};
+
+/**
+ * @brief Free the context of a cache and close the cache when the thread exits.
+ *
+ * This is the only object of the cache with a destructor.
+ */
+struct CtxCacheGuard
+{
+    CtxCache& cache;
+
+    /**
+     * @brief Free the cached context and close the cache.
+     */
+    ~CtxCacheGuard()
+    {
+        EVP_MD_CTX_free(cache.slot);
+        cache.slot = nullptr;
+        cache.closed = true;
+    }
+};
+
+/**
+ * @brief The cache of the current thread for one algorithm.
+ *
+ * The cache is constant-initialized and trivially destructible, so no flow of control passes
+ * through a definition of an object that was destroyed.
+ */
+template <detail::EvpMdCtxDeleter::Cache Cache>
+constinit thread_local CtxCache gThreadCache{};
+
+/**
+ * @brief Return the cache of the current thread for one algorithm.
+ *
+ * @tparam Cache The algorithm of the cache.
+ * @return The cache. The first call in a thread registers the thread-exit cleanup. After the
+ *         cleanup ran, the cache is closed and the function returns before the definition of the
+ *         guard, so the destroyed guard is never reached again.
+ */
+template <detail::EvpMdCtxDeleter::Cache Cache>
+CtxCache&
+threadCache() noexcept
+{
+    CtxCache& cache = gThreadCache<Cache>;
+    if (!cache.closed)
+    {
+        thread_local CtxCacheGuard const kGuard{cache};
+        static_cast<void>(&kGuard);
+    }
+    return cache;
+}
+
+/**
  * @brief Make a digest context and start a new message.
  *
+ * A context from the cache of the current thread is started again, which resets its state.
+ *
+ * @tparam Cache The cache of the algorithm, or None to take a new context.
  * @param algorithm The digest algorithm.
- * @return The context.
+ * @return The context. Its deleter gives the context back to the cache.
  * @throws std::bad_alloc If memory ran out. EVP_MD_CTX_new returns null only for that reason, and
  *         OpenSSL raises ERR_R_MALLOC_FAILURE when the context of the algorithm cannot be made.
  */
+template <detail::EvpMdCtxDeleter::Cache Cache>
 detail::EvpMdCtxPtr
 startDigest(EVP_MD const* algorithm)
 {
-    detail::EvpMdCtxPtr ctx(EVP_MD_CTX_new());
+    constexpr auto kCache = kCacheContexts ? Cache : detail::EvpMdCtxDeleter::Cache::None;
+    EVP_MD_CTX* raw = nullptr;
+    if constexpr (kCache != detail::EvpMdCtxDeleter::Cache::None)
+    {
+        CtxCache& cache = threadCache<kCache>();
+        raw = std::exchange(cache.slot, nullptr);
+    }
+    detail::EvpMdCtxPtr ctx(raw != nullptr ? raw : EVP_MD_CTX_new(), {kCache});
     if (ctx == nullptr)
     {
         // Clear the queued allocation error, so that later OpenSSL calls in this thread do not
@@ -695,10 +785,39 @@ finishDigest(detail::EvpMdCtxPtr const& ctx) noexcept
 void
 detail::EvpMdCtxDeleter::operator()(EVP_MD_CTX* ctx) const noexcept
 {
-    EVP_MD_CTX_free(ctx);
+    if (ctx == nullptr)
+        return;
+    CtxCache* target = nullptr;
+    switch (cache)
+    {
+        case Cache::Sha256:
+            target = &threadCache<Cache::Sha256>();
+            break;
+        case Cache::Sha512:
+            target = &threadCache<Cache::Sha512>();
+            break;
+        case Cache::None:
+            break;
+    }
+    if (target != nullptr && !target->closed && target->slot == nullptr)
+    {
+        target->slot = ctx;
+    }
+    else
+    {
+        EVP_MD_CTX_free(ctx);
+    }
 }
 
-Sha512Hasher::Sha512Hasher() : ctx_(startDigest(sha512Algorithm()))
+Sha512Hasher::Sha512Hasher() : Sha512Hasher(SecureHashing::No)
+{
+}
+
+Sha512Hasher::Sha512Hasher(SecureHashing secure)
+    : ctx_(
+          secure == SecureHashing::Yes
+              ? startDigest<detail::EvpMdCtxDeleter::Cache::None>(sha512Algorithm())
+              : startDigest<detail::EvpMdCtxDeleter::Cache::Sha512>(sha512Algorithm()))
 {
 }
 
@@ -714,7 +833,8 @@ operator ResultType() noexcept
     return finishDigest<ResultType>(ctx_);
 }
 
-Sha256Hasher::Sha256Hasher() : ctx_(startDigest(sha256Algorithm()))
+Sha256Hasher::Sha256Hasher()
+    : ctx_(startDigest<detail::EvpMdCtxDeleter::Cache::Sha256>(sha256Algorithm()))
 {
 }
 
