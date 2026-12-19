@@ -37,7 +37,6 @@
 #include <cstring>
 #include <new>
 #include <string>
-#include <type_traits>
 
 namespace xrpl {
 
@@ -452,145 +451,67 @@ ripemd160Transform(std::uint32_t* s, unsigned char const* block) noexcept
     s[4] = t + b1 + c2;
 }
 
-constexpr std::size_t kRipemd160BlockSize = 64;
-constexpr std::size_t kRipemd160LengthSize = 8;
-
-/**
- * @brief The state of a RIPEMD-160 message that is being hashed.
- */
-struct Ripemd160State
-{
-    std::array<std::uint32_t, 5> words;
-    std::array<unsigned char, kRipemd160BlockSize> buffer;
-    std::uint64_t length;  // The number of bytes appended so far. Messages stay below 2^61 bytes.
-};
-
-/**
- * @brief Start a new message in the storage of a hasher.
- *
- * @tparam Size The size of the storage.
- * @param ctx The storage of the hasher.
- */
-template <std::size_t Size>
-void
-startMessage(unsigned char (&ctx)[Size]) noexcept
-{
-    static_assert(sizeof(Ripemd160State) <= Size);
-    static_assert(alignof(Ripemd160State) <= alignof(std::uint64_t));
-    static_assert(std::is_trivially_copyable_v<Ripemd160State>);
-    ::new (static_cast<void*>(ctx)) Ripemd160State{
-        .words = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0},
-        .buffer = {},
-        .length = 0,
-    };
-}
-
-/**
- * @brief Return the state in the storage of a hasher.
- *
- * @tparam Size The size of the storage.
- * @param ctx The storage of the hasher, after startMessage.
- * @return The state.
- */
-template <std::size_t Size>
-Ripemd160State&
-stateOf(unsigned char (&ctx)[Size]) noexcept
-{
-    return *std::launder(reinterpret_cast<Ripemd160State*>(ctx));
-}
-
-/**
- * @brief Append bytes to a message.
- *
- * @param state The state of the message.
- * @param data The bytes to append. May be null if size is zero.
- * @param size The number of bytes to append.
- */
-void
-appendBytes(Ripemd160State& state, void const* data, std::size_t size) noexcept
-{
-    if (size == 0)
-        return;
-    auto const* p = static_cast<unsigned char const*>(data);
-    auto const used = static_cast<std::size_t>(state.length % kRipemd160BlockSize);
-    state.length += size;
-    if (used != 0)
-    {
-        auto const free = kRipemd160BlockSize - used;
-        if (size < free)
-        {
-            std::memcpy(state.buffer.data() + used, p, size);
-            return;
-        }
-        std::memcpy(state.buffer.data() + used, p, free);
-        ripemd160Transform(state.words.data(), state.buffer.data());
-        p += free;
-        size -= free;
-    }
-    for (; size >= kRipemd160BlockSize; p += kRipemd160BlockSize, size -= kRipemd160BlockSize)
-        ripemd160Transform(state.words.data(), p);
-    if (size != 0)
-        std::memcpy(state.buffer.data(), p, size);
-}
-
-/**
- * @brief Pad a message, process the last blocks, and return the digest.
- *
- * The padding is one 0x80 byte, zero bytes, and the message length in bits (little-endian) in the
- * last 8 bytes of the last block.
- *
- * @param state The state of the message. It is finished afterwards.
- * @return The digest.
- */
-Ripemd160Hasher::ResultType
-finishMessage(Ripemd160State& state) noexcept
-{
-    constexpr auto kBlock = kRipemd160BlockSize;
-
-    auto pos = static_cast<std::size_t>(state.length % kBlock);
-    state.buffer[pos++] = 0x80;
-    if (pos > kBlock - kRipemd160LengthSize)
-    {
-        std::memset(state.buffer.data() + pos, 0, kBlock - pos);
-        ripemd160Transform(state.words.data(), state.buffer.data());
-        pos = 0;
-    }
-    std::memset(state.buffer.data() + pos, 0, kBlock - pos);
-    // The length in bits is the byte count times 8.
-    std::uint64_t const bits = boost::endian::native_to_little(state.length << 3);
-    static_assert(sizeof(bits) == kRipemd160LengthSize);
-    std::memcpy(state.buffer.data() + kBlock - kRipemd160LengthSize, &bits, sizeof(bits));
-    ripemd160Transform(state.words.data(), state.buffer.data());
-
-    Ripemd160Hasher::ResultType digest{};
-    static_assert(sizeof(state.words) == sizeof(digest));
-    for (auto i = 0uz; i < state.words.size(); ++i)
-    {
-        auto const word = boost::endian::native_to_little(state.words[i]);
-        std::memcpy(digest.data() + (i * sizeof(word)), &word, sizeof(word));
-    }
-    return digest;
-}
-
 }  // namespace
 
 //------------------------------------------------------------------------------
 
-Ripemd160Hasher::Ripemd160Hasher()
-{
-    startMessage(ctx_);
-}
-
 void
 Ripemd160Hasher::operator()(void const* data, std::size_t size) noexcept
 {
-    appendBytes(stateOf(ctx_), data, size);
+    if (size == 0)
+        return;
+    auto const* p = static_cast<unsigned char const*>(data);
+    auto const used = static_cast<std::size_t>(length_ % kBlockSize);
+    length_ += size;
+    if (used != 0)
+    {
+        auto const free = kBlockSize - used;
+        if (size < free)
+        {
+            std::memcpy(buffer_.data() + used, p, size);
+            return;
+        }
+        std::memcpy(buffer_.data() + used, p, free);
+        ripemd160Transform(words_.data(), buffer_.data());
+        p += free;
+        size -= free;
+    }
+    for (; size >= kBlockSize; p += kBlockSize, size -= kBlockSize)
+        ripemd160Transform(words_.data(), p);
+    if (size != 0)
+        std::memcpy(buffer_.data(), p, size);
 }
 
 Ripemd160Hasher::
 operator ResultType() noexcept
 {
-    return finishMessage(stateOf(ctx_));
+    // The padding is one 0x80 byte, zero bytes, and the message length in bits
+    // (little-endian) in the last 8 bytes of the last block.
+    constexpr std::size_t kLengthSize = 8;
+
+    auto pos = static_cast<std::size_t>(length_ % kBlockSize);
+    buffer_[pos++] = 0x80;
+    if (pos > kBlockSize - kLengthSize)
+    {
+        std::memset(buffer_.data() + pos, 0, kBlockSize - pos);
+        ripemd160Transform(words_.data(), buffer_.data());
+        pos = 0;
+    }
+    std::memset(buffer_.data() + pos, 0, kBlockSize - pos);
+    // The length in bits is the byte count times 8.
+    std::uint64_t const bits = boost::endian::native_to_little(length_ << 3);
+    static_assert(sizeof(bits) == kLengthSize);
+    std::memcpy(buffer_.data() + kBlockSize - kLengthSize, &bits, sizeof(bits));
+    ripemd160Transform(words_.data(), buffer_.data());
+
+    ResultType digest{};
+    static_assert(sizeof(words_) == sizeof(digest));
+    for (auto i = 0uz; i < words_.size(); ++i)
+    {
+        auto const word = boost::endian::native_to_little(words_[i]);
+        std::memcpy(digest.data() + (i * sizeof(word)), &word, sizeof(word));
+    }
+    return digest;
 }
 
 //------------------------------------------------------------------------------
