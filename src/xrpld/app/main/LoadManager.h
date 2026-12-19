@@ -42,20 +42,17 @@ class Application;
  *
  * The stall checks read time from the clock passed to makeLoadManager(). The
  * thread itself sleeps on the real steady clock, one tick interval at a time.
- * A test can pass a TestStopwatch and a short tick interval, so a stall shows
- * up without waiting for it in real time.
+ * A test can pass a TestStopwatch and call tick() in place of the thread, so
+ * a stall shows up without waiting for it in real time.
  */
 class LoadManager
 {
-    LoadManager(
-        Application& app,
-        beast::Journal journal,
-        Stopwatch const& clock,
-        std::chrono::milliseconds tickInterval);
+    LoadManager(Application& app, beast::Journal journal, Stopwatch const& clock);
 
 public:
     /**
-     * How long the thread sleeps between ticks in production.
+     * How long the thread sleeps between ticks. Stall reports need a tick in
+     * every second, or one can be skipped.
      */
     static constexpr std::chrono::milliseconds kTickInterval{std::chrono::seconds{1}};
 
@@ -109,14 +106,22 @@ public:
     void
     stop();
 
+    /**
+     * Does the work of one tick. It checks for a stall when the detector is
+     * armed. Then it updates the fee, if Config::localLoadFeeUpdatesEnabled
+     * is true. It calls raiseLocalFee() while the job queue is overloaded.
+     * Otherwise it calls lowerLocalFee(). When the fee changed, it posts a
+     * job that calls NetworkOPs::reportFeeChange().
+     *
+     * The thread calls it once a tick. Any thread can call it.
+     */
+    void
+    tick();
+
 private:
     /**
-     * Runs the thread until stop() is called. Once a tick, it checks for a
-     * stall when the detector is armed. Then it updates the fee, if
-     * Config::localLoadFeeUpdatesEnabled is true. It calls raiseLocalFee()
-     * while the job queue is overloaded. Otherwise it calls lowerLocalFee().
-     * When the fee changed, it posts a job that calls
-     * NetworkOPs::reportFeeChange().
+     * Runs the thread until stop() is called. It sleeps one tick interval
+     * at a time and calls tick() after each one.
      */
     void
     run();
@@ -125,7 +130,6 @@ private:
     Application& app_;
     beast::Journal const journal_;
     Stopwatch const& clock_;
-    std::chrono::milliseconds const tickInterval_;
 
     std::thread thread_;
     std::mutex mutex_;  // Guards lastHeartbeat_, armed_, cv_
@@ -137,11 +141,7 @@ private:
     bool armed_;
 
     friend std::unique_ptr<LoadManager>
-    makeLoadManager(
-        Application& app,
-        beast::Journal journal,
-        Stopwatch const& clock,
-        std::chrono::milliseconds tickInterval);
+    makeLoadManager(Application& app, beast::Journal journal, Stopwatch const& clock);
 };
 
 /**
@@ -150,16 +150,9 @@ private:
  * @param app The application whose services the thread calls.
  * @param journal Where stall reports and fee changes are logged.
  * @param clock The time source for heartbeats and stall checks.
- * @param tickInterval How long the thread sleeps between ticks. More than
- *        zero and at most a second: stall reports need a tick in every
- *        second, or one can be skipped.
  * @return The new LoadManager.
  */
 std::unique_ptr<LoadManager>
-makeLoadManager(
-    Application& app,
-    beast::Journal journal,
-    Stopwatch const& clock,
-    std::chrono::milliseconds tickInterval);
+makeLoadManager(Application& app, beast::Journal journal, Stopwatch const& clock);
 
 }  // namespace xrpl

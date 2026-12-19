@@ -23,16 +23,9 @@
 
 namespace xrpl {
 
-LoadManager::LoadManager(
-    Application& app,
-    beast::Journal journal,
-    Stopwatch const& clock,
-    std::chrono::milliseconds tickInterval)
-    : app_(app), journal_(journal), clock_(clock), tickInterval_(tickInterval), armed_(false)
+LoadManager::LoadManager(Application& app, beast::Journal journal, Stopwatch const& clock)
+    : app_(app), journal_(journal), clock_(clock), armed_(false)
 {
-    XRPL_ASSERT(
-        tickInterval_ > std::chrono::milliseconds::zero() && tickInterval_ <= kTickInterval,
-        "xrpl::LoadManager::LoadManager : valid tick interval");
 }
 
 LoadManager::~LoadManager()
@@ -104,106 +97,110 @@ LoadManager::run()
     using ClockType = std::chrono::steady_clock;
 
     auto nextTick = ClockType::now();
-    bool const localLoadFeeUpdatesEnabled = app_.config().localLoadFeeUpdatesEnabled;
 
     while (true)
     {
         // After a late wakeup, wait a full interval from now rather than
         // replaying every missed tick back-to-back, which would raise the
         // fee several times at once.
-        nextTick += tickInterval_;
+        nextTick += kTickInterval;
         if (auto const now = ClockType::now(); nextTick < now)
-            nextTick = now + tickInterval_;
+            nextTick = now + kTickInterval;
 
-        std::unique_lock sl(mutex_);
-        if (cv_.wait_until(sl, nextTick, [this] { return stop_; }))
-            break;
-
-        // Copy out shared data under a lock.  Use copies outside lock.
-        auto const lastHeartbeat = lastHeartbeat_;
-        auto const armed = armed_;
-        sl.unlock();
-
-        // Measure the amount of time we have been stalled, in seconds.
-        using namespace std::chrono;
-        auto const timeSpentStalled = duration_cast<seconds>(clock_.now() - lastHeartbeat);
-
-        static constexpr auto kStallFatalLogMessageTimeLimit = 90s;
-        static constexpr auto kStallLogicErrorTimeLimit = 600s;
-
-        if (armed && (timeSpentStalled >= kStallReportInterval))
         {
-            // Report the stalled condition every kStallReportInterval
-            if ((timeSpentStalled % kStallReportInterval) == 0s)
-            {
-                if (timeSpentStalled < kStallFatalLogMessageTimeLimit)
-                {
-                    JLOG(journal_.warn())
-                        << "Server stalled for " << timeSpentStalled.count() << " seconds.";
+            std::unique_lock sl(mutex_);
+            if (cv_.wait_until(sl, nextTick, [this] { return stop_; }))
+                break;
+        }
 
-                    if (app_.getJobQueue().isOverloaded())
-                    {
-                        JLOG(journal_.warn()) << "JobQueue: " << app_.getJobQueue().getJson(0);
-                    }
-                }
-                else
+        tick();
+    }
+}
+
+void
+LoadManager::tick()
+{
+    // Copy out shared data under a lock.  Use copies outside lock.
+    std::unique_lock sl(mutex_);
+    auto const lastHeartbeat = lastHeartbeat_;
+    auto const armed = armed_;
+    sl.unlock();
+
+    // Measure the amount of time we have been stalled, in seconds.
+    using namespace std::chrono;
+    auto const timeSpentStalled = duration_cast<seconds>(clock_.now() - lastHeartbeat);
+
+    static constexpr auto kStallFatalLogMessageTimeLimit = 90s;
+    static constexpr auto kStallLogicErrorTimeLimit = 600s;
+
+    if (armed && (timeSpentStalled >= kStallReportInterval))
+    {
+        // Report the stalled condition every kStallReportInterval
+        if ((timeSpentStalled % kStallReportInterval) == 0s)
+        {
+            if (timeSpentStalled < kStallFatalLogMessageTimeLimit)
+            {
+                JLOG(journal_.warn())
+                    << "Server stalled for " << timeSpentStalled.count() << " seconds.";
+
+                if (app_.getJobQueue().isOverloaded())
                 {
-                    JLOG(journal_.fatal())
-                        << "Server stalled for " << timeSpentStalled.count() << " seconds.";
-                    JLOG(journal_.fatal()) << "JobQueue: " << app_.getJobQueue().getJson(0);
+                    JLOG(journal_.warn()) << "JobQueue: " << app_.getJobQueue().getJson(0);
                 }
             }
-
-            // A stall that reaches kStallLogicErrorTimeLimit means the stall
-            // resolution code has failed. That is a logic error.
-            if (timeSpentStalled >= kStallLogicErrorTimeLimit)
+            else
             {
-                JLOG(journal_.fatal()) << "LogicError: Fatal server stall detected. Stalled time: "
-                                       << timeSpentStalled.count() << "s";
+                JLOG(journal_.fatal())
+                    << "Server stalled for " << timeSpentStalled.count() << " seconds.";
                 JLOG(journal_.fatal()) << "JobQueue: " << app_.getJobQueue().getJson(0);
-                logicError("Fatal server stall detected");
             }
         }
 
-        if (!localLoadFeeUpdatesEnabled)
-            continue;
+        // A stall that reaches kStallLogicErrorTimeLimit means the stall
+        // resolution code has failed. That is a logic error.
+        if (timeSpentStalled >= kStallLogicErrorTimeLimit)
+        {
+            JLOG(journal_.fatal()) << "LogicError: Fatal server stall detected. Stalled time: "
+                                   << timeSpentStalled.count() << "s";
+            JLOG(journal_.fatal()) << "JobQueue: " << app_.getJobQueue().getJson(0);
+            logicError("Fatal server stall detected");
+        }
+    }
 
-        bool change = false;
-        if (app_.getJobQueue().isOverloaded())
-        {
-            JLOG(journal_.info()) << "Raising local fee (JQ overload): "
-                                  << app_.getJobQueue().getJson(0);
-            change = app_.getFeeTrack().raiseLocalFee();
-        }
-        else
-        {
-            change = app_.getFeeTrack().lowerLocalFee();
-        }
+    if (!app_.config().localLoadFeeUpdatesEnabled)
+        return;
 
-        if (change)
-        {
-            // VFALCO TODO replace this with a Listener / observer and
-            // subscribe in NetworkOPs or Application.
-            //
-            // Report from a job. A stall that holds the TxQ lock then cannot
-            // block this thread or its stall checks. NetworkOPs outlives every
-            // job. The queue refuses jobs only once it starts to stop.
-            app_.getJobQueue().addJob(
-                JtClientFeeChange, "ReportFee", [&ops = app_.getOPs()] { ops.reportFeeChange(); });
-        }
+    bool change = false;
+    if (app_.getJobQueue().isOverloaded())
+    {
+        JLOG(journal_.info()) << "Raising local fee (JQ overload): "
+                              << app_.getJobQueue().getJson(0);
+        change = app_.getFeeTrack().raiseLocalFee();
+    }
+    else
+    {
+        change = app_.getFeeTrack().lowerLocalFee();
+    }
+
+    if (change)
+    {
+        // VFALCO TODO replace this with a Listener / observer and
+        // subscribe in NetworkOPs or Application.
+        //
+        // Report from a job. A stall that holds the TxQ lock then cannot
+        // block this thread or its stall checks. NetworkOPs outlives every
+        // job. The queue refuses jobs only once it starts to stop.
+        app_.getJobQueue().addJob(
+            JtClientFeeChange, "ReportFee", [&ops = app_.getOPs()] { ops.reportFeeChange(); });
     }
 }
 
 //------------------------------------------------------------------------------
 
 std::unique_ptr<LoadManager>
-makeLoadManager(
-    Application& app,
-    beast::Journal journal,
-    Stopwatch const& clock,
-    std::chrono::milliseconds tickInterval)
+makeLoadManager(Application& app, beast::Journal journal, Stopwatch const& clock)
 {
-    return std::unique_ptr<LoadManager>{new LoadManager{app, journal, clock, tickInterval}};
+    return std::unique_ptr<LoadManager>{new LoadManager{app, journal, clock}};
 }
 
 }  // namespace xrpl
