@@ -107,30 +107,10 @@ accountCountImpl(AccountRootEntryR const& sle, std::int32_t accountCountAdj, bea
 }  // namespace detail
 
 /**
- * Convenience overload that accepts AccountID instead of SLE.
- *
- * @param view The ledger view to read from
- * @param id The account ID
- * @param j Journal for logging
- * @param adj Adjustment to the owner/account count (default: 0/0). Positive to add, negative to
- * subtract.
- * @return The account reserve amount in drops
- */
-[[nodiscard]] inline XRPAmount
-accountReserve(
-    ReadView const& view,
-    AccountID const& id,
-    beast::Journal j,
-    ReserveAdjustment adj = {})
-{
-    return AccountRootEntryR(id, view, j).reserve(adj);
-}
-
-/**
  * Decrease owner-count fields for an existing ledger object.
  *
  * This helper derives the reserve sponsor from objectSle's sfSponsor field,
- * then updates the same owner-count fields as decreaseOwnerCount. Use this
+ * then updates the same owner-count fields as AccountRootEntry::decreaseOwnerCount. Use this
  * when removing an existing object whose reserve sponsor is stored on that
  * object.
  *

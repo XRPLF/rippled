@@ -32,7 +32,7 @@
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/ledger/ApplyView.h>
 #include <xrpl/ledger/OpenView.h>
-#include <xrpl/ledger/helpers/AccountRootHelpers.h>
+#include <xrpl/ledger/entries/AccountRootEntry.h>
 #include <xrpl/ledger/helpers/TokenHelpers.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/Feature.h>
@@ -1113,8 +1113,8 @@ class LoanBroker_test : public beast::unit_test::Suite
                 env.close();
             }
 
-            auto const amt =
-                env.balance(alice) - accountReserve(*env.current(), alice.id(), env.journal);
+            auto const amt = env.balance(alice) -
+                AccountRootEntryR(alice.id(), *env.current(), env.journal).reserve();
             env(pay(alice, issuer, amt));
 
             // preclaim:: tecINSUFFICIENT_RESERVE
@@ -1945,10 +1945,11 @@ class LoanBroker_test : public beast::unit_test::Suite
         using namespace jtx;
 
         auto const fee = env.current()->fees().base;
-        env(pay(
-            alice,
-            sink,
-            env.balance(alice) - accountReserve(*env.current(), alice.id(), env.journal) - fee));
+        env(
+            pay(alice,
+                sink,
+                env.balance(alice) -
+                    AccountRootEntryR(alice.id(), *env.current(), env.journal).reserve() - fee));
         if (incrementsShort > 0)
             env(noop(alice), Fee(env.current()->fees().increment * incrementsShort));
         env.close();
